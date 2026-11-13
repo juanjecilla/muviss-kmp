@@ -9,6 +9,8 @@ import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
 import com.codingpit.muviss.core.database.ListEntry as ListEntryRow
 import com.codingpit.muviss.core.database.MediaList as MediaListRow
+import com.codingpit.muviss.core.database.MutedGenre as MutedGenreRow
+import com.codingpit.muviss.core.database.MutedGenreChoice as MutedGenreChoiceRow
 import com.codingpit.muviss.core.database.TasteProfile as TasteProfileRow
 import com.codingpit.muviss.core.database.TriageDecision as TriageDecisionRow
 import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
@@ -95,7 +97,27 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
 
         // Sent apart, conditionally: see pushDisplayPreferences.
         SyncTable.DISPLAY_PREFERENCES -> 0
+
+        // The marker goes before its decisions, as the table order says (parent first).
+        SyncTable.MUTED_GENRE_CHOICE -> send(
+            rows = database.mutedGenreChoiceQueries.selectDirty().awaitAsList().map { it.toChange() },
+            wrap = { SyncChangeSet(mutedGenreChoices = it) },
+            push = push,
+        ) { chunk -> chunk.forEach { database.mutedGenreChoiceQueries.clearDirty(it.updatedAtEpochMs) } }
+
+        SyncTable.MUTED_GENRE -> send(
+            rows = database.mutedGenreQueries.selectDirty().awaitAsList().map { it.toChange() },
+            wrap = { SyncChangeSet(mutedGenres = it) },
+            push = push,
+        ) { chunk -> chunk.forEach { database.mutedGenreQueries.clearDirty(it.mediaType, it.genreId, it.updatedAtEpochMs) } }
     }
+
+    /**
+     * The stamp of a dirty Muted Genres marker, or null when it has nothing to send. The engine reads it before
+     * the push to decide whether the account's marker must be pulled first (ADR 0036, #644). The Display
+     * Preferences group has its own read, [dirtyDisplayPreferences].
+     */
+    suspend fun dirtyMutedGenreChoiceStamp(): Long? = database.mutedGenreChoiceQueries.selectDirty().awaitAsOneOrNull()?.updatedAtEpochMs
 
     /**
      * Sends [sent] through [push], a write made only over the account copy it was merged with
@@ -218,6 +240,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         // Two statements, the marks first: they read whether the group was already dirty (AppSettings.sq).
         database.appSettingsQueries.markDisplayPreferencesMembersIfStamped()
         database.appSettingsQueries.markDisplayPreferencesDirtyIfStamped()
+        // The muted marker and decisions exist only once the person has chosen, so they are dirty as any row is.
+        database.mutedGenreChoiceQueries.markAllDirty()
+        database.mutedGenreQueries.markAllDirty()
     }
 
     /**
@@ -236,6 +261,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.tasteProfileQueries.deleteAll()
         // The group belongs to the account being left, so the next pull is the only thing that fills it.
         database.appSettingsQueries.resetDisplayPreferences()
+        // Muted Genres are the account's choices too: the marker and every decision go, and the account's copy is pulled.
+        database.mutedGenreQueries.deleteAll()
+        database.mutedGenreChoiceQueries.deleteAll()
     }
 }
 
@@ -257,6 +285,19 @@ internal data class DisplayPreferencesPush(
  * saw it ([DisplayPreferenceMembers] bits, `selectDisplayPreferencesDirtyMembers`): read in one statement.
  */
 internal data class DirtyDisplayPreferences(val group: DisplayPreferencesChange, val changedMembers: Long)
+
+internal fun MutedGenreRow.toChange() = MutedGenreChange(
+    mediaType = mediaType,
+    genreId = genreId,
+    name = name,
+    deleted = deleted,
+    updatedAtEpochMs = updatedAtEpochMs,
+)
+
+internal fun MutedGenreChoiceRow.toChange() = MutedGenreChoiceChange(
+    defaultsAtChoice = defaultsAtChoice,
+    updatedAtEpochMs = updatedAtEpochMs,
+)
 
 internal fun SelectDisplayPreferencesIfDirty.toDisplayPreferencesChange() = DisplayPreferencesChange(
     theme = theme,
