@@ -1100,7 +1100,7 @@ ivy repository, so it is an ordinary artifact to Gradle).
 
   **Pins:** `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and the tool versions those checksums were checked against. `check-hand-verified.py` runs in CI (`scripts/gradle/test/verification-test.sh`) and at the end of `update-verification.sh`. It fails when the pins' `kotlin` line differs from `gradle/libs.versions.toml`, or when a hand-verified checksum's version is not in the pins. It compares version strings only. It does not check that the pinned versions are the ones the plugin downloads, or that a pinned version has entries for the hosts outside CI (#1401).
 
-  **Host requirement:** a bare Linux aarch64 image needs `libatomic1` (apt) for Node 26.2.0's Wasm tooling. Without it the checksum passes and the run fails at execution (`libatomic.so.1`, #870). GitHub's ubuntu runners have it. x86_64 is not checked (#874).
+  **Host requirement:** a bare Linux image needs `libatomic1` (apt) for Node 26.2.0's Wasm tooling, on both aarch64 and x86_64. Without it the checksum passes and the run fails at execution (`libatomic.so.1`, #870, #874). GitHub's ubuntu runners have it.
 
   **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
 - **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
