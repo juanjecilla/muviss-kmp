@@ -55,6 +55,13 @@ suspend fun AiredBeforeWrite.beforeAired(seasons: List<Season>, todayEpochDay: L
 }
 
 /**
+ * Whether an episode belongs in a snapshot's counts (ADR 0038): regular episodes only, so a special never raises the
+ * count whatever the device's specials setting. A movie's sentinel is season 0 episode 0, which is kept. The same
+ * predicate `raiseAiredToSeen` and `upsertSnapshot` apply in SQL.
+ */
+private fun countsTowardSnapshot(episode: EpisodeId): Boolean = episode.seasonNumber != 0 || episode.episodeNumber == 0
+
+/**
  * Writes the aired count of a title's library snapshot, never lowering it. Implemented in `:data` over the
  * `collectionEntry` table, the way the sync engine and the restore raise the same count.
  */
@@ -68,7 +75,7 @@ class ToggleEpisodeSeenUseCase(
     private val beforeWrite: AiredBeforeWrite = AiredBeforeWrite.None,
 ) {
     suspend operator fun invoke(episodeId: EpisodeId, seen: Boolean) {
-        if (seen) beforeWrite.beforeWrite(episodeId.show, emptyList())
+        if (seen) beforeWrite.beforeWrite(episodeId.show, listOf(episodeId))
         repository.setSeen(episodeId, seen)
     }
 }
@@ -88,7 +95,7 @@ class RaiseAiredBeforeWriteUseCase(
     override suspend fun beforeWrite(mediaId: MediaId, aired: Collection<EpisodeId>) {
         val stored = catalog.load(listOf(mediaId))[mediaId]?.let { EpisodeOrdering.airedBy(it, clock.todayEpochDay()) }.orEmpty()
         val seen = repository.observeForMedia(mediaId).first().filter { it.seen }.map { it.episodeId }
-        val count = (stored.toSet() + aired + seen).size
+        val count = (stored.toSet() + aired + seen).count(::countsTowardSnapshot)
         if (count > 0) raiser.raise(mediaId, count)
     }
 }
@@ -143,7 +150,7 @@ class UndoBulkMarkUseCase(private val repository: ProgressRepository) {
 /** "I watched this again": records another viewing without disturbing the ones before it. */
 class RecordPlayUseCase(private val repository: ProgressRepository, private val beforeWrite: AiredBeforeWrite = AiredBeforeWrite.None) {
     suspend operator fun invoke(episodeId: EpisodeId) {
-        beforeWrite.beforeWrite(episodeId.show, emptyList())
+        beforeWrite.beforeWrite(episodeId.show, listOf(episodeId))
         repository.recordPlay(episodeId)
     }
 }
@@ -161,7 +168,7 @@ class ClearPlaysUseCase(private val repository: ProgressRepository) {
 /** Ticks episodes as seen, giving each one with no viewing yet a viewing stamped [watchedAtEpochMs] (#790). */
 class RecordFirstPlaysUseCase(private val repository: ProgressRepository, private val beforeWrite: AiredBeforeWrite = AiredBeforeWrite.None) {
     suspend operator fun invoke(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
-        episodeIds.map { it.show }.distinct().forEach { beforeWrite.beforeWrite(it, emptyList()) }
+        episodeIds.groupBy { it.show }.forEach { (show, ids) -> beforeWrite.beforeWrite(show, ids) }
         repository.recordFirstPlays(episodeIds, watchedAtEpochMs)
     }
 }
