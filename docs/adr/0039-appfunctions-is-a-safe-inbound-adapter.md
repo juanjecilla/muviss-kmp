@@ -1,6 +1,6 @@
 # AppFunctions is an inbound adapter in the Android app, with a safe surface
 
-Android's AppFunctions (`androidx.appfunctions` 1.0.0-beta01, EPIC #701) let a system agent that holds
+Android's AppFunctions (`androidx.appfunctions` 1.0.0, EPIC #701) let a system agent that holds
 `EXECUTE_APP_FUNCTIONS` call Muviss without opening the app. We expose a small, fixed set of functions and
 nothing else.
 
@@ -21,7 +21,10 @@ nothing else.
   `markMovieWatched` fail with a not-found error for a title that is not saved, so an agent cannot leave progress the
   user cannot see (ADR 0037). `addToLibrary` is the only way in.
 - **Tick validation.** A tick needs a TV episode in the stored catalog that has aired by the person's local day.
-  Unknown or unaired episodes are rejected, so `seenEpisodes` cannot pass `airedEpisodes`.
+  Unknown or unaired episodes are rejected. The check does not compare against the stored `airedEpisodes` snapshot,
+  and a silent tick does not raise that snapshot. So a tick on an episode that aired after the snapshot was last
+  refreshed can make `seenEpisodes` greater than `airedEpisodes`, and the next status derivation for that title then
+  fails `WatchProgress`'s require. The guarantee is not met today; the fix is open in #1115.
 - **Errors.** Each function body runs through one guard. AppFunction exceptions pass through; a `MetadataError`
   maps to a fixed text; any other failure is recorded and answered with fixed text. No exception message reaches the
   agent, because Ktor messages can carry the request URL and a TMDB key.
@@ -44,4 +47,4 @@ nothing else.
 
 - The manifest, `app_metadata.xml` and the R8 release build are checked only against the library's shipped resources
   and a build. The device check on Android 17 is #1114, not something this ADR claims is verified.
-- `aggregateAppFunctions` stays set because beta01 needs it. Moving to a later release drops that argument.
+- The build sets no `aggregateAppFunctions` option, and none must be added: the migration from beta01 removes it from rc01 onward.

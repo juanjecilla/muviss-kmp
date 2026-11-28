@@ -14,7 +14,8 @@ progress — is stored **only on your device**, in a local SQLite database (see
 ADR 0002, "offline-first, local source of truth"). Muviss has no backend of
 its own and no account system; nobody but you (and whoever has your device,
 or, if you turn on Device Backup below, access to that backup) can see this
-data.
+data. The one exception is an assistant you authorize on Android, which can
+read part of it when it asks; see "Assistants on Android" below.
 
 **Device Backup (optional, off by default).** Your phone's own backup can
 include the library, so a new phone picks up where you left off: iCloud or a
