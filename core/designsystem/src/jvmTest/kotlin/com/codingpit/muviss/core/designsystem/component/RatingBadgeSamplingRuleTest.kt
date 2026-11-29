@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
  * Tones are gray levels 0..255; a sampled tone is compared by its red channel.
  *
  * What the grid shows at the shipped rule (bucketShift 3, 2%), recorded in docs/ACCESSIBILITY.md:
- * - no patch: the sampled tone reads up to 11 levels under the true lightest, because a bucket is represented by
+ * - no patch: the sampled tone reads up to 9 levels under the true lightest, because a bucket is represented by
  *   its median pixel, not its brightest;
  * - a patch of 1% to 2% of the band is always missed, and a 3% patch is missed at grain 4 and 8: the glyph pixels
  *   inside it and the bucket boundaries (8 levels wide) split it below the 2% share. A 5% patch is found at every
@@ -34,7 +34,8 @@ import kotlin.test.assertTrue
  * - no sampling error can fail the AA claim itself: behind the 70% scrim no backdrop composites lighter than
  *   #4C4C4C, which is 5.6:1 against the ink, so the true lightest ratio is never below 5.6:1. The rule can only
  *   misstate a poster's figure, not hide a failure.
- * The rule is kept, and a sliding window replacing the fixed buckets is tracked as a follow-up.
+ * The rule is kept. A sliding window in place of the fixed buckets can recover patches that bucket edges split;
+ * it cannot recover a patch below the 2% share, and it is tracked as a follow-up.
  */
 class RatingBadgeSamplingRuleTest {
 
@@ -98,14 +99,17 @@ class RatingBadgeSamplingRuleTest {
     private fun level(c: Color): Int = Math.round(c.red * 255f)
 
     /**
-     * The brightest level l such that at least [minCount] non-glyph cells lie in [l - BUCKET_LEVELS + 1, l]. This is
-     * the tone a perfect reader of "a tone covering the share" would report; a single bright outlier pixel does not
-     * count, because text does not sit on one pixel.
+     * The brightest level l such that at least [minCount] non-glyph cells lie in [l - BUCKET_LEVELS + 1, l], and l
+     * itself is an actual backdrop level (its bin is not empty). This is the tone a perfect reader of "a tone covering
+     * the share" would report; a single bright outlier pixel does not count, because text does not sit on one pixel.
+     * Without the non-empty requirement, the window's top edge could be a level no backdrop pixel has, which would
+     * overstate the truth by up to a bucket.
      */
     private fun lightestCovering(backdrop: IntArray, glyph: BooleanArray, minCount: Double): Int {
         val histogram = IntArray(256)
         for (i in backdrop.indices) if (!glyph[i] && isInBand(i)) histogram[backdrop[i]]++
         for (l in 255 downTo 0) {
+            if (histogram[l] == 0) continue
             var count = 0
             for (v in maxOf(0, l - BUCKET_LEVELS + 1)..l) count += histogram[v]
             if (count >= minCount) return l
@@ -128,7 +132,7 @@ class RatingBadgeSamplingRuleTest {
         const val BUCKET_LEVELS = 8
 
         /**
-         * Measured worst under-read at the shipped rule (shift 3, 2%) over the grains and patches above: 11 levels,
+         * Measured worst under-read at the shipped rule (shift 3, 2%) over the no-patch grains: 9 levels,
          * from the bucket's median pixel being used as its representative. 16 is two buckets, the bound asserted.
          */
         const val MAX_UNDER_READ_LEVELS = 2 * BUCKET_LEVELS
