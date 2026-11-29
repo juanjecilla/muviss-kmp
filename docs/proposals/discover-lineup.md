@@ -58,8 +58,10 @@ Not available from TMDB: awards, box office, "born this week".
   `yearly: true` for a month-day window that may wrap the year end.
 - **Targeting:** `regions` is matched against the provider-region setting (absent
   means everywhere). `title` is per locale, falling back to `en`.
-- **Muted Genres always apply**, with no override. A title shelf left with fewer
-  than 6 titles hides. The minimum does not apply to the genre-chip shelves
+- **Muted Genres apply to Lineup shelves.** A served shelf cannot switch muting off
+  for itself. The Show-muted chip still lifts it for the session, as on Triage and
+  Discover (CONTEXT.md, ADR 0031). A title shelf left with fewer than 6 titles
+  after muting hides. The minimum does not apply to the genre-chip shelves
   (`movieGenres`, `tvGenres`), which hold chips, not titles.
 - **Forward compatibility:** an unknown source kind or an invalid shelf is
   skipped and the rest render. A higher `schemaVersion` keeps the last stored copy.
@@ -68,8 +70,8 @@ Not available from TMDB: awards, box office, "born this week".
 - **See all:** a shelf header opens `ShelfRoute(shelfId)`, a paged grid. A person
   shelf's header opens the existing `PersonRoute`.
 - **Person shelf** is drawn from a Person's Filmography via `FilmographyOrganizer`,
-  and Muted Genres narrow it like any Shelf; the Filmography it opens is not muted
-  (see CONTEXT.md). Nothing about a Person is stored and there is no following.
+  and Muted Genres narrow it like any Shelf, lifted by the Show-muted chip like any
+  other; the Filmography it opens is not muted (see CONTEXT.md). Nothing about a Person is stored and there is no following.
 
 ### Fetch and storage
 - URL comes from Remote Config `lineupUrl`. The compiled default is `LINEUP_URL`
@@ -111,8 +113,9 @@ workflow (ADR 0040), landing copy in en and es, the Play description, and
 - Depends on EPIC 54 only for the shared `DiscoverFilters` fields.
 
 ## Personalization (EPIC 56)
-- A Settings submenu: Discover category switches, Muted genres, Muted genres in
-  search, Taste profile, and the Next Pick group. Triage, language and region,
+- A Settings submenu: Discover category switches, Muted genres (today at
+  Settings > Content, ADR 0031; this moves it here), Muted genres in search,
+  Taste profile, and the Next Pick group. Triage, language and region,
   and specials stay where they are.
 - Category switches are a Display Preference (ADR 0036), so they sync and export:
   next free `.sqm`; the `MuvissDataExport` field **defaulted** so
