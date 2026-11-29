@@ -104,7 +104,7 @@ jobs:
           SCHED="$(date -u -d '23 hours ago' +%F)"
           [ "$(date -u -d "$SCHED" +%u)" = "$(( TRAIN_DAY % 7 + 1 ))" ] || exit 0
           TRAIN_DATE="$(date -u -d "$SCHED - 1 day" +%F)"
-          REF="$(git rev-list -1 --before="${TRAIN_DATE}T23:00:00Z" origin/develop)"
+          REF="$(scripts/release/slot-ref.sh "$TRAIN_DATE")"
           set +e
           VERSION="$(scripts/release/next-version.sh "$REF")"
           CODE=$?

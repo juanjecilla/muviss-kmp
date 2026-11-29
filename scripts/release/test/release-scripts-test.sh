@@ -66,6 +66,25 @@ r9="$(new_repo)"; commit "$r9" "chore: init"; git -C "$r9" tag -a v1.1.0 -m t; g
 git -C "$r9" switch -q --orphan release/1.3.0; commit "$r9" "chore: unrelated"; git -C "$r9" switch -q develop
 (cd "$r9" && "$SCRIPTS/next-version.sh" develop >/dev/null 2>&1); expect_eq "a failed lookup fails the version" "$?" "1"
 
+echo "slot-ref.sh (#1050)"
+dated() { GIT_AUTHOR_DATE="$2" GIT_COMMITTER_DATE="$2" git -C "$1" commit -q --allow-empty -m "$3"; }
+r="$(new_repo)"; dated "$r" 2026-11-20T10:00:00Z "chore: init"
+expect_eq "a linear develop gives its head at the slot" "$(cd "$r" && git rev-parse HEAD)" \
+  "$(cd "$r" && "$SCRIPTS/slot-ref.sh" 2026-11-23 develop)"
+dated "$r" 2026-11-23T20:00:00Z "feat: before the slot"; slot_head="$(git -C "$r" rev-parse HEAD)"
+dated "$r" 2026-11-24T09:00:00Z "fix: after the slot"
+expect_eq "commits after the slot are not the slot head" "$(cd "$r" && "$SCRIPTS/slot-ref.sh" 2026-11-23 develop)" "$slot_head"
+expect_eq "a slot with no commit before it fails" "$(cd "$r" && "$SCRIPTS/slot-ref.sh" 2026-11-01 develop >/dev/null 2>&1; echo $?)" "1"
+# #1050: a back-merge made after the slot brings in a release commit dated before
+# it and newer than develop's own head. rev-list --before alone returns that
+# release commit, previous-release.sh then sees the tag and the range is empty.
+r="$(new_repo)"; dated "$r" 2026-11-20T10:00:00Z "chore: init"
+git -C "$r" switch -q -c main; dated "$r" 2026-11-23T08:00:00Z "fix(search): released"
+git -C "$r" switch -q develop; dated "$r" 2026-11-23T07:00:00Z "feat: develop before the slot"; dev_head="$(git -C "$r" rev-parse HEAD)"
+GIT_AUTHOR_DATE=2026-11-24T08:00:00Z GIT_COMMITTER_DATE=2026-11-24T08:00:00Z git -C "$r" merge -q --no-ff main -m "Merge main into develop"
+dated "$r" 2026-11-24T09:00:00Z "fix(search): after the slot"
+expect_eq "a post-slot back-merge does not move the slot head" "$(cd "$r" && "$SCRIPTS/slot-ref.sh" 2026-11-23 develop)" "$dev_head"
+
 echo "landing-guard.sh"
 r="$(new_repo)"; commit "$r" "chore: init"; base="$(git -C "$r" rev-parse HEAD)"
 mkdir -p "$r/feature/x"; echo a >"$r/feature/x/A.kt"; git -C "$r" add -A; commit "$r" "feat: a"
