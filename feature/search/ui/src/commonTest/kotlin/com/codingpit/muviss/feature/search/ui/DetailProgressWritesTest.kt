@@ -91,6 +91,17 @@ class DetailProgressWritesTest {
     }
 
     @Test
+    fun a_tick_on_detail_carries_the_catalog_on_screen_so_the_snapshot_covers_it() = runTest {
+        val progress = FakeProgressApi()
+        val vm = viewModel(progressApi = progress, detailsToLoad = tvDetails, id = show)
+
+        vm.tickNext(episode1.id)
+        vm.toggleEpisodeSeen(episode2.id)
+
+        assertEquals(listOf(tvDetails.seasons, tvDetails.seasons), progress.tickedWithCatalog)
+    }
+
+    @Test
     fun mark_movie_watched_on_an_already_watched_movie_offers_no_undo() = runTest {
         val progress = FakeProgressApi()
         progress.setEpisodeSeen(EpisodeId.forMovie(mediaId), true)
