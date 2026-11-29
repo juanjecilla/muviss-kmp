@@ -76,7 +76,7 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
     "${ios_tasks[@]}" \
     :app:androidApp:assembleDebug :app:androidApp:lintDebug \
     :app:androidApp:assembleRelease :app:androidApp:bundleRelease \
-    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyReleaseExceptionClasses \
+    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyOssLicenses :app:androidApp:verifyReleaseExceptionClasses \
     :app:desktopApp:packageDistributionForCurrentOS :app:desktopApp:verifyJlinkModules \
     verifySqlDelightMigration koverHtmlReport \
     kotlinNpmInstall kotlinWasmNpmInstall kotlinStoreYarnLock kotlinWasmStoreYarnLock 2>&1 | tee "$log"
