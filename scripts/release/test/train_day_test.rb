@@ -59,4 +59,33 @@ class TrainDayTest < Minitest::Test
     out = `ruby #{File.expand_path("../train_day.rb", __dir__)} workflow_dispatch 1`.strip
     assert_equal "true", out
   end
+
+  # The scheduled date is the slot's own UTC day: the missed-cut check reads it
+  # once per run (release-train.yml), so it must not move with the wall clock.
+  def scheduled(now) = TrainDay.scheduled_date(now: utc(now))
+
+  def test_the_scheduled_date_just_before_the_next_slot_is_the_slot_day
+    assert_equal "2026-11-23", scheduled("2026-11-24T22:59:00Z")
+  end
+
+  def test_the_scheduled_date_at_the_slot_is_that_day
+    assert_equal "2026-11-24", scheduled("2026-11-24T23:00:00Z")
+  end
+
+  def test_a_run_started_nearly_a_day_late_is_still_its_slot_day
+    assert_equal "2026-11-24", scheduled("2026-11-25T22:59:00Z"), "the 24th's 23:00 slot, 23h59m before this start"
+  end
+
+  def test_the_decision_and_the_date_agree_for_the_same_instant
+    now = utc("2026-11-24T06:47:00Z") # a Monday 23:00 run started on Tuesday
+    assert TrainDay.run?(event: "schedule", train_day: "1", now: now)
+    assert_equal "2026-11-23", TrainDay.scheduled_date(now: now)
+  end
+
+  def test_the_command_line_takes_the_clock_it_is_given
+    script = File.expand_path("../train_day.rb", __dir__)
+    epoch = utc("2026-11-24T22:59:00Z").to_i
+    assert_equal "2026-11-23", `ruby #{script} --scheduled-date #{epoch}`.strip
+    assert_equal "true", `ruby #{script} schedule 1 #{epoch}`.strip
+  end
 end
