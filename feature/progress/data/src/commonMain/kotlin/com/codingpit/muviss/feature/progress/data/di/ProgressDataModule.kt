@@ -7,11 +7,10 @@ import com.codingpit.muviss.feature.progress.data.CollectionTitleStatusSource
 import com.codingpit.muviss.feature.progress.data.DefaultProgressApi
 import com.codingpit.muviss.feature.progress.data.ProgressPlayObservers
 import com.codingpit.muviss.feature.progress.data.RegistryEpisodeCatalogSource
-import com.codingpit.muviss.feature.progress.data.SqlDelightAiredSnapshotRaiser
 import com.codingpit.muviss.feature.progress.data.SqlDelightEpisodeCatalogStore
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
-import com.codingpit.muviss.feature.progress.domain.AiredBeforeWrite
-import com.codingpit.muviss.feature.progress.domain.AiredSnapshotRaiser
+import com.codingpit.muviss.feature.progress.domain.AiredCoverage
+import com.codingpit.muviss.feature.progress.domain.CatalogAiredCoverage
 import com.codingpit.muviss.feature.progress.domain.ClearPlaysUseCase
 import com.codingpit.muviss.feature.progress.domain.ClearProgressUseCase
 import com.codingpit.muviss.feature.progress.domain.CompletionDetector
@@ -37,7 +36,6 @@ import com.codingpit.muviss.feature.progress.domain.ProgressMutations
 import com.codingpit.muviss.feature.progress.domain.ProgressPlayMutations
 import com.codingpit.muviss.feature.progress.domain.ProgressRepository
 import com.codingpit.muviss.feature.progress.domain.ProgressTicks
-import com.codingpit.muviss.feature.progress.domain.RaiseAiredBeforeWriteUseCase
 import com.codingpit.muviss.feature.progress.domain.RecordFirstPlaysUseCase
 import com.codingpit.muviss.feature.progress.domain.RecordPlayUseCase
 import com.codingpit.muviss.feature.progress.domain.RefreshWatchNextCatalogsUseCase
@@ -71,9 +69,8 @@ val progressDataModule: Module = module {
     factory { ObserveSeenEpisodesUseCase(get()) }
     factory { ObserveSeenCountUseCase(get()) }
     factory { ObserveSeenActivityEpochDaysUseCase(get()) }
-    // Raises the library snapshot before progress is written, from every surface (#1115, #1125, ADR 0037).
-    single<AiredSnapshotRaiser> { SqlDelightAiredSnapshotRaiser(get<MuvissDatabase>().collectionEntryQueries, get()) }
-    factory<AiredBeforeWrite> { RaiseAiredBeforeWriteUseCase(get(), get(), get(), get()) }
+    // What a progress write raises the library snapshot to, from every surface (#1115, #1125, ADR 0037).
+    factory<AiredCoverage> { CatalogAiredCoverage(get(), get()) }
     factory { ToggleEpisodeSeenUseCase(get(), get()) }
     factory { TickEpisodeUseCase(get(), get()) }
     factory { TickMovieUseCase(get(), get()) }

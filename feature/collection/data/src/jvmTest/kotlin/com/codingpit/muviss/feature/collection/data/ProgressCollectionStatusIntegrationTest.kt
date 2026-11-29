@@ -13,14 +13,12 @@ import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
-import com.codingpit.muviss.feature.progress.data.SqlDelightAiredSnapshotRaiser
 import com.codingpit.muviss.feature.progress.data.SqlDelightEpisodeCatalogStore
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
+import com.codingpit.muviss.feature.progress.domain.CatalogAiredCoverage
 import com.codingpit.muviss.feature.progress.domain.MarkSeasonAiredSeenUseCase
-import com.codingpit.muviss.feature.progress.domain.RaiseAiredBeforeWriteUseCase
 import com.codingpit.muviss.feature.progress.domain.RecordPlayUseCase
 import com.codingpit.muviss.feature.progress.domain.ToggleEpisodeSeenUseCase
-import com.codingpit.muviss.feature.progress.domain.beforeAired
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
@@ -302,10 +300,10 @@ class ProgressCollectionStatusIntegrationTest {
         val catalogSeasons = listOf(Season(1, "S1", (1..10).map { episode(1, it, airDay = 100L + it) }))
         catalog.save(show, catalogSeasons)
         collection.upsertSnapshot(details(listOf(Season(1, "S1", listOf(episode(1, 1, airDay = 101)))), ProductionStatus.RETURNING))
-        // The chain DefaultProgressApi.setEpisodeSeen runs in the app: the snapshot raise, then the tick.
+        // What DefaultProgressApi.setEpisodeSeen runs in the app.
         val tick = ToggleEpisodeSeenUseCase(
             repository,
-            RaiseAiredBeforeWriteUseCase(repository, catalog, SqlDelightAiredSnapshotRaiser(db.collectionEntryQueries, dispatchers), tickClock),
+            CatalogAiredCoverage(catalog, tickClock),
         )
 
         collection.observeEntry(show).test {
@@ -346,7 +344,7 @@ class ProgressCollectionStatusIntegrationTest {
         repository.setSeen(outside, true)
         val tick = ToggleEpisodeSeenUseCase(
             repository,
-            RaiseAiredBeforeWriteUseCase(repository, catalog, SqlDelightAiredSnapshotRaiser(db.collectionEntryQueries, dispatchers), tickClock),
+            CatalogAiredCoverage(catalog, tickClock),
         )
 
         tick(EpisodeId(show, 1, 1), true)
@@ -367,7 +365,7 @@ class ProgressCollectionStatusIntegrationTest {
         val repository = SqlDelightProgressRepository(db.episodeProgressQueries, db.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher)
         val collection = SqlDelightCollectionRepository(db.collectionEntryQueries, dispatchers, clock)
         val catalog = SqlDelightEpisodeCatalogStore(db.episodeQueries, dispatchers, clock)
-        val raise = RaiseAiredBeforeWriteUseCase(repository, catalog, SqlDelightAiredSnapshotRaiser(db.collectionEntryQueries, dispatchers), clock)
+        val coverage = CatalogAiredCoverage(catalog, clock)
         val season1 = Season(1, "S1", (1..10).map { episode(1, it, airDay = 100L + it) })
         val season2 = Season(2, "S2", (1..5).map { episode(2, it, airDay = 110L + it) })
 
@@ -381,7 +379,7 @@ class ProgressCollectionStatusIntegrationTest {
     @Test
     fun a_bulk_mark_on_a_stale_snapshot_raises_aired_before_it_ticks() = runTest {
         val rig = StaleRig().apply { seed() }
-        val mark = MarkSeasonAiredSeenUseCase(rig.repository, rig.raise)
+        val mark = MarkSeasonAiredSeenUseCase(rig.repository, rig.coverage)
 
         rig.collection.observeEntry(show).test {
             awaitItem()
@@ -404,7 +402,7 @@ class ProgressCollectionStatusIntegrationTest {
     @Test
     fun a_rewatch_on_a_stale_snapshot_raises_aired_from_the_stored_catalog() = runTest {
         val rig = StaleRig().apply { seed() }
-        val play = RecordPlayUseCase(rig.repository, rig.raise)
+        val play = RecordPlayUseCase(rig.repository, rig.coverage)
 
         rig.collection.observeEntry(show).test {
             awaitItem()
@@ -426,10 +424,8 @@ class ProgressCollectionStatusIntegrationTest {
     fun a_detail_tick_raises_aired_to_the_displayed_catalog_when_nothing_is_stored() = runTest {
         val rig = StaleRig().apply { seed(storeCatalog = false) }
         val displayed = listOf(rig.season1, rig.season2)
-        val raise = RaiseAiredBeforeWriteUseCase(rig.repository, rig.catalog, SqlDelightAiredSnapshotRaiser(rig.db.collectionEntryQueries, rig.dispatchers), rig.clock)
-
-        raise.beforeAired(displayed, rig.clock.todayEpochDay())
-        ToggleEpisodeSeenUseCase(rig.repository).invoke(EpisodeId(show, 1, 1), true)
+        ToggleEpisodeSeenUseCase(rig.repository, rig.coverage)
+            .invoke(EpisodeId(show, 1, 1), true, EpisodeOrdering.airedBy(displayed, rig.clock.todayEpochDay()))
 
         rig.collection.observeEntry(show).test {
             val entry = awaitItem()!!

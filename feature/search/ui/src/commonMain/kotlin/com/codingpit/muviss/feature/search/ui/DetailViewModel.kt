@@ -504,9 +504,8 @@ class DetailViewModel(
         launchWrite {
             if (episodeId in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
             val created = addIfAbsent()
-            // The displayed catalog can be newer than the stored one the tick reads, so raise the snapshot to it first (#1125).
-            _state.value.details?.let { progressApi.raiseAiredSnapshot(it.seasons, clock.todayEpochDay()) }
-            progressApi.tickEpisode(episodeId, true)
+            // The displayed catalog can be newer than the stored one, so the tick raises the snapshot to it too (#1125).
+            progressApi.tickEpisode(episodeId, true, _state.value.details?.seasons.orEmpty())
             if (caughtUp != null) _state.update { it.copy(celebration = Celebration(caughtUp, ++celebrations)) }
             offerUndo(
                 listOf(episodeId),
@@ -532,8 +531,7 @@ class DetailViewModel(
         launchWrite {
             if (episode in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
             val created = addIfAbsent()
-            _state.value.details?.let { progressApi.raiseAiredSnapshot(it.seasons, clock.todayEpochDay()) }
-            progressApi.tickEpisode(episode, true)
+            progressApi.tickEpisode(episode, true, _state.value.details?.seasons.orEmpty())
             if (caughtUp != null) _state.update { it.copy(celebration = Celebration(caughtUp, ++celebrations)) }
             offerUndo(listOf(episode), UiText.Resource(Res.string.tick_next_seen, episode.seasonNumber, episode.episodeNumber), createdEntry = created)
         }
