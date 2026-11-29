@@ -142,6 +142,20 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun a_bundled_genre_chip_is_written_as_the_same_taste_item_settings_writes() = runTest {
+        val vm = viewModel()
+        val drama = TasteChoices.tvGenres.first { it.value == "tv:18" }
+        val film = TasteChoices.movieGenres.first { it.value == "movie:28" }
+
+        vm.onTasteToggled(drama, liked = true)
+        vm.onTasteToggled(film, liked = true)
+
+        assertEquals(listOf(drama to true, film to true), taste.writes, "no catalogue is needed: the chips write straight away")
+        assertEquals("GENRE:tv:18", drama.id)
+        assertTrue(drama.id in vm.state.value.likedTaste)
+    }
+
+    @Test
     fun finishing_waits_for_a_taste_chip_still_being_written() = runTest {
         val vm = viewModel()
         val gate = CompletableDeferred<Unit>()
@@ -263,6 +277,18 @@ class OnboardingViewModelTest {
 
         vm.dismissKeyProblem()
         assertNull(vm.state.value.keyProblem)
+    }
+
+    @Test
+    fun a_key_erased_mid_check_shows_no_error_and_is_not_reported_as_saved() = runTest {
+        val vm = viewModel()
+        key.result = SaveTmdbKeyResult.ERASED
+        var done = false
+        vm.saveKey("a".repeat(32)) { done = true }
+        assertNull(vm.state.value.keyProblem, "an erase is not a failed check, so there is no error to show")
+        assertFalse(done, "a key that was not kept is not reported as saved")
+        assertFalse(vm.state.value.keyChecking, "the dialog must be released after an erase")
+        assertEquals(TmdbDataSource.MUVISS, vm.state.value.keySource, "an erased key must not become the one in use")
     }
 
     @Test

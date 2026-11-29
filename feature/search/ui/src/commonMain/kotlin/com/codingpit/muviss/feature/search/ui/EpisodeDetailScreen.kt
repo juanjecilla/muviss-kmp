@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -50,7 +52,9 @@ import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.component.PosterImage
 import com.codingpit.muviss.core.designsystem.component.PosterSize
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.layout.extendIntoSideInsets
 import com.codingpit.muviss.core.designsystem.layout.extendIntoTopInset
+import com.codingpit.muviss.core.designsystem.layout.immersiveSideInsets
 import com.codingpit.muviss.core.designsystem.layout.immersiveTopPadding
 import com.codingpit.muviss.core.designsystem.text.dateText
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
@@ -73,6 +77,8 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.tmdb_score
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_last
 import com.codingpit.muviss.models.EpisodeCredit
 import com.codingpit.muviss.models.EpisodeDetails
+import com.codingpit.muviss.models.ImageKind
+import com.codingpit.muviss.models.PersonId
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -88,6 +94,10 @@ import org.jetbrains.compose.resources.stringResource
 fun EpisodeDetailScreen(
     viewModel: EpisodeDetailViewModel,
     onBack: () -> Unit,
+    /** Opens the Image Viewer on the episode's stills; the url is the one tapped (see [ImageViewerRoute]). */
+    onOpenImage: (ImageKind, String) -> Unit = { _, _ -> },
+    /** A guest star or crew card opens this person; null leaves the cards plain. */
+    onOpenPerson: ((PersonId) -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var confirmClear by remember { mutableStateOf(false) }
@@ -116,6 +126,8 @@ fun EpisodeDetailScreen(
                     onWatchedAgain = viewModel::recordRewatch,
                     onUndoLatest = viewModel::undoLatestPlay,
                     onClearHistory = { confirmClear = true },
+                    onOpenImage = onOpenImage,
+                    onOpenPerson = onOpenPerson,
                 )
             }
 
@@ -142,20 +154,34 @@ fun EpisodeDetailScreen(
 }
 
 @Composable
-private fun EpisodeBody(
+internal fun EpisodeBody(
     details: EpisodeDetails,
     state: EpisodeDetailUiState,
     onWatchedAgain: () -> Unit,
     onUndoLatest: () -> Unit,
     onClearHistory: () -> Unit,
+    onOpenImage: (ImageKind, String) -> Unit,
+    onOpenPerson: ((PersonId) -> Unit)?,
+    // The still follows the Image Viewer into the side bands of a landscape cutout (#1089). A parameter because Skiko
+    // reports zero insets: tests pass a synthetic cutout.
+    horizontalInsets: WindowInsets = immersiveSideInsets(),
 ) {
     val scroll = rememberScrollState()
+    // The scrolling column clips what it draws, so it runs into the side bands itself and pads its text back inside
+    // the safe area, as DetailList does; only the still draws into the bands (#1089).
+    val sides = sideBandsOf(horizontalInsets)
     Column(
-        Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = MuvissSpacing.bottomContent),
+        Modifier
+            .fillMaxSize()
+            .extendIntoSideInsets(left = sides.left, right = sides.right)
+            .verticalScroll(scroll)
+            .padding(bottom = MuvissSpacing.bottomContent),
     ) {
-        EpisodeStill(details)
+        EpisodeStill(details, onOpenImage, sideBands = sides.left + sides.right)
         Column(
-            Modifier.padding(horizontal = MuvissSpacing.l).padding(top = MuvissSpacing.m),
+            Modifier
+                .padding(start = sides.start + MuvissSpacing.l, end = sides.end + MuvissSpacing.l)
+                .padding(top = MuvissSpacing.m),
             verticalArrangement = Arrangement.spacedBy(MuvissSpacing.m),
         ) {
             Text(
@@ -163,7 +189,7 @@ private fun EpisodeBody(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            Text(details.name, style = MaterialTheme.typography.headlineSmall)
+            Text(details.name, Modifier.testTag(EPISODE_TITLE_TAG), style = MaterialTheme.typography.headlineSmall)
             EpisodeMetadataLine(details)
 
             details.overview?.let {
@@ -172,15 +198,23 @@ private fun EpisodeBody(
 
             WatchHistorySection(state, onWatchedAgain, onUndoLatest, onClearHistory)
 
-            CreditRow(stringResource(Res.string.guest_stars), details.guestStars) { it.character }
-            CreditRow(stringResource(Res.string.crew), details.crew) { it.job }
+            CreditRow(stringResource(Res.string.guest_stars), details.guestStars, onOpenPerson) { it.character }
+            CreditRow(stringResource(Res.string.crew), details.crew, onOpenPerson) { it.job }
         }
     }
 }
 
+/** Test tags of the still and the title under it, for layout checks (#1089). */
+internal const val EPISODE_STILL_TAG = "episodeStill"
+internal const val EPISODE_TITLE_TAG = "episodeTitle"
+
 @Composable
 private fun EpisodeStill(
     details: EpisodeDetails,
+    onOpenImage: (ImageKind, String) -> Unit,
+    // The cutout bands the still runs into (#1089). The width includes them, the 16:9 height does not: the frame stays
+    // the height it had inside the safe area, so the title below it does not move.
+    sideBands: Dp = 0.dp,
     // The still draws under the status bar (the route is immersive), so it grows by the inset.
     // A parameter because Skiko reports zero insets: tests pass a synthetic value.
     topInset: Dp = immersiveTopPadding(),
@@ -189,11 +223,13 @@ private fun EpisodeStill(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(maxWidth * 9f / 16f + topInset)
+                .height((maxWidth - sideBands) * 9f / 16f + topInset)
+                .testTag(EPISODE_STILL_TAG)
                 .trackImmersiveArtwork()
+                .opensImageViewer(drawnImageUrl(details.stillUrl, PosterSize.Still), ImageKind.Still, onOpenImage)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
-            PosterImage(url = details.stillUrl, title = details.name, modifier = Modifier.fillMaxSize())
+            PosterImage(url = details.stillUrl, title = details.name, modifier = Modifier.fillMaxSize(), size = PosterSize.Still)
         }
     }
 }
@@ -262,46 +298,13 @@ private fun WatchHistorySection(
 }
 
 @Composable
-private fun CreditRow(title: String, credits: List<EpisodeCredit>, subtitleOf: (EpisodeCredit) -> String?) {
+private fun CreditRow(title: String, credits: List<EpisodeCredit>, onOpenPerson: ((PersonId) -> Unit)?, subtitleOf: (EpisodeCredit) -> String?) {
     if (credits.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
         CarouselHeader(title, modifier = Modifier.padding(top = MuvissSpacing.s))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m)) {
             items(credits, key = { it.name + it.character + it.job }) { credit ->
-                Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        if (credit.profileUrl != null) {
-                            PosterImage(
-                                url = credit.profileUrl,
-                                title = credit.name,
-                                modifier = Modifier.size(64.dp).clip(CircleShape),
-                                size = PosterSize.Thumbnail,
-                            )
-                        } else {
-                            Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
-                                Icon(MuvissIcons.Profile, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                    Text(
-                        credit.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = MuvissSpacing.xs),
-                    )
-                    subtitleOf(credit)?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                PersonCard(credit.name, credit.profileUrl, subtitleOf(credit), onClick = credit.personId?.let { id -> onOpenPerson?.let { open -> { open(id) } } })
             }
         }
     }
