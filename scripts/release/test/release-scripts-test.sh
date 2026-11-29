@@ -71,10 +71,12 @@ r="$(new_repo)"; commit "$r" "chore: init"; base="$(git -C "$r" rev-parse HEAD)"
 mkdir -p "$r/feature/x"; echo a >"$r/feature/x/A.kt"; git -C "$r" add -A; commit "$r" "feat: a"
 guard() { (cd "$r" && TITLE="$1" LABELS="$2" BASE_SHA="$base" HEAD_SHA=HEAD "$SCRIPTS/landing-guard.sh" >/dev/null 2>&1); echo $?; }
 expect_eq "feat touching feature/ only fails" "$(guard 'feat(x): new' '')" "1"
-expect_eq "no-landing label passes" "$(guard 'feat(x): new' 'bug,no-landing')" "0"
 expect_eq "fix PR passes" "$(guard 'fix(x): new' '')" "0"
 mkdir -p "$r/website/src"; echo b >"$r/website/src/b.ts"; git -C "$r" add -A; commit "$r" "feat: site"
 expect_eq "feat touching website/ too passes" "$(guard 'feat(x): new' '')" "0"
+# #572: a no-landing feat is invisible, so it must not reach the notes either.
+expect_eq "no-landing without no-notes fails for a feature change" "$(guard 'feat(x): new' 'bug,no-landing')" "1"
+expect_eq "no-landing and no-notes pass" "$(guard 'feat(x): new' 'bug,no-landing,no-notes')" "0"
 
 echo "check-release-notes.sh"
 tmp="$(mktemp -d)"; mkdir -p "$tmp/scripts/release" "$tmp/fastlane/metadata/android/en-US" "$tmp/fastlane/metadata/android/es-ES" "$tmp/fastlane/release-notes/v1.0.0"
@@ -542,6 +544,39 @@ if grep -q -- 'invisible fix' <<<"$out"; then fail "a Notes: none fix is listed:
 if grep -q '^Muviss 1.1.0 trae 3 novedades y mejoras.$' <<<"$out"; then
   pass "Spanish count matches the English list (opted-out commits not counted)"; else fail "Spanish count: $out"; fi
 
+# #572: the no-notes label is read by PR number, from the squash subject. The fake gh
+# answers `pr list --label no-notes` with FAKE_NO_NOTES, and fails when FAKE_GH_FAIL is set.
+nbin="$(mktemp -d)"
+cat >"$nbin/gh" <<'FAKEGH'
+#!/bin/bash
+echo "gh $*" >>"$FAKE_GH_LOG"
+if [ -n "${FAKE_GH_FAIL:-}" ]; then exit 1; fi
+case "$*" in
+  "pr list"*no-notes*) printf '%s\n' ${FAKE_NO_NOTES:-} ;;
+esac
+exit 0
+FAKEGH
+chmod +x "$nbin/gh"
+FAKE_GH_LOG="$(mktemp)"; export FAKE_GH_LOG
+n="$(new_repo)"
+mkdir -p "$n/scripts/release" "$n/fastlane/metadata/android/en-US" "$n/fastlane/metadata/android/es-ES"
+cp "$SCRIPTS/release-notes.sh" "$SCRIPTS/previous-release.sh" "$n/scripts/release/"
+git -C "$n" add -A; commit "$n" "chore: init"; git -C "$n" tag -a v1.0.0 -m t
+commit "$n" "feat(lists): a visible feature (#902)"
+commit "$n" "feat(triage): a domain layer with no screen yet (#901)"
+commit "$n" "fix(search): a visible fix (#903)"
+nrn() { (cd "$n" && PATH="$nbin:$PATH" GH_TOKEN=t GH_REPO=muviss/test FAKE_NO_NOTES="${1:-}" scripts/release/release-notes.sh 1.1.0 2>/dev/null); }
+out="$(nrn 901)"
+if grep -q -- 'domain layer' <<<"$out"; then fail "a no-notes PR is listed: $out"; else pass "a PR labelled no-notes is absent, read by its squash number"; fi
+if grep -q -- 'A visible feature' <<<"$out" && grep -q -- 'A visible fix' <<<"$out"; then pass "the other PRs are listed"; else fail "other PRs: $out"; fi
+expect_eq "the label is read once, with the repo named" "$(grep -c 'pr list --repo muviss/test --label no-notes' "$FAKE_GH_LOG")" "1"
+: >"$FAKE_GH_LOG"; out="$(nrn "")"
+if grep -q -- 'domain layer' <<<"$out"; then pass "without the label the PR is listed (trailer only)"; else fail "listed without label: $out"; fi
+out="$(cd "$n" && PATH="$nbin:$PATH" FAKE_GH_FAIL=1 GH_TOKEN=t GH_REPO=muviss/test scripts/release/release-notes.sh 1.1.0 2>/dev/null)"
+expect_eq "a failed label read still writes the notes (a warning, not an error)" "$(grep -c 'visible feature' <<<"$out")" "1"
+out="$(cd "$n" && PATH="$nbin:$PATH" env -u GH_TOKEN -u GH_REPO scripts/release/release-notes.sh 1.1.0 2>"$n/err.txt")"
+if grep -q 'no-notes label is not read' "$n/err.txt"; then pass "no token says so on stderr"; else fail "no token notice: $(cat "$n/err.txt")"; fi
+
 echo "back-merge.sh"
 # The automatic back-merge (#890): only release.yml's own PR, untouched.
 bm="$(new_repo)"; commit "$bm" "chore: init"; commit "$bm" "Merge release/1.4.0"
@@ -581,6 +616,7 @@ case "$*" in
   "issue list"*) printf '%s' "${BM_ISSUE:-}" ;;
   "issue view"*) printf '%s' "${BM_COMMENTS:-}" ;;
   "api "*) printf '%s' "${BM_PRS:-}" ;;
+  "pr list"*) printf '%s' "${BM_OPEN:-}" ;;
 esac
 exit 0
 FAKEGH
@@ -618,6 +654,35 @@ bm_two='{"number":887,"headRefName":"back-merge/v1.4.0","createdAt":"2026-11-15T
 : >"$BM_GH_LOG"; BM_ISSUE=698 BM_PRS="$bm_two" BM_FAIL="Back-merge #887" NOW=2026-11-16T23:00:00Z bmrun stale 2>/dev/null; st=$?
 expect_eq "a failed notice does not stop the next stale PR" "$(grep -c 'Back-merge #888' "$BM_GH_LOG")" "1"
 expect_eq "and the stale run exits nonzero" "$([ "$st" -ne 0 ] && echo nonzero || echo zero)" "nonzero"
+
+# pr-at SHA: the open back-merge PR whose head is SHA (#1030). A push to main
+# completes CI on the release merge commit, and that run names only the commit.
+# One object per line, as the gh api --jq in pr_at() prints them.
+pr_open='{"number":887,"headRefName":"back-merge/v1.4.0","headRefOid":"aaa111","isCrossRepository":false}
+{"number":900,"headRefName":"feat/x","headRefOid":"bbb222","isCrossRepository":false}'
+: >"$BM_GH_LOG"; out="$(BM_PRS="$pr_open" bmrun pr-at aaa111)"; st=$?
+expect_eq "pr-at names the back-merge PR at that head" "$out" "887 back-merge/v1.4.0"
+expect_eq "and exits 0" "$st" "0"
+expect_eq "and lists open PRs into develop through gh api, paginated" "$(grep -c -- '^gh api --paginate repos/{owner}/{repo}/pulls?base=develop' "$BM_GH_LOG")" "1"
+out="$(BM_PRS="$pr_open" bmrun pr-at ccc333)"; st=$?
+expect_eq "no open back-merge at that head prints nothing" "$out" ""
+expect_eq "and exits 0" "$st" "0"
+out="$(BM_PRS="$pr_open" bmrun pr-at bbb222)"
+expect_eq "a feature branch at the same head is not a back-merge" "$out" ""
+out="$(BM_PRS="" bmrun pr-at aaa111)"; st=$?
+expect_eq "no PRs into develop at all prints nothing and exits 0" "$out$st" "0"
+out="$(BM_FAIL="pulls" bmrun pr-at aaa111 2>/dev/null)"; st=$?
+expect_eq "a PR list that cannot be read exits nonzero" "$([ "$st" -ne 0 ] && echo nonzero || echo zero)" "nonzero"
+expect_eq "and prints nothing for it" "$out" ""
+# A fork branch at the same head comes first in the listing: the release's own
+# back-merge must still be named, not hidden behind the fork.
+pr_fork_first='{"number":950,"headRefName":"back-merge/v9.9.9","headRefOid":"aaa111","isCrossRepository":true}
+{"number":887,"headRefName":"back-merge/v1.4.0","headRefOid":"aaa111","isCrossRepository":false}'
+out="$(BM_PRS="$pr_fork_first" bmrun pr-at aaa111)"
+expect_eq "a fork PR at the same head does not hide the back-merge" "$out" "887 back-merge/v1.4.0"
+pr_fork_only='{"number":950,"headRefName":"back-merge/v9.9.9","headRefOid":"aaa111","isCrossRepository":true}'
+out="$(BM_PRS="$pr_fork_only" bmrun pr-at aaa111)"
+expect_eq "a fork back-merge alone is not named" "$out" ""
 
 echo "rc-is-branch-head.sh"
 # release.yml's tag job: did the release branch move after its last RC? (#891)
@@ -678,6 +743,115 @@ else
     expect_rc "the same branch once its ref is deleted falls back to the second parent, did not move" "$c" 0
   else fail "a branch that advanced after the merge: could not delete the ref, fallback not tested"; fi
 fi
+
+# owner-setup.sh: the release-and-hotfix ruleset body (#985). The script talks to gh
+# on load, so only the JSON producer is lifted out and run.
+if command -v jq >/dev/null; then
+  eval "$(sed -n '/^ruleset_checks_only()/,/^JSON$/p' "$SCRIPTS/owner-setup.sh")
+}"
+  body="$(ruleset_checks_only release-and-hotfix '["refs/heads/release/*","refs/heads/hotfix/*"]' '[{"context":"build"}]')"
+  expect_eq "release-and-hotfix ruleset targets release/* and hotfix/*" \
+    "$(jq -r '.conditions.ref_name.include | join(",")' <<<"$body")" "refs/heads/release/*,refs/heads/hotfix/*"
+  expect_eq "release-and-hotfix ruleset has status checks only" \
+    "$(jq -r '[.rules[].type] | join(",")' <<<"$body")" "required_status_checks"
+  expect_eq "release-and-hotfix ruleset lets admins bypass" \
+    "$(jq -r '.bypass_actors[0].actor_type' <<<"$body")" "RepositoryRole"
+  expect_eq "owner-setup creates the release-and-hotfix ruleset" \
+    "$(grep -c 'ruleset_checks_only release-and-hotfix' "$SCRIPTS/owner-setup.sh")" "1"
+
+  # do_rulesets on a rerun: only the rulesets whose names are missing are POSTed (#985).
+  # gh is stubbed: GET prints the existing names, POST records "name:bypass types".
+  # SC2034/SC2329: the gh/say/confirm stubs and REPO are read by the eval'd do_rulesets.
+  # shellcheck disable=SC2034,SC2329
+  rulesets_posted() { # existing-names app-id (empty = unset) -> POSTs, comma-joined
+    (
+      REPO=owner/repo
+      EXISTING="$1"
+      APP_ID="$2"
+      POSTED="$(mktemp)"
+      gh() {
+        if [ "$1 $2" = "variable get" ]; then [ -n "$APP_ID" ] && echo "$APP_ID"; return 0; fi
+        if [[ " $* " == *" -X POST "* ]]; then
+          jq -r '.name + ":" + ([.bypass_actors[].actor_type] | join("+"))' >>"$POSTED"
+          return 0
+        fi
+        printf '%s\n' "$EXISTING"
+      }
+      say() { :; }
+      confirm() { return 0; }
+      eval "$(sed -n '/^ruleset_branch()/,/^# --- 6\./p' "$SCRIPTS/owner-setup.sh")"
+      do_rulesets >/dev/null 2>&1
+      paste -sd, "$POSTED"
+      rm -f "$POSTED"
+    )
+  }
+  posted_names() { local item; for item in ${1//,/ }; do echo "${item%%:*}"; done | paste -sd, -; }
+  out="$(rulesets_posted "$(printf 'main\ndevelop\nrelease-tags')" 4242)"
+  expect_eq "rerun with main, develop and release-tags present posts only release-and-hotfix" \
+    "$(posted_names "$out")" "release-and-hotfix"
+  expect_eq "rerun posts release-and-hotfix with the admin role as its only bypass actor" \
+    "$out" "release-and-hotfix:RepositoryRole"
+  expect_eq "rerun with only main present posts the other three" \
+    "$(posted_names "$(rulesets_posted "main" 4242)")" "develop,release-and-hotfix,release-tags"
+  expect_eq "first run with no rulesets posts all four" \
+    "$(posted_names "$(rulesets_posted "" 4242)")" "main,develop,release-and-hotfix,release-tags"
+  expect_eq "rerun with all four present posts nothing" \
+    "$(rulesets_posted "$(printf 'main\ndevelop\nrelease-and-hotfix\nrelease-tags')" 4242)" ""
+fi
+
+
+# update-verification.sh names failed tasks: a test task only warns, anything else fails the leg (#880).
+log="$(mktemp)"
+printf '> Task :core:foo:jvmTest FAILED\n' >"$log"
+out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "a failed test task only warns" "$status" "0"
+expect_eq "the warning names the test task" "$(grep -c '::warning::.*:core:foo:jvmTest' <<<"$out")" "1"
+printf '> Task :core:foo:jvmTest FAILED\n> Task :app:webApp:wasmJsProductionSync FAILED\n' >"$log"
+out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "a failed non-test task fails the leg" "$status" "1"
+expect_eq "the error names the build task" "$(grep -c '::error::.*wasmJsProductionSync' <<<"$out")" "1"
+# A nonzero exit must be explained by a named failure (#880 review). The exit status comes from UPDATE_VERIFICATION_CLASSIFY_STATUS.
+cat >"$log" <<'LOG'
+> Task :core:foo:jvmTest FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':core:foo:jvmTest'.
+> There were failing tests.
+LOG
+out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" UPDATE_VERIFICATION_CLASSIFY_STATUS=1 "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "a test-failure-only nonzero exit still only warns" "$status" "0"
+expect_eq "and names the test task in the warning" "$(grep -c '::warning::.*:core:foo:jvmTest' <<<"$out")" "1"
+cat >"$log" <<'LOG'
+> Task :core:foo:jvmTest FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Gradle build daemon disappeared unexpectedly (this is usually caused by exceeding available memory).
+LOG
+out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" UPDATE_VERIFICATION_CLASSIFY_STATUS=1 "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "a test failure plus an unexplained nonzero exit fails the leg" "$status" "1"
+expect_eq "and says no failed task explains it" "$(grep -c '::error::gradle exited 1 and no failed task explains it' <<<"$out")" "1"
+cat >"$log" <<'LOG'
+> Task :app:webApp:wasmJsProductionSync FAILED
+> Task :core:foo:jvmTest FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:webApp:wasmJsProductionSync'.
+> Process 'command node' finished with non-zero exit value 1
+LOG
+out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" UPDATE_VERIFICATION_CLASSIFY_STATUS=1 "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "a non-test failure with a test failure fails the leg" "$status" "1"
+expect_eq "the build task is the one named as an error" "$(grep -c '::error::build tasks failed.*wasmJsProductionSync' <<<"$out")" "1"
+printf '> Task :core:foo:jvmTest FAILED\n' >"$log"
+out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" UPDATE_VERIFICATION_CLASSIFY_STATUS=1 "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "a test FAILED line with no explaining cause fails the leg" "$status" "1"
+# Both calls above are classify-only: they read a log and never write gradle/verification-metadata.xml,
+# so nothing needs restoring. A checkout of that path would discard a developer's unstaged edits.
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

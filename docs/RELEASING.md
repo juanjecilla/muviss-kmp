@@ -515,12 +515,20 @@ with no `--write` to preview). One file per listing locale,
   `web`, `desktop`), and anything paid or remotely dark (sync, co-watch, the own
   TMDB key), which never appear in public copy. Phrase a `feat`/`fix` subject
   as something a user would recognise; it is the store text.
-  - **Opting a commit out.** A commit whose body ends in a `Notes: none` trailer
-    (key and value in any case, anywhere in the trailer block) is left out of
-    both the English list and the Spanish count. A `Notes: none` line in prose
-    above the last paragraph does not count. It is for a `feat` with nothing a
-    user can see yet; the version bump still follows the type, so this does not
-    stop a release being a minor one.
+  - **Opting a PR out.** A PR labelled `no-notes` is left out of both the English
+    list and the Spanish count, by the PR number that ends its squash subject
+    (`#572`; one `gh pr list --label no-notes` per run). It is for a `feat` with
+    nothing a user can see yet. A `feat` labelled `no-landing` that changes
+    `feature/` or `app/` must carry `no-notes` too (`landing-guard.sh`). Without
+    a token the label cannot be read: the notes still write, with a notice, and
+    only the trailer below counts. A read that fails is a warning.
+  - **Opting a commit out by trailer (before #572).** A commit whose body ends
+    in a `Notes: none` trailer (key and value in any case, anywhere in the
+    trailer block) is still left out of both lists, so commits already on a
+    release branch keep their meaning. A `Notes: none` line in prose above the
+    last paragraph does not count. Neither opt-out changes the version bump: a
+    `feat` still makes the next release a minor, which is kept on purpose (the
+    version follows the commit type, ADR 0025).
 - **Spanish (and any other non-English locale)** gets one sentence that counts
   the changes ("Muviss 1.2.0 trae 3 novedades y 1 corrección de errores."): a
   commit subject cannot be translated here.
@@ -608,6 +616,9 @@ Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
   (ADR 0030). Its gates, not the approval, are what stand in for it.
 - **develop**: PR, 1 approval, squash or merge, checks `build`, `desktop`, `ios`,
   `Release tooling tests`, `Features reach the landing`.
+- **release-and-hotfix** (`release/*`, `hotfix/*`): status checks only (`build`,
+  `desktop`, `ios`, `Release tooling tests`). No approval, deletion or
+  non-fast-forward rule, so the release App and people can push the branch.
 - **release-tags** (`refs/tags/v*`): only admins and the `muviss-release` App
   create, move or delete them.
 
@@ -1681,3 +1692,10 @@ A second row, **Report a problem**, sits under **Request a feature** in Settings
 1. `TALLY_FORM_DEFINITION=scripts/feedback/tally-bug-report.json scripts/feedback/tally-form.sh create`, then `publish <id>` with the same variable set (publish re-sends the definition).
 2. `BUG_REPORT_URL=https://tally.so/r/<id>` in `local.properties` / CI secrets, or the ConfigCat text setting **`bugReportUrl`**.
 3. Add the Actions secret `TALLY_BUG_REPORT_FORM_ID` so the Ops Bridge turns each report into an issue.
+
+## 14. Discover Lineup URL (EPIC 54, ADR 0040)
+
+Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing reads it yet** (#1132).
+
+- Compiled default: `LINEUP_URL` in `local.properties` / CI, else `https://muvissapp.com/lineup/v1.json`. `off` means the copy shipped in the app only; a blank value counts as unset.
+- ConfigCat: text setting **`lineupUrl`**. An `https://` URL replaces the default, `off` turns it off, anything else (including a missing setting) keeps the default.

@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.progress.data.di
 
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.data.CollectionTitleStatusSource
@@ -33,9 +34,11 @@ import com.codingpit.muviss.feature.progress.domain.ProgressMutations
 import com.codingpit.muviss.feature.progress.domain.ProgressPlayMutations
 import com.codingpit.muviss.feature.progress.domain.ProgressRepository
 import com.codingpit.muviss.feature.progress.domain.ProgressTicks
+import com.codingpit.muviss.feature.progress.domain.RecordFirstPlaysUseCase
 import com.codingpit.muviss.feature.progress.domain.RecordPlayUseCase
 import com.codingpit.muviss.feature.progress.domain.RefreshWatchNextCatalogsUseCase
 import com.codingpit.muviss.feature.progress.domain.RemoveLatestPlayUseCase
+import com.codingpit.muviss.feature.progress.domain.RemovePlayUseCase
 import com.codingpit.muviss.feature.progress.domain.SetMovieWatchedUseCase
 import com.codingpit.muviss.feature.progress.domain.TickEpisodeUseCase
 import com.codingpit.muviss.feature.progress.domain.TickMovieUseCase
@@ -84,15 +87,18 @@ val progressDataModule: Module = module {
     factory { MarkPreviousSeenUseCase(get()) }
     factory { MarkAllAiredSeenUseCase(get()) }
     factory { ClearProgressUseCase(get()) }
-    factory { ProgressPlayMutations(get(), get(), get()) }
+    factory { RecordFirstPlaysUseCase(get()) }
+    factory { RemovePlayUseCase(get()) }
+    factory { ProgressPlayMutations(get(), get(), get(), get(), get()) }
     factory { ProgressBulkMutations(get(), get(), get(), get(), get(), get()) }
     factory { ProgressMutations(get(), get(), get(), get(), get()) }
     factory { SetMovieWatchedUseCase(get()) }
     factory { FetchEpisodeCatalogUseCase(get()) }
-    single { EpisodeCatalogCache(get(), get()) }
+    single { EpisodeCatalogCache(get(), get(), get()) }
     // `{ get() }` rather than `get()`: collection's repository depends on
     // `ProgressApi`, so resolving `CollectionApi` while building it closes a
     // cycle. See WatchNextUseCase's KDoc.
-    factory { WatchNextUseCase({ get() }, get(), get(), get(), get()) }
+    // The specials setting (#938) is read here, not inside the use case, so a switch reaches Watch Next on the next emission.
+    factory { WatchNextUseCase({ get() }, get(), get(), get(), get(), get<FeatureFlags>().countSpecialsTowardProgress) }
     factory { RefreshWatchNextCatalogsUseCase({ get() }, get()) }
 }
