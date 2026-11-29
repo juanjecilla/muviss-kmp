@@ -1,10 +1,11 @@
 package com.codingpit.muviss.feature.nextpick.ui
 
+import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
 import com.codingpit.muviss.feature.nextpick.api.PickSource
+import com.codingpit.muviss.feature.nextpick.api.ResultMode
 import com.codingpit.muviss.feature.nextpick.api.SessionLength
 import com.codingpit.muviss.feature.nextpick.domain.CandidateSource
 import com.codingpit.muviss.feature.nextpick.domain.NextPickResultMode
-import com.codingpit.muviss.feature.nextpick.domain.NextPickSettings
 import com.codingpit.muviss.feature.nextpick.domain.PickAnswer
 import com.codingpit.muviss.feature.nextpick.domain.PickCandidate
 import com.codingpit.muviss.feature.nextpick.domain.PickCandidates
@@ -20,6 +21,9 @@ import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -33,6 +37,130 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class PickSessionViewModelTest {
+
+    /** An engine whose pick waits on [gate], so a test can act while a pick is in flight. */
+    private fun gatedViewModel(gate: CompletableDeferred<Unit>, pool: List<PickCandidate>, context: suspend () -> PickContext) = PickSessionViewModel(
+        context = context,
+        engine = PickEngine(
+            sources = listOf(
+                PickCandidates { _, _ ->
+                    gate.await()
+                    pool
+                },
+            ),
+            exclusions = PickExclusions { emptySet() },
+            history = PickHistoryReader { PickHistory() },
+            muting = PickMuting { MutedGenres.NONE },
+        ),
+        actions = RecordingNextPickActions(),
+        preferences = FixedPreferences(),
+    )
+
+    @Test
+    fun a_double_tap_on_the_last_answer_does_not_throw() {
+        // Given a quick session whose last question is answered while the pick is still in flight
+        val gate = CompletableDeferred<Unit>()
+        val viewModel = gatedViewModel(gate, listOf(candidate("1")), { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) })
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        viewModel.skipQuestion()
+        assertIs<PickSessionUiState.Asking>(viewModel.state.value)
+
+        // When the same last tap lands a second time before the pick returns
+        // Then the second tap is ignored rather than thrown from requireNotNull
+        viewModel.skipQuestion()
+        gate.complete(Unit)
+        assertIs<PickSessionUiState.Result>(viewModel.state.value)
+    }
+
+    @Test
+    fun back_during_a_pick_does_not_overwrite_the_question_the_person_returned_to() {
+        // Given a quick session whose last answer is in flight, so the pick has not landed
+        val gate = CompletableDeferred<Unit>()
+        val viewModel = gatedViewModel(gate, listOf(candidate("1")), { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) })
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        val beforeLast = assertIs<PickSessionUiState.Asking>(viewModel.state.value).question
+        viewModel.skipQuestion()
+
+        // When the person goes back before the pick returns, and the pick then lands
+        assertTrue(viewModel.back())
+        assertIs<PickSessionUiState.Asking>(viewModel.state.value)
+        gate.complete(Unit)
+
+        // Then the screen still shows the question they went back to, not the pick of the session they left
+        val asking = assertIs<PickSessionUiState.Asking>(viewModel.state.value)
+        assertEquals(beforeLast, asking.question)
+    }
+
+    @Test
+    fun a_pick_in_flight_when_start_again_cannot_read_its_context_does_not_overwrite_failed() {
+        // Given a quick session whose last answer's pick is in flight
+        val pickGate = CompletableDeferred<Unit>()
+        val readGate = CompletableDeferred<Unit>()
+        var reads = 0
+        val quick = PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true)
+        val viewModel = gatedViewModel(pickGate, listOf(candidate("1")), {
+            if (++reads == 1) {
+                quick
+            } else {
+                readGate.await()
+                error("context unreadable")
+            }
+        })
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        viewModel.skipQuestion()
+
+        // When "Start again" cannot read its context, and only afterwards does the abandoned pick land
+        viewModel.start()
+        readGate.complete(Unit)
+        assertIs<PickSessionUiState.Failed>(viewModel.state.value)
+        pickGate.complete(Unit)
+
+        // Then the screen keeps Failed, so Retry stays on screen, instead of the abandoned pick's result
+        assertIs<PickSessionUiState.Failed>(viewModel.state.value)
+    }
+
+    @Test
+    fun a_stale_pick_that_lands_last_does_not_become_the_pool_another_draws_from() {
+        // Given a pick for the last answer, then back and a different last answer: two picks in flight, one per answer
+        val staleGate = CompletableDeferred<Unit>()
+        val currentGate = CompletableDeferred<Unit>()
+        var gathers = 0
+        val viewModel = PickSessionViewModel(
+            context = { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) },
+            engine = PickEngine(
+                sources = listOf(
+                    PickCandidates { _, _ ->
+                        gathers++
+                        if (gathers == 1) {
+                            staleGate.await()
+                            listOf(candidate("a1"), candidate("a2"))
+                        } else {
+                            currentGate.await()
+                            listOf(candidate("b1"), candidate("b2"))
+                        }
+                    },
+                ),
+                exclusions = PickExclusions { emptySet() },
+                history = PickHistoryReader { PickHistory() },
+                muting = PickMuting { MutedGenres.NONE },
+            ),
+            actions = RecordingNextPickActions(),
+            preferences = FixedPreferences(),
+        )
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        viewModel.skipQuestion()
+        assertTrue(viewModel.back())
+        viewModel.answer(PickAnswer.FormatAndTime(type = null, runtime = null))
+
+        // When the current pick lands first, the stale one lands last, and "another" is pressed
+        currentGate.complete(Unit)
+        staleGate.complete(Unit)
+        viewModel.another()
+
+        // Then "another" draws the next title of the current answers, not one of the stale pick's titles
+        val shown = assertIs<PickSessionUiState.Result>(viewModel.state.value).picks.map { it.candidate.id }
+        assertEquals(listOf(MediaId.tmdbMovie("b2")), shown)
+    }
 
     @BeforeTest
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -51,10 +179,10 @@ class PickSessionViewModelTest {
         context = { context },
         engine = engineOver(pool),
         actions = actions,
-        settings = FixedSettings(mode),
+        preferences = FixedPreferences(mode),
     )
 
-    private fun viewModelFromCompletion(anchor: MediaId, pool: List<com.codingpit.muviss.feature.nextpick.domain.PickCandidate> = listOf(candidate("1"))) = PickSessionViewModel(context = { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) }, engine = engineOver(pool), actions = RecordingNextPickActions(), anchor = anchor)
+    private fun viewModelFromCompletion(anchor: MediaId, pool: List<com.codingpit.muviss.feature.nextpick.domain.PickCandidate> = listOf(candidate("1"))) = PickSessionViewModel(context = { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) }, engine = engineOver(pool), actions = RecordingNextPickActions(), preferences = FixedPreferences(), anchor = anchor)
 
     @Test
     fun online_session_opens_on_the_first_question_out_of_the_standard_length() {
@@ -218,6 +346,34 @@ class PickSessionViewModelTest {
     }
 
     @Test
+    fun a_pick_the_person_already_acted_on_here_is_not_handed_to_the_deck() {
+        // Given three picks, all in the catalogue (so none is in the library yet), and two of them acted on
+        val added = candidate("1", "Added here")
+        val refused = candidate("2", "Refused here")
+        val untouched = candidate("3", "Untouched")
+        val viewModel = viewModel(listOf(added, refused, untouched), noQuestions, mode = NextPickResultMode.DECK)
+
+        viewModel.add(added.id)
+        viewModel.notForMe(refused.id)
+
+        // When the person opens the Deck, only the pick they have not acted on becomes a card: an acted-on title
+        // would come back in Triage, where an undo could remove what the Add just saved
+        assertEquals(listOf(untouched.id), viewModel.deckSeeds().map { it.id })
+    }
+
+    @Test
+    fun a_pick_whose_write_failed_is_not_handed_to_the_deck() {
+        // Given a pick whose Add failed, so the person has ruled on it here and it must not come back as a card
+        val actions = RecordingNextPickActions().apply { fail = true }
+        val failed = candidate("1", "Failed here")
+        val viewModel = viewModel(listOf(failed, candidate("2")), noQuestions, actions, mode = NextPickResultMode.DECK)
+
+        viewModel.add(failed.id)
+
+        assertEquals(listOf(MediaId.tmdbMovie("2")), viewModel.deckSeeds().map { it.id })
+    }
+
+    @Test
     fun a_second_tap_while_the_add_is_in_flight_writes_once() {
         // Given a pick whose Add is still being written
         val actions = RecordingNextPickActions().apply { hold = CompletableDeferred() }
@@ -321,7 +477,17 @@ class PickSessionViewModelTest {
     @Test
     fun a_context_that_cannot_be_read_ends_in_failed_not_a_spinner() {
         // Given a session whose context read throws
-        val viewModel = PickSessionViewModel(context = { error("no settings") }, engine = engineOver(emptyList()), actions = RecordingNextPickActions())
+        val viewModel = PickSessionViewModel(context = { error("no settings") }, engine = engineOver(emptyList()), actions = RecordingNextPickActions(), preferences = FixedPreferences())
+
+        // When it opens
+        // Then it shows Failed, whose Retry is reachable, rather than Loading forever
+        assertIs<PickSessionUiState.Failed>(viewModel.state.value)
+    }
+
+    @Test
+    fun a_result_mode_that_cannot_be_read_ends_in_failed_not_a_spinner() {
+        // Given a session whose context reads fine but whose result mode read throws
+        val viewModel = PickSessionViewModel(context = { noQuestions }, engine = engineOver(emptyList()), actions = RecordingNextPickActions(), preferences = UnreadableResultMode())
 
         // When it opens
         // Then it shows Failed, whose Retry is reachable, rather than Loading forever
@@ -357,7 +523,7 @@ class PickSessionViewModelTest {
             history = PickHistoryReader { PickHistory() },
             muting = PickMuting { MutedGenres.NONE },
         )
-        val viewModel = PickSessionViewModel(context = { PickContext(length = SessionLength.NONE) }, engine = engine, actions = RecordingNextPickActions())
+        val viewModel = PickSessionViewModel(context = { PickContext(length = SessionLength.NONE) }, engine = engine, actions = RecordingNextPickActions(), preferences = FixedPreferences())
 
         // When the person asks for another pick twice
         viewModel.another()
@@ -386,8 +552,71 @@ class PickSessionViewModelTest {
     }
 
     private fun PickSessionViewModel.onePick() = assertIs<PickSessionUiState.Result>(state.value).picks.first()
+
+    @Test
+    fun the_services_question_offers_only_my_services_when_services_are_known() {
+        // Standard length, services known: services come before mood, so the question is the third of four (#815).
+        val viewModel = viewModel(listOf(candidate("1")), PickContext(length = SessionLength.STANDARD, servicesKnown = true))
+
+        viewModel.skipQuestion()
+        viewModel.skipQuestion()
+
+        val asking = assertIs<PickSessionUiState.Asking>(viewModel.state.value)
+        assertEquals(PickQuestion.ERA_AND_SERVICES, asking.question)
+        assertTrue(asking.offersServices)
+    }
+
+    @Test
+    fun the_services_chip_is_absent_when_the_services_are_not_known() {
+        val viewModel = viewModel(listOf(candidate("1")), PickContext(length = SessionLength.STANDARD, servicesKnown = false))
+
+        // Without services the era question is the fourth, after mood.
+        viewModel.skipQuestion()
+        viewModel.skipQuestion()
+        viewModel.skipQuestion()
+
+        val asking = assertIs<PickSessionUiState.Asking>(viewModel.state.value)
+        assertEquals(PickQuestion.ERA_AND_SERVICES, asking.question)
+        assertFalse(asking.offersServices)
+    }
+
+    @Test
+    fun an_empty_result_under_only_my_services_says_so() {
+        // Nothing in the pool is known to be on a service, so the flagged pick comes back empty.
+        val viewModel = viewModel(emptyList(), PickContext(length = SessionLength.STANDARD, servicesKnown = true))
+
+        viewModel.skipQuestion()
+        viewModel.skipQuestion()
+        viewModel.answer(PickAnswer.EraAndServices(null, null, onlyMyServices = true))
+        viewModel.skipQuestion()
+
+        assertEquals(PickSessionUiState.NoPick(onlyMyServices = true), viewModel.state.value)
+    }
+
+    @Test
+    fun an_empty_result_without_the_flag_does_not_mention_services() {
+        val viewModel = viewModel(emptyList(), noQuestions)
+
+        assertEquals(PickSessionUiState.NoPick(onlyMyServices = false), viewModel.state.value)
+    }
 }
 
-private class FixedSettings(override val mode: NextPickResultMode) : NextPickSettings {
-    override val length: SessionLength = SessionLength.NONE
+/** Preferences whose result mode read fails, as a database read can. The session must still end in Failed. */
+private class UnreadableResultMode : NextPickPreferences {
+    override val sessionLength: Flow<SessionLength> = flowOf(SessionLength.NONE)
+    override val resultMode: Flow<ResultMode> = flow { error("settings unreadable") }
+
+    override suspend fun setSessionLength(length: SessionLength) = Unit
+
+    override suspend fun setResultMode(mode: ResultMode) = Unit
+}
+
+/** Preferences that never change: the result mode is the one the test names, the length is "no questions" (the context says the length). */
+private class FixedPreferences(mode: NextPickResultMode = NextPickResultMode.ONE_PICK) : NextPickPreferences {
+    override val sessionLength: Flow<SessionLength> = flowOf(SessionLength.NONE)
+    override val resultMode: Flow<ResultMode> = flowOf(ResultMode.valueOf(mode.name))
+
+    override suspend fun setSessionLength(length: SessionLength) = Unit
+
+    override suspend fun setResultMode(mode: ResultMode) = Unit
 }

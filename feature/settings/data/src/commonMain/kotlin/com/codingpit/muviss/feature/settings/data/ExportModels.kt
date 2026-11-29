@@ -56,6 +56,16 @@ data class MuvissDataExport(
      * a removed item is simply absent, as a removed snooze is.
      */
     val tasteProfile: List<TasteProfileItemExport> = emptyList(),
+    /**
+     * The Muted Genres choice marker (ADR 0036, #642): the default set in force when the person chose,
+     * and the stamp of that choice. Null when the person has not chosen. Defaulted, so an older file has none.
+     */
+    val mutedGenreChoice: MutedGenreChoiceExport? = null,
+    /**
+     * Muted Genres decisions (ADR 0036, #642), tombstones included: a tombstone is an explicit unmute, which
+     * a backup must keep. Defaulted, so an older file has none.
+     */
+    val mutedGenres: List<MutedGenreExport> = emptyList(),
 ) {
     companion object {
         const val CURRENT_FORMAT_VERSION: Int = 2
@@ -94,6 +104,8 @@ data class CollectionEntryExport(
     val notificationsMuted: Boolean = false,
     val rating: Int? = null,
     val note: String? = null,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -113,6 +125,8 @@ data class EpisodePlayExport(
     val watchedAtEpochMs: Long,
     /** v2; a v1 play restores with its [watchedAtEpochMs], which is what its stamp was when it was written. */
     val updatedAtEpochMs: Long? = null,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -126,6 +140,8 @@ data class TriageSnoozeExport(
     val snoozedAtEpochMs: Long,
     val dueAtEpochDay: Long,
     val updatedAtEpochMs: Long,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -134,6 +150,8 @@ data class MediaListExport(
     val name: String,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -142,9 +160,14 @@ data class ListEntryExport(
     val mediaId: String,
     val addedAtEpochMs: Long,
     val updatedAtEpochMs: Long,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
-/** One Taste Profile item (EPIC 51, #402). [id] is the derived `kind:value` key the row is stored under. */
+/**
+ * One Taste Profile item (EPIC 51, #402). [id] is the derived `kind:value` key the row is stored under.
+ * [deleted] is the tombstone of an unlike; it defaults to false so a backup from before it still parses.
+ */
 @Serializable
 data class TasteProfileItemExport(
     val id: String,
@@ -152,6 +175,7 @@ data class TasteProfileItemExport(
     val value: String,
     val label: String,
     val updatedAtEpochMs: Long,
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -161,10 +185,14 @@ data class ProfileExport(
 )
 
 /**
- * The preferences that describe how the person likes the app, not the device it runs on (#392). Left
- * out on purpose: notifications, automatic sync, crash reports, device backup, and the one-time hints
- * and onboarding flags, which are about this install. Stored as `appSettings` stores them, so a value a
+ * The Display Preferences (ADR 0036): how the person likes the app to look, move and read. Left out on
+ * purpose: notifications, automatic sync, crash reports, device backup, and the one-time hints and
+ * onboarding flags, which are about this install. Stored as `appSettings` stores them, so a value a
  * newer build wrote is tolerated on read exactly as it is there.
+ *
+ * [displayPreferencesUpdatedAtEpochMs] is the one stamp of the whole group (#642). Null means the group
+ * has never been changed on the exporting device, which is also what a v2 file from before this field
+ * means. A restore takes the group as a unit when this stamp is newer than the local one.
  */
 @Serializable
 data class SettingsExport(
@@ -177,8 +205,28 @@ data class SettingsExport(
     val triageControlScheme: String,
     val triageSnoozePeriod: String,
     val triageSnoozePlacement: String,
+    /** The legacy `;`-joined list (ADR 0031). Still written, so an older build can read the file. */
     val mutedGenres: String,
     val mutedGenresInSearch: Boolean,
+    /** The group's stamp (#642, ADR 0036). Defaulted: a file from before it existed has none. */
+    val displayPreferencesUpdatedAtEpochMs: Long? = null,
+)
+
+/** The Muted Genres choice marker (ADR 0036, #642): [defaultsAtChoice] is in `MutedGenresCodec`'s format. */
+@Serializable
+data class MutedGenreChoiceExport(
+    val defaultsAtChoice: String,
+    val updatedAtEpochMs: Long,
+)
+
+/** One Muted Genres decision (ADR 0036, #642). A [deleted] decision is an explicit unmute. */
+@Serializable
+data class MutedGenreExport(
+    val mediaType: String,
+    val genreId: Int,
+    val name: String,
+    val deleted: Boolean = false,
+    val updatedAtEpochMs: Long,
 )
 
 @Serializable
@@ -192,4 +240,19 @@ data class TriageDecisionExport(
     val updatedAtEpochMs: Long,
     /** v2; whether a CaughtUp's ticks were written (ADR 0010). A v1 decision restores as resolved. */
     val resolved: Boolean = true,
+    /**
+     * Whether this verdict created its library entry (#767). Defaulted to true, the value
+     * every decision written before the field existed was made under, so an older backup
+     * restores with undo behaving as it always has.
+     */
+    val createdEntry: Boolean = true,
+    /**
+     * The added-at stamp of the entry this verdict created (#902). Null for a backup written before the field
+     * existed, and for a verdict that created no entry: undo then never removes an entry on this row's behalf.
+     */
+    val entryAddedAtEpochMs: Long? = null,
+    /** Comma-separated viewing ids (EpisodePlay.idOf) this verdict wrote (#790). Empty for a backup written before the field. */
+    val tickedEpisodeIds: String = "",
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )

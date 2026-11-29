@@ -19,14 +19,21 @@ import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.ThemeMode
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
+import com.codingpit.muviss.feature.triage.domain.DeckCursorStore
+import com.codingpit.muviss.feature.triage.domain.DeckLanguage
 import com.codingpit.muviss.feature.triage.domain.DeckLoader
+import com.codingpit.muviss.feature.triage.domain.DeckResumption
+import com.codingpit.muviss.feature.triage.domain.DeckSeeds
 import com.codingpit.muviss.feature.triage.domain.DeckSource
 import com.codingpit.muviss.feature.triage.domain.LoadDeckGenresUseCase
 import com.codingpit.muviss.feature.triage.domain.LoadDeckUseCase
+import com.codingpit.muviss.feature.triage.domain.NoDeckCursorStore
 import com.codingpit.muviss.feature.triage.domain.ObserveSnoozeHintSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.ObserveTutorialSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.RecordDecisionUseCase
 import com.codingpit.muviss.feature.triage.domain.RetryUnresolvedUseCase
+import com.codingpit.muviss.feature.triage.domain.SavedDeckCursor
+import com.codingpit.muviss.feature.triage.domain.SeededDeckFeed
 import com.codingpit.muviss.feature.triage.domain.SetSnoozeHintSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.SetTutorialSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.SnoozeActions
@@ -49,10 +56,12 @@ import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,6 +137,8 @@ internal class FakeFeatureFlags(
     }
 
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
+    override val countSpecialsTowardProgress: Flow<Boolean> = MutableStateFlow(false)
+    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
 
     override suspend fun setSyncAutomatically(enabled: Boolean) {
         autoSync.value = enabled
@@ -221,16 +232,31 @@ internal class FakeCollectionApi : CollectionApi {
     val added = mutableListOf<MediaId>()
     val removed = mutableListOf<MediaId>()
 
-    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = MutableStateFlow(null)
+    /** Each add that makes a new entry stamps it, so undo can tell the entry the verdict made from a later one (#902). */
+    private var nextAddedAt = 1_000L
+
+    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = summaries.map { all ->
+        all.firstOrNull { it.mediaId == mediaId }?.let { CollectionMembership(it.mediaId, favorite = false) }
+    }
 
     override fun observeSummaries(): Flow<List<CollectionSummary>> = summaries
 
     override suspend fun add(details: MediaDetails) {
         added += details.id
+        if (summaries.value.none { it.mediaId == details.id }) {
+            summaries.value = summaries.value + CollectionSummary(
+                mediaId = details.id,
+                title = details.summary.title,
+                posterUrl = details.summary.posterUrl,
+                status = WatchStatus.NOT_STARTED,
+                addedAtEpochMs = nextAddedAt++,
+            )
+        }
     }
 
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
+        summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
     }
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
@@ -271,12 +297,14 @@ internal class FakeProgressApi : ProgressApi {
     override suspend fun recordPlay(episodeId: EpisodeId) = Unit
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = Unit
     override suspend fun clearPlays(episodeId: EpisodeId) = Unit
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = Unit
+    override suspend fun removePlay(playId: String) = Unit
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun markShowAiredSeen(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun unmarkSeason(season: Season) = Unit
     override suspend fun unmarkShow(seasons: List<Season>) = Unit
     override suspend fun undoBulkMark(episodeIds: List<EpisodeId>) = Unit
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = Unit
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = emptyList<EpisodeId>()
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) {
         markedAllAired += todayEpochDay
@@ -307,6 +335,15 @@ internal class GatedDetailsSource(private val summaries: List<MediaSummary>) : T
     }
 }
 
+/** An in-memory [DeckCursorStore]: what a device would keep between two visits to the deck. */
+internal class FakeDeckCursorStore : DeckCursorStore {
+    val saved = mutableMapOf<String, SavedDeckCursor>()
+    override suspend fun read(key: String): SavedDeckCursor? = saved[key]
+    override suspend fun write(key: String, saved: SavedDeckCursor) {
+        this.saved[key] = saved
+    }
+}
+
 /** A multi-page movie catalogue for [FakeDeckSource], for a batch that must span more than one `load()` call. */
 internal data class FakeDeckPages(val byNumber: Map<Int, List<MediaSummary>>, val totalPages: Int)
 
@@ -319,6 +356,12 @@ internal class FakeDeckSource(
 ) : DeckSource {
     var failure: Throwable? = null
 
+    /** When set, every movie page from this number on fails, so a refill can die partway through a deck (#722). */
+    var failFromPage: Int? = null
+
+    /** When set, a movie page waits on it after being recorded: a refill can be held in flight (#722). */
+    var gate: CompletableDeferred<Unit>? = null
+
     /** Every movie page asked for, in order — how far a refill read (#183). */
     val requestedPages = mutableListOf<Int>()
 
@@ -329,6 +372,8 @@ internal class FakeDeckSource(
         failure?.let { return Result.failure(it) }
         if (type == MediaType.TV) tvExcludedRequests += excludedGenreIds
         if (type == MediaType.MOVIE) requestedPages += page
+        if (type == MediaType.MOVIE && failFromPage?.let { page >= it } == true) return Result.failure(MetadataError.Offline())
+        if (type == MediaType.MOVIE) gate?.await()
         if (type == MediaType.MOVIE && moviePages != null) {
             return Result.success(PagedResult(moviePages.byNumber[page].orEmpty(), page = page, totalPages = moviePages.totalPages))
         }
@@ -382,9 +427,12 @@ internal class TriageHarness(
     flagsConfig: FakeFlagsConfig = FakeFlagsConfig(),
     moviePages: FakeDeckPages? = null,
     muted: MutedGenres = MutedGenres.NONE,
+    val cursors: DeckCursorStore = NoDeckCursorStore,
 ) {
     val source = FakeDeckSource(movies, tv, genres, moviePages)
-    val details = GatedDetailsSource(movies + tv)
+
+    // Paged titles must be known to the details source too, or deciding one fails to record.
+    val details = GatedDetailsSource(movies + tv + (moviePages?.byNumber?.values?.flatten() ?: emptyList()))
     val repository = FakeTriageDecisionRepository()
     val collection = FakeCollectionApi()
     val progress = FakeProgressApi()
@@ -398,22 +446,40 @@ internal class TriageHarness(
     private val record = RecordDecisionUseCase(repository, collection, progress, details, clock)
 
     fun viewModel() = TriageViewModel(
-        LoadDeckUseCase(DeckLoader(source), repository, snoozes, collection, clock),
+        LoadDeckUseCase(DeckLoader(source), repository, snoozes, collection, clock, DeckResumption(cursors, DeckLanguage { "en-US" })),
         LoadDeckGenresUseCase(source),
-        TriageActions(
-            record = record,
-            undo = UndoDecisionUseCase(repository, collection, progress),
-            setTutorialSeen = SetTutorialSeenUseCase(preferences),
-            retryUnresolved = RetryUnresolvedUseCase(repository, record),
-            snoozing = SnoozeActions(
-                snooze = SnoozeUseCase(snoozes, clock),
-                unsnooze = UnsnoozeUseCase(snoozes),
-                setSnoozeHintSeen = SetSnoozeHintSeenUseCase(preferences),
-            ),
-        ),
-        TriageOnboarding(ObserveTutorialSeenUseCase(preferences), ObserveSnoozeHintSeenUseCase(preferences)),
+        actions(),
+        onboarding(),
         flags,
         analytics,
         settings,
     )
+
+    /**
+     * The deck Next Pick hands over (#554): the same screen model over a [SeededDeckFeed] of [seeds], sharing this
+     * harness's repository, collection and snoozes, so a swipe in it is visible to the catalogue deck as well.
+     */
+    fun seededViewModel(seeds: List<MediaSummary>): TriageViewModel = TriageViewModel(
+        SeededDeckFeed(DeckSeeds { seeds }, repository, snoozes, collection),
+        LoadDeckGenresUseCase(source),
+        actions(),
+        onboarding(),
+        flags,
+        analytics,
+        settings,
+    )
+
+    private fun actions() = TriageActions(
+        record = record,
+        undo = UndoDecisionUseCase(repository, collection, progress),
+        setTutorialSeen = SetTutorialSeenUseCase(preferences),
+        retryUnresolved = RetryUnresolvedUseCase(repository, record),
+        snoozing = SnoozeActions(
+            snooze = SnoozeUseCase(snoozes, clock),
+            unsnooze = UnsnoozeUseCase(snoozes),
+            setSnoozeHintSeen = SetSnoozeHintSeenUseCase(preferences),
+        ),
+    )
+
+    private fun onboarding() = TriageOnboarding(ObserveTutorialSeenUseCase(preferences), ObserveSnoozeHintSeenUseCase(preferences))
 }

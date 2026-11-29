@@ -1,7 +1,10 @@
 package com.codingpit.muviss.feature.search.ui
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -31,32 +35,55 @@ import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.common.platform.platformHasPullToRefresh
 import com.codingpit.muviss.core.designsystem.component.CarouselHeader
+import com.codingpit.muviss.core.designsystem.component.ChipSkeleton
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.component.PosterCard
+import com.codingpit.muviss.core.designsystem.component.PosterCardSkeleton
 import com.codingpit.muviss.core.designsystem.component.PosterSkeleton
+import com.codingpit.muviss.core.designsystem.component.SkeletonHost
+import com.codingpit.muviss.core.designsystem.component.WhatsNextButton
 import com.codingpit.muviss.core.designsystem.component.posterGridCells
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.back_to_discover
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_for_you
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_popular_movies
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_popular_tv
+import com.codingpit.muviss.feature.search.ui.generated.resources.discover_refresh
+import com.codingpit.muviss.feature.search.ui.generated.resources.discover_refresh_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.genre_empty_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.genre_empty_title
 import com.codingpit.muviss.feature.search.ui.generated.resources.genres_movies
@@ -66,6 +93,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.intro_find
 import com.codingpit.muviss.feature.search.ui.generated.resources.intro_tick
 import com.codingpit.muviss.feature.search.ui.generated.resources.intro_title
 import com.codingpit.muviss.feature.search.ui.generated.resources.intro_triage
+import com.codingpit.muviss.feature.search.ui.generated.resources.next_pick_entry
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_clear
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_empty_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.search_empty_title
@@ -77,7 +105,10 @@ import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.ceil
 
 @Composable
 fun SearchScreen(
@@ -88,33 +119,107 @@ fun SearchScreen(
     onIntroDismissed: () -> Unit = {},
     /** The way into the Pick Session (EPIC 51). Null draws no entry. */
     onOpenNextPick: (() -> Unit)? = null,
+    /** Asks Discover to refresh from outside the screen: the desktop View menu's Ctrl/Cmd+R (#965). */
+    refreshRequests: Flow<Unit> = emptyFlow(),
+    /** Pull from the top of Discover refreshes it. Touch platforms only; elsewhere the keyboard does it (#965). */
+    pullToRefresh: Boolean = platformHasPullToRefresh,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val homeScroll = rememberScrollState()
+    val focus = remember { FocusRequester() }
+    // Set by a pull and cleared once the refresh it started has landed, so the pull indicator is not shown for a
+    // refresh that the app started itself (the first load, a reconnection).
+    var pullRequested by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l)) {
-        SearchPill(
-            query = state.query,
-            onQueryChange = viewModel::onQueryChange,
-            modifier = Modifier.fillMaxWidth().padding(vertical = MuvissSpacing.m),
-        )
+    LaunchedEffect(refreshRequests) { refreshRequests.collect { viewModel.refresh() } }
+    LaunchedEffect(state.refreshing) { if (!state.refreshing) pullRequested = false }
+    // Without a pull there is no other gesture for a refresh, so the screen takes the keyboard for Ctrl/Cmd+R. It
+    // asks for focus once, when it appears: a focus target that never had focus gets no key events at all.
+    val keyboardRefresh = !pullToRefresh
+    LaunchedEffect(keyboardRefresh) { if (keyboardRefresh) focus.requestFocus() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = MuvissSpacing.l)
+            .then(
+                if (keyboardRefresh) {
+                    Modifier.focusRequester(focus).focusable().onPreviewKeyEvent { event ->
+                        if (isRefreshChord(event.type, event.key, event.isCtrlPressed, event.isMetaPressed)) {
+                            viewModel.refresh()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        // The refresh control sits beside the pill, not in the scrolling page, so it stays put while Discover scrolls.
+        // It is offered only where a refresh applies: Discover with nothing typed, since a reload there would cancel
+        // a search that is still waiting to run.
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = MuvissSpacing.m),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s),
+        ) {
+            SearchPill(
+                query = state.query,
+                onQueryChange = viewModel::onQueryChange,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.mode == SearchMode.DISCOVER && state.query.isBlank()) {
+                RefreshButton(enabled = !state.refreshing, onClick = viewModel::refresh)
+            }
+        }
 
         when {
-            state.loading -> LoadingSkeletonGrid()
-
             state.error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 ErrorState(state.error!!, viewModel::retry)
             }
 
+            // Home, loading or loaded, is one DiscoverBrowse call site: the local cards are real and the network
+            // sections are skeletons under their real headers, so the page does not re-flow when the data lands
+            // (#723). A second call site would give the loaded page a fresh scroll state and jump it to the top.
+            // The pull wraps the page, not the header: the refresh control above it is the same action.
+            state.mode == SearchMode.DISCOVER -> {
+                val home: @Composable () -> Unit = {
+                    SkeletonHost(animate = state.animateSkeleton && state.discoverSkeleton, modifier = Modifier.fillMaxSize(), announce = state.discoverSkeleton) {
+                        DiscoverBrowse(
+                            state,
+                            onSelectGenre = viewModel::selectGenre,
+                            onOpenDetail = onOpenDetail,
+                            onOpenTriage = onOpenTriage,
+                            intro = DiscoverIntro(introVisible, onIntroDismissed),
+                            muted = MutedChip(state.hasMuted, state.showMuted, viewModel::onShowMutedToggled),
+                            onOpenNextPick = onOpenNextPick,
+                            scroll = homeScroll,
+                            onRetry = viewModel::retry,
+                        )
+                    }
+                }
+                // A typed query has no pull: a reload would cancel the search waiting to run (see SearchViewModel.refresh).
+                if (pullToRefresh && state.query.isBlank()) {
+                    PullToRefreshBox(
+                        isRefreshing = pullRequested && state.refreshing,
+                        onRefresh = {
+                            pullRequested = true
+                            viewModel.refresh()
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { home() }
+                } else {
+                    home()
+                }
+            }
+
+            state.loading -> SkeletonHost(animate = state.animateSkeleton, modifier = Modifier.fillMaxSize()) { LoadingSkeletonGrid() }
+
             else -> when (state.mode) {
-                SearchMode.DISCOVER -> DiscoverBrowse(
-                    state,
-                    onSelectGenre = viewModel::selectGenre,
-                    onOpenDetail = onOpenDetail,
-                    onOpenTriage = onOpenTriage,
-                    intro = DiscoverIntro(introVisible, onIntroDismissed),
-                    muted = MutedChip(state.hasMuted, state.showMuted, viewModel::onShowMutedToggled),
-                    onOpenNextPick = onOpenNextPick,
-                )
+                // Drawn by the branch above.
+                SearchMode.DISCOVER -> Unit
 
                 SearchMode.GENRE_BROWSE -> GenreResults(
                     state,
@@ -193,7 +298,24 @@ internal fun SearchPill(
     }
 }
 
-/** Poster-shaped shimmer placeholders while the initial content loads. */
+/**
+ * The refresh control beside the search pill (#965). Disabled while Discover or For you is being fetched, so a tap
+ * cannot start a second request; the view model refuses the same, for the pull and the keyboard.
+ */
+@Composable
+private fun RefreshButton(enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(DISCOVER_REFRESH_TAG)) {
+        Icon(MuvissIcons.Refresh, contentDescription = stringResource(Res.string.discover_refresh))
+    }
+}
+
+/** Test tag of the Discover refresh control (#965). */
+internal const val DISCOVER_REFRESH_TAG = "discoverRefresh"
+
+/** Ctrl or Cmd with R, pressed: the chord that refreshes Discover (#965). A function of its inputs, so the chord is unit-tested without a window. */
+internal fun isRefreshChord(type: KeyEventType, key: Key, ctrl: Boolean, meta: Boolean): Boolean = type == KeyEventType.KeyDown && key == Key.R && (ctrl || meta)
+
+/** Poster-shaped shimmer placeholders while a search or a genre loads. */
 @Composable
 private fun LoadingSkeletonGrid() {
     LazyVerticalGrid(
@@ -206,8 +328,77 @@ private fun LoadingSkeletonGrid() {
     }
 }
 
+/** A genre row while its genres load: the real header over a row of chip shapes. */
 @Composable
-private fun DiscoverBrowse(
+private fun GenreSection(title: String, genres: List<Genre>, loading: Boolean, onClick: (Genre) -> Unit) {
+    when {
+        genres.isNotEmpty() -> GenreChipRow(title, genres, onClick)
+
+        loading -> Column {
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = MuvissSpacing.s))
+            Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
+                repeat(GENRE_SKELETON_CHIPS) { ChipSkeleton() }
+            }
+        }
+    }
+}
+
+/** A popularity carousel: the real one once it has titles, the skeleton row while it loads, nothing after an empty load. */
+@Composable
+private fun PopularSection(title: String, items: List<MediaSummary>, loading: Boolean, onOpenDetail: (MediaId) -> Unit) {
+    when {
+        items.isNotEmpty() -> MediaCarousel(title, items, onOpenDetail)
+        loading -> CarouselSkeleton(title)
+    }
+}
+
+/**
+ * A carousel's header over as many poster placeholders as the width holds, at the same 110 dp as the
+ * loaded [MediaCarousel], so the row takes the same space when the titles arrive.
+ */
+@Composable
+private fun CarouselSkeleton(title: String) {
+    Column {
+        CarouselHeader(title, modifier = Modifier.padding(bottom = MuvissSpacing.s))
+        CarouselSkeletonRow()
+    }
+}
+
+/**
+ * The placeholder cards of a carousel, as many as [carouselSkeletonCount] allows. The row is measured unbounded and
+ * start-aligned, so the partly visible last card keeps its full 110 dp; the clip trims the part past the edge, as the
+ * loaded `LazyRow` does. A bounded `Row` would hand that card only the width left over and shrink it.
+ */
+@Composable
+internal fun CarouselSkeletonRow(modifier: Modifier = Modifier, cardModifier: Modifier = Modifier) {
+    BoxWithConstraints(modifier.fillMaxWidth().clipToBounds()) {
+        val count = carouselSkeletonCount(maxWidth)
+        Row(
+            Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
+            horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m),
+        ) {
+            repeat(count) { PosterCardSkeleton(Modifier.width(POSTER_CARD_WIDTH).then(cardModifier)) }
+        }
+    }
+}
+
+/**
+ * The placeholders a skeleton row draws in [width]: every card whose *start* falls inside it, the partly visible
+ * one included, because the loaded `LazyRow` starts that card too. Card k starts at k * (card + gap), so the count
+ * is the ceiling of width / (card + gap). At least one, so an empty width still shows the shape.
+ */
+internal fun carouselSkeletonCount(width: Dp): Int = ceil(width / (POSTER_CARD_WIDTH + MuvissSpacing.m)).toInt().coerceAtLeast(1)
+
+private val POSTER_CARD_WIDTH = 110.dp
+private const val GENRE_SKELETON_CHIPS = 5
+
+/**
+ * Home (Discover). Internal so its loading layout can be captured on its own (#723). Sections that are
+ * still loading draw a skeleton under their real header; "For you" draws one only when the library has a
+ * seed for it, because a row that never appears would shift everything below it.
+ */
+@Composable
+internal fun DiscoverBrowse(
     state: SearchUiState,
     onSelectGenre: (Genre, MediaType) -> Unit,
     onOpenDetail: (MediaId) -> Unit,
@@ -215,21 +406,32 @@ private fun DiscoverBrowse(
     intro: DiscoverIntro = DiscoverIntro(),
     muted: MutedChip = MutedChip(),
     onOpenNextPick: (() -> Unit)? = null,
+    // Held by the caller: the skeleton host's sweep is switched off when the load ends, and that recomposes
+    // the page beneath it, so a scroll position kept here would be lost (#723).
+    scroll: ScrollState = rememberScrollState(),
+    onRetry: () -> Unit = {},
 ) {
+    val loading = state.loading
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(bottom = MuvissSpacing.bottomContent),
         verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xl),
     ) {
         // First run only (EPIC 30, #73): what the app is for, before anything else.
         if (intro.visible) DiscoverIntroCard(onDismiss = intro.onDismiss)
+        // The stored copy is showing because the refresh failed and it is past its TTL (#724).
+        if (state.discoverSaved) {
+            Box(Modifier.padding(horizontal = MuvissSpacing.l)) {
+                StaleBanner(UiText.Resource(Res.string.discover_refresh_failed), onRetry = onRetry, tag = DISCOVER_SAVED_BANNER_TAG)
+            }
+        }
         // Triage's main entry point (ADR 0010). It leads the browse because
         // an empty or thin library is exactly the state it exists to fix.
         TriageEntryCard(onOpenTriage)
         // The Pick Session (EPIC 51, #545): "What's next?" from Discover, beside the deck it is an alternative to.
-        onOpenNextPick?.let { NextPickEntryButton(onClick = it, modifier = Modifier.fillMaxWidth().testTag(NEXT_PICK_ENTRY_TAG)) }
+        onOpenNextPick?.let { WhatsNextButton(stringResource(Res.string.next_pick_entry), onClick = it, modifier = Modifier.fillMaxWidth().testTag(NEXT_PICK_ENTRY_TAG)) }
         // Muted Genres (ADR 0031): Popular and For you leave them out; this brings them back for the session.
         if (muted.available) {
             FilterChip(selected = muted.shown, onClick = muted.onToggle, label = { Text(stringResource(Res.string.show_muted)) }, modifier = Modifier.testTag(SHOW_MUTED_CHIP_TAG))
@@ -237,22 +439,28 @@ private fun DiscoverBrowse(
         // "For you" (EPIC 16) leads the browse when it has anything to show;
         // MediaCarousel itself renders nothing while state.forYou is empty
         // (no library signal yet), so no separate visibility check is needed.
-        MediaCarousel(stringResource(Res.string.carousel_for_you), state.forYou, onOpenDetail)
-        GenreChipRow(stringResource(Res.string.genres_movies), state.movieGenres) { onSelectGenre(it, MediaType.MOVIE) }
-        GenreChipRow(stringResource(Res.string.genres_tv), state.tvGenres) { onSelectGenre(it, MediaType.TV) }
-        MediaCarousel(stringResource(Res.string.carousel_popular_movies), state.popularMovies, onOpenDetail)
-        MediaCarousel(stringResource(Res.string.carousel_popular_tv), state.popularTv, onOpenDetail)
+        when {
+            state.forYou.isNotEmpty() -> MediaCarousel(stringResource(Res.string.carousel_for_you), state.forYou, onOpenDetail)
+            state.forYouSkeleton -> CarouselSkeleton(stringResource(Res.string.carousel_for_you))
+        }
+        GenreSection(stringResource(Res.string.genres_movies), state.movieGenres, loading) { onSelectGenre(it, MediaType.MOVIE) }
+        GenreSection(stringResource(Res.string.genres_tv), state.tvGenres, loading) { onSelectGenre(it, MediaType.TV) }
+        PopularSection(stringResource(Res.string.carousel_popular_movies), state.popularMovies, loading, onOpenDetail)
+        PopularSection(stringResource(Res.string.carousel_popular_tv), state.popularTv, loading, onOpenDetail)
     }
 }
 
+/** Test tag of the banner that says Discover is showing what was stored, because the refresh failed (#724). */
+internal const val DISCOVER_SAVED_BANNER_TAG = "discoverSavedBanner"
+
 /** The "show muted" chip: whether it is offered, whether it is on, and what tapping it does. */
-private class MutedChip(val available: Boolean = false, val shown: Boolean = false, val onToggle: () -> Unit = {})
+internal class MutedChip(val available: Boolean = false, val shown: Boolean = false, val onToggle: () -> Unit = {})
 
 /** Test tag of the chip that lifts muting for the session (ADR 0031). */
 const val SHOW_MUTED_CHIP_TAG = "showMutedChip"
 
 /** Whether the first-run intro shows, and what dismissing it does. Bundled so DiscoverBrowse stays under detekt's parameter budget. */
-private class DiscoverIntro(val visible: Boolean = false, val onDismiss: () -> Unit = {})
+internal class DiscoverIntro(val visible: Boolean = false, val onDismiss: () -> Unit = {})
 
 /**
  * The one-time Discover intro (EPIC 30, #73): the app's three moves, once, on

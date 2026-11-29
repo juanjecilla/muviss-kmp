@@ -8,10 +8,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
+import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
-import com.codingpit.muviss.feature.search.domain.GenresUseCase
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.MoreLikeThisUseCase
+import com.codingpit.muviss.feature.search.domain.NoDiscoverCache
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
 import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
 import com.codingpit.muviss.feature.search.domain.SimilarMediaUseCase
@@ -73,6 +74,17 @@ class NextPickEntryTest {
     }
 
     @Test
+    fun a_finished_title_opens_the_session_anchored_on_itself() = runComposeUiTest {
+        // "More like the one you just finished" (#664): the entry hands back the title it is on.
+        val anchors = mutableListOf<MediaId>()
+        setContent { DetailWithEntry(WatchStatus.FINISHED, onOpenNextPick = { anchors += it }) }
+        waitForIdle()
+
+        onNodeWithTag(NEXT_PICK_ENTRY_TAG).assertExists().performClick()
+        assertEquals(listOf(MediaId.tmdbMovie("603")), anchors)
+    }
+
+    @Test
     fun a_finished_title_offers_what_s_next() = runComposeUiTest {
         setContent { DetailWithEntry(WatchStatus.FINISHED, onOpenNextPick = {}) }
         waitForIdle()
@@ -105,25 +117,40 @@ class NextPickEntryTest {
     }
 }
 
+/** The behaviour tests' frame: the screen under its own theme. */
 @Composable
-private fun DiscoverWithEntry(onOpenNextPick: (() -> Unit)?) {
+internal fun DiscoverWithEntry(onOpenNextPick: (() -> Unit)?, darkTheme: Boolean = false) {
+    MuvissTheme(darkTheme = darkTheme) { DiscoverWithEntryContent(onOpenNextPick) }
+}
+
+/**
+ * The screen without a theme, for [NextPickEntryGoldenTest], which installs its own around `GoldenSurface`. A theme
+ * inside the frame would replace the pinned typography and leave the frame's background unpainted.
+ */
+@Composable
+internal fun DiscoverWithEntryContent(onOpenNextPick: (() -> Unit)?) {
     val repo = FakeRepo()
     val viewModel = SearchViewModel(
         SearchMediaUseCase(repo),
         DiscoverMediaUseCase(repo),
-        GenresUseCase(repo),
         RecommendationsUseCase(repo),
         FakeSearchCollectionApi(),
         FakeTriageApi(),
         FakeMutingApi(),
+        DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
     )
-    MuvissTheme(darkTheme = false) {
-        SearchScreen(viewModel = viewModel, onOpenDetail = {}, onOpenTriage = {}, onOpenNextPick = onOpenNextPick)
-    }
+    SearchScreen(viewModel = viewModel, onOpenDetail = {}, onOpenTriage = {}, onOpenNextPick = onOpenNextPick)
 }
 
+/** The behaviour tests' frame: the screen under its own theme. */
 @Composable
-private fun DetailWithEntry(status: WatchStatus?, onOpenNextPick: (() -> Unit)?) {
+internal fun DetailWithEntry(status: WatchStatus?, onOpenNextPick: ((MediaId) -> Unit)?, darkTheme: Boolean = false) {
+    MuvissTheme(darkTheme = darkTheme) { DetailWithEntryContent(status, onOpenNextPick) }
+}
+
+/** The screen without a theme; see [DiscoverWithEntryContent]. */
+@Composable
+internal fun DetailWithEntryContent(status: WatchStatus?, onOpenNextPick: ((MediaId) -> Unit)?) {
     val mediaId = MediaId.tmdbMovie("603")
     val repo = FakeDetailRepo(details = MediaDetails(MediaSummary(mediaId, "The Matrix", year = 1999)))
     val collection = FakeCollectionApi()
@@ -136,7 +163,5 @@ private fun DetailWithEntry(status: WatchStatus?, onOpenNextPick: (() -> Unit)?)
         MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
         FakeClock(0L),
     )
-    MuvissTheme(darkTheme = false) {
-        DetailScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {}, onOpenEpisode = {}, onOpenNextPick = onOpenNextPick)
-    }
+    DetailScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {}, onOpenEpisode = {}, onOpenNextPick = onOpenNextPick)
 }

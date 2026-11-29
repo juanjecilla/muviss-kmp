@@ -3,12 +3,14 @@
 package com.codingpit.muviss.feature.progress.domain
 
 import app.cash.turbine.test
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,12 +41,14 @@ class WatchNextUseCaseTest {
         repository: FakeProgressRepository,
         catalogs: Map<MediaId, List<Season>> = mapOf(show to seasons),
         store: InMemoryEpisodeCatalogStore = InMemoryEpisodeCatalogStore(),
+        countSpecials: Boolean = false,
     ) = WatchNextUseCase(
         { collectionApi },
         ObserveSeenEpisodesUseCase(repository),
         ObserveLastWatchedAtUseCase(repository),
-        EpisodeCatalogCache(FetchEpisodeCatalogUseCase(MapEpisodeCatalogSource(catalogs)), store),
+        EpisodeCatalogCache(FetchEpisodeCatalogUseCase(MapEpisodeCatalogSource(catalogs)), store, DataEraseFence()),
         FakeClock(today),
+        flowOf(countSpecials),
     )
 
     @Test
@@ -163,6 +167,73 @@ class WatchNextUseCaseTest {
         val first = watchNext().first()
         assertEquals(listOf("Firefly"), first.map { it.title })
         assertNull(first.single().nextEpisode)
+    }
+
+    /** A season 0 special that aired before today and was never watched (ADR 0037). */
+    private val special = Season(0, "Specials", listOf(testEpisode(show, 0, 1, 40)))
+
+    /**
+     * Regular episodes all seen, one aired special unseen: nothing regular is left to name, so the title has no
+     * next episode and must leave Watch Next instead of prompting for the special.
+     */
+    @Test
+    fun drops_a_title_whose_only_unseen_aired_episodes_are_specials() = runTest {
+        val repository = FakeProgressRepository()
+        repository.setSeen(ep1, true)
+        repository.setSeen(ep2, true)
+        val watchNext = useCase(
+            FakeCollectionApi(listOf(collectionSummary(show))),
+            repository,
+            catalogs = mapOf(show to seasons + special),
+            countSpecials = true,
+        )
+
+        watchNext().test {
+            var items = awaitItem()
+            while (items.isNotEmpty()) items = awaitItem()
+            assertEquals(emptyList(), items)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun keeps_a_title_with_an_unseen_regular_episode_even_when_a_special_is_unseen() = runTest {
+        val watchNext = useCase(
+            FakeCollectionApi(listOf(collectionSummary(show))),
+            FakeProgressRepository(),
+            catalogs = mapOf(show to seasons + special),
+            countSpecials = true,
+        )
+
+        watchNext().test {
+            var item = awaitItem().firstOrNull()
+            while (item?.nextEpisode == null) item = awaitItem().firstOrNull()
+            assertEquals(ep1, item.nextEpisode?.id)
+            assertEquals(3, item.airedCount)
+            assertTrue(item.catalogLoaded)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    /** A title whose catalog has not arrived keeps its row: nothing aired is known, so it is not "only specials". */
+    @Test
+    fun keeps_a_title_whose_catalog_has_not_arrived() = runTest {
+        // A failed fetch leaves nothing stored or cached, so the catalog is genuinely absent (not loaded but empty).
+        val unavailable = object : EpisodeCatalogSource {
+            override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = Result.failure(IllegalStateException("catalog unavailable"))
+        }
+        val watchNext = WatchNextUseCase(
+            { FakeCollectionApi(listOf(collectionSummary(show, title = "Firefly"))) },
+            ObserveSeenEpisodesUseCase(FakeProgressRepository()),
+            ObserveLastWatchedAtUseCase(FakeProgressRepository()),
+            EpisodeCatalogCache(FetchEpisodeCatalogUseCase(unavailable), InMemoryEpisodeCatalogStore(), DataEraseFence()),
+            FakeClock(today),
+        )
+
+        val first = watchNext().first().single()
+        assertEquals(false, first.catalogLoaded)
+        assertEquals(0, first.airedCount)
+        assertEquals(false, first.hasOnlySpecialsLeft)
     }
 
     private val older = MediaId.tmdbTv("2")

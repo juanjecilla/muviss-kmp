@@ -14,6 +14,8 @@ import com.codingpit.muviss.core.database.DeviceBackupExclusion
 import com.codingpit.muviss.core.database.EpisodePlayQueries
 import com.codingpit.muviss.core.database.EpisodeProgressQueries
 import com.codingpit.muviss.core.database.MediaListQueries
+import com.codingpit.muviss.core.database.MutedGenreChoiceQueries
+import com.codingpit.muviss.core.database.MutedGenreQueries
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.database.ProfileQueries
 import com.codingpit.muviss.core.database.TasteProfileQueries
@@ -39,6 +41,8 @@ import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
 import com.codingpit.muviss.core.database.ListEntry as ListEntryRow
 import com.codingpit.muviss.core.database.MediaList as MediaListRow
+import com.codingpit.muviss.core.database.MutedGenre as MutedGenreRow
+import com.codingpit.muviss.core.database.MutedGenreChoice as MutedGenreChoiceRow
 import com.codingpit.muviss.core.database.Profile as ProfileRow
 import com.codingpit.muviss.core.database.TasteProfile as TasteProfileRow
 import com.codingpit.muviss.core.database.TriageDecision as TriageDecisionRow
@@ -80,21 +84,22 @@ class SqlDelightSettingsRepository(
         .onStart { ensureRow() }
         .map { row -> row?.toDomain() ?: AppSettings() }
 
+    // A Display Preference (ADR 0036): the value and the group's stamp are one statement, so they commit together.
     override suspend fun setTheme(theme: AppTheme) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateTheme(theme.name)
+        settingsQueries.updateThemeStamped(theme.name, clock.nowEpochMs())
         Unit
     }
 
     override suspend fun setLanguage(language: String) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateLanguage(language)
+        settingsQueries.updateLanguageStamped(language, clock.nowEpochMs())
         Unit
     }
 
     override suspend fun setRegion(region: String) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateRegion(region)
+        settingsQueries.updateRegionStamped(region, clock.nowEpochMs())
         Unit
     }
 
@@ -151,7 +156,7 @@ class SqlDelightSettingsRepository(
 
     override suspend fun setMutedGenresInSearch(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
-        settingsQueries.updateMutedGenresInSearch(enabled)
+        settingsQueries.updateMutedGenresInSearchStamped(enabled, clock.nowEpochMs())
         Unit
     }
 
@@ -160,20 +165,24 @@ class SqlDelightSettingsRepository(
             formatVersion = MuvissDataExport.CURRENT_FORMAT_VERSION,
             appVersion = appVersion.versionName,
             exportedAtEpochMs = clock.nowEpochMs(),
-            collection = exportQueries.collection.selectAll().awaitAsList().map { it.toExport() },
+            collection = exportQueries.collection.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
             progress = exportQueries.progress.selectAll().awaitAsList().map { it.toExport() },
-            triage = exportQueries.triage.selectAll().awaitAsList().map { it.toExport() },
-            plays = exportQueries.plays.selectAll().awaitAsList().map { it.toExport() },
-            snoozes = exportQueries.snoozes.selectAll().awaitAsList().map { it.toExport() },
+            triage = exportQueries.triage.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
+            plays = exportQueries.plays.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
+            snoozes = exportQueries.snoozes.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
             lists = exportQueries.lists.selectAllListsForExport().awaitAsList().map { it.toExport() },
             listEntries = exportQueries.lists.selectAllEntriesForExport().awaitAsList().map { it.toExport() },
             profile = exportQueries.profile.selectProfile().awaitAsOneOrNull()?.toExport(),
             settings = settingsQueries.selectSettings().awaitAsOneOrNull()?.toExport(),
-            tasteProfile = exportQueries.tasteProfile.selectAll().awaitAsList().map { it.toExport() },
+            tasteProfile = exportQueries.tasteProfile.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
+            mutedGenreChoice = exportQueries.mutedGenreChoice.select().awaitAsOneOrNull()?.toExport(),
+            mutedGenres = exportQueries.mutedGenres.selectAll().awaitAsList().map { it.toExport() },
         )
         json.encodeToString(export)
     }
 
+    // `observeSettings()` calls this from `onStart`, which runs in the collector's context. A main-dispatcher
+    // collector therefore needs the IO boundary here, not only on the upstream query.
     private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
 
     // A restored backup from a newer build can store a theme this one does not know; it is kept
@@ -208,6 +217,7 @@ class SqlDelightSettingsRepository(
         notificationsMuted = notificationsMuted,
         rating = rating?.toInt(),
         note = note,
+        deleted = deleted,
     )
 
     private fun TriageDecisionRow.toExport(): TriageDecisionExport = TriageDecisionExport(
@@ -219,6 +229,10 @@ class SqlDelightSettingsRepository(
         decidedAtEpochMs = decidedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
         resolved = resolved,
+        createdEntry = createdEntry,
+        entryAddedAtEpochMs = entryAddedAtEpochMs,
+        tickedEpisodeIds = tickedEpisodeIds,
+        deleted = deleted,
     )
 
     private fun EpisodeProgressRow.toExport(): EpisodeProgressExport = EpisodeProgressExport(
@@ -236,6 +250,7 @@ class SqlDelightSettingsRepository(
         value = itemValue,
         label = label,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun EpisodePlayRow.toExport(): EpisodePlayExport = EpisodePlayExport(
@@ -243,6 +258,7 @@ class SqlDelightSettingsRepository(
         mediaId = mediaId,
         watchedAtEpochMs = watchedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun TriageSnoozeRow.toExport(): TriageSnoozeExport = TriageSnoozeExport(
@@ -255,6 +271,7 @@ class SqlDelightSettingsRepository(
         snoozedAtEpochMs = snoozedAtEpochMs,
         dueAtEpochDay = dueAtEpochDay,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun MediaListRow.toExport(): MediaListExport = MediaListExport(
@@ -262,6 +279,7 @@ class SqlDelightSettingsRepository(
         name = name,
         createdAtEpochMs = createdAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun ListEntryRow.toExport(): ListEntryExport = ListEntryExport(
@@ -269,6 +287,7 @@ class SqlDelightSettingsRepository(
         mediaId = mediaId,
         addedAtEpochMs = addedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun AppSettingsRow.toExport(): SettingsExport = SettingsExport(
@@ -283,6 +302,20 @@ class SqlDelightSettingsRepository(
         triageSnoozePlacement = triageSnoozePlacement,
         mutedGenres = mutedGenres,
         mutedGenresInSearch = mutedGenresInSearch,
+        displayPreferencesUpdatedAtEpochMs = displayPreferencesUpdatedAtEpochMs,
+    )
+
+    private fun MutedGenreChoiceRow.toExport(): MutedGenreChoiceExport = MutedGenreChoiceExport(
+        defaultsAtChoice = defaultsAtChoice,
+        updatedAtEpochMs = updatedAtEpochMs,
+    )
+
+    private fun MutedGenreRow.toExport(): MutedGenreExport = MutedGenreExport(
+        mediaType = mediaType,
+        genreId = genreId.toInt(),
+        name = name,
+        deleted = deleted,
+        updatedAtEpochMs = updatedAtEpochMs,
     )
 
     private fun ProfileRow.toExport(): ProfileExport = ProfileExport(displayName = displayName, avatarId = avatarId)
@@ -302,4 +335,6 @@ class ExportQueries(database: MuvissDatabase) {
     val lists: MediaListQueries = database.mediaListQueries
     val profile: ProfileQueries = database.profileQueries
     val tasteProfile: TasteProfileQueries = database.tasteProfileQueries
+    val mutedGenres: MutedGenreQueries = database.mutedGenreQueries
+    val mutedGenreChoice: MutedGenreChoiceQueries = database.mutedGenreChoiceQueries
 }

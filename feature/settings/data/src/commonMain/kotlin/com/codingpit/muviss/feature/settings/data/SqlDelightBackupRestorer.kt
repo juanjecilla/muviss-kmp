@@ -20,6 +20,9 @@ import kotlinx.serialization.json.Json
  * the sync server has not seen. Ties keep the local row, so restoring the same
  * file twice changes nothing the second time.
  *
+ * A tombstone in the file is restored as one (#1074): a removal made on another device
+ * removes the row here too, unless this device changed it more recently.
+ *
  * After the rows, the same reconciliation a sync pull runs (`RemoteApplier`):
  * plays for un-ticked episodes are tombstoned, a tick with no play gets one,
  * and `airedEpisodes` is raised to the ticked count. A backup's ticks and its
@@ -35,15 +38,16 @@ class SqlDelightBackupRestorer(
 ) : BackupRestorer {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val displayPreferences = DisplayPreferencesRestorer(database)
 
     override suspend fun summarize(content: String): BackupSummary {
         val backup = decode(content)
         return BackupSummary(
             formatVersion = backup.formatVersion,
             exportedAtEpochMs = backup.exportedAtEpochMs,
-            titleCount = backup.collection.size,
+            titleCount = backup.collection.count { !it.deleted },
             episodeCount = backup.progress.count { it.seen },
-            listCount = backup.lists.size,
+            listCount = backup.lists.count { !it.deleted },
         )
     }
 
@@ -61,7 +65,9 @@ class SqlDelightBackupRestorer(
                 backup.lists.forEach { tally.count(restoreList(it)) }
                 backup.listEntries.forEach { tally.count(restoreListEntry(it)) }
                 backup.profile?.let { restoreProfile(it) }
-                backup.settings?.let { restoreSettings(it) }
+                backup.settings?.let { displayPreferences.restoreGroup(it) }
+                backup.mutedGenreChoice?.let { displayPreferences.restoreChoice(it) }
+                backup.mutedGenres.forEach { tally.count(displayPreferences.restoreDecision(it)) }
 
                 val mediaIds = buildSet {
                     backup.collection.mapTo(this) { it.mediaId }
@@ -97,9 +103,6 @@ class SqlDelightBackupRestorer(
         }
     }
 
-    /** True when [incoming] should replace a local row stamped [localUpdatedAt] (null: there is none). */
-    private fun wins(incoming: Long, localUpdatedAt: Long?): Boolean = localUpdatedAt == null || incoming > localUpdatedAt
-
     private suspend fun restoreCollectionEntry(row: CollectionEntryExport): Boolean {
         val local = database.collectionEntryQueries.selectById(row.mediaId).awaitAsOneOrNull()
         if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return false
@@ -118,7 +121,7 @@ class SqlDelightBackupRestorer(
             addedAtEpochMs = row.addedAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
             notificationsMuted = row.notificationsMuted,
             rating = row.rating?.toLong(),
             note = row.note,
@@ -156,7 +159,7 @@ class SqlDelightBackupRestorer(
             watchedAtEpochMs = row.watchedAtEpochMs,
             updatedAtEpochMs = stamp,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -174,7 +177,10 @@ class SqlDelightBackupRestorer(
             resolved = row.resolved,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
+            createdEntry = row.createdEntry,
+            entryAddedAtEpochMs = row.entryAddedAtEpochMs,
+            tickedEpisodeIds = row.tickedEpisodeIds,
         )
         return true
     }
@@ -193,7 +199,7 @@ class SqlDelightBackupRestorer(
             dueAtEpochDay = row.dueAtEpochDay,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -201,7 +207,8 @@ class SqlDelightBackupRestorer(
     /**
      * Per-row last-write-wins on the item's stamp, like every other row here. A
      * restored item is written dirty so the next sync carries it to the account, and
-     * a local tombstone newer than the file keeps the item removed.
+     * a local tombstone newer than the file keeps the item removed, and a tombstone
+     * in the file removes an older live item here (#1070).
      */
     private suspend fun restoreTasteProfileItem(row: TasteProfileItemExport): Boolean {
         val local = database.tasteProfileQueries.selectById(row.id).awaitAsOneOrNull()
@@ -213,7 +220,7 @@ class SqlDelightBackupRestorer(
             label = row.label,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -227,7 +234,7 @@ class SqlDelightBackupRestorer(
             createdAtEpochMs = row.createdAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -241,7 +248,7 @@ class SqlDelightBackupRestorer(
             addedAtEpochMs = row.addedAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -258,29 +265,6 @@ class SqlDelightBackupRestorer(
             database.profileQueries.updateDisplayName(profile.displayName)
             database.profileQueries.updateAvatar(profile.avatarId)
         }
-    }
-
-    /**
-     * Preferences carry no timestamp either, so they restore field by field and only over a field the
-     * person has not changed on this device: one still at its first-run default takes the backup's value,
-     * one already set keeps its own (a restore merges, it never replaces). A value of a newer build that
-     * this one does not know is stored as is, like `appSettings` does.
-     */
-    private suspend fun restoreSettings(backup: SettingsExport) {
-        val queries = database.appSettingsQueries
-        queries.ensureRow()
-        val local = queries.selectSettings().awaitAsOneOrNull() ?: return
-        if (local.theme == DEFAULT_THEME) queries.updateTheme(backup.theme)
-        if (local.language == DEFAULT_LANGUAGE) queries.updateLanguage(backup.language)
-        if (local.region == DEFAULT_REGION) queries.updateRegion(backup.region)
-        if (local.animationsEnabled) queries.updateAnimationsEnabled(backup.animationsEnabled)
-        if (local.triageDeckAnimations) queries.updateTriageDeckAnimations(backup.triageDeckAnimations)
-        if (local.tickAnimations) queries.updateTickAnimations(backup.tickAnimations)
-        if (local.triageControlScheme == DEFAULT_SCHEME) queries.updateTriageControlScheme(backup.triageControlScheme)
-        if (local.triageSnoozePeriod == DEFAULT_SNOOZE_PERIOD) queries.updateTriageSnoozePeriod(backup.triageSnoozePeriod)
-        if (local.triageSnoozePlacement == DEFAULT_SNOOZE_PLACEMENT) queries.updateTriageSnoozePlacement(backup.triageSnoozePlacement)
-        if (local.mutedGenres == DEFAULT_MUTED_GENRES) queries.updateMutedGenres(backup.mutedGenres)
-        if (!local.mutedGenresInSearch) queries.updateMutedGenresInSearch(backup.mutedGenresInSearch)
     }
 
     private class Tally {
@@ -301,15 +285,5 @@ class SqlDelightBackupRestorer(
         // Profile.sq's `ensureRow` defaults.
         const val DEFAULT_DISPLAY_NAME = "You"
         const val DEFAULT_AVATAR = "indigo"
-
-        // A fresh `appSettings` row, as `ensureRow` seeds it. Mirrors AppSettings.sq: a field equal to
-        // its seed has not been chosen, so a restore may fill it.
-        const val DEFAULT_THEME = "SYSTEM"
-        const val DEFAULT_LANGUAGE = ""
-        const val DEFAULT_REGION = "US"
-        const val DEFAULT_SCHEME = "FOUR_WAY"
-        const val DEFAULT_SNOOZE_PERIOD = "ONE_WEEK"
-        const val DEFAULT_SNOOZE_PLACEMENT = "MIXED_IN"
-        const val DEFAULT_MUTED_GENRES = "tv:10767:Talk;tv:10763:News;tv:10764:Reality"
     }
 }

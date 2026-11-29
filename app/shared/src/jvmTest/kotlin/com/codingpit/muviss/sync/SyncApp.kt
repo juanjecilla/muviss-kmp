@@ -5,10 +5,13 @@ import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.flags.FeatureFlags
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
+import com.codingpit.muviss.core.sync.NoOpTitleRefresher
+import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
@@ -17,6 +20,7 @@ import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncTiming
+import com.codingpit.muviss.core.sync.TitleRefresher
 import com.codingpit.muviss.core.sync.supabase.createSupabaseSyncBackend
 import com.codingpit.muviss.core.testing.CountingDriver
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
@@ -40,6 +44,7 @@ import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 
 internal const val FAKE_PROJECT_URL = "https://project.supabase.co"
+private const val OAUTH_REDIRECT = "muviss://auth-callback"
 
 /** A clock that reads whatever [nowMs] says, so a test can tie it to a scheduler or to the wall clock. */
 internal class LambdaClock(private val nowMs: () -> Long) : AppClock {
@@ -77,6 +82,7 @@ internal class SyncApp(
     entitlement: Entitlement = Entitlement.Active,
     backgroundAvailable: Boolean = true,
     timing: SyncTiming? = null,
+    remoteConfig: RemoteConfig? = null,
 ) {
     val driver = CountingDriver(inMemoryDriver())
     val database = MuvissDatabase(driver)
@@ -103,6 +109,13 @@ internal class SyncApp(
                     }
                 }
                 single<EntitlementProvider> { entitlements }
+                if (remoteConfig != null) single<RemoteConfig> { remoteConfig }
+                // A pull that touches a title hands it to the collection bridge, which refetches its
+                // metadata from TMDB over the network. Its continuation then resumes on an HTTP thread while
+                // the test thread drives the UnconfinedTestDispatcher: the race behind #1045. No sync test
+                // here asserts on metadata, so the refresh is switched off at the seam. This fixture's module is
+                // appended after `appModules`, so its binding wins over `collectionSyncBridgeModule`.
+                single<TitleRefresher> { NoOpTitleRefresher }
                 single<SyncBackend> {
                     createSupabaseSyncBackend(
                         client = HttpClient(server.engine) {
@@ -143,6 +156,17 @@ internal class SyncApp(
         koin.get<SyncSessionStore>().save(
             SyncSession(SyncBackendId.SUPABASE, userId, "$userId@example.com", "access-$userId", "refresh-$userId", null),
         )
+    }
+
+    /**
+     * Signs in as [userId] through the path a real sign-in takes: begin the OAuth attempt, then
+     * complete it with the code the server issued for that account. Unlike [signIn], this works
+     * after a sign-out, because the backend's in-memory session is set, not read back from the store.
+     */
+    suspend fun signInWithOAuth(userId: String = this.userId) {
+        val backend = koin.get<SyncBackend>()
+        backend.beginOAuth(OAuthProvider.GOOGLE, OAUTH_REDIRECT).getOrThrow()
+        backend.completeOAuth(server.issueOAuthCode(userId)).getOrThrow()
     }
 
     /** Starts what `MuvissApp` and `MuvissApplication` start: the coordinator. */

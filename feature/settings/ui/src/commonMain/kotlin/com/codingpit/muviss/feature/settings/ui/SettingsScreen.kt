@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +65,8 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.action_close
 import com.codingpit.muviss.feature.settings.ui.generated.resources.animations
 import com.codingpit.muviss.feature.settings.ui.generated.resources.animations_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.app_version
+import com.codingpit.muviss.feature.settings.ui.generated.resources.count_specials
+import com.codingpit.muviss.feature.settings.ui.generated.resources.count_specials_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.crash_reports
 import com.codingpit.muviss.feature.settings.ui.generated.resources.crash_reports_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.delete_all
@@ -236,11 +239,11 @@ fun SettingsScreen(
             onClick = onOpenMutedGenres,
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        ActionRow(
-            icon = MuvissIcons.Favorite,
-            label = stringResource(Res.string.taste_profile_title),
-            value = stringResource(Res.string.taste_profile_row_hint),
-            onClick = onOpenTasteProfile,
+        SwitchRow(
+            label = stringResource(Res.string.count_specials),
+            description = stringResource(Res.string.count_specials_body),
+            checked = state.countSpecialsTowardProgress,
+            onToggle = viewModel::onCountSpecialsToggled,
         )
         if (tmdbKey != null) {
             val keyState by tmdbKey.state.collectAsStateWithLifecycle()
@@ -296,9 +299,11 @@ fun SettingsScreen(
             onToggle = viewModel::onTriageDeckAnimationsToggled,
         )
 
+        // "Your taste" lives here, not in Content: it is what the What's next? suggestions read (#541).
+        // Not gated on nextPick: the row opens the Taste Profile editor whether or not the prompt rows exist.
+        SectionOverline(stringResource(Res.string.section_next_pick), topPadding = true)
         if (nextPick != null) {
             val nextPickState by nextPick.state.collectAsStateWithLifecycle()
-            SectionOverline(stringResource(Res.string.section_next_pick), topPadding = true)
             SwitchRow(
                 label = stringResource(Res.string.next_pick_prompt),
                 description = stringResource(Res.string.next_pick_prompt_body),
@@ -322,7 +327,15 @@ fun SettingsScreen(
                 selectedCode = nextPickState.resultMode.name,
                 onSelect = { name -> nextPick.onResultModeSelected(ResultMode.fromStored(name)) },
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
+        ActionRow(
+            icon = MuvissIcons.Favorite,
+            label = stringResource(Res.string.taste_profile_title),
+            value = stringResource(Res.string.taste_profile_row_hint),
+            onClick = onOpenTasteProfile,
+            modifier = Modifier.testTag(TASTE_PROFILE_ROW_TAG),
+        )
 
         SectionOverline(stringResource(Res.string.section_data), topPadding = true)
         ActionRow(
@@ -432,18 +445,22 @@ private fun AppTheme.label(): StringResource = when (this) {
  * denied permission is sticky, so the switch above would store a preference
  * that does nothing; this says so and opens the one place it can be fixed.
  * Re-checked on resume, because that is how the user comes back from there.
+ *
+ * The state starts unknown (`null`), not from the synchronous `blocked()`: on iOS
+ * that is a cache that can predate a change made in iOS Settings, so the first
+ * frame would show a stale line (#856). Nothing is shown until the OS has answered.
  */
 @Composable
 private fun NotificationsBlockedNote(enabledInApp: Boolean) {
     val system = LocalSystemNotificationSettings.current
-    var blocked by remember { mutableStateOf(system.blocked()) }
+    var blocked by remember { mutableStateOf<Boolean?>(null) }
     val scope = rememberCoroutineScope()
     LifecycleResumeEffect(system) {
-        // Awaited, not the cached blocked(): iOS only answers asynchronously.
-        val check = scope.launch { blocked = system.blockedNow() }
+        // Asked of the OS now: iOS answers only asynchronously and there is no cache to read (#864).
+        val check = scope.launch { blocked = system.statusNow().blocked }
         onPauseOrDispose { check.cancel() }
     }
-    if (!enabledInApp || !blocked) return
+    if (!enabledInApp || blocked != true) return
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().testTag(NOTIFICATIONS_BLOCKED_TAG),
@@ -579,8 +596,16 @@ private fun ActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        // The label keeps its own width and the value takes the rest, right-aligned (#810). Weighting the label
+        // gave the long hint ("Genres, formats, services, languages") the larger share, so "Your taste" wrapped.
+        Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
         Icon(
             MuvissIcons.ChevronRight,
             contentDescription = null,
@@ -727,6 +752,7 @@ private fun TriageControlScheme.displayName(): String = stringResource(
 )
 
 internal const val NEXT_PICK_PROMPT_TAG = "nextPickPrompt"
+internal const val TASTE_PROFILE_ROW_TAG = "tasteProfileRow"
 internal const val REPLAY_INTRODUCTION_TAG = "replayIntroduction"
 internal const val FEATURE_REQUEST_TAG = "featureRequest"
 internal const val BUG_REPORT_TAG = "bugReport"

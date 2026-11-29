@@ -222,6 +222,9 @@ internal fun TriageDecisionRow.toChange() = TriageDecisionChange(
     resolved = resolved,
     updatedAtEpochMs = updatedAtEpochMs,
     deleted = deleted,
+    createdEntry = createdEntry,
+    entryAddedAtEpochMs = entryAddedAtEpochMs,
+    tickedEpisodeIds = tickedEpisodeIds,
 )
 
 internal fun TriageSnoozeRow.toChange() = TriageSnoozeChange(

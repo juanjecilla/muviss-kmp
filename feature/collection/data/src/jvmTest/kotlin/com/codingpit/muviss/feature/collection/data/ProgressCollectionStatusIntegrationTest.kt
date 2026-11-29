@@ -9,11 +9,16 @@ import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
+import com.codingpit.muviss.feature.progress.data.SqlDelightEpisodeCatalogStore
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
-import com.codingpit.muviss.feature.progress.domain.EpisodeOrdering
+import com.codingpit.muviss.feature.progress.domain.CatalogAiredCoverage
+import com.codingpit.muviss.feature.progress.domain.MarkSeasonAiredSeenUseCase
+import com.codingpit.muviss.feature.progress.domain.RecordPlayUseCase
+import com.codingpit.muviss.feature.progress.domain.ToggleEpisodeSeenUseCase
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
@@ -31,6 +36,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 private class StatusTestDispatchers(d: CoroutineDispatcher) : AppDispatchers {
     override val default = d
@@ -63,6 +69,8 @@ private class RealSeenEpisodesProgressApi(private val repository: SqlDelightProg
     override suspend fun recordPlay(episodeId: EpisodeId) = repository.recordPlay(episodeId)
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = repository.removeLatestPlay(episodeId)
     override suspend fun clearPlays(episodeId: EpisodeId) = repository.clearPlays(episodeId)
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = repository.recordFirstPlays(episodeIds, watchedAtEpochMs)
+    override suspend fun removePlay(playId: String) = repository.removePlay(playId)
 
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(EpisodeOrdering.airedBy(listOf(season), todayEpochDay))
 
@@ -221,5 +229,213 @@ class ProgressCollectionStatusIntegrationTest {
             assertEquals(WatchStatus.WATCHED, entry.status)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun an_episode_that_airs_on_the_local_day_but_not_the_utc_day_is_counted_and_ticked_on_the_same_day() = runTest {
+        // UTC+10 at 01:00 on day 150 is 15:00 on day 149 in UTC. The episode is dated day 150: aired for the
+        // person, not yet for UTC. The stored aired count and the bulk tick must read the same day (#675), or
+        // the Library throws on seen > aired.
+        val zoneClock = FakeClock(epochMsAtStartOfDay(149) + 15 * HOUR, utcOffsetMs = 10 * HOUR)
+        val db = inMemoryDatabase()
+        val dispatchers = StatusTestDispatchers(UnconfinedTestDispatcher())
+        val progressRepository = SqlDelightProgressRepository(db.episodeProgressQueries, db.episodePlayQueries, dispatchers, zoneClock, NoOpWidgetRefresher)
+        val zoneProgress = RealSeenEpisodesProgressApi(progressRepository)
+        val zoneCollection = SqlDelightCollectionRepository(db.collectionEntryQueries, dispatchers, zoneClock)
+        val localToday = episode(1, 1, airDay = 150)
+        val seasons = listOf(Season(1, "S1", listOf(localToday)))
+        zoneCollection.upsertSnapshot(details(seasons, ProductionStatus.RETURNING))
+
+        zoneCollection.observeEntry(show).test {
+            awaitItem()
+
+            zoneProgress.markShowAiredSeen(seasons, zoneClock.todayEpochDay())
+
+            val entry = awaitItem()!!
+            assertEquals(1, entry.airedEpisodes, "the stored count is taken on the local day, as the tick is")
+            assertEquals(1, entry.seenEpisodes)
+            assertTrue(entry.seenEpisodes <= entry.airedEpisodes)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun a_stored_count_from_before_the_local_day_rolled_over_does_not_crash_a_tick_after_it() = runTest {
+        // Stored at 05:00 UTC on day 149 (still day 149 for the person at UTC+10): the episode dated 150 has not aired.
+        // The person then ticks at 15:00 UTC on day 149, which is day 150 for them, with no snapshot refresh between.
+        val zoneClock = FakeClock(epochMsAtStartOfDay(149) + 5 * HOUR, utcOffsetMs = 10 * HOUR)
+        val db = inMemoryDatabase()
+        val dispatchers = StatusTestDispatchers(UnconfinedTestDispatcher())
+        val zoneProgress = RealSeenEpisodesProgressApi(SqlDelightProgressRepository(db.episodeProgressQueries, db.episodePlayQueries, dispatchers, zoneClock, NoOpWidgetRefresher))
+        val zoneCollection = SqlDelightCollectionRepository(db.collectionEntryQueries, dispatchers, zoneClock)
+        val seasons = listOf(Season(1, "S1", listOf(episode(1, 1, airDay = 150))))
+        zoneCollection.upsertSnapshot(details(seasons, ProductionStatus.RETURNING))
+        zoneClock.advanceTo(epochMsAtStartOfDay(149) + 15 * HOUR)
+
+        zoneCollection.observeEntry(show).test {
+            awaitItem()
+
+            zoneProgress.markShowAiredSeen(seasons, zoneClock.todayEpochDay())
+
+            val entry = awaitItem()!!
+            assertTrue(entry.seenEpisodes <= entry.airedEpisodes, "seen ${entry.seenEpisodes} aired ${entry.airedEpisodes}")
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    /**
+     * #1115: a tick from a surface that never sees the show's details (the home-screen widget, the AppFunctions
+     * agent) writes progress only. The snapshot was taken before episodes 2..10 aired, so its aired count is 1.
+     * The tick must raise the aired count to what the stored catalog says has aired (ADR 0037), otherwise the
+     * entry reads as caught up after one episode.
+     */
+    @Test
+    fun a_tick_on_a_stale_snapshot_raises_aired_to_the_stored_catalog() = runTest {
+        val db = inMemoryDatabase()
+        val dispatchers = StatusTestDispatchers(UnconfinedTestDispatcher())
+        val tickClock = FakeClock(epochMsAtStartOfDay(150))
+        val repository = SqlDelightProgressRepository(db.episodeProgressQueries, db.episodePlayQueries, dispatchers, tickClock, NoOpWidgetRefresher)
+        val collection = SqlDelightCollectionRepository(db.collectionEntryQueries, dispatchers, tickClock)
+        val catalog = SqlDelightEpisodeCatalogStore(db.episodeQueries, dispatchers, tickClock)
+        val catalogSeasons = listOf(Season(1, "S1", (1..10).map { episode(1, it, airDay = 100L + it) }))
+        catalog.save(show, catalogSeasons)
+        collection.upsertSnapshot(details(listOf(Season(1, "S1", listOf(episode(1, 1, airDay = 101)))), ProductionStatus.RETURNING))
+        // What DefaultProgressApi.setEpisodeSeen runs in the app.
+        val tick = ToggleEpisodeSeenUseCase(
+            repository,
+            CatalogAiredCoverage(catalog, tickClock),
+        )
+
+        collection.observeEntry(show).test {
+            awaitItem()
+
+            tick(EpisodeId(show, 1, 1), true)
+
+            // The raise lands before the tick, so the Library may observe the snapshot with nothing seen yet. Every
+            // emission must keep seen within aired; the one after the tick is the state under test.
+            var entry = awaitItem()!!
+            while (entry.seenEpisodes == 0) {
+                assertTrue(entry.seenEpisodes <= entry.airedEpisodes)
+                entry = awaitItem()!!
+            }
+            assertEquals(1, entry.seenEpisodes)
+            assertEquals(10, entry.airedEpisodes, "nine aired episodes are unseen, so the show is not caught up")
+            assertEquals(WatchStatus.WATCHING, entry.status)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    /**
+     * The union rule (ADR 0037): a seen episode the stored catalog does not list still counts toward aired, so the
+     * raise is the size of catalog-aired plus seen, not the larger of the two. Three catalog episodes and one seen
+     * episode outside the catalog give four.
+     */
+    @Test
+    fun a_raise_counts_seen_episodes_the_catalog_does_not_list() = runTest {
+        val db = inMemoryDatabase()
+        val dispatchers = StatusTestDispatchers(UnconfinedTestDispatcher())
+        val tickClock = FakeClock(epochMsAtStartOfDay(150))
+        val repository = SqlDelightProgressRepository(db.episodeProgressQueries, db.episodePlayQueries, dispatchers, tickClock, NoOpWidgetRefresher)
+        val collection = SqlDelightCollectionRepository(db.collectionEntryQueries, dispatchers, tickClock)
+        val catalog = SqlDelightEpisodeCatalogStore(db.episodeQueries, dispatchers, tickClock)
+        catalog.save(show, listOf(Season(1, "S1", (1..3).map { episode(1, it, airDay = 100L + it) })))
+        collection.upsertSnapshot(details(listOf(Season(1, "S1", listOf(episode(1, 1, airDay = 101)))), ProductionStatus.RETURNING))
+        val outside = EpisodeId(show, 9, 1)
+        repository.setSeen(outside, true)
+        val tick = ToggleEpisodeSeenUseCase(
+            repository,
+            CatalogAiredCoverage(catalog, tickClock),
+        )
+
+        tick(EpisodeId(show, 1, 1), true)
+
+        collection.observeEntry(show).test {
+            val entry = awaitItem()!!
+            assertEquals(2, entry.seenEpisodes)
+            assertEquals(4, entry.airedEpisodes, "three catalog episodes plus the seen one outside the catalog")
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    /** A snapshot that says one episode has aired, over a stored catalog of ten aired episodes in season 1 and five in season 2. */
+    private inner class StaleRig {
+        val db = inMemoryDatabase()
+        val dispatchers = StatusTestDispatchers(UnconfinedTestDispatcher())
+        val clock = FakeClock(epochMsAtStartOfDay(150))
+        val repository = SqlDelightProgressRepository(db.episodeProgressQueries, db.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher)
+        val collection = SqlDelightCollectionRepository(db.collectionEntryQueries, dispatchers, clock)
+        val catalog = SqlDelightEpisodeCatalogStore(db.episodeQueries, dispatchers, clock)
+        val coverage = CatalogAiredCoverage(catalog, clock)
+        val season1 = Season(1, "S1", (1..10).map { episode(1, it, airDay = 100L + it) })
+        val season2 = Season(2, "S2", (1..5).map { episode(2, it, airDay = 110L + it) })
+
+        suspend fun seed(storeCatalog: Boolean = true) {
+            if (storeCatalog) catalog.save(show, listOf(season1, season2))
+            collection.upsertSnapshot(details(listOf(Season(1, "S1", listOf(episode(1, 1, airDay = 101)))), ProductionStatus.RETURNING))
+        }
+    }
+
+    /** #1125: a bulk mark on a stale snapshot raises it first, so the entry reads as still watching, not caught up. */
+    @Test
+    fun a_bulk_mark_on_a_stale_snapshot_raises_aired_before_it_ticks() = runTest {
+        val rig = StaleRig().apply { seed() }
+        val mark = MarkSeasonAiredSeenUseCase(rig.repository, rig.coverage)
+
+        rig.collection.observeEntry(show).test {
+            awaitItem()
+
+            mark(rig.season1, rig.clock.todayEpochDay())
+
+            var entry = awaitItem()!!
+            while (entry.seenEpisodes == 0) {
+                assertTrue(entry.seenEpisodes <= entry.airedEpisodes)
+                entry = awaitItem()!!
+            }
+            assertEquals(10, entry.seenEpisodes)
+            assertEquals(15, entry.airedEpisodes, "season 2 has aired too, and is unseen")
+            assertEquals(WatchStatus.WATCHING, entry.status)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    /** #1125: "Watched again" on a stale snapshot raises it from the stored catalog. */
+    @Test
+    fun a_rewatch_on_a_stale_snapshot_raises_aired_from_the_stored_catalog() = runTest {
+        val rig = StaleRig().apply { seed() }
+        val play = RecordPlayUseCase(rig.repository, rig.coverage)
+
+        rig.collection.observeEntry(show).test {
+            awaitItem()
+
+            play(EpisodeId(show, 1, 1))
+
+            var entry = awaitItem()!!
+            while (entry.seenEpisodes == 0) entry = awaitItem()!!
+            assertEquals(15, entry.airedEpisodes)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    /**
+     * #1125: Detail raises from the catalog it displays before a tick. Here the store holds nothing, so the displayed
+     * seasons are the only source of the aired count, the case Detail's first open reaches.
+     */
+    @Test
+    fun a_detail_tick_raises_aired_to_the_displayed_catalog_when_nothing_is_stored() = runTest {
+        val rig = StaleRig().apply { seed(storeCatalog = false) }
+        val displayed = listOf(rig.season1, rig.season2)
+        ToggleEpisodeSeenUseCase(rig.repository, rig.coverage)
+            .invoke(EpisodeId(show, 1, 1), true, EpisodeOrdering.airedBy(displayed, rig.clock.todayEpochDay()))
+
+        rig.collection.observeEntry(show).test {
+            val entry = awaitItem()!!
+            assertEquals(15, entry.airedEpisodes)
+            assertEquals(WatchStatus.WATCHING, entry.status)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    private companion object {
+        const val HOUR = 3_600_000L
     }
 }

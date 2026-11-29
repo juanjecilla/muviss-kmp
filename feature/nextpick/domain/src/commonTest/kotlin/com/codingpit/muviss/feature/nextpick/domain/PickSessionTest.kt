@@ -101,9 +101,70 @@ class PickSessionTest {
             session = session.skip()
         }
         assertFalse(PickQuestion.ANCHOR in rest)
-        assertFalse(PickQuestion.ERA_AND_SERVICES in rest)
         // The skipped anchor used one of the four standard slots, so Company is past the cap now.
         assertEquals(listOf(PickQuestion.FORMAT_AND_TIME, PickQuestion.MOOD), rest)
+    }
+
+    @Test
+    fun my_list_still_asks_the_era_question_because_era_ranks_the_library() {
+        // Library-only pick, no services known: the question is asked for its era chips alone.
+        val asked = questionsAskedThroughMyList(PickContext(length = SessionLength.STANDARD))
+        assertEquals(listOf(PickQuestion.FORMAT_AND_TIME, PickQuestion.MOOD, PickQuestion.ERA_AND_SERVICES), asked)
+    }
+
+    @Test
+    fun my_list_with_services_known_reaches_the_services_question_at_standard_length() {
+        val asked = questionsAskedThroughMyList(PickContext(length = SessionLength.STANDARD, servicesKnown = true))
+        assertEquals(listOf(PickQuestion.FORMAT_AND_TIME, PickQuestion.ERA_AND_SERVICES, PickQuestion.MOOD), asked)
+    }
+
+    @Test
+    fun my_list_is_not_asked_the_era_question_offline() {
+        // Offline SOURCE is never offered, so MY_LIST can't be answered: record the skip-all questions instead,
+        // otherwise this assertion passes vacuously when nothing is recorded.
+        val asked = questionsAskedWhenSkippingAll(PickContext(length = SessionLength.STANDARD, online = false, servicesKnown = true))
+        assertTrue(PickQuestion.FORMAT_AND_TIME in asked)
+        assertFalse(PickQuestion.ERA_AND_SERVICES in asked)
+    }
+
+    /** A library-only session answered with MY_LIST after any skipped questions, returning what it asked after the source. */
+    private fun questionsAskedThroughMyList(context: PickContext): List<PickQuestion> {
+        var session = PickSession.start(context)
+        val asked = mutableListOf<PickQuestion>()
+        while (session.question != null && session.question != PickQuestion.SOURCE) session = session.skip()
+        if (session.question == PickQuestion.SOURCE) session = session.answer(PickAnswer.Source(PickSource.MY_LIST))
+        while (true) {
+            val q = session.question ?: break
+            asked += q
+            session = session.skip()
+        }
+        return asked
+    }
+
+    @Test
+    fun with_services_known_the_services_question_comes_before_mood() {
+        assertEquals(
+            listOf(PickQuestion.SOURCE, PickQuestion.FORMAT_AND_TIME, PickQuestion.ERA_AND_SERVICES, PickQuestion.MOOD),
+            questionsAskedWhenSkippingAll(PickContext(length = SessionLength.STANDARD, servicesKnown = true)),
+        )
+    }
+
+    @Test
+    fun an_anchored_standard_session_with_services_known_reaches_the_services_question() {
+        val context = PickContext(length = SessionLength.STANDARD, servicesKnown = true, anchorCandidate = finished)
+        assertEquals(
+            listOf(PickQuestion.ANCHOR, PickQuestion.SOURCE, PickQuestion.FORMAT_AND_TIME, PickQuestion.ERA_AND_SERVICES),
+            questionsAskedWhenSkippingAll(context),
+        )
+    }
+
+    @Test
+    fun an_anchored_standard_session_without_services_keeps_mood_in_its_four_slots() {
+        val context = PickContext(length = SessionLength.STANDARD, anchorCandidate = finished)
+        assertEquals(
+            listOf(PickQuestion.ANCHOR, PickQuestion.SOURCE, PickQuestion.FORMAT_AND_TIME, PickQuestion.MOOD),
+            questionsAskedWhenSkippingAll(context),
+        )
     }
 
     @Test
@@ -242,5 +303,84 @@ class PickSessionTest {
         val after = session.answer(PickAnswer.Mood(picked))
         picked += PickMood.ROMANTIC
         assertEquals(setOf(PickMood.ESCAPE), after.criteria.moods)
+    }
+
+    /** Skips every question the session offers, and returns the criteria it ends with. */
+    private fun criteriaWhenSkippingAll(context: PickContext): PickCriteria {
+        var session = PickSession.start(context)
+        while (session.question != null) session = session.skip()
+        return session.criteria
+    }
+
+    @Test
+    fun a_liked_movie_format_answers_the_format_question_and_the_session_never_asks_it() {
+        val context = PickContext(
+            length = SessionLength.STANDARD,
+            answeredByProfile = setOf(PickQuestion.FORMAT_AND_TIME),
+            startingCriteria = PickCriteria(type = MediaType.MOVIE),
+        )
+        assertFalse(PickQuestion.FORMAT_AND_TIME in questionsAskedWhenSkippingAll(context))
+        assertEquals(MediaType.MOVIE, criteriaWhenSkippingAll(context).type)
+    }
+
+    @Test
+    fun a_liked_show_format_answers_the_format_question_with_a_show() {
+        val context = PickContext(
+            length = SessionLength.STANDARD,
+            answeredByProfile = setOf(PickQuestion.FORMAT_AND_TIME),
+            startingCriteria = PickCriteria(type = MediaType.TV),
+        )
+        assertFalse(PickQuestion.FORMAT_AND_TIME in questionsAskedWhenSkippingAll(context))
+        assertEquals(MediaType.TV, criteriaWhenSkippingAll(context).type)
+    }
+
+    @Test
+    fun a_format_the_profile_does_not_answer_is_still_asked() {
+        assertTrue(PickQuestion.FORMAT_AND_TIME in questionsAskedWhenSkippingAll(PickContext(length = SessionLength.STANDARD)))
+    }
+
+    /** The session as it stands when [question] is the one to answer, having skipped everything before it. */
+    private fun sessionAt(context: PickContext, question: PickQuestion): PickSession {
+        var session = PickSession.start(context)
+        while (session.question != question) session = session.skip()
+        return session
+    }
+
+    @Test
+    fun a_liked_language_sets_the_original_language_and_the_era_question_still_keeps_it() {
+        // The era question stays asked for its era and services, so it is the question that must not clear the language.
+        val context = PickContext(length = SessionLength.STANDARD, startingCriteria = PickCriteria(originalLanguage = "es"))
+        assertTrue(PickQuestion.ERA_AND_SERVICES in questionsAskedWhenSkippingAll(context))
+
+        val session = PickSession.start(context)
+        assertEquals("es", session.criteria.originalLanguage)
+        val afterEra = sessionAt(context, PickQuestion.ERA_AND_SERVICES).answer(PickAnswer.EraAndServices(PickEra.NEW, null, onlyMyServices = false))
+        assertEquals("es", afterEra.criteria.originalLanguage)
+        assertEquals(PickEra.NEW, afterEra.criteria.era)
+        assertEquals("es", criteriaWhenSkippingAll(context).originalLanguage)
+    }
+
+    @Test
+    fun a_language_answer_on_the_era_question_still_replaces_the_profiles_language() {
+        val context = PickContext(length = SessionLength.STANDARD, startingCriteria = PickCriteria(originalLanguage = "es"))
+        val session = sessionAt(context, PickQuestion.ERA_AND_SERVICES).answer(PickAnswer.EraAndServices(null, "fr", onlyMyServices = false))
+        assertEquals("fr", session.criteria.originalLanguage)
+    }
+
+    @Test
+    fun a_liked_company_answers_the_company_question_and_the_session_never_asks_it() {
+        val context = PickContext(
+            length = SessionLength.STANDARD,
+            answeredByProfile = setOf(PickQuestion.COMPANY),
+            startingCriteria = PickCriteria(company = PickCompany.FAMILY),
+        )
+        assertFalse(PickQuestion.COMPANY in questionsAskedWhenSkippingAll(context))
+        assertEquals(PickCompany.FAMILY, criteriaWhenSkippingAll(context).company)
+    }
+
+    @Test
+    fun a_company_the_profile_does_not_answer_is_still_asked() {
+        // Without a backlog the session is four questions long and reaches the company question.
+        assertTrue(PickQuestion.COMPANY in questionsAskedWhenSkippingAll(PickContext(length = SessionLength.STANDARD, hasBacklog = false)))
     }
 }

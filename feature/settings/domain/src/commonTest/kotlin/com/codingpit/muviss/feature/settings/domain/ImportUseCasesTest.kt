@@ -90,12 +90,14 @@ private class FakeProgressApi : ProgressApi {
     override suspend fun recordPlay(episodeId: EpisodeId) = Unit
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = Unit
     override suspend fun clearPlays(episodeId: EpisodeId) = Unit
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = Unit
+    override suspend fun removePlay(playId: String) = Unit
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun markShowAiredSeen(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun unmarkSeason(season: Season) = Unit
     override suspend fun unmarkShow(seasons: List<Season>) = Unit
     override suspend fun undoBulkMark(episodeIds: List<EpisodeId>) = Unit
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = Unit
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = emptyList<EpisodeId>()
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) = Unit
 
@@ -240,6 +242,25 @@ class ApplyImportUseCaseTest {
         assertEquals(setOf(EpisodeId(showId, 1, 1), EpisodeId(showId, 1, 2)), progressApi.seenEpisodes)
     }
 
+    // #949: an import writes season-0 ticks like any others. ADR 0038 keeps them stored but not counted until the
+    // person turns "Count specials toward progress" on; this use case has no setting to write, so it cannot turn it on.
+    @Test
+    fun a_season_zero_episode_is_stored_as_a_seen_special() = runTest {
+        val progressApi = FakeProgressApi()
+        val useCase = ApplyImportUseCase(FakeDetailsSource(mapOf(showId to showDetails)), FakeCollectionApi(), progressApi)
+        val title = ImportedTitle(
+            ExternalTitleRef(tmdbId = "1399"),
+            MediaType.TV,
+            "Show",
+            episodes = listOf(ImportedEpisode(0, 1)),
+        )
+
+        val result = useCase(preview(ResolvedImportTitle(title, showId)))
+
+        assertEquals(1, result.episodeTickCount)
+        assertEquals(setOf(EpisodeId(showId, 0, 1)), progressApi.seenEpisodes)
+    }
+
     @Test
     fun sets_rating_only_when_none_exists_yet() = runTest {
         val collectionApi = FakeCollectionApi()
@@ -298,5 +319,35 @@ class ApplyImportUseCaseTest {
 
         assertEquals(1, result.unresolved.size)
         assertEquals(0, result.importedTitleCount)
+    }
+
+    @Test
+    fun a_title_resolved_on_two_rows_is_fetched_once_and_its_failure_reported_once() = runTest {
+        // A rewatch is two rows for one title: the failed list is keyed by MediaId, so it must not repeat it (#733).
+        val source = FakeDetailsSource(mapOf(movieId to movieDetails))
+        source.failFor = movieId
+        val useCase = ApplyImportUseCase(source, FakeCollectionApi(), FakeProgressApi())
+        val title = ImportedTitle(ExternalTitleRef(tmdbId = "603"), MediaType.MOVIE, "The Matrix", watched = true)
+
+        val result = useCase(preview(ResolvedImportTitle(title, movieId), ResolvedImportTitle(title, movieId)))
+
+        assertEquals(1, result.failed.size)
+        assertEquals(0, result.importedTitleCount)
+    }
+
+    @Test
+    fun a_title_resolved_on_two_rows_is_added_once_and_keeps_the_ticks_of_both() = runTest {
+        val collectionApi = FakeCollectionApi()
+        val progressApi = FakeProgressApi()
+        val useCase = ApplyImportUseCase(FakeDetailsSource(mapOf(showId to showDetails)), collectionApi, progressApi)
+        val firstViewing = ImportedTitle(ExternalTitleRef(tmdbId = "1399"), MediaType.TV, "Show", episodes = listOf(ImportedEpisode(1, 1)))
+        val rewatch = ImportedTitle(ExternalTitleRef(tmdbId = "1399"), MediaType.TV, "Show", episodes = listOf(ImportedEpisode(1, 2)))
+
+        val result = useCase(preview(ResolvedImportTitle(firstViewing, showId), ResolvedImportTitle(rewatch, showId)))
+
+        assertEquals(1, result.importedTitleCount)
+        assertEquals(1, collectionApi.added.size)
+        assertEquals(2, result.episodeTickCount)
+        assertEquals(setOf(EpisodeId(showId, 1, 1), EpisodeId(showId, 1, 2)), progressApi.seenEpisodes)
     }
 }

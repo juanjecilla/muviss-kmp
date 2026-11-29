@@ -51,6 +51,9 @@ object MuvissIcons {
     val Sort: ImageVector get() = stroked("Sort", "M4 6h16M7 12h10M10 18h4")
     val Filter: ImageVector get() = stroked("Filter", "M4 5h16l-6 7v5l-4 2v-7z")
 
+    /** A circular arrow, the Feather "rotate-cw" glyph in the outlined style of the rest of the set (#965). */
+    val Refresh: ImageVector get() = stroked("Refresh", "M23 4v6h-6", "M20.49 15a9 9 0 1 1-2.12-9.36L23 10")
+
     // Tracking
     val Check: ImageVector get() = stroked("Check", "M5 13l4 4L19 7")
     val CheckCircle: ImageVector get() = filled("CheckCircle", CHECK_CIRCLE_PATH)
@@ -71,6 +74,9 @@ object MuvissIcons {
     // Triage (ADR 0010) — the four verdicts plus undo
     val Skip: ImageVector get() = stroked("Skip", "M6 6l12 12M18 6L6 18")
     val Later: ImageVector get() = stroked("Later", "M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z")
+
+    /** The filled bookmark: the title is in the library (#721). [Later] is its outline. */
+    val Saved: ImageVector get() = filled("Saved", "M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z")
     val Watching: ImageVector get() = stroked("Watching", "M12 4.5C7 4.5 3.5 8.5 2.5 12c1 3.5 4.5 7.5 9.5 7.5s8.5-4 9.5-7.5c-1-3.5-4.5-7.5-9.5-7.5z", "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6")
     val CaughtUp: ImageVector get() = stroked("CaughtUp", "M3 13l4 4L15 7", "M13 15l2 2L21 7")
     val Undo: ImageVector get() = stroked("Undo", "M4 9h11a5 5 0 0 1 0 10h-6", "M4 9l4-4M4 9l4 4")
