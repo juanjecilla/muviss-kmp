@@ -1,6 +1,8 @@
 package com.codingpit.muviss.feature.progress.data
 
+import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.progress.api.Completion
+import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
@@ -59,6 +61,10 @@ internal class DefaultProgressApi(
 
     override suspend fun clearPlays(episodeId: EpisodeId) = mutations.plays.clearPlays(episodeId)
 
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = mutations.plays.recordFirstPlays(episodeIds, watchedAtEpochMs)
+
+    override suspend fun removePlay(playId: String) = mutations.plays.removePlay(playId)
+
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long) = mutations.bulk.markSeasonAiredSeen(season, todayEpochDay)
 
     override suspend fun markShowAiredSeen(seasons: List<Season>, todayEpochDay: Long) = mutations.bulk.markShowAiredSeen(seasons, todayEpochDay)
@@ -82,6 +88,8 @@ internal class DefaultProgressApi(
     override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean) = ticks.tickEpisode(episodeId, seen)
 
     override suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = ticks.tickMovie(mediaId, watched)
+
+    override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = ticks.tickEpisode(episodeId, seen, EpisodeOrdering.airedBy(displayed, ticks.clock.todayEpochDay()))
 }
 
 /**
