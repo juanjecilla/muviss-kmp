@@ -81,8 +81,9 @@ class AtomicTickTest {
 
     @AfterTest
     fun stopGraph() {
+        // The directory stays: coroutines the graph started can still be reading the database after Koin stops, and a
+        // vanished file surfaces as an uncaught exception in whichever test runs next.
         stopKoin()
-        directory.deleteRecursively()
     }
 
     private suspend fun entry(): CollectionSummary = withTimeout(TIMEOUT_MS) {
@@ -130,34 +131,38 @@ class AtomicTickTest {
         progress.setEpisodeSeen(EpisodeId(show, 1, 1), true)
     }
 
+    private class Write(val name: String, val statusAfter: WatchStatus, val run: suspend () -> Unit)
+
     /** Every write that can mark something seen, handed a catalog of three aired episodes. */
-    private val writes: Map<String, suspend () -> Unit> = mapOf(
-        "season mark" to { progress.markSeasonAiredSeen(season(3), TODAY) },
-        "show mark" to { progress.markShowAiredSeen(listOf(season(3)), TODAY) },
-        "catch-up to an episode" to { progress.markPreviousSeen(listOf(season(3)), EpisodeId(show, 1, 2)) },
-        "caught up" to { progress.markAllAiredSeen(listOf(season(3)), TODAY) },
-        "tick on screen" to { progress.tickEpisode(EpisodeId(show, 1, 2), true, listOf(season(3))) },
+    private val writes = listOf(
+        Write("season mark", WatchStatus.WATCHED) { progress.markSeasonAiredSeen(season(3), TODAY) },
+        Write("show mark", WatchStatus.WATCHED) { progress.markShowAiredSeen(listOf(season(3)), TODAY) },
+        Write("catch-up to an episode", WatchStatus.WATCHING) { progress.markPreviousSeen(listOf(season(3)), EpisodeId(show, 1, 2)) },
+        Write("caught up", WatchStatus.WATCHED) { progress.markAllAiredSeen(listOf(season(3)), TODAY) },
+        Write("tick on screen", WatchStatus.WATCHING) { progress.tickEpisode(EpisodeId(show, 1, 2), true, listOf(season(3))) },
     )
 
     @Test
     fun `every bulk or on-screen write raises aired with it, and rolls back with it`() = runBlocking {
-        writes.forEach { (name, write) ->
+        writes.forEach { write ->
             stopGraph()
             startGraph()
             staleCaughtUp()
             breakViewingInserts()
 
-            assertFails(name) { write() }
+            assertFails(write.name) { write.run() }
 
-            assertEquals(WatchStatus.WATCHED, entry().status, "$name left a half write")
-            assertEquals(1, entry().seenEpisodes, name)
+            assertEquals(WatchStatus.WATCHED, entry().status, "${write.name} left a half write")
+            assertEquals(1, entry().seenEpisodes, write.name)
 
             repairViewingInserts()
-            write()
+            write.run()
 
-            val after = entry()
-            val expected = if (after.seenEpisodes == 3) WatchStatus.WATCHED else WatchStatus.WATCHING
-            assertEquals(expected, after.status, name)
+            assertEquals(write.statusAfter, entry().status, write.name)
+
+            // The read path floors aired at the seen count, so only taking a viewing back shows the stored count.
+            progress.removeLatestPlay(EpisodeId(show, 1, 1))
+            assertEquals(WatchStatus.WATCHING, entry().status, "${write.name} did not store the aired count")
         }
     }
 
