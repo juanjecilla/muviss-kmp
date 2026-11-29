@@ -8,6 +8,8 @@ import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.progress.api.Completion
 import com.codingpit.muviss.feature.progress.api.CompletionKind
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
@@ -217,6 +219,58 @@ class AtomicTickTest {
         collector.cancel()
 
         assertEquals(emptyList(), seen)
+    }
+
+    @Test
+    fun `a failed tick on an unsaved title leaves it out of the library`() = runBlocking {
+        listOf<LibraryTick>(
+            LibraryTick.Single(EpisodeId(show, 1, 1)),
+            LibraryTick.SeasonAired(season(2), TODAY),
+            LibraryTick.ShowAired(listOf(season(2)), TODAY),
+            LibraryTick.UpTo(listOf(season(2)), EpisodeId(show, 1, 2)),
+            LibraryTick.Rewatch(EpisodeId(show, 1, 1)),
+        ).forEach { tick ->
+            stopGraph()
+            startGraph()
+            breakViewingInserts()
+
+            assertFails("$tick") { progress.tickAddingToLibrary(details(episodes = 2), tick) }
+
+            assertEquals(emptyList(), collection.observeSummaries().first(), "$tick left an entry")
+        }
+    }
+
+    @Test
+    fun `ticking the last episode of an unsaved title adds it and reports completion`() = runBlocking {
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
+
+        val result = progress.tickAddingToLibrary(details(episodes = 1), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(LibraryTickResult(addedEntry = true, written = listOf(EpisodeId(show, 1, 1))), result)
+        assertEquals(Completion(show, CompletionKind.CAUGHT_UP), withTimeout(TIMEOUT_MS) { completion.await() })
+        assertEquals(WatchStatus.WATCHED, entry().status)
+    }
+
+    @Test
+    fun `an unsaved movie is added, watched and reported finished`() = runBlocking {
+        val movie = MediaId.tmdbMovie("603")
+        val film = MediaDetails(summary = MediaSummary(movie, "Film"), productionStatus = ProductionStatus.RELEASED, seasons = emptyList())
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
+
+        val result = progress.tickAddingToLibrary(film, LibraryTick.Movie)
+
+        assertEquals(true, result.addedEntry)
+        assertEquals(Completion(movie, CompletionKind.FINISHED), withTimeout(TIMEOUT_MS) { completion.await() })
+    }
+
+    @Test
+    fun `a tick on a saved title adds nothing`() = runBlocking {
+        collection.add(details(episodes = 2))
+
+        val result = progress.tickAddingToLibrary(details(episodes = 2), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(false, result.addedEntry)
+        assertEquals(WatchStatus.WATCHING, entry().status)
     }
 
     private fun repairViewingInserts() {

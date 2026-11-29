@@ -10,6 +10,8 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
@@ -255,6 +257,26 @@ internal class FakeProgressApi : ProgressApi {
         setEpisodeSeen(episodeId, seen)
     }
 
+    /** The library [tickAddingToLibrary] saves into; set by [over]. */
+    private var library: CollectionApi? = null
+
+    fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
+
+    override suspend fun tickAddingToLibrary(details: MediaDetails, tick: LibraryTick): LibraryTickResult {
+        val collection = checkNotNull(library) { "call over(collectionApi) first" }
+        val adding = collection.observeMembership(details.summary.id).first() == null
+        if (adding) collection.add(details)
+        val written = when (tick) {
+            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, details.seasons) }
+            LibraryTick.Movie -> listOf(EpisodeId.forMovie(details.summary.id)).also { tickMovie(details.summary.id, true) }
+            is LibraryTick.SeasonAired -> markSeasonAiredSeen(tick.season, tick.todayEpochDay)
+            is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
+            is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)
+            is LibraryTick.Rewatch -> listOf(tick.episodeId).also { recordPlay(tick.episodeId) }
+        }
+        return LibraryTickResult(adding, written)
+    }
+
     override suspend fun recordPlay(episodeId: EpisodeId) = addPlay(episodeId)
 
     override suspend fun removeLatestPlay(episodeId: EpisodeId) {
@@ -366,7 +388,7 @@ class DetailViewModelTest {
         return DetailViewModel(
             id,
             MediaDetailUseCase(repo),
-            DetailPeers(collectionApi, progressApi, repoFakes.triageApi, settings),
+            DetailPeers(collectionApi, progressApi.over(collectionApi), repoFakes.triageApi, settings),
             WatchProvidersUseCase(repo),
             MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
             // Day 10 onwards has aired; unairedEpisode (day 9999) has not.
