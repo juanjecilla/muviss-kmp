@@ -4,14 +4,17 @@ name: Dependabot approve
 # review seat"), so a Dependabot PR never gets the one approval the develop
 # ruleset requires and sits unmergeable however green it is.
 #
-# This workflow supplies that approval, from the release App, once CI has
-# finished green on the PR. It is a CI-is-green stamp, not a code review: the
+# This workflow supplies that approval once CI has finished green on the PR, as
+# the approver App that back-merge-auto.yml already uses (it holds Pull requests
+# write and nothing else). It is a CI-is-green stamp, not a code review: the
 # ruleset's required status checks still gate the merge, and nothing here merges.
 #
-# Runs on `workflow_run` of CI, so it never executes the PR's code and checks
-# nothing out. The gate is the same shape as dependabot-worker-locks.yml: the PR
-# must be opened by Dependabot, triggered by Dependabot, from this repository,
-# into develop. The approving identity is the App, never the PR's author.
+# Runs on `workflow_run` of CI, so it runs from the default branch, can read the
+# `back-merge` environment (restricted to develop), never executes the PR's code
+# and checks nothing out. The gate is the same shape as
+# dependabot-worker-locks.yml: the PR must be opened by Dependabot, the run
+# triggered by Dependabot, from this repository, into develop. A PR that someone
+# else pushed to (a checksum or lockfile bot commit) is left for a person.
 on:
   workflow_run:
     workflows: [CI]
@@ -35,55 +38,67 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Holds the approver App's key; restricted to develop (owner-setup.sh).
+    environment: back-merge
     permissions:
       contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
     steps:
-      - name: Check for the release App
+      # Read with the job token, which cannot approve anything.
+      - name: Decide
+        id: decide
         env:
-          APP_ID: ${{ secrets.RELEASE_APP_ID }}
-        run: |
-          if [ -z "$APP_ID" ]; then
-            echo "::error::RELEASE_APP_ID is not set as a Dependabot secret (Settings > Secrets and variables > Dependabot)."
-            exit 1
-          fi
-
-      - name: Mint a release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          # Reads the PR and its checks, writes the review. Nothing else.
-          permission-pull-requests: write
-          permission-checks: read
-
-      - name: Approve when the PR is still what CI tested
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
-            --json number,author,baseRefName,headRefOid,isDraft \
-            -q '[.[] | select(.author.login == "app/dependabot" and .baseRefName == "develop")][0]')
-          if [ -z "$pr" ] || [ "$pr" = "null" ]; then
-            echo "no open Dependabot PR into develop for $BRANCH; nothing to do"
-            exit 0
-          fi
-          number=$(jq -r .number <<<"$pr")
-          head=$(jq -r .headRefOid <<<"$pr")
+          pr="$(gh pr list --head "$BRANCH" --base develop --state open --limit 100 \
+            --json number,author,headRefOid,isCrossRepository \
+            --jq '[.[] | select((.isCrossRepository | not) and .author.login == "app/dependabot")] | .[0] // empty')"
+          [ -n "$pr" ] || { echo "no open Dependabot PR into develop for $BRANCH; nothing to do"; exit 0; }
+          number="$(jq -r .number <<<"$pr")"
+          head="$(jq -r .headRefOid <<<"$pr")"
           # A push after the run started means the green result is for older code.
           if [ "$head" != "$TESTED_SHA" ]; then
             echo "PR #$number moved to $head since CI ran on $TESTED_SHA; the next run decides"
             exit 0
           fi
-          # Approve only a PR whose required checks all passed on that head.
-          if ! gh pr checks "$number" --repo "$REPO" --required >/dev/null; then
+          # Approve only a PR whose required checks all passed on that head. A
+          # pending check is a clean exit; its CI run completing starts this again.
+          if ! gh pr checks "$number" --required >/dev/null; then
             echo "PR #$number has a required check that is not green; not approving"
             exit 0
           fi
-          gh pr review "$number" --repo "$REPO" --approve \
-            --body "CI is green on $TESTED_SHA. Approved by the release App (Dependabot PRs are skipped by CodeRabbit); this is not a code review."
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Mint an approver App token
+        id: approver
+        if: steps.decide.outputs.number != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APPROVER_APP_ID }}
+          private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          # Writes the review. Nothing else.
+          permission-pull-requests: write
+
+      # Pinned to the tested commit (commit_id): `gh pr review` would approve
+      # whatever the head is when it is submitted.
+      - name: Approve as the approver App
+        if: steps.decide.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.decide.outputs.number }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GH_REPO/pulls/$NUMBER/reviews" \
+            -f commit_id="$TESTED_SHA" -f event=APPROVE \
+            -f body="CI is green on $TESTED_SHA. Approved by the approver App because CodeRabbit skips Dependabot PRs; this is not a code review." \
+            >/dev/null
+          echo "Approved Dependabot PR #$NUMBER at $TESTED_SHA." >> "$GITHUB_STEP_SUMMARY"
