@@ -173,3 +173,20 @@ a row clean for a push that predates the user's edit.
 - `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` still describe a
   local-only app, and both are correct while `SYNC_ENABLED` is unset. They
   must be updated before any build that sets it is published.
+
+## Amendment (2026-11-29, #1158): a remote switch, and release builds carry sync
+
+The build gate alone meant that turning sync on needed a new version. Release
+builds now carry `SYNC_ENABLED` and the project keys, and a remote switch
+decides whether the feature is offered: Remote Config's `syncEnabled`, plus
+`coWatchEnabled` for co-watch, which needs both (ADR 0026). Compiled defaults
+are off. `SYNC_FLAG_DEFAULT` and `COWATCH_FLAG_DEFAULT` turn them on for a
+developer's own build, until a fetched config says otherwise.
+
+Off means no sync or co-watch UI and no cycle, `Manual` included. It signs
+nobody out and erases nothing. It is checked inside `SyncEngine` and the
+co-watch syncer, not only on screen, for the reason this ADR gives about the
+entitlement. "Delete account" is not gated: leaving must stay possible.
+
+It is a switch, not access control. It governs what the app does; what the
+server accepts is decided by the `entitlement` row alone (ADR 0019).

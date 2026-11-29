@@ -109,6 +109,7 @@ class SyncEngine(
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
+    private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -264,6 +265,8 @@ class SyncEngine(
         boundToCaller: Boolean,
         block: suspend (userId: String) -> SyncOutcome,
     ): SyncOutcome {
+        // The remote switch outranks every trigger, [SyncTrigger.Manual] included (#1158).
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
         val available = availability.isBackgroundAvailable()
         val switchOn = trigger.isAutomatic && available && syncAutomatically.first()
         // The entitlement gate can be a store lookup, so it is only asked once
@@ -287,7 +290,7 @@ class SyncEngine(
                 // Asked again after the wait: an automatic run queued behind a
                 // long manual sync must not go ahead if the switch was turned
                 // off meanwhile.
-                if (trigger.isAutomatic && !syncAutomatically.first()) {
+                if (!syncSwitch.isOn() || (trigger.isAutomatic && !syncAutomatically.first())) {
                     SyncOutcome.Disabled
                 } else {
                     // The session read above is stale if the wait was for Delete all data, which
@@ -613,6 +616,7 @@ fun SyncStatusSnapshot.belongsToAnotherAccountThan(session: SyncSession?): Boole
 class AutomaticSyncSettings(
     val availability: SyncAvailability = SyncAvailability { false },
     val switch: Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false),
+    val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) {
     /**
      * Whether automatic sync is on as far as this device can tell: the build
@@ -621,5 +625,5 @@ class AutomaticSyncSettings(
      * and entitlement are deliberately not part of it: they are the engine's to
      * check on every run, and a sign-in must not need a re-schedule.
      */
-    val enabled: Flow<Boolean> = switch.map { it && availability.isBackgroundAvailable() }.distinctUntilChanged()
+    val enabled: Flow<Boolean> = combine(switch, syncSwitch.enabled) { on, remote -> on && remote && availability.isBackgroundAvailable() }.distinctUntilChanged()
 }

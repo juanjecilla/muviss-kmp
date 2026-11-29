@@ -5,6 +5,7 @@ package com.codingpit.muviss.feature.cowatch.data
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -114,12 +115,13 @@ class CompanionSyncerGateTest {
         database = inMemoryDatabase()
     }
 
-    private fun syncer(backend: SyncBackend, companion: CompanionBackend) = CompanionSyncer(
+    private fun syncer(backend: SyncBackend, companion: CompanionBackend, switch: CoWatchSwitch = CoWatchSwitch.AlwaysOn) = CompanionSyncer(
         database = database,
         backend = backend,
         companionBackend = companion,
         dispatchers = GateDispatchers(UnconfinedTestDispatcher()),
         clock = clock,
+        coWatchSwitch = switch,
     )
 
     /** One dirty link, so a push has something to send. */
@@ -135,6 +137,23 @@ class CompanionSyncerGateTest {
             isDirty = true,
             deleted = false,
         )
+    }
+
+    @Test
+    fun `a switched off co-watch touches nothing, not even to renew the session`() = runTest {
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = lapsed, renewedGrant = live)
+        val companion = ScriptedCompanionBackend()
+        val off = object : CoWatchSwitch {
+            override val enabled = MutableStateFlow(false)
+
+            override suspend fun isOn() = false
+        }
+
+        assertEquals(CompanionSyncResult.Disabled, syncer(backend, companion, off).syncNow().getOrThrow())
+        assertEquals(0, backend.refreshes)
+        assertEquals(0, companion.pushes + companion.pulls)
+        assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size)
     }
 
     @Test
