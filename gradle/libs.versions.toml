@@ -18,12 +18,12 @@ androidx-uiautomator = "2.4.1"
 composeMultiplatform = "1.12.2"
 junit = "4.13.2"
 kotlin = "2.4.21"
-kotlin-wrappers = "2026.11.0"
+kotlin-wrappers = "2026.11.2"
 # Pinned to the -0.6.x-compat line that io.ktor:ktor-openapi-schema already resolves (via
 # ktor-serialization-kotlinx-json). Plain 0.8.0 would upgrade that transitive graph for every consumer.
 kotlinx-datetime = "0.8.0-0.6.x-compat"
 kotlinx-coroutines = "1.11.0"
-kotlinx-serialization = "1.12.0"
+kotlinx-serialization = "1.13.0"
 ktor = "3.6.1"
 material3 = "1.9.0"
 material3Adaptive = "1.2.0"
@@ -38,13 +38,14 @@ configcat = "5.1.0"
 playReview = "2.0.2"
 ksafe = "3.3.0"
 coil = "3.6.3"
+telephoto = "0.19.0"
 navigationCompose = "2.9.2"
 turbine = "1.2.1"
 detekt = "1.23.8"
 detektCompose = "0.6.8"
-spotless = "8.11.0"
+spotless = "8.12.0"
 ktlint = "1.8.0"
-sentryKmp = "0.29.0"
+sentryKmp = "0.30.0"
 # The Cocoa SDK version `sentryKmp`'s cinterop klibs were generated against
 # (`buildSrc/.../Config.kt` in that release). Keep the two in step.
 sentryCocoa = "9.29.2"
@@ -57,7 +58,7 @@ sentryCocoa = "9.29.2"
 # stamps `release`/`dist`. It is a build-time tool: it runs on the build machine
 # and is not part of the shipped app, so the `licensee` allow-list below does not
 # see it.
-sentryGradlePlugin = "6.26.0"
+sentryGradlePlugin = "6.27.0"
 licensee = "1.14.1"
 # Coverage report only, no threshold yet (EPIC 38, #71).
 kover = "0.9.11"
@@ -139,6 +140,9 @@ ktor-clientMock = { module = "io.ktor:ktor-client-mock", version.ref = "ktor" }
 # Coil (images)
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-networkKtor = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
+# Pinch, double-tap and mouse-wheel zoom, and swipe-to-dismiss, for the Image Viewer. Apache-2.0; every target publishes.
+telephoto-zoomable = { module = "me.saket.telephoto:zoomable", version.ref = "telephoto" }
+telephoto-flick = { module = "me.saket.telephoto:flick", version.ref = "telephoto" }
 
 # Navigation (Compose Multiplatform)
 navigation-compose = { module = "org.jetbrains.androidx.navigation:navigation-compose", version.ref = "navigationCompose" }

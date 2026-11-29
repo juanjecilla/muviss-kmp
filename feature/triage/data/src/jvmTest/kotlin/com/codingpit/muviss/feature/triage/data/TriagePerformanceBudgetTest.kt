@@ -142,6 +142,9 @@ class TriagePerformanceBudgetTest {
                 updatedAtEpochMs = NOW_EPOCH_MS,
                 isDirty = false,
                 deleted = false,
+                createdEntry = true,
+                entryAddedAtEpochMs = null,
+                tickedEpisodeIds = "",
             )
         }
         val source = CountingDeckSource(pages)
@@ -167,6 +170,9 @@ class TriagePerformanceBudgetTest {
                 updatedAtEpochMs = NOW_EPOCH_MS,
                 isDirty = false,
                 deleted = false,
+                createdEntry = true,
+                entryAddedAtEpochMs = null,
+                tickedEpisodeIds = "",
             )
         }
         driver.reset()

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,6 +18,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -83,11 +85,51 @@ import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_notifications_title
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_skip
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_start
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_body
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_company
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_company_alone
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_company_family
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_company_partner
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_format_limited
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_format_movie
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_format_series
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_formats
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_more
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_10749
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_10751
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_16
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_18
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_27
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_28
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_35
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_53
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_80
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_878
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_9648
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_99
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genres
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_services
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_title
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_10751
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_10759
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_10762
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_10765
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_10768
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_16
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_18
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_35
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_37
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_80
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_9648
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genre_99
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_tv_genres
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_watch_next_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_watch_next_title
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_watch_next_widget
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_welcome_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_welcome_title
+import com.codingpit.muviss.feature.settings.api.TasteChoices
+import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import org.jetbrains.compose.resources.stringResource
 
@@ -122,6 +164,7 @@ fun OnboardingScreen(
         onUseMuvissKey = viewModel::useMuvissKey,
         onDismissKeyProblem = viewModel::dismissKeyProblem,
         onGenreMutedToggled = viewModel::onGenreMutedToggled,
+        onTasteToggled = viewModel::onTasteToggled,
     )
 }
 
@@ -143,6 +186,7 @@ internal fun OnboardingContent(
     onUseMuvissKey: (() -> Unit) -> Unit,
     onDismissKeyProblem: () -> Unit,
     onGenreMutedToggled: (MutedGenreChoice, Boolean) -> Unit = { _, _ -> },
+    onTasteToggled: (TasteItem, Boolean) -> Unit = { _, _ -> },
 ) {
     val page = state.page ?: return
     Column(
@@ -172,6 +216,7 @@ internal fun OnboardingContent(
                 onUseMuvissKey = onUseMuvissKey,
                 onDismissKeyProblem = onDismissKeyProblem,
                 onGenreMutedToggled = onGenreMutedToggled,
+                onTasteToggled = onTasteToggled,
             )
         }
         Dots(count = state.pages.size, current = state.index)
@@ -203,6 +248,7 @@ private fun PageContent(
     onUseMuvissKey: (() -> Unit) -> Unit,
     onDismissKeyProblem: () -> Unit,
     onGenreMutedToggled: (MutedGenreChoice, Boolean) -> Unit,
+    onTasteToggled: (TasteItem, Boolean) -> Unit,
 ) {
     when (page) {
         OnboardingPage.WELCOME -> Plain(MuvissIcons.Library, Res.string.onboarding_welcome_title, Res.string.onboarding_welcome_body)
@@ -289,9 +335,115 @@ private fun PageContent(
             PageText(stringResource(Res.string.onboarding_muted_more))
         }
 
+        OnboardingPage.TASTE -> Plain(MuvissIcons.Favorite, Res.string.onboarding_taste_title, Res.string.onboarding_taste_body) {
+            val formats = TasteChoices.formats.associateWith { formatName(it) }
+            val companies = TasteChoices.companies.associateWith { companyName(it) }
+            TasteGroup(Res.string.onboarding_taste_formats, TasteChoices.formats, state, onTasteToggled) { formats.getValue(it) }
+            // The bundled genres (#807): offline, so the page never waits on TMDB's catalogue.
+            val movieGenres = TasteChoices.movieGenres.associateWith { genreName(it) }
+            val tvGenres = TasteChoices.tvGenres.associateWith { genreName(it) }
+            TasteGroup(Res.string.onboarding_taste_movie_genres, TasteChoices.movieGenres, state, onTasteToggled) { movieGenres.getValue(it) }
+            TasteGroup(Res.string.onboarding_taste_tv_genres, TasteChoices.tvGenres, state, onTasteToggled) { tvGenres.getValue(it) }
+            TasteGroup(Res.string.onboarding_taste_services, TasteChoices.services, state, onTasteToggled) { it.label }
+            TasteGroup(Res.string.onboarding_taste_company, companies.keys.toList(), state, onTasteToggled) { companies.getValue(it) }
+            Spacer(Modifier.height(MuvissSpacing.s))
+            PageText(stringResource(Res.string.onboarding_taste_more))
+        }
+
         OnboardingPage.DONE -> Plain(MuvissIcons.CheckCircle, Res.string.onboarding_done_title, Res.string.onboarding_done_body)
     }
 }
+
+/** Test tag of one Taste chip, suffixed with the item's id (`KIND:value`): `onboardingTaste-FORMAT:MOVIE`. */
+fun onboardingTasteTag(item: TasteItem): String = "onboardingTaste-${item.id}"
+
+/** A labelled group of chips. Each chip is a toggle the person can flip at any time; the page writes it straight away. */
+@Composable
+private fun TasteGroup(
+    header: org.jetbrains.compose.resources.StringResource,
+    options: List<TasteItem>,
+    state: OnboardingUiState,
+    onToggle: (TasteItem, Boolean) -> Unit,
+    label: (TasteItem) -> String,
+) {
+    Text(
+        stringResource(header),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = MuvissSpacing.m, bottom = MuvissSpacing.xs),
+    )
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs),
+    ) {
+        options.forEach { item ->
+            val selected = item.id in state.likedTaste
+            FilterChip(
+                selected = selected,
+                // Disabled while its own write is in flight, so a second tap cannot queue a value the first one already set.
+                enabled = item.id !in state.tastePending,
+                onClick = { onToggle(item, !selected) },
+                label = { Text(label(item)) },
+                modifier = Modifier.testTag(onboardingTasteTag(item)),
+            )
+        }
+    }
+}
+
+/** The formats are stored as keys, so their names are localized here; services carry their own. */
+@Composable
+private fun formatName(item: TasteItem): String = stringResource(
+    when (item.value) {
+        "SERIES" -> Res.string.onboarding_taste_format_series
+        "LIMITED_SERIES" -> Res.string.onboarding_taste_format_limited
+        else -> Res.string.onboarding_taste_format_movie
+    },
+)
+
+/** The bundled genre's name, keyed by its type and TMDB id (`movie:28`, `tv:10759`), see [genreNames]. */
+@Composable
+private fun genreName(item: TasteItem): String = stringResource(
+    checkNotNull(genreNames[item.value]) { "no name for bundled genre ${item.value}" },
+)
+
+/** Each bundled genre's name, keyed by its `<movie|tv>:<tmdb id>` value, the same key a Muted Genre uses. */
+private val genreNames: Map<String, org.jetbrains.compose.resources.StringResource> = mapOf(
+    "movie:28" to Res.string.onboarding_taste_movie_genre_28,
+    "movie:35" to Res.string.onboarding_taste_movie_genre_35,
+    "movie:18" to Res.string.onboarding_taste_movie_genre_18,
+    "movie:27" to Res.string.onboarding_taste_movie_genre_27,
+    "movie:878" to Res.string.onboarding_taste_movie_genre_878,
+    "movie:10749" to Res.string.onboarding_taste_movie_genre_10749,
+    "movie:53" to Res.string.onboarding_taste_movie_genre_53,
+    "movie:16" to Res.string.onboarding_taste_movie_genre_16,
+    "movie:99" to Res.string.onboarding_taste_movie_genre_99,
+    "movie:9648" to Res.string.onboarding_taste_movie_genre_9648,
+    "movie:80" to Res.string.onboarding_taste_movie_genre_80,
+    "movie:10751" to Res.string.onboarding_taste_movie_genre_10751,
+    "tv:10759" to Res.string.onboarding_taste_tv_genre_10759,
+    "tv:35" to Res.string.onboarding_taste_tv_genre_35,
+    "tv:18" to Res.string.onboarding_taste_tv_genre_18,
+    "tv:80" to Res.string.onboarding_taste_tv_genre_80,
+    "tv:9648" to Res.string.onboarding_taste_tv_genre_9648,
+    "tv:10765" to Res.string.onboarding_taste_tv_genre_10765,
+    "tv:16" to Res.string.onboarding_taste_tv_genre_16,
+    "tv:99" to Res.string.onboarding_taste_tv_genre_99,
+    "tv:10751" to Res.string.onboarding_taste_tv_genre_10751,
+    "tv:10762" to Res.string.onboarding_taste_tv_genre_10762,
+    "tv:37" to Res.string.onboarding_taste_tv_genre_37,
+    "tv:10768" to Res.string.onboarding_taste_tv_genre_10768,
+)
+
+/** The company choices are stored as the Pick Session's enum names, so their labels are localized here. */
+@Composable
+private fun companyName(item: TasteItem): String = stringResource(
+    when (item.value) {
+        "PARTNER" -> Res.string.onboarding_taste_company_partner
+        "FAMILY" -> Res.string.onboarding_taste_company_family
+        else -> Res.string.onboarding_taste_company_alone
+    },
+)
 
 @Composable
 private fun Plain(

@@ -25,7 +25,8 @@ name: Release train
 # without editing this file. The day is the cron's scheduled time, 23:00 UTC,
 # not the time the run started: GitHub can start it past midnight, and that run
 # still counts as the day it was scheduled for (scripts/release/train_day.rb,
-# #714). Dispatch runs regardless of the day.
+# #714), however late it starts, up to a day (#1050). Dispatch runs regardless
+# of the day.
 #
 # The mergeability job runs every night, not only on the train day (#713): each
 # live release branch is merged onto main in memory, and a conflict that
@@ -57,7 +58,7 @@ jobs:
     steps:
       - name: Mint a release App token
         id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -87,9 +88,56 @@ jobs:
           scripts/release/release-issue.sh labels
           ruby fastlane/release_mergeability.rb
 
+      # A cut that should have happened and did not (#1050): the day after the
+      # train day, develop at the slot (23:00 UTC on the train day) had commits
+      # newer than the newest release, yet no train blocked or cut. A skip is
+      # otherwise a green run that says nothing. The slot-time ref keeps commits
+      # merged after the cut from raising it.
+      - name: A train day that cut nothing is raised
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TRAIN_DAY: ${{ vars.RELEASE_TRAIN_DAY || '1' }}
+          SCHED: ${{ needs.cut.outputs.sched }}
+        run: |
+          set -euo pipefail
+          # Empty means the cut job died before it read the clock: fail, do not skip.
+          : "${SCHED:?the cut job gave no scheduled date}"
+          [ "$(date -u -d "$SCHED" +%u)" = "$(( TRAIN_DAY % 7 + 1 ))" ] || exit 0
+          TRAIN_DATE="$(date -u -d "$SCHED - 1 day" +%F)"
+          REF="$(scripts/release/slot-ref.sh "$TRAIN_DATE")"
+          set +e
+          VERSION="$(scripts/release/next-version.sh "$REF")"
+          CODE=$?
+          set -e
+          # 3 is nothing to release at the slot: nothing was missed. Any other
+          # failure is a lookup that did not work, and it fails the run.
+          if [ "$CODE" -eq 3 ]; then exit 0; fi
+          [ "$CODE" -eq 0 ] || exit "$CODE"
+          ISSUE="$(gh issue list --state open --search 'in:title "Release train blocked"' --json number --jq '.[0].number')"
+          [ -z "$ISSUE" ] || exit 0
+          MSG="Release train $(date -u +%F): the ${TRAIN_DATE} train day cut nothing, though develop had changes for ${VERSION} at its slot. Dispatch release-train.yml to cut it, then find why the run skipped."
+          echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          gh issue create --title "Release train blocked" --body "$MSG"
+          exit 1
+
+      # A back-merge that did not merge by itself (a conflict, a hand
+      # resolution) is said once on its release issue (#890).
+      - name: Flag a back-merge PR open for more than a day
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/release/back-merge.sh stale
+
   cut:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      # The UTC day this run is scheduled for, read once here (train_day.rb) and
+      # reused by the missed-cut check, so both judge the same day.
+      sched: ${{ steps.day.outputs.sched }}
     steps:
       # The day is judged by scripts/release/train_day.rb (#714), so the repository
       # comes first. No token, nothing persisted: the later checkout has the App's.
@@ -105,8 +153,11 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          RUN="$(ruby scripts/release/train_day.rb "$EVENT" "$TRAIN_DAY")"
+          # One clock reading for both: the decision and the scheduled date agree.
+          NOW="$(date -u +%s)"
+          RUN="$(ruby scripts/release/train_day.rb "$EVENT" "$TRAIN_DAY" "$NOW")"
           echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "sched=$(ruby scripts/release/train_day.rb --scheduled-date "$NOW")" >> "$GITHUB_OUTPUT"
 
       # GITHUB_TOKEN cannot do this job: a branch it pushes starts no workflow,
       # so release-rc.yml would never run, and an issue it opens does not start
@@ -114,7 +165,7 @@ jobs:
       - name: Mint a release App token
         id: app
         if: steps.day.outputs.run == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

@@ -136,7 +136,9 @@ data class ListEntryChange(
  * triage never asks twice only holds on one device.
  *
  * [resolved] rides along so a verdict whose side effects failed on one device
- * is still visible as incomplete on another.
+ * is still visible as incomplete on another. [createdEntry] rides along so undo
+ * on another device takes back only what this verdict created (#767); it
+ * defaults to true, the value every row written before the column has.
  */
 @Serializable
 data class TriageDecisionChange(
@@ -149,6 +151,13 @@ data class TriageDecisionChange(
     val resolved: Boolean,
     @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long,
     val deleted: Boolean,
+    @SerialName("created_entry") val createdEntry: Boolean = true,
+    // #902: the added-at stamp of the entry this verdict created, so undo on another device can tell whether
+    // the entry is still that one. Null when the verdict created none, and when a build predates the column.
+    @SerialName("entry_added_at_epoch_ms") val entryAddedAtEpochMs: Long? = null,
+    // #790: the viewing ids the verdict wrote, comma-separated (an id has no comma). See TriageDecision.
+    // Empty when a build predates the column, which makes undo on that device un-tick nothing.
+    @SerialName("ticked_episode_ids") val tickedEpisodeIds: String = "",
 )
 
 /**

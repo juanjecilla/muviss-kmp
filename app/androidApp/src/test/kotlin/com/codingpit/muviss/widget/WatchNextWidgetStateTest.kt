@@ -35,7 +35,24 @@ class WatchNextWidgetStateTest {
         next: Episode? = episode(show, 1, 1, "Winter Is Coming"),
         seen: Int = 3,
         aired: Int = 10,
-    ) = WatchNextItem(show, title, posterUrl = null, nextEpisode = next, seenCount = seen, airedCount = aired)
+    ) = WatchNextItem(
+        show,
+        title,
+        posterUrl = null,
+        nextEpisode = next,
+        seenCount = seen,
+        airedCount = aired,
+        catalogLoaded = true,
+    )
+
+    /** A title whose catalog has not arrived: nothing is known about its episodes yet. */
+    private fun notArrived(show: MediaId, title: String) = WatchNextItem(
+        show,
+        title,
+        posterUrl = null,
+        nextEpisode = null,
+        catalogLoaded = false,
+    )
 
     @Test
     fun `an empty library says nothing is in progress`() {
@@ -52,10 +69,27 @@ class WatchNextWidgetStateTest {
      * you what to do.
      */
     @Test
-    fun `rows with no episode at all mean the catalog has not arrived`() {
-        val ui = watchNextWidgetUi(listOf(item(got, "Game of Thrones", next = null)), WidgetSize.MEDIUM)
+    fun `rows with no episode and no loaded catalog mean the catalog has not arrived`() {
+        val ui = watchNextWidgetUi(
+            listOf(notArrived(got, "Game of Thrones")),
+            WidgetSize.MEDIUM,
+        )
 
         assertEquals(WatchNextWidgetUi.Empty.NO_CATALOG_YET, ui)
+    }
+
+    /**
+     * A loaded catalog that has aired episodes is not a missing one, even when no regular episode is left to name.
+     * Before the fix this read "open the app", which changes nothing: the state only clears once the special is ticked.
+     */
+    @Test
+    fun `aired episodes with no next one never read as a missing catalog`() {
+        val ui = watchNextWidgetUi(
+            listOf(item(got, "Game of Thrones", next = null, seen = 9, aired = 10)),
+            WidgetSize.MEDIUM,
+        )
+
+        assertEquals(1, (ui as WatchNextWidgetUi.Rows).rows.size)
     }
 
     @Test
@@ -169,5 +203,124 @@ class WatchNextWidgetStateTest {
         )
 
         assertEquals(EpisodeId(got, 1, 1), (ui as WatchNextWidgetUi.Rows).rows.single().undoable)
+    }
+
+    /**
+     * The empty state is the way into the Pick Session (EPIC 51, #700): a person with nothing in
+     * progress has nothing to tick, so tapping the widget starts a pick instead of dead-ending.
+     */
+    @Test
+    fun `an empty library makes the empty state open the Pick Session`() {
+        val ui = watchNextWidgetUi(emptyList(), WidgetSize.MEDIUM)
+
+        assertEquals(EmptyAction.OPEN_NEXT_PICK, (ui as WatchNextWidgetUi.Empty).action)
+    }
+
+    @Test
+    fun `the Pick Session action is the same at every widget size`() {
+        for (size in WidgetSize.entries) {
+            assertEquals(
+                EmptyAction.OPEN_NEXT_PICK,
+                (watchNextWidgetUi(emptyList(), size) as WatchNextWidgetUi.Empty).action,
+                "size $size",
+            )
+        }
+    }
+
+    /**
+     * The catalog-not-arrived empty says "open Muviss once", and its action stays the app: the fix
+     * for it is the app's own first-open catalog download, not a pick.
+     */
+    @Test
+    fun `the catalog-not-arrived empty still opens the app rather than the Pick Session`() {
+        val ui = watchNextWidgetUi(listOf(notArrived(got, "Game of Thrones")), WidgetSize.MEDIUM)
+
+        assertEquals(WatchNextWidgetUi.Empty.NO_CATALOG_YET, ui)
+        assertEquals(EmptyAction.OPEN_APP, (ui as WatchNextWidgetUi.Empty).action)
+    }
+
+    /**
+     * #888. The last regular episode is ticked and only an aired special is left, so the shared list (which drops
+     * a title whose only unseen episodes are specials) no longer holds the show. The widget keeps its row.
+     */
+    @Test
+    fun `the last regular tick keeps the title row with Undo when only an aired special is left`() {
+        val ticked = EpisodeId(got, 1, 10)
+        val ui = watchNextWidgetUi(
+            listOf(item(firefly, "Firefly")),
+            WidgetSize.MEDIUM,
+            justTicked = ticked,
+            justTickedTitle = "Game of Thrones",
+        )
+
+        val rows = (ui as WatchNextWidgetUi.Rows).rows
+        assertEquals(2, rows.size)
+        val kept = rows.first()
+        assertEquals(got.toString(), kept.mediaId)
+        assertEquals("Game of Thrones", kept.title)
+        assertEquals(ticked, kept.undoable)
+        assertEquals("S1 · E10", kept.tickedLabel)
+        assertNull(kept.tickable, "a kept row offers Undo, not a tick")
+        assertNull(rows.last().undoable)
+    }
+
+    /** #888. A completing tick takes the title out of WATCHING, so it is absent from the list the same way. */
+    @Test
+    fun `a completing tick keeps the title row with Undo instead of the empty state`() {
+        val ticked = EpisodeId(got, 8, 6)
+        val ui = watchNextWidgetUi(
+            emptyList(),
+            WidgetSize.SMALL,
+            justTicked = ticked,
+            justTickedTitle = "Game of Thrones",
+        )
+
+        val rows = (ui as WatchNextWidgetUi.Rows).rows
+        assertEquals(1, rows.size)
+        assertEquals(ticked, rows.single().undoable)
+        assertEquals("S8 · E6", rows.single().tickedLabel)
+    }
+
+    /** #888. The kept row takes one of the widget's slots, so the size still bounds the list. */
+    @Test
+    fun `the kept row counts toward the widget's row budget`() {
+        val ui = watchNextWidgetUi(
+            listOf(item(firefly, "Firefly"), item(MediaId.tmdbTv("60625"), "Rick and Morty")),
+            WidgetSize.SMALL,
+            justTicked = EpisodeId(got, 1, 10),
+            justTickedTitle = "Game of Thrones",
+        )
+
+        val rows = (ui as WatchNextWidgetUi.Rows).rows
+        assertEquals(listOf("Game of Thrones"), rows.map { it.title })
+    }
+
+    /** #888. A marker without a title (an older build's, or a title that was not found) keeps the old behaviour. */
+    @Test
+    fun `without a remembered title an emptied list still says nothing is in progress`() {
+        val ui = watchNextWidgetUi(
+            emptyList(),
+            WidgetSize.MEDIUM,
+            justTicked = EpisodeId(got, 1, 10),
+            justTickedTitle = null,
+        )
+
+        assertEquals(WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS, ui)
+    }
+
+    /** #888. While the title is still listed, its own row carries Undo and nothing is duplicated. */
+    @Test
+    fun `a title still in the list is not kept twice`() {
+        val ticked = EpisodeId(got, 1, 1)
+        val ui = watchNextWidgetUi(
+            listOf(item(got, "Game of Thrones", next = episode(got, 1, 2, "The Kingsroad")), item(firefly, "Firefly")),
+            WidgetSize.MEDIUM,
+            justTicked = ticked,
+            justTickedTitle = "Game of Thrones",
+        )
+
+        val rows = (ui as WatchNextWidgetUi.Rows).rows
+        assertEquals(2, rows.size)
+        assertEquals(1, rows.count { it.undoable != null })
     }
 }

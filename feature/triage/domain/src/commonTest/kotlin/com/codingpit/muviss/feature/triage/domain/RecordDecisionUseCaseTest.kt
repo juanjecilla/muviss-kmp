@@ -5,14 +5,22 @@ import com.codingpit.muviss.core.model.WatchStatusCalculator
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RecordDecisionUseCaseTest {
@@ -144,8 +152,11 @@ class RecordDecisionUseCaseTest {
 
         h.useCase(ongoingShow, TriageVerdict.CAUGHT_UP).getOrThrow()
 
-        assertEquals(1, h.progress.markedAllAired.size)
-        assertEquals(TODAY_EPOCH_DAY, h.progress.markedAllAired.single().second)
+        // Exactly the aired episodes are ticked (EpisodeOrdering.airedBy), the unaired one is not.
+        assertEquals(
+            com.codingpit.muviss.feature.progress.api.EpisodeOrdering.airedBy(ongoingDetails.seasons, TODAY_EPOCH_DAY).toSet(),
+            h.progress.seen.value,
+        )
         // Two of three episodes have aired: all aired seen, production ongoing.
         assertEquals(WatchStatus.WATCHED, deriveFor(ongoingDetails, seen = 2))
     }
@@ -165,9 +176,36 @@ class RecordDecisionUseCaseTest {
 
         h.useCase(film, TriageVerdict.CAUGHT_UP).getOrThrow()
 
-        assertEquals(listOf(film.id), h.progress.moviesWatched)
-        assertEquals(emptyList(), h.progress.markedAllAired)
+        assertEquals(setOf(EpisodeId.forMovie(film.id)), h.progress.seen.value)
         assertEquals(WatchStatus.WATCHED, deriveFor(movieDetails(film), seen = 1))
+    }
+
+    @Test
+    fun caught_up_never_ticks_an_aired_special_and_records_no_play_for_one() = runTest {
+        // ADR 0038: triage ticks regular seasons only, so a special stays unseen and its viewing is never recorded.
+        val withSpecial = show("1401", "Doctor Who")
+        val details = tvDetails(
+            summary = withSpecial,
+            seasons = listOf(
+                0 to listOf(TODAY_EPOCH_DAY - 40),
+                1 to listOf(TODAY_EPOCH_DAY - 30, TODAY_EPOCH_DAY - 23, TODAY_EPOCH_DAY + 4),
+            ),
+        )
+        val h = Harness(details = FakeTriageDetailsSource(byId = mapOf(withSpecial.id to details)))
+
+        h.useCase(withSpecial, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(withSpecial.id, 1, 1), EpisodeId(withSpecial.id, 1, 2)),
+            h.progress.seen.value,
+        )
+        assertEquals(
+            listOf(
+                com.codingpit.muviss.feature.progress.api.EpisodePlay.idOf(EpisodeId(withSpecial.id, 1, 1), NOW_EPOCH_MS),
+                com.codingpit.muviss.feature.progress.api.EpisodePlay.idOf(EpisodeId(withSpecial.id, 1, 2), NOW_EPOCH_MS),
+            ),
+            h.repository.decisions.value.getValue(withSpecial.id).tickedPlayIds,
+        )
     }
 
     // --- failure handling ---
@@ -213,6 +251,149 @@ class RecordDecisionUseCaseTest {
         assertTrue(h.repository.decisions.value.values.all { it.resolved })
     }
 
+    // --- a failed claim write after the add (#1071) ---
+
+    @Test
+    fun a_failed_claim_write_after_the_add_takes_the_added_entry_back() = runTest {
+        val h = harness()
+        h.repository.failClaimWrite = IllegalStateException("disk full")
+
+        assertTrue(h.useCase(endedShow, TriageVerdict.CAUGHT_UP).isFailure)
+
+        assertEquals(listOf(endedShow.id), h.collection.removed, "the add this attempt made is rolled back")
+        assertEquals(emptyList(), h.collection.summaries.value, "the library is as it was before the verdict")
+        assertFalse(h.repository.decisions.value.getValue(endedShow.id).resolved)
+        assertFalse(h.repository.decisions.value.getValue(endedShow.id).createdEntry, "no claim was written")
+    }
+
+    @Test
+    fun a_retry_after_a_rolled_back_claim_write_claims_and_undo_removes_the_entry() = runTest {
+        val h = harness()
+        h.repository.failClaimWrite = IllegalStateException("disk full")
+        h.useCase(endedShow, TriageVerdict.CAUGHT_UP)
+
+        h.useCase.retry(h.repository.decisions.value.getValue(endedShow.id)).getOrThrow()
+        val claim = h.repository.decisions.value.getValue(endedShow.id)
+        assertTrue(claim.createdEntry)
+        assertNotNull(claim.entryAddedAtEpochMs)
+
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptyList(), h.collection.summaries.value, "undo takes the retried claim's entry back")
+    }
+
+    @Test
+    fun a_verdict_cancelled_during_its_claim_write_propagates_and_still_takes_the_added_entry_back() = runTest {
+        val h = harness()
+        h.repository.beforeClaimWrite = { awaitCancellation() }
+        var outcome: Result<Unit>? = null
+        val job = launch { outcome = h.useCase(endedShow, TriageVerdict.CAUGHT_UP) }
+        runCurrent()
+        job.cancel()
+        job.join()
+
+        assertNull(outcome, "a cancelled verdict must not return a Result, it must throw the cancellation (#1079)")
+        assertEquals(emptyList(), h.collection.summaries.value)
+        assertFalse(h.repository.decisions.value.getValue(endedShow.id).resolved)
+    }
+
+    @Test
+    fun a_caller_cancelled_during_the_rollback_after_a_failed_claim_still_ends_cancelled_not_failed() = runTest {
+        val h = harness()
+        h.repository.failClaimWrite = IllegalStateException("disk full")
+        val gate = CompletableDeferred<Unit>()
+        h.collection.beforeRemove = { gate.await() }
+        var outcome: Result<Unit>? = null
+        val job = launch { outcome = h.useCase(endedShow, TriageVerdict.CAUGHT_UP) }
+        runCurrent()
+        job.cancel()
+        gate.complete(Unit)
+        job.join()
+
+        assertNull(outcome, "a cancelled caller must end cancelled even when the failure was not a cancellation (#1079)")
+        assertEquals(emptyList(), h.collection.summaries.value, "the rollback still runs to completion under NonCancellable")
+    }
+
+    @Test
+    fun a_verdict_cancelled_while_its_title_is_fetched_propagates_the_cancellation() = runTest {
+        val useCase = RecordDecisionUseCase(
+            FakeTriageDecisionRepository(),
+            FakeCollectionApi(),
+            FakeProgressApi(),
+            object : TriageDetailsSource {
+                override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = awaitCancellation()
+            },
+            FakeClock(NOW_EPOCH_MS),
+        )
+        var outcome: Result<Unit>? = null
+        val job = launch { outcome = useCase(endedShow, TriageVerdict.CAUGHT_UP) }
+        runCurrent()
+        job.cancel()
+        job.join()
+
+        assertNull(outcome, "a cancelled verdict must not return a Result, it must throw the cancellation (#1079)")
+    }
+
+    @Test
+    fun a_cancellation_from_an_inner_source_while_the_caller_is_alive_is_a_failure() = runTest {
+        val useCase = RecordDecisionUseCase(
+            FakeTriageDecisionRepository(),
+            FakeCollectionApi(),
+            FakeProgressApi(),
+            object : TriageDetailsSource {
+                override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = Result.failure(kotlinx.coroutines.CancellationException("inner source cancelled"))
+            },
+            FakeClock(NOW_EPOCH_MS),
+        )
+
+        val result = useCase(endedShow, TriageVerdict.CAUGHT_UP)
+
+        assertTrue(result.isFailure, "the caller is not cancelled, so the failure is returned for the retry UI (#1079)")
+    }
+
+    @Test
+    fun a_claim_committed_before_a_cancellation_keeps_the_entry_its_claim_names() = runTest {
+        // #1076: the claim row commits, then the coroutine is cancelled before record() returns. The rollback must not
+        // remove the entry the stored claim names, or the decision is left with a claim for an entry that is gone.
+        val h = harness()
+        h.repository.afterClaimWrite = { awaitCancellation() }
+        var outcome: Result<Unit>? = null
+        val job = launch { outcome = h.useCase(endedShow, TriageVerdict.CAUGHT_UP) }
+        runCurrent()
+        job.cancel()
+        job.join()
+
+        assertNull(outcome, "a cancelled verdict must throw the cancellation (#1079)")
+        val stored = assertNotNull(h.repository.decisions.value[endedShow.id])
+        assertTrue(stored.createdEntry, "the committed claim is kept")
+        assertEquals(1, h.collection.summaries.value.size, "the entry the committed claim names survives the rollback (#1076)")
+        assertEquals(h.collection.summaries.value.single().addedAtEpochMs, stored.entryAddedAtEpochMs)
+    }
+
+    @Test
+    fun a_failed_rollback_does_not_replace_the_failure_that_caused_it() = runTest {
+        val h = harness()
+        h.repository.failClaimWrite = IllegalStateException("disk full")
+        h.collection.failRemove = IllegalStateException("remove failed too")
+
+        val failure = h.useCase(endedShow, TriageVerdict.CAUGHT_UP).exceptionOrNull()
+
+        assertEquals("disk full", failure?.message, "the original failure is the one thrown; the rollback failure is reported")
+        assertFalse(h.repository.decisions.value.getValue(endedShow.id).resolved)
+    }
+
+    @Test
+    fun a_failed_claim_write_leaves_an_entry_the_person_already_had_alone() = runTest {
+        val h = harness()
+        h.collection.add(endedDetails)
+        h.repository.failUnclaimedClaimWrite = IllegalStateException("disk full")
+
+        assertTrue(h.useCase(endedShow, TriageVerdict.CAUGHT_UP).isFailure, "the claim write failed, so the verdict fails")
+
+        assertEquals(emptyList(), h.collection.removed, "an entry present before the verdict is never rolled back")
+        assertEquals(listOf(endedShow.id), h.collection.summaries.value.map { it.mediaId })
+    }
+
     // --- undo ---
 
     @Test
@@ -223,7 +404,8 @@ class RecordDecisionUseCaseTest {
         UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
 
         assertEquals(listOf(endedShow.id), h.collection.removed)
-        assertEquals(listOf(endedShow.id), h.progress.cleared)
+        assertEquals(emptySet(), h.progress.seen.value, "the verdict's ticks are taken back")
+        assertEquals(emptyList(), h.progress.cleared, "undo takes back viewings, never the whole title")
         assertEquals(emptyMap(), h.repository.decisions.value)
     }
 
@@ -237,6 +419,153 @@ class RecordDecisionUseCaseTest {
         assertEquals(emptyList(), h.collection.removed)
         assertEquals(emptyList(), h.progress.cleared)
         assertEquals(listOf(endedShow.id), h.repository.restored)
+    }
+
+    // --- the claim on the library entry (#767) ---
+
+    @Test
+    fun an_entry_added_while_the_deck_was_open_survives_undo() = runTest {
+        val h = harness()
+        // Added from Detail after the card was shown, so the deck's exclusion read is stale.
+        h.collection.add(ongoingDetails)
+
+        h.useCase(ongoingShow, TriageVerdict.WATCHING).getOrThrow()
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(ongoingShow.id, TriageVerdict.WATCHING)
+
+        assertEquals(emptyList(), h.collection.removed)
+        assertEquals(emptyList(), h.progress.cleared)
+        assertTrue(h.collection.summaries.value.any { it.mediaId == ongoingShow.id })
+    }
+
+    @Test
+    fun an_entry_added_while_the_deck_was_open_is_not_claimed_by_the_verdict() = runTest {
+        val h = harness()
+        h.collection.add(ongoingDetails)
+
+        h.useCase(ongoingShow, TriageVerdict.LATER).getOrThrow()
+
+        assertFalse(h.repository.decisions.value.getValue(ongoingShow.id).createdEntry)
+    }
+
+    @Test
+    fun an_entry_the_verdict_created_is_claimed_and_removed_by_undo() = runTest {
+        val h = harness()
+
+        h.useCase(endedShow, TriageVerdict.CAUGHT_UP).getOrThrow()
+        assertTrue(h.repository.decisions.value.getValue(endedShow.id).createdEntry)
+
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(listOf(endedShow.id), h.collection.removed)
+        assertEquals(emptyList(), h.progress.cleared, "undo takes back viewings, never the whole title")
+    }
+
+    @Test
+    fun a_skip_never_claims_an_entry() = runTest {
+        val h = harness()
+
+        h.useCase(film, TriageVerdict.SKIP).getOrThrow()
+
+        assertFalse(h.repository.decisions.value.getValue(film.id).createdEntry)
+    }
+
+    @Test
+    fun a_retry_retires_a_pre_stamp_claim_when_an_entry_is_already_there() = runTest {
+        val h = harness()
+        // A claim recorded before the stamp column (#1058): it names no entry, so a present entry cannot be proven to be
+        // the one it made. The retry retires it, and undo leaves the entry alone.
+        h.repository.record(
+            TriageDecision.of(endedShow, TriageVerdict.CAUGHT_UP, NOW_EPOCH_MS, resolved = false, createdEntry = true),
+        )
+        h.collection.add(endedDetails)
+
+        h.useCase.retry(h.repository.decisions.value.getValue(endedShow.id)).getOrThrow()
+        assertFalse(h.repository.decisions.value.getValue(endedShow.id).createdEntry, "the retry retires a pre-stamp claim")
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptyList(), h.collection.removed)
+    }
+
+    @Test
+    fun a_pre_stamp_claim_retried_with_no_entry_present_claims_the_entry_its_add_makes() = runTest {
+        val h = harness()
+        // A row written before the stamp column, and the entry it named is gone: the retry's add makes it now.
+        h.repository.record(
+            TriageDecision.of(endedShow, TriageVerdict.CAUGHT_UP, NOW_EPOCH_MS, resolved = false, createdEntry = true),
+        )
+
+        h.useCase.retry(h.repository.decisions.value.getValue(endedShow.id)).getOrThrow()
+
+        val retried = h.repository.decisions.value.getValue(endedShow.id)
+        assertTrue(retried.createdEntry, "an add that makes the entry keeps the claim")
+        assertNotNull(retried.entryAddedAtEpochMs)
+    }
+
+    @Test
+    fun a_retry_keeps_a_stamped_claim_the_first_attempt_recorded() = runTest {
+        val h = harness()
+        // The first attempt's add made the entry and stamped it. The retry finds that entry still there, so the
+        // claim, and the stamp it carries, stay as they were.
+        h.useCase(endedShow, TriageVerdict.CAUGHT_UP).getOrThrow()
+        val first = h.repository.decisions.value.getValue(endedShow.id)
+        assertNotNull(first.entryAddedAtEpochMs)
+        h.useCase.retry(first).getOrThrow()
+
+        val retried = h.repository.decisions.value.getValue(endedShow.id)
+        assertTrue(retried.createdEntry, "the retry keeps a stamped claim")
+        assertEquals(first.entryAddedAtEpochMs, retried.entryAddedAtEpochMs)
+    }
+
+    @Test
+    fun a_failed_undo_leaves_the_claim_readable_so_a_retry_finishes_the_cleanup() = runTest {
+        val h = harness()
+        h.useCase(endedShow, TriageVerdict.CAUGHT_UP).getOrThrow()
+        val undo = UndoDecisionUseCase(h.repository, h.collection, h.progress)
+        h.collection.failRemove = IllegalStateException("disk full")
+
+        assertFailsWith<IllegalStateException> { undo(endedShow.id, TriageVerdict.CAUGHT_UP) }
+
+        // The cleanup failed before the decision was tombstoned, so the claim is still readable.
+        assertTrue(h.repository.decisions.value.getValue(endedShow.id).createdEntry)
+        assertEquals(emptyList(), h.repository.restored)
+
+        h.collection.failRemove = null
+        undo(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(listOf(endedShow.id), h.collection.removed)
+        assertEquals(listOf(endedShow.id), h.repository.restored)
+    }
+
+    @Test
+    fun a_failed_fetch_takes_no_claim_so_a_title_added_before_the_retry_survives_undo() = runTest {
+        val failing = harness(failure = IllegalStateException("offline"))
+        failing.useCase(endedShow, TriageVerdict.CAUGHT_UP)
+        assertFalse(failing.repository.decisions.value.getValue(endedShow.id).createdEntry)
+        // The person adds the title from Detail while the decision is unresolved.
+        failing.collection.add(endedDetails)
+
+        val retrying = RecordDecisionUseCase(
+            failing.repository,
+            failing.collection,
+            failing.progress,
+            FakeTriageDetailsSource(byId = mapOf(endedShow.id to endedDetails)),
+            FakeClock(NOW_EPOCH_MS),
+        )
+        retrying.retry(failing.repository.decisions.value.getValue(endedShow.id)).getOrThrow()
+        UndoDecisionUseCase(failing.repository, failing.collection, failing.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptyList(), failing.collection.removed)
+    }
+
+    @Test
+    fun undo_with_no_decision_row_removes_nothing_from_the_library() = runTest {
+        val h = harness()
+        h.collection.add(endedDetails)
+
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptyList(), h.collection.removed)
+        assertEquals(emptyList(), h.progress.cleared)
     }
 
     /**

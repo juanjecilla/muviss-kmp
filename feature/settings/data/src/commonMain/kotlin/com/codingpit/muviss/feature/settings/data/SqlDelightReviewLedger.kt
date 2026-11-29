@@ -9,14 +9,16 @@ import kotlinx.coroutines.withContext
 
 /**
  * [ReviewLedger] over the four `appSettings` review columns (`25.sqm`, #410). Per device, never
- * synced and never exported. Every write runs [AppSettingsQueries.ensureRow] first, the same as the
- * other settings writes, so a counter made after Delete all data starts a fresh row rather than
- * silently dropping the tick.
+ * synced and never exported. Every write creates the row through `ensureRow`, the same as the other
+ * settings writes, so a counter made after Delete all data starts a fresh row rather than silently
+ * dropping the tick. A fresh row's Next Pick result mode is NULL and resolves on read (#853).
  */
 class SqlDelightReviewLedger(
     private val queries: AppSettingsQueries,
     private val dispatchers: AppDispatchers,
 ) : ReviewLedger {
+
+    private suspend fun ensureRow() = withContext(dispatchers.io) { queries.ensureRow() }
 
     override suspend fun read(): ReviewRecord = withContext(dispatchers.io) {
         val row = queries.selectReviewLedger().awaitAsOneOrNull()
@@ -30,19 +32,19 @@ class SqlDelightReviewLedger(
     }
 
     override suspend fun stampInstalledIfUnknown(nowEpochMs: Long) = withContext(dispatchers.io) {
-        queries.ensureRow()
+        ensureRow()
         queries.stampReviewInstalledIfUnknown(nowEpochMs)
         Unit
     }
 
     override suspend fun countTick() = withContext(dispatchers.io) {
-        queries.ensureRow()
+        ensureRow()
         queries.incrementReviewTickCount()
         Unit
     }
 
     override suspend fun recordAsk(nowEpochMs: Long, version: String) = withContext(dispatchers.io) {
-        queries.ensureRow()
+        ensureRow()
         queries.recordReviewAsked(nowEpochMs, version)
         Unit
     }
