@@ -186,7 +186,9 @@ developer's own build, until a fetched config says otherwise.
 Off means no sync or co-watch UI and no cycle, `Manual` included. It signs
 nobody out and erases nothing. It is checked inside `SyncEngine` and the
 co-watch syncer, not only on screen, for the reason this ADR gives about the
-entitlement. "Delete account" is not gated: leaving must stay possible.
+entitlement. `SyncEngine.deleteAccount` is not gated. There is no screen for it
+yet, and the one that is built must stay reachable by a signed-in account while
+sync is switched off: leaving must stay possible.
 
 It is a switch, not access control. It governs what the app does; what the
 server accepts is decided by the `entitlement` row alone (ADR 0019).
