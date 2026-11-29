@@ -1,0 +1,232 @@
+package com.codingpit.muviss.progress
+
+import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
+import com.codingpit.muviss.core.common.secrets.SecretStore
+import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.feature.collection.api.CollectionApi
+import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.progress.api.Completion
+import com.codingpit.muviss.feature.progress.api.CompletionKind
+import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.models.Episode
+import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
+import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.ProductionStatus
+import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
+import java.io.File
+import kotlin.io.path.createTempDirectory
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+
+/**
+ * A tick and the snapshot's aired count commit together or not at all (ADR 0037, #1115, #1125).
+ *
+ * The whole app graph over a real database file, so the production JVM driver (one connection per thread,
+ * `BEGIN IMMEDIATE`) is the one under test. `runBlocking`, not `runTest`: the writes run on real dispatchers.
+ */
+class AtomicTickTest {
+
+    private val show = MediaId.tmdbTv("1399")
+    private lateinit var directory: File
+    private lateinit var progress: ProgressApi
+    private lateinit var collection: CollectionApi
+
+    private fun episode(number: Int) = Episode(
+        id = EpisodeId(show, 1, number),
+        seasonNumber = 1,
+        episodeNumber = number,
+        name = "S1E$number",
+        airDateEpochDay = number.toLong(),
+    )
+
+    private fun season(episodes: Int) = Season(1, "S1", (1..episodes).map(::episode))
+
+    private fun details(episodes: Int) = MediaDetails(
+        summary = MediaSummary(show, "Show"),
+        productionStatus = ProductionStatus.RETURNING,
+        seasons = listOf(season(episodes)),
+    )
+
+    @BeforeTest
+    fun startGraph() {
+        directory = createTempDirectory("muviss-atomic-tick").toFile()
+        val koin = startKoin {
+            modules(
+                appModules + module {
+                    single { DatabaseDriverFactory(directory) }
+                    single<SecretStore> { InMemorySecretStore() }
+                },
+            )
+        }.koin
+        progress = koin.get()
+        collection = koin.get()
+    }
+
+    @AfterTest
+    fun stopGraph() {
+        // The directory stays: coroutines the graph started can still be reading the database after Koin stops, and a
+        // vanished file surfaces as an uncaught exception in whichever test runs next.
+        stopKoin()
+    }
+
+    private suspend fun entry(): CollectionSummary = withTimeout(TIMEOUT_MS) {
+        collection.observeSummaries().first().single { it.mediaId == show }
+    }
+
+    /** Makes every viewing insert fail, from a second connection to the same file. */
+    private fun breakViewingInserts() {
+        val driver = DatabaseDriverFactory(directory).create()
+        driver.execute(null, "CREATE TRIGGER fail_play BEFORE INSERT ON episodePlay BEGIN SELECT RAISE(ABORT, 'boom'); END", 0)
+        driver.close()
+    }
+
+    @Test
+    fun `a failed tick leaves the stale aired count untouched`() = runBlocking {
+        // A snapshot of one episode, seen: caught up. Two more have aired since.
+        collection.add(details(episodes = 1))
+        progress.setEpisodeSeen(EpisodeId(show, 1, 1), true)
+        assertEquals(WatchStatus.WATCHED, entry().status)
+        breakViewingInserts()
+
+        assertFails { progress.tickEpisode(EpisodeId(show, 1, 2), true, listOf(season(3))) }
+
+        assertEquals(WatchStatus.WATCHED, entry().status, "the raise must roll back with the tick")
+        assertEquals(1, entry().seenEpisodes)
+    }
+
+    @Test
+    fun `a tick on a stale snapshot raises aired and still reports completion`() = runBlocking {
+        collection.add(details(episodes = 1))
+        progress.setEpisodeSeen(EpisodeId(show, 1, 1), true)
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
+
+        // The second episode aired since the snapshot; ticking it catches the person up again.
+        progress.tickEpisode(EpisodeId(show, 1, 2), true, listOf(season(2)))
+
+        assertEquals(Completion(show, CompletionKind.CAUGHT_UP), withTimeout(TIMEOUT_MS) { completion.await() })
+        assertEquals(2, entry().seenEpisodes)
+        assertEquals(WatchStatus.WATCHED, entry().status)
+    }
+
+    /** A snapshot of one episode, seen, with [aired] episodes on screen now. */
+    private suspend fun staleCaughtUp() {
+        collection.add(details(episodes = 1))
+        progress.setEpisodeSeen(EpisodeId(show, 1, 1), true)
+    }
+
+    private class Write(val name: String, val statusAfter: WatchStatus, val run: suspend () -> Unit)
+
+    /** Every write that can mark something seen, handed a catalog of three aired episodes. */
+    private val writes = listOf(
+        Write("season mark", WatchStatus.WATCHED) { progress.markSeasonAiredSeen(season(3), TODAY) },
+        Write("show mark", WatchStatus.WATCHED) { progress.markShowAiredSeen(listOf(season(3)), TODAY) },
+        Write("catch-up to an episode", WatchStatus.WATCHING) { progress.markPreviousSeen(listOf(season(3)), EpisodeId(show, 1, 2)) },
+        Write("caught up", WatchStatus.WATCHED) { progress.markAllAiredSeen(listOf(season(3)), TODAY) },
+        Write("tick on screen", WatchStatus.WATCHING) { progress.tickEpisode(EpisodeId(show, 1, 2), true, listOf(season(3))) },
+    )
+
+    @Test
+    fun `every bulk or on-screen write raises aired with it, and rolls back with it`() = runBlocking {
+        writes.forEach { write ->
+            stopGraph()
+            startGraph()
+            staleCaughtUp()
+            breakViewingInserts()
+
+            assertFails(write.name) { write.run() }
+
+            assertEquals(WatchStatus.WATCHED, entry().status, "${write.name} left a half write")
+            assertEquals(1, entry().seenEpisodes, write.name)
+
+            repairViewingInserts()
+            write.run()
+
+            assertEquals(write.statusAfter, entry().status, write.name)
+
+            // The read path floors aired at the seen count, so only taking a viewing back shows the stored count.
+            progress.removeLatestPlay(EpisodeId(show, 1, 1))
+            assertEquals(WatchStatus.WATCHING, entry().status, "${write.name} did not store the aired count")
+        }
+    }
+
+    @Test
+    fun `first plays raise from the ticked ids when no catalog is stored`() = runBlocking {
+        staleCaughtUp()
+
+        progress.recordFirstPlays(listOf(EpisodeId(show, 1, 2), EpisodeId(show, 1, 3)), watchedAtEpochMs = 1L)
+        progress.removeLatestPlay(EpisodeId(show, 1, 3))
+
+        assertEquals(2, entry().seenEpisodes)
+        assertEquals(WatchStatus.WATCHING, entry().status, "three are known to have aired")
+    }
+
+    @Test
+    fun `a rewatch raises to the rewatched episode`() = runBlocking {
+        staleCaughtUp()
+
+        progress.recordPlay(EpisodeId(show, 1, 2))
+        progress.clearPlays(EpisodeId(show, 1, 2))
+
+        assertEquals(WatchStatus.WATCHING, entry().status)
+    }
+
+    @Test
+    fun `a special never raises the count`() = runBlocking {
+        staleCaughtUp()
+
+        progress.setEpisodeSeen(EpisodeId(show, 0, 1), true)
+
+        assertEquals(WatchStatus.WATCHED, entry().status)
+    }
+
+    @Test
+    fun `unticking never raises`() = runBlocking {
+        staleCaughtUp()
+
+        progress.tickEpisode(EpisodeId(show, 1, 1), false, listOf(season(3)))
+
+        progress.setEpisodeSeen(EpisodeId(show, 1, 1), true)
+        assertEquals(WatchStatus.WATCHED, entry().status)
+    }
+
+    @Test
+    fun `ticking an episode already seen on a current snapshot completes nothing`() = runBlocking {
+        staleCaughtUp()
+        val seen = mutableListOf<Completion>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { progress.completions.collect(seen::add) }
+
+        progress.tickEpisode(EpisodeId(show, 1, 1), true, listOf(season(1)))
+        yield()
+        collector.cancel()
+
+        assertEquals(emptyList(), seen)
+    }
+
+    private fun repairViewingInserts() {
+        val driver = DatabaseDriverFactory(directory).create()
+        driver.execute(null, "DROP TRIGGER fail_play", 0)
+        driver.close()
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 5_000L
+        const val TODAY = 100L
+    }
+}

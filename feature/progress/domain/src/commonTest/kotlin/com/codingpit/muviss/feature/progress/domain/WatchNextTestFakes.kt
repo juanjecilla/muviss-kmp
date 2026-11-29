@@ -58,13 +58,13 @@ class FakeProgressRepository : ProgressRepository {
 
     override fun observeSeenActivityEpochDays(): Flow<Set<Long>> = error("not used")
 
-    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean) {
+    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean, aired: Set<EpisodeId>?) {
         tickedEpisodes += episodeId to seen
         val flow = flowFor(episodeId.show)
         flow.value = if (seen) flow.value + episodeId else flow.value - episodeId
     }
 
-    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean) {
+    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean, aired: Set<EpisodeId>?) {
         episodeIds.forEach { setSeen(it, seen) }
     }
 
@@ -89,9 +89,9 @@ class FakeProgressRepository : ProgressRepository {
 
     override fun observeRewatchTimestamps(sinceEpochMs: Long): Flow<List<Long>> = flowOf(emptyList())
 
-    override suspend fun recordPlay(episodeId: EpisodeId) = setSeen(episodeId, true)
+    override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = setSeen(episodeId, true)
 
-    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>): List<EpisodeId> {
+    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>, aired: Set<EpisodeId>?): List<EpisodeId> {
         val unseen = episodeIds.filterNot { it in flowFor(it.show).value }
         unseen.forEach { setSeen(it, true) }
         return unseen
@@ -105,7 +105,7 @@ class FakeProgressRepository : ProgressRepository {
 
     override suspend fun clearPlays(episodeId: EpisodeId) = setSeen(episodeId, false)
 
-    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = episodeIds.forEach { setSeen(it, true) }
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long, aired: Set<EpisodeId>?) = episodeIds.forEach { setSeen(it, true) }
 
     override suspend fun removePlay(playId: String) = error("not used")
 }

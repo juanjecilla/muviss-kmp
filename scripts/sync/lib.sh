@@ -17,9 +17,13 @@ set -u
 # guess, so set MUVISS_DEVICE (e.g. MUVISS_DEVICE=emulator-5554) rather than
 # unplugging things. A phone plugged in for charging is enough to break these
 # scripts otherwise.
-adb_device_flag() {
+# Prints the serial to use, or nothing for adb's own default. Exits when the
+# choice is ambiguous; adb_ calls it with `|| exit 1`, because an exit inside a
+# command substitution would only leave the subshell and the adb call would run
+# anyway (#1023).
+adb_serial() {
   if [ -n "${MUVISS_DEVICE:-}" ]; then
-    echo "-s $MUVISS_DEVICE"
+    echo "$MUVISS_DEVICE"
     return
   fi
   local count
@@ -27,13 +31,22 @@ adb_device_flag() {
   if [ "$count" -gt 1 ]; then
     echo "More than one device is attached. Set MUVISS_DEVICE to one of:" >&2
     "$ADB" devices | grep -E '\sdevice$' | awk '{print "  " $1}' >&2
-    exit 1
+    return 1
   fi
   echo ""
 }
 
-# shellcheck disable=SC2086
-adb_() { "$ADB" $(adb_device_flag) "$@"; }
+# Runs adb against the chosen device. No array: this file runs under bash 3.2 on
+# macOS, where an empty "${arr[@]}" under set -u aborts.
+adb_() {
+  local serial
+  serial="$(adb_serial)" || exit 1
+  if [ -n "$serial" ]; then
+    "$ADB" -s "$serial" "$@"
+  else
+    "$ADB" "$@"
+  fi
+}
 
 # ---------------------------------------------------------------- database ---
 
@@ -175,7 +188,7 @@ local_status() {
 # a missing token would otherwise read as "signed out" and exit 0.
 # Nothing is printed: the password and token stay in the process.
 local_session_db() {
-  local out=$1 api svc anon email pw tok
+  local out=$1 api svc anon email pw uid tok
   api=$(local_status API_URL) || return 1
   svc=$(local_status SERVICE_ROLE_KEY) || return 1
   anon=$(local_status ANON_KEY) || return 1
@@ -184,6 +197,13 @@ local_session_db() {
   http_call -X POST "$api/auth/v1/admin/users" \
     -H "apikey: $svc" -H "Authorization: Bearer $svc" -H "Content-Type: application/json" \
     -d "{\"email\":\"$email\",\"password\":\"$pw\",\"email_confirm\":true}" || return 1
+  uid=$(printf '%s' "$HTTP_BODY" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])" 2>/dev/null) || return 1
+  [ -n "$uid" ] || return 1
+  # Every synced table requires the sync_until claim (ADR 0019), which the auth
+  # hook stamps from this row, so it must exist before the token is issued.
+  http_call -X POST "$api/rest/v1/entitlement" \
+    -H "apikey: $svc" -H "Authorization: Bearer $svc" -H "Content-Type: application/json" \
+    -d "{\"user_id\":\"$uid\",\"active\":true,\"source_event\":\"MANUAL:probe\"}" || return 1
   http_call -X POST "$api/auth/v1/token?grant_type=password" \
     -H "apikey: $anon" -H "Content-Type: application/json" \
     -d "{\"email\":\"$email\",\"password\":\"$pw\"}" || return 1
