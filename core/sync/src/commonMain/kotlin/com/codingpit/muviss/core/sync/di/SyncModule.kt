@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.AccountLocalDataEraser
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
 import com.codingpit.muviss.core.sync.BuildSyncAvailability
+import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.MuvissBuildConfig
@@ -13,6 +14,8 @@ import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.NoOpTitleRefresher
 import com.codingpit.muviss.core.sync.OAuthRedirectTarget
+import com.codingpit.muviss.core.sync.RemoteCoWatchSwitch
+import com.codingpit.muviss.core.sync.RemoteSyncSwitch
 import com.codingpit.muviss.core.sync.SignInFeedback
 import com.codingpit.muviss.core.sync.SqlDelightSyncSessionStore
 import com.codingpit.muviss.core.sync.SyncAvailability
@@ -22,6 +25,7 @@ import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncIdleLock
 import com.codingpit.muviss.core.sync.SyncRunner
 import com.codingpit.muviss.core.sync.SyncSessionStore
+import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.TitleRefresher
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.NoOpCompanionBackend
@@ -48,6 +52,10 @@ import org.koin.dsl.module
 val syncModule: Module = module {
     single<SyncAvailability> { BuildSyncAvailability }
     single<EntitlementGate> { EntitlementGate.AlwaysEntitled }
+    // Not permissive, unlike the gate above: the switches are Remote Config's, and a graph without
+    // one fails to resolve instead of quietly running with sync on (#1158).
+    single<SyncSwitch> { RemoteSyncSwitch(get()) }
+    single<CoWatchSwitch> { RemoteCoWatchSwitch(get()) }
     // The permissive default, exactly like EntitlementGate above: `:app:shared`
     // overrides it once the collection feature's Koin module (which this
     // module cannot depend on, ADR 0004) is in the graph. See issue #101.
@@ -91,7 +99,7 @@ val syncModule: Module = module {
     single<CompanionBackend> {
         (get<SyncBackend>() as? SupabaseSyncBackend)?.companionBackend() ?: NoOpCompanionBackend()
     }
-    single { AutomaticSyncSettings(get(), get<FeatureFlags>().syncAutomatically) }
+    single { AutomaticSyncSettings(get(), get<FeatureFlags>().syncAutomatically, get()) }
     single {
         SyncEngine(
             backend = get(),
@@ -102,6 +110,7 @@ val syncModule: Module = module {
             automatic = get(),
             titleRefresher = get(),
             localDataEraser = get(),
+            syncSwitch = get(),
         )
     }
     single<SyncRunner> { get<SyncEngine>() }

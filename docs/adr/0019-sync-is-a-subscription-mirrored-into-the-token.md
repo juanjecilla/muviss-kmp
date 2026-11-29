@@ -138,3 +138,8 @@ Everything lands dark behind ADR 0018's gates. The release workflow sets
 the App Store (EPIC 35), so Android and iOS gain sync in the same week —
 "syncs across your devices" should be true for an iPhone user on day one.
 `SYNC_ENTITLEMENT_OVERRIDE` is never set in a release build.
+
+**Amended 2026-11-29 (#1158).** Release builds carry sync before the iOS listing
+exists, switched off remotely (ADR 0018's amendment), so the wait is on the
+switch and no longer on the build. Until a store SDK exists, access is a manual
+`entitlement` row; there is no second allow-list.

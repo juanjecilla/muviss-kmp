@@ -177,6 +177,25 @@ class ConfigCatRemoteConfigTest {
         assertEquals(RemoteValues(byokEnabled = true, tmdbFallbackReadToken = ROTATED), config.values.value)
     }
 
+    @Test
+    fun the_sync_switches_are_off_until_served_on() = runTest {
+        // The body served by default carries neither setting.
+        val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        config.refreshIfStale()
+        assertEquals(false to false, config.values.value.let { it.syncEnabled to it.coWatchEnabled })
+    }
+
+    @Test
+    fun a_served_sync_switch_replaces_the_compiled_default() = runTest {
+        body = """
+            {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},
+             "f":{"syncEnabled":{"t":0,"v":{"b":true}},"coWatchEnabled":{"t":0,"v":{"b":true}}}}
+        """.trimIndent()
+        val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        config.refreshIfStale()
+        assertEquals(true to true, config.values.value.let { it.syncEnabled to it.coWatchEnabled })
+    }
+
     private fun servedForm(provider: String, url: String, bug: String = "none-yet"): String = """
         {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},
          "f":{"featureRequestProvider":{"t":1,"v":{"s":"$provider"}},

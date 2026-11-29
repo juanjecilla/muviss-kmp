@@ -17,6 +17,8 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -35,6 +37,7 @@ class SyncEngineAutomaticTest {
     private lateinit var backend: FakeSyncBackend
     private val switch = MutableStateFlow(false)
     private var backgroundAvailable = true
+    private val remote = FakeSyncSwitch()
 
     private val automatic = SyncTrigger.entries.filter { it.isAutomatic }
 
@@ -57,7 +60,9 @@ class SyncEngineAutomaticTest {
                 override fun isBackgroundAvailable() = backgroundAvailable
             },
             switch = switch,
+            syncSwitch = remote,
         ),
+        syncSwitch = remote,
     )
 
     private suspend fun dirtyRow(mediaId: String = "tmdb:movie:603") {
@@ -89,6 +94,56 @@ class SyncEngineAutomaticTest {
     private fun assertBackendUntouched(label: String) {
         assertTrue(backend.pushes.isEmpty(), "$label: nothing may be pushed")
         assertTrue(backend.pullRequests.isEmpty(), "$label: nothing may be pulled")
+    }
+
+    // --- the remote switch (#1158) -------------------------------------------
+
+    @Test
+    fun with_sync_switched_off_remotely_every_trigger_is_disabled_and_the_session_is_kept() = runTest {
+        dirtyRow()
+        switch.value = true
+        remote.on.value = false
+        val engine = engine()
+
+        SyncTrigger.entries.forEach { assertEquals(SyncOutcome.Disabled, engine.syncNow(it), "$it") }
+        assertEquals(SyncOutcome.Disabled, engine.resyncEverything())
+        assertEquals(SyncOutcome.Disabled, engine.resolveAccountChange(AccountChangeResolution.DiscardLocalData))
+
+        assertBackendUntouched("remote switch off")
+        assertNotNull(backend.session.first(), "switching off never signs anyone out")
+        assertTrue(database.collectionEntryQueries.selectById("tmdb:movie:603").awaitAsOneOrNull()!!.isDirty, "the row waits for the switch")
+    }
+
+    @Test
+    fun switching_sync_back_on_sends_what_waited() = runTest {
+        dirtyRow()
+        remote.on.value = false
+        val engine = engine()
+        engine.syncNow()
+
+        remote.on.value = true
+
+        assertTrue(engine.syncNow() is SyncOutcome.Success)
+        assertEquals(1, backend.pushes.sumOf { it.collectionEntries.size })
+    }
+
+    @Test
+    fun the_remote_switch_turns_the_automatic_schedule_off() = runTest {
+        switch.value = true
+        val settings = AutomaticSyncSettings(
+            availability = object : SyncAvailability {
+                override fun isConfigured() = true
+                override fun isBackgroundAvailable() = true
+            },
+            switch = switch,
+            syncSwitch = remote,
+        )
+
+        settings.enabled.test {
+            assertTrue(awaitItem())
+            remote.on.value = false
+            assertFalse(awaitItem())
+        }
     }
 
     // --- the switch ----------------------------------------------------------
@@ -369,4 +424,11 @@ class SyncEngineAutomaticTest {
 
         assertEquals(emptyMap(), backend.pullRequests.last())
     }
+}
+
+private class FakeSyncSwitch : SyncSwitch {
+    val on = MutableStateFlow(true)
+    override val enabled = on
+
+    override suspend fun isOn(): Boolean = on.value
 }

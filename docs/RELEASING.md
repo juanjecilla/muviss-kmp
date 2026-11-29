@@ -836,8 +836,9 @@ The decisions behind it:
   release permission on `com.codingpit.muviss`).
 - The Play account is a personal one created before November 2023, so the
   12-tester / 14-day closed-test requirement does not apply.
-- v1 is **local-only** (ADR 0024): sync stays compiled out, as the comment in
-  `android-release-build.yml` already insists.
+- v1 is **local-only** (ADR 0024). Release builds carry sync since #1158, but it
+  stays switched off remotely, and unconfigured while the Supabase secrets are
+  unset (§12).
 
 ### The GitHub Release (issue #45)
 
@@ -858,8 +859,8 @@ workflow-artifact limit.
   than a partial one.
 
 The notes say plainly that the desktop installers are unsigned (#39, #179),
-that the `.aab` is not directly installable, and that sync is compiled out of
-release builds (ADR 0018).
+that the `.aab` is not directly installable, and that sync and co-watch are
+switched off (ADR 0018).
 
 ## 6. OSS attribution / license report
 
@@ -1634,8 +1635,10 @@ PR. What CI cannot show is behaviour on a signed device, so expect to adjust:
 
 ## 12. Remote config (ConfigCat) — EPIC 45 / issue #297
 
-Remote Config (ADR 0026) serves two values without a release: `byokEnabled`
-and `tmdbFallbackReadToken`. It is **off until you create the product**: a
+Remote Config (ADR 0026) serves values without a release. The full set is
+`RemoteValues` in `:core:common`: among them `byokEnabled`,
+`tmdbFallbackReadToken`, and the sync switches `syncEnabled` and
+`coWatchEnabled` (booleans, default `false`, #1158). It is **off until you create the product**: a
 build with a blank `CONFIGCAT_SDK_KEY` binds a defaults-only implementation
 that never makes a request, which is what every local, CI and current release
 build does.
@@ -1670,6 +1673,12 @@ secret than the one in the APK — the point is rotation, not secrecy. Set it ba
 `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` already describe the request
 (it exposes the device IP to ConfigCat and sends nothing about the user), so
 setting the secret needs no further copy change.
+
+**Sync switches** (#1158): `syncEnabled` and `coWatchEnabled`. Release builds
+read them as off until the config serves `true`; installs pick a change up on
+their next foreground, within an hour. Release builds only contain sync when the
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets are set, and those are added only
+after `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` describe sync.
 
 ## 13. Feature Request form (Tally) — EPIC 53 / issue #447
 

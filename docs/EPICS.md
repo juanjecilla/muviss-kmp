@@ -481,6 +481,8 @@ runs standing in where they could. What that did and did not buy:
 
 ## Cross-cutting / backlog
 
+- **Remote switches for sync and co-watch** (#1158, part of EPIC 32 #75): `syncEnabled` / `coWatchEnabled`; ships in the same release as the entitlement gate (#283, #288, #1112).
+- **RevenueCat webhook round trip** (#1159, part of EPIC 32 #75): configure the webhook and prove purchase → row → sync with a sandbox purchase.
 - **Second AI reviewer beside CodeRabbit** (#1031). Any one approving review satisfies the ruleset. For ordinary PRs, CodeRabbit is the only approver in use, and its free budget is about one review an hour per developer. The second App already approves back-merges to `develop` (`back-merge-auto.yml`). The queue log shows rate limits are 9 of about 170 stops against 94 changes-requested rounds, so the issue weighs two roles apart: a draft pre-pass (trial Gemini Code Assist, then Sourcery) and a backup approver for ordinary PRs (no free hosted tool verified to approve; Qodo's open-source program and self-hosted PR-Agent to check). One trial issue per tool: Gemini #1033, Sourcery #1034, Qodo #1035, self-hosted PR-Agent #1036, Greptile #1037. Not trialled.
 
 - **Security scanners against what already runs** (#1038). A gap analysis, not a request to add a tool: Aikido's free plan, OpenSSF Scorecard and OSV-Scanner to check against CodeQL, Dependabot, dependency review and secret scanning; Veracode, Mend AppSec and Wiz discarded as not free. Not run.
