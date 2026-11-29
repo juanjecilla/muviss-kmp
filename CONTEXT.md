@@ -114,7 +114,7 @@ The browse screen a person lands on: a column of Shelves, beside the Triage entr
 _Avoid_: home (a place on the screen, not a concept), feed (this product has none).
 
 **Shelf**:
-One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. Muted Genres apply to every Shelf. Proposed, not built.
+One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. Muted Genres apply to every Shelf, including a Person's Filmography Shelf, which is a narrowed view of that Filmography; the Filmography itself, as its own page, is never muted. Proposed, not built.
 _Avoid_: section, row (UI mechanics), collection (that is the user's library), list (a list is the user's own).
 
 **Shelf Source**:

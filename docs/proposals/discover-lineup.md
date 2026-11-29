@@ -58,16 +58,18 @@ Not available from TMDB: awards, box office, "born this week".
   `yearly: true` for a month-day window that may wrap the year end.
 - **Targeting:** `regions` is matched against the provider-region setting (absent
   means everywhere). `title` is per locale, falling back to `en`.
-- **Muted Genres always apply**, with no override. A shelf left with fewer than
-  6 titles hides.
+- **Muted Genres always apply**, with no override. A title shelf left with fewer
+  than 6 titles hides. The minimum does not apply to the genre-chip shelves
+  (`movieGenres`, `tvGenres`), which hold chips, not titles.
 - **Forward compatibility:** an unknown source kind or an invalid shelf is
   skipped and the rest render. A higher `schemaVersion` keeps the last stored copy.
 - **Category** is one of `seasonal`, `editorial`, `spotlight`, `charts`,
   `forYou`, `genres`, `popular`. People switch categories off, not shelves.
 - **See all:** a shelf header opens `ShelfRoute(shelfId)`, a paged grid. A person
   shelf's header opens the existing `PersonRoute`.
-- **Person shelf** is a Filmography via `FilmographyOrganizer`. Nothing about a
-  Person is stored and there is no following.
+- **Person shelf** is drawn from a Person's Filmography via `FilmographyOrganizer`,
+  and Muted Genres narrow it like any Shelf; the Filmography it opens is not muted
+  (see CONTEXT.md). Nothing about a Person is stored and there is no following.
 
 ### Fetch and storage
 - URL comes from Remote Config `lineupUrl`. The compiled default is `LINEUP_URL`
@@ -85,7 +87,9 @@ Not available from TMDB: awards, box office, "born this week".
   `{mediaType, tmdbId}`, so nothing in it goes stale.
 - The bundled copy cannot assume Compose resources: `muviss.kmp.compose` gives
   each UI module an internal `Res`, so decide which module owns it.
-- Migration: take the next free `.sqm` at merge; do not reserve a number.
+- Migration: the implementation branch claims the next free `.sqm` in
+  `docs/EPICS.md` as soon as it knows it needs one (AGENTS.md), and renumbers at
+  rebase if that number was taken meanwhile. This plan claims no number.
 
 ### Also in the epic
 JSON Schema (`website/lineup.schema.json`), `scripts/lineup/validate.sh` (schema,

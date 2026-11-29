@@ -1,6 +1,7 @@
 # Hosting the Lineup on Supabase (later option)
 
-Status: documented, not built. Today the Lineup is a static file (ADR 0040).
+Status: documented, not built. The accepted design for the Lineup is a static file
+(ADR 0040); that static delivery is not deployed yet, so there is no fallback today.
 
 ## When it would be worth it
 Editing without a PR, many authors, per-region volume that makes one file
