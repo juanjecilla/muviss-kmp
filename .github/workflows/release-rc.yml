@@ -291,6 +291,14 @@ jobs:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          # Sync (#1158), dark until Remote Config switches it on; same rules as
+          # android-release-build.yml. The Xcode build's Gradle phase reads these from
+          # the environment. The SDK key is here because the switch is served by it.
+          SYNC_ENABLED: 'true'
+          SYNC_BACKGROUND_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
         run: bundle exec fastlane ios beta
 
       # Before the dSYM upload, so a Sentry failure after a good upload does not hide it from the record job.
