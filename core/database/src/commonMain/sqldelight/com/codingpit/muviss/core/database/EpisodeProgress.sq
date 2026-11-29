@@ -14,6 +14,15 @@ CREATE INDEX episodeProgress_mediaId ON episodeProgress(mediaId);
 -- Sync's selectDirty reads only these (EPIC 28, 15.sqm).
 CREATE INDEX episodeProgress_dirty ON episodeProgress(isDirty) WHERE isDirty = 1;
 
+-- Raises one title's snapshot aired count to [aired] when a tick outran it (ADR 0037, #1115). Never lowers it,
+-- never dirties the row: the count is derived from the catalog, not a user edit. It writes `collectionEntry` from
+-- here so the raise runs inside the same transaction as the tick it belongs to.
+raiseSnapshotAired:
+UPDATE collectionEntry
+SET airedEpisodes = :aired,
+    totalEpisodes = MAX(totalEpisodes, :aired)
+WHERE mediaId = :mediaId AND airedEpisodes < :aired;
+
 selectForMedia:
 SELECT *
 FROM episodeProgress
