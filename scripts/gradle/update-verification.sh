@@ -101,5 +101,12 @@ elif [ "$status" -ne 0 ]; then
   fi
 fi
 
+# Binaryen's Wasm optimizer archive is resolved per host, and no CI host restores the macOS x86_64
+# one (docs/RELEASING.md, Dependency verification). Say so when a --prune left it out.
+for binaryen in binaryen-130-arm64-macos binaryen-130-x86_64-linux binaryen-130-x86_64-macos binaryen-130-x86_64-windows; do
+  grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||
+    echo "::warning::no checksum for $binaryen.tar.gz; see docs/RELEASING.md (Dependency verification) for restoring it"
+done
+
 echo "gradle/verification-metadata.xml updated: $(grep -c '<component ' gradle/verification-metadata.xml) components"
 [ -z "${failed_build:-}" ] || exit 1
