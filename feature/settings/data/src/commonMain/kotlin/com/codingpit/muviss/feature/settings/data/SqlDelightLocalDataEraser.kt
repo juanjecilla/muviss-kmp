@@ -68,6 +68,11 @@ class SqlDelightLocalDataEraser(
             database.triageDecisionQueries.deleteAll()
             database.triageSnoozeQueries.deleteAll()
             database.tasteProfileQueries.deleteAll()
+            // The Triage deck's saved position (#722): this device's deck, not a message to the others.
+            database.triageDeckCursorQueries.deleteAll()
+            // Muted Genres decisions and the choice marker (ADR 0036): user data, not a cache.
+            database.mutedGenreQueries.deleteAll()
+            database.mutedGenreChoiceQueries.deleteAll()
             database.profileQueries.deleteRow()
             database.appSettingsQueries.deleteRow()
             // Co-watch's local copies (EPIC 41).
@@ -79,6 +84,8 @@ class SqlDelightLocalDataEraser(
             database.titleWatchProvidersQueries.deleteAll()
             // The last remote config (EPIC 45): a fresh install has none.
             database.remoteConfigCacheQueries.deleteAll()
+            // Discover's stored TMDB answers (#724): a cache of what this install looked at.
+            database.discoverCacheQueries.deleteAll()
             // Whose library this was, and how far it had pulled.
             database.syncCursorQueries.deleteAll()
             database.syncStateQueries.deleteRow()

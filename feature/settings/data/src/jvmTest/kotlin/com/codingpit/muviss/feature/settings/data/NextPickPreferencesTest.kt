@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
 import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.database.AppSettingsQueries
+import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.nextpick.api.ResultMode
 import com.codingpit.muviss.feature.nextpick.api.SessionLength
@@ -27,6 +28,7 @@ class NextPickPreferencesTest {
     private lateinit var queries: AppSettingsQueries
     private lateinit var preferences: AppSettingsNextPickPreferences
     private lateinit var flags: AppSettingsFeatureFlags
+    private val remote = DefaultsRemoteConfig(RemoteValues(byokEnabled = false))
 
     @BeforeTest
     fun setUp() {
@@ -36,8 +38,8 @@ class NextPickPreferencesTest {
             override val io: CoroutineDispatcher = dispatcher
         }
         queries = inMemoryDatabase().appSettingsQueries
-        preferences = AppSettingsNextPickPreferences(queries, dispatchers)
-        flags = AppSettingsFeatureFlags(queries, dispatchers, DefaultsRemoteConfig(RemoteValues(byokEnabled = false)))
+        preferences = AppSettingsNextPickPreferences(queries, dispatchers, remote)
+        flags = AppSettingsFeatureFlags(queries, dispatchers, remote, FakeClock(epochMs = 1_000L))
     }
 
     @Test

@@ -84,7 +84,20 @@ class NextPickSettingsRowTest {
     }
 
     @Test
-    fun choosing_deck_writes_the_result_mode() = runComposeUiTest {
+    fun choosing_top_picks_writes_the_result_mode() = runComposeUiTest {
+        val preferences = FakeNextPickPreferences()
+        showSettings(preferences, FakeFeatureFlags())
+
+        onNodeWithText("Result").performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithText("Top picks").performClick()
+        waitForIdle()
+
+        assertEquals(ResultMode.TOP_PICKS, preferences.mode.value)
+    }
+
+    @Test
+    fun deck_is_offered_now_that_its_handoff_exists() = runComposeUiTest {
         val preferences = FakeNextPickPreferences()
         showSettings(preferences, FakeFeatureFlags())
 

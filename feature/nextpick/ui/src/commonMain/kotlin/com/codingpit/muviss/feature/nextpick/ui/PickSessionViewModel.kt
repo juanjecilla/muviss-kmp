@@ -3,10 +3,9 @@ package com.codingpit.muviss.feature.nextpick.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.codingpit.muviss.core.common.crash.launchReporting
-import com.codingpit.muviss.feature.nextpick.domain.DefaultNextPickSettings
+import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
 import com.codingpit.muviss.feature.nextpick.domain.NextPickActions
 import com.codingpit.muviss.feature.nextpick.domain.NextPickResultMode
-import com.codingpit.muviss.feature.nextpick.domain.NextPickSettings
 import com.codingpit.muviss.feature.nextpick.domain.PickAnswer
 import com.codingpit.muviss.feature.nextpick.domain.PickContext
 import com.codingpit.muviss.feature.nextpick.domain.PickEngine
@@ -14,12 +13,14 @@ import com.codingpit.muviss.feature.nextpick.domain.PickQuestion
 import com.codingpit.muviss.feature.nextpick.domain.PickResult
 import com.codingpit.muviss.feature.nextpick.domain.PickSession
 import com.codingpit.muviss.feature.nextpick.domain.RankedPick
+import com.codingpit.muviss.feature.nextpick.domain.presentation
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 
 /** What the screen shows. A pick is never a status: the three outcomes only say what the person did with it. */
@@ -72,7 +73,7 @@ class PickSessionViewModel(
     private val context: suspend () -> PickContext,
     private val engine: PickEngine,
     private val actions: NextPickActions,
-    private val settings: NextPickSettings = DefaultNextPickSettings,
+    private val preferences: NextPickPreferences,
     /** The title a Completion just finished, when the session was opened from one (#548). Null otherwise. */
     private val anchor: MediaId? = null,
 ) : ViewModel() {
@@ -83,7 +84,7 @@ class PickSessionViewModel(
     private var readContext: PickContext? = null
     private var session: PickSession? = null
     private val previous = ArrayDeque<PickSession>()
-    private var mode: NextPickResultMode = DefaultNextPickSettings.mode
+    private var mode: NextPickResultMode = NextPickResultMode.ONE_PICK
 
     /** Every title already drawn this session, so "another" and a refill never repeat one. */
     private val shown = mutableSetOf<MediaId>()
@@ -106,17 +107,17 @@ class PickSessionViewModel(
     fun start() {
         viewModelScope.launchReporting {
             _state.value = PickSessionUiState.Loading
-            val read = try {
-                context()
+            // The result mode is read here too, so a failed database read ends in Failed, not a spinner.
+            val (opened, chosen) = try {
+                context().withAnchor() to preferences.resultMode.first().presentation()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (@Suppress("TooGenericExceptionCaught") failure: Exception) { // As in pickNext: Failed offers Retry, and the reporter still gets it.
                 _state.value = PickSessionUiState.Failed
                 throw failure
             }
-            val opened = read.withAnchor()
             readContext = opened
-            mode = settings.mode
+            mode = chosen
             session = PickSession.start(opened)
             previous.clear()
             shown.clear()
@@ -154,12 +155,18 @@ class PickSessionViewModel(
     fun snooze(id: MediaId) = act(id, PickOutcome.SNOOZED) { actions.snooze(it.candidate.summary) }
 
     /**
-     * The titles the Deck may take: picks the library does not hold. Triage's undo removes a collection entry and
-     * its ticks, and Triage excludes what is already in the library, so a backlog title could not be swiped there.
+     * The titles the Deck may take (#554): the picks the library does not hold and the person has not acted on. Triage's
+     * undo removes a collection entry and its ticks, and Triage excludes what is already in the library, so a backlog
+     * title could not be swiped there. A pick with an outcome, a write in flight, or a failed write is left out: the
+     * person has already ruled on it here, and it must not come back as a card.
      */
-    fun deckSeeds(): List<MediaSummary> = (_state.value as? PickSessionUiState.Result)?.picks.orEmpty()
-        .filter { it.candidate.libraryStatus == null }
-        .map { it.candidate.summary }
+    fun deckSeeds(): List<MediaSummary> {
+        val result = _state.value as? PickSessionUiState.Result ?: return emptyList()
+        val acted = result.outcomes.keys + result.failed + writing
+        return result.picks
+            .filter { it.candidate.libraryStatus == null && it.candidate.id !in acted }
+            .map { it.candidate.summary }
+    }
 
     private fun step(next: (PickSession) -> PickSession) {
         val now = session ?: return

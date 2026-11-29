@@ -3,29 +3,35 @@ package com.codingpit.muviss.feature.nextpick.data.di
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.civilDateOf
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
+import com.codingpit.muviss.core.common.localTodayEpochDay
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
+import com.codingpit.muviss.core.network.WatchProviderFill
+import com.codingpit.muviss.core.network.WatchProviderLookup
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.nextpick.data.AnchorCandidates
 import com.codingpit.muviss.feature.nextpick.data.AppSettingsCompletionPromptStore
 import com.codingpit.muviss.feature.nextpick.data.CollectionBacklogCandidates
 import com.codingpit.muviss.feature.nextpick.data.CollectionHistoryReader
+import com.codingpit.muviss.feature.nextpick.data.CombinedCandidates
 import com.codingpit.muviss.feature.nextpick.data.CrashPickRankerReporter
 import com.codingpit.muviss.feature.nextpick.data.DefaultNextPickActions
 import com.codingpit.muviss.feature.nextpick.data.DiscoverSource
 import com.codingpit.muviss.feature.nextpick.data.LibraryGenreIds
 import com.codingpit.muviss.feature.nextpick.data.NextPickContextReader
+import com.codingpit.muviss.feature.nextpick.data.OwnServicesCandidates
+import com.codingpit.muviss.feature.nextpick.data.SeedCandidates
 import com.codingpit.muviss.feature.nextpick.data.SettingsMuting
+import com.codingpit.muviss.feature.nextpick.data.TasteHistoryReader
 import com.codingpit.muviss.feature.nextpick.data.TriageExclusions
 import com.codingpit.muviss.feature.nextpick.domain.CompletionPromptStore
-import com.codingpit.muviss.feature.nextpick.domain.DefaultNextPickSettings
 import com.codingpit.muviss.feature.nextpick.domain.NextPickActions
-import com.codingpit.muviss.feature.nextpick.domain.NextPickSettings
 import com.codingpit.muviss.feature.nextpick.domain.PickContextSource
 import com.codingpit.muviss.feature.nextpick.domain.PickEngine
 import com.codingpit.muviss.feature.nextpick.domain.PickRankerReporter
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.triage.api.TriageApi
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -36,7 +42,6 @@ import org.koin.dsl.module
  * construction depend on this module.
  */
 val nextPickDataModule: Module = module {
-    single<NextPickSettings> { DefaultNextPickSettings }
     single<PickRankerReporter> { CrashPickRankerReporter() }
     single<CompletionPromptStore> { AppSettingsCompletionPromptStore(get<MuvissDatabase>().appSettingsQueries, get(), get()) }
 
@@ -47,18 +52,37 @@ val nextPickDataModule: Module = module {
         val clock: AppClock = get()
         val connectivity: ConnectivityMonitor = get()
         val genreIds: LibraryGenreIds = get()
-        val thisYear = { civilDateOf(clock.nowEpochMs().floorDiv(MS_PER_DAY)).year }
+        val thisYear = { civilDateOf(clock.localTodayEpochDay()).year }
         val metadata: MetadataProvider = get()
+        val taste: () -> TasteProfileApi = { get() }
+        val region: () -> String = { get<MetadataLocale>().region }
+        val lookup: () -> WatchProviderLookup = { get() }
+        val fill: () -> WatchProviderFill = { get() }
+        val muting = SettingsMuting(settings)
         // Order is not priority: PickEngine merges one copy per title by source (backlog, then anchor, then discover).
         PickEngine(
             sources = listOf(
-                CollectionBacklogCandidates(collection, genreIds),
-                DiscoverSource(metadata, collection, thisYear),
-                AnchorCandidates(metadata, collection),
+                // "Only my services" (#740) narrows the sources TMDB does not filter by provider; discover does it itself.
+                // One pool, so one request budget per pick (#762), not one per source.
+                OwnServicesCandidates(
+                    inner = CombinedCandidates(
+                        listOf(
+                            CollectionBacklogCandidates(collection, genreIds, clock),
+                            AnchorCandidates(metadata, collection),
+                            SeedCandidates(metadata, collection),
+                        ),
+                    ),
+                    taste = taste,
+                    lookup = lookup,
+                    fill = fill,
+                    region = region,
+                    missing = { get() },
+                ),
+                DiscoverSource(metadata, collection, thisYear, muting, taste, region),
             ),
             exclusions = TriageExclusions(triage),
-            history = CollectionHistoryReader(clock, collection, connectivity, genreIds),
-            muting = SettingsMuting(settings),
+            history = TasteHistoryReader(CollectionHistoryReader(clock, collection, connectivity, genreIds), taste),
+            muting = muting,
             reporter = get(),
         )
     }
@@ -71,11 +95,9 @@ val nextPickDataModule: Module = module {
         )
     }
 
-    single<PickContextSource> { NextPickContextReader(get(), { get<CollectionApi>() }, get()) }
+    single<PickContextSource> { NextPickContextReader(get(), { get<CollectionApi>() }, get(), { get<TasteProfileApi>() }) }
 
     single<NextPickActions> {
         DefaultNextPickActions({ get<CollectionApi>() }, { get<TriageApi>() }, get(), get(), get())
     }
 }
-
-private const val MS_PER_DAY = 86_400_000L
