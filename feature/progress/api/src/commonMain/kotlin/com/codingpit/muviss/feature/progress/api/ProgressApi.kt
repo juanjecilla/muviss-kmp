@@ -304,6 +304,13 @@ interface ProgressApi {
      */
     suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean) = setEpisodeSeen(episodeId, seen)
 
+    /**
+     * [tickEpisode] for a screen that shows the title's catalog: the library snapshot's aired count is raised
+     * to cover [displayed] (which can be newer than the stored catalog) in the same transaction as the tick
+     * (ADR 0037, #1125). Unticking never raises.
+     */
+    suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = tickEpisode(episodeId, seen)
+
     /** [setMovieWatched] for a tick the person makes by hand; see [tickEpisode]. */
     suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = setMovieWatched(mediaId, watched)
 }

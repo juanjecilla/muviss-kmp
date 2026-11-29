@@ -620,8 +620,8 @@ claim.
 
 ### Running the server tests locally
 
-Local stack only — Docker, no project, nothing deployed. Neither suite runs in
-CI yet (#280):
+Local stack only — Docker, no project, nothing deployed. CI's `supabase` lane
+runs both on every PR that touches `supabase/` (#280):
 
 ```bash
 supabase start                      # once; applies config.toml (the hook included)

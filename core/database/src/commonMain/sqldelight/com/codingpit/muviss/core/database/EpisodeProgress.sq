@@ -14,6 +14,15 @@ CREATE INDEX episodeProgress_mediaId ON episodeProgress(mediaId);
 -- Sync's selectDirty reads only these (EPIC 28, 15.sqm).
 CREATE INDEX episodeProgress_dirty ON episodeProgress(isDirty) WHERE isDirty = 1;
 
+-- Raises one title's snapshot aired count to [aired] when a tick outran it (ADR 0037, #1115). Never lowers it,
+-- never dirties the row: the count is derived from the catalog, not a user edit. It writes `collectionEntry` from
+-- here so the raise runs inside the same transaction as the tick it belongs to.
+raiseSnapshotAired:
+UPDATE collectionEntry
+SET airedEpisodes = :aired,
+    totalEpisodes = MAX(totalEpisodes, :aired)
+WHERE mediaId = :mediaId AND airedEpisodes < :aired;
+
 selectForMedia:
 SELECT *
 FROM episodeProgress
@@ -33,10 +42,12 @@ selectAll:
 SELECT *
 FROM episodeProgress;
 
+-- Regular seasons only, the same predicate as the snapshot floors (ADR 0037, #938): this count feeds
+-- WatchStatusCalculator against the snapshot's regular aired count, so a special tick must not add to it.
 countSeenForMedia:
 SELECT COUNT(*)
 FROM episodeProgress
-WHERE mediaId = :mediaId AND seen = 1;
+WHERE mediaId = :mediaId AND seen = 1 AND (seasonNumber <> 0 OR episodeNumber = 0);
 
 -- Every currently-seen row's tick timestamp, across all media — the raw
 -- material for the profile feature's watch-streak calculation (see

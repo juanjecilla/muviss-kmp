@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.progress.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
@@ -14,6 +15,7 @@ import com.codingpit.muviss.core.database.EpisodeProgressQueries
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.domain.EpisodeProgress
 import com.codingpit.muviss.feature.progress.domain.ProgressRepository
+import com.codingpit.muviss.feature.progress.domain.snapshotCount
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import kotlinx.coroutines.flow.Flow
@@ -84,31 +86,34 @@ class SqlDelightProgressRepository(
         .asFlow()
         .mapToList(dispatchers.io)
 
-    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean) = mutate {
+    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             if (seen) recordFirstPlayIfUnseen(episodeId, now) else forget(episodeId, now)
+            raiseSnapshots(listOf(episodeId), aired)
         }
     }
 
-    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean) = mutate {
+    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             episodeIds.forEach { episodeId ->
                 if (seen) recordFirstPlayIfUnseen(episodeId, now) else forget(episodeId, now)
             }
+            raiseSnapshots(episodeIds, aired)
         }
     }
 
-    override suspend fun recordPlay(episodeId: EpisodeId) = mutate {
+    override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
             upsertSeen(episodeId, seen = true, now = now)
+            raiseSnapshots(listOf(episodeId), aired)
         }
     }
 
-    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>): List<EpisodeId> = mutate {
+    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>, aired: Set<EpisodeId>?): List<EpisodeId> = mutate {
         val now = clock.nowEpochMs()
         val written = mutableListOf<EpisodeId>()
         queries.transaction {
@@ -119,6 +124,7 @@ class SqlDelightProgressRepository(
                     written += episodeId
                 }
             }
+            raiseSnapshots(episodeIds, aired)
         }
         written
     }
@@ -140,13 +146,14 @@ class SqlDelightProgressRepository(
         queries.transaction { forget(episodeId, now) }
     }
 
-    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = mutate {
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             episodeIds.forEach { episodeId ->
                 if (playCountOf(episodeId) == 0L) insertPlay(episodeId, watchedAtEpochMs, updatedAtEpochMs = now)
                 upsertSeen(episodeId, seen = true, now = now)
             }
+            raiseSnapshots(episodeIds, aired)
         }
     }
 
@@ -160,6 +167,20 @@ class SqlDelightProgressRepository(
         queries.transaction {
             playQueries.deleteAllForMedia(updatedAtEpochMs = now, mediaId = mediaId.toString())
             queries.clearForMedia(now = now, mediaId = mediaId.toString())
+        }
+    }
+
+    /**
+     * Raises each written title's library snapshot to the size of the union of [aired] and its seen episodes
+     * (ADR 0037, ADR 0038). A union, not the larger of two counts: a seen episode the catalog does not list still
+     * counts. Only call it inside the write's transaction, after the write, so the seen ids include it.
+     */
+    private suspend fun raiseSnapshots(written: List<EpisodeId>, aired: Set<EpisodeId>?) {
+        if (aired == null) return
+        written.map { it.show }.distinct().forEach { show ->
+            val seen = queries.selectForMedia(show.toString()).awaitAsList().filter { it.seen }.map { toDomain(it).episodeId }
+            val count = snapshotCount(aired.filter { it.show == show }.toSet() + seen)
+            if (count > 0) queries.raiseSnapshotAired(aired = count.toLong(), mediaId = show.toString())
         }
     }
 

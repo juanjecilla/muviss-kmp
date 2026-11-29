@@ -481,6 +481,10 @@ runs standing in where they could. What that did and did not buy:
 
 ## Cross-cutting / backlog
 
+- **Second AI reviewer beside CodeRabbit** (#1031). Any one approving review satisfies the ruleset. For ordinary PRs, CodeRabbit is the only approver in use, and its free budget is about one review an hour per developer. The second App already approves back-merges to `develop` (`back-merge-auto.yml`). The queue log shows rate limits are 9 of about 170 stops against 94 changes-requested rounds, so the issue weighs two roles apart: a draft pre-pass (trial Gemini Code Assist, then Sourcery) and a backup approver for ordinary PRs (no free hosted tool verified to approve; Qodo's open-source program and self-hosted PR-Agent to check). One trial issue per tool: Gemini #1033, Sourcery #1034, Qodo #1035, self-hosted PR-Agent #1036, Greptile #1037. Not trialled.
+
+- **Security scanners against what already runs** (#1038). A gap analysis, not a request to add a tool: Aikido's free plan, OpenSSF Scorecard and OSV-Scanner to check against CodeQL, Dependabot, dependency review and secret scanning; Veracode, Mend AppSec and Wiz discarded as not free. Not run.
+
 - **Triage undo keeps a library entry the person added while the deck was open** (#767, `docs/adr/0010-triage-decision-log.md`). Landed as `29.sqm` (fixture `30.db`), which takes a v29 database to v30, in #795 after `28.sqm` (#724's Discover cache, merged first). `triageDecision.createdEntry` records whether the verdict created the entry; undo removes the entry and ticks only then. The protection applies to verdicts recorded after the migration. Legacy verdicts default to `createdEntry = 1`, so undo can still remove an entry the person added before one of them saved it; there is no record to reconstruct that rare case from. Synced as `created_entry` (`supabase/migrations/20261113000000_triage_created_entry.sql`) and carried by backups with a default. Follow-ups: #790 (ticks the verdict wrote), #791 (claim read before the fetch), #792 (undo while a verdict is in flight).
 
 - **Triage undo takes back exactly what its verdict wrote** (#902, #790, #791, #792, `docs/adr/0010-triage-decision-log.md`). Schema claim: `32.sqm` (fixture `33.db`), which takes a v32 database to v33 (renumbered from `30.sqm` when #853 and #785 took 30 and 31 on develop). Adds `triageDecision.entryAddedAtEpochMs` (the added-at stamp of the entry the verdict created; undo removes the entry only while it still matches) and `tickedEpisodeIds` (the viewing ids the verdict wrote, `episodeId@watchedAtEpochMs`; undo removes only those viewings through `ProgressApi.removePlay`, so a later rewatch survives and the episode stays seen while one remains). Both sync (`entry_added_at_epoch_ms`, `ticked_episode_ids`, `supabase/migrations/20261117000000_triage_undo_stamp.sql`) and are carried by backups with defaults. A re-add of a removed title now takes a new `addedAtEpochMs`, which is what makes the stamp mean "this add". Undo and a verdict's apply serialise per title, with the network fetch outside the lock. Test-only follow-ups to #795 and #769 are #904 and #889. Residual tick gaps (the ticked set is inferred from the pre-verdict state; near-duplicate play merge on sync can tombstone a verdict's viewing first): #919.
@@ -675,3 +679,19 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 **What.** A **Request a feature** row in Settings > About, on all six targets, that opens a Tally form in the system browser with `version`/`platform`/`os`/`locale` as hidden fields. Remote Config serves `featureRequestProvider` (`tally` | `typeform` | `off`) and `featureRequestUrl`; the compiled defaults are `FEATURE_REQUEST_PROVIDER`/`FEATURE_REQUEST_URL`, blank so it ships dark. `scripts/feedback/tally-form.sh` creates/updates/publishes the form from `scripts/feedback/tally-form.json`; owner steps in `docs/RELEASING.md` §13. Responses arrive by Tally's email notification.
 
 **Follow-ups, each with an issue:** responses become GitHub issues through a polled Ops Bridge connector (#448, connector #3); a Bug Report form and row with its own connector (#449); verifying on devices (#450: desktop confirmed from the real app, Android, iOS, web and Typeform pending); the landing line (#451); a desktop DB migration error (#453).
+
+## EPIC 53 follow-up: specials (#938, ADR 0038)
+
+**Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
+
+## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
+
+From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. No migration number is reserved.
+
+- **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First.
+- **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.
+- **EPIC 56 (#1134) — Personalization.** Settings submenu; synced shelf-category switches. After 54.
+- **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
+
+**Follow-ups:** "On my services" (#1136), Snooze cards through `summary(id)` (#1137), a people shelf (#1138), studio and network pages (#1139), Supabase-hosted Lineup (#1140).
+
