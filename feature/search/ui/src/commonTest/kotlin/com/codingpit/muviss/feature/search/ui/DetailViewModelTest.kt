@@ -247,6 +247,14 @@ internal class FakeProgressApi : ProgressApi {
         }
     }
 
+    /** The catalog each on-screen tick carried, newest last. */
+    val tickedWithCatalog = mutableListOf<List<Season>>()
+
+    override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) {
+        tickedWithCatalog += displayed
+        setEpisodeSeen(episodeId, seen)
+    }
+
     override suspend fun recordPlay(episodeId: EpisodeId) = addPlay(episodeId)
 
     override suspend fun removeLatestPlay(episodeId: EpisodeId) {

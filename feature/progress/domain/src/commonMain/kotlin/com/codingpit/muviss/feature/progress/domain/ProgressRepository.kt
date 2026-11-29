@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.Flow
  * them from drifting (ADR 0011).
  */
 interface ProgressRepository {
+    // The writes that can mark something seen take `aired`: the episodes known to have aired (see [AiredCoverage]).
+    // When it is non-null, each written title's library snapshot is raised, in the same transaction, to cover them
+    // together with the title's seen episodes (ADR 0037). Null raises nothing: sync, restore and unticks.
     /** Every ticked-or-unticked row stored for [mediaId]; recomputed whenever it changes. */
     fun observeForMedia(mediaId: MediaId): Flow<List<EpisodeProgress>>
 
@@ -40,10 +43,10 @@ interface ProgressRepository {
     fun observeRewatchTimestamps(sinceEpochMs: Long): Flow<List<Long>>
 
     /** Adds a viewing and ticks the episode. */
-    suspend fun recordPlay(episodeId: EpisodeId)
+    suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>? = null)
 
     /** Adds one viewing to each id that has none, ticking those; returns exactly the ids it wrote. */
-    suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>): List<EpisodeId>
+    suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>, aired: Set<EpisodeId>? = null): List<EpisodeId>
 
     /** Drops [episodeId]'s most recent viewing, un-ticking it only if none remain. */
     suspend fun removeLatestPlay(episodeId: EpisodeId)
@@ -55,7 +58,7 @@ interface ProgressRepository {
     suspend fun clearPlays(episodeId: EpisodeId)
 
     /** [ProgressApi.recordFirstPlays]: the viewings are stamped [watchedAtEpochMs], not the write's own clock. */
-    suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long)
+    suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long, aired: Set<EpisodeId>? = null)
 
     /** [ProgressApi.removePlay]. */
     suspend fun removePlay(playId: String)
@@ -65,10 +68,10 @@ interface ProgressRepository {
      * idempotent; `false` clears the episode's history. Creates the row if it
      * doesn't exist yet.
      */
-    suspend fun setSeen(episodeId: EpisodeId, seen: Boolean)
+    suspend fun setSeen(episodeId: EpisodeId, seen: Boolean, aired: Set<EpisodeId>? = null)
 
     /** [setSeen] for every id in [episodeIds] as one operation. */
-    suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean)
+    suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean, aired: Set<EpisodeId>? = null)
 
     /** Un-ticks every episode of [mediaId] and forgets its viewings — triage's undo. */
     suspend fun clearForMedia(mediaId: MediaId)

@@ -21,10 +21,9 @@ nothing else.
   `markMovieWatched` fail with a not-found error for a title that is not saved, so an agent cannot leave progress the
   user cannot see (ADR 0037). `addToLibrary` is the only way in.
 - **Tick validation.** A tick needs a TV episode in the stored catalog that has aired by the person's local day.
-  Unknown or unaired episodes are rejected. The check does not compare against the stored `airedEpisodes` snapshot,
-  and a silent tick does not raise that snapshot. So a tick on an episode that aired after the snapshot was last
-  refreshed can make `seenEpisodes` greater than `airedEpisodes`, and the next status derivation for that title then
-  fails `WatchProgress`'s require. The guarantee is not met today; the fix is open in #1115.
+  Unknown or unaired episodes are rejected. The progress write itself raises the title's stored `airedEpisodes` in
+  the same transaction (#1115, ADR 0037), so a tick on an episode that aired after the snapshot was last refreshed
+  cannot leave `seenEpisodes` above it.
 - **Errors.** Each function body runs through one guard. AppFunction exceptions pass through; a `MetadataError`
   maps to a fixed text; any other failure is recorded and answered with fixed text. No exception message reaches the
   agent, because Ktor messages can carry the request URL and a TMDB key.
@@ -37,9 +36,8 @@ nothing else.
 
 - *A broader surface (deletes, lists, sync).* An agent acting on destructive or sync-bound data is not a change to
   make quietly. Each one needs its own decision.
-- *Silent ticks replaced by the Detail tick path.* The Detail path raises the snapshot's aired count and can
-  produce a Completion. Keeping the widget path keeps the agent's writes as small as the widget's; the aired-count
-  gap is tracked as #1115.
+- *Silent ticks replaced by the Detail tick path.* The Detail path can produce a Completion. Keeping the widget
+  path keeps the agent's writes as small and as quiet as the widget's.
 - *Searching through `SearchApi`.* It is an empty interface. Reaching `MetadataProviderRegistry` directly keeps the
   adapter one hop from the provider it needs.
 
