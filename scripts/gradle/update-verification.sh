@@ -26,6 +26,11 @@ case "$(uname -s)" in
   *) ios_tasks=() ;;
 esac
 
+# The Wasm production lane is its Binaryen optimize task, not wasmJsBrowserDistribution: the
+# distribution runs wasmJsProductionExecutableCompileSync, which writes the packages directory
+# that wasmJsBrowserDevelopmentWebpack reads, and Gradle 9.9 rejects the two in one build as an
+# implicit dependency (#873). The optimize task still downloads Binaryen (the checksum #836 added).
+#
 # A lane can fail on a host for reasons that have nothing to do with dependencies (golden images and
 # font rendering differ on Windows, say). The checksums of what that lane resolved are written
 # regardless, and CI is what judges the tests. So a failed *test* task only warns. Any other failed
@@ -67,6 +72,7 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
     jvmTest :app:androidApp:testDebugUnitTest :app:desktopApp:test \
     compileKotlinJs compileKotlinWasmJs allMetadataJar \
     :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack \
+    :app:webApp:compileProductionExecutableKotlinWasmJsOptimize \
     "${ios_tasks[@]}" \
     :app:androidApp:assembleDebug :app:androidApp:lintDebug \
     :app:androidApp:assembleRelease :app:androidApp:bundleRelease \
@@ -94,6 +100,13 @@ elif [ "$status" -ne 0 ]; then
     failed_build=1
   fi
 fi
+
+# Binaryen's Wasm optimizer archive is resolved per host, and no CI host restores the macOS x86_64
+# one (docs/RELEASING.md, Dependency verification). Say so when a --prune left it out.
+for binaryen in binaryen-130-arm64-macos binaryen-130-x86_64-linux binaryen-130-x86_64-macos binaryen-130-x86_64-windows; do
+  grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||
+    echo "::warning::no checksum for $binaryen.tar.gz; see docs/RELEASING.md (Dependency verification) for restoring it"
+done
 
 echo "gradle/verification-metadata.xml updated: $(grep -c '<component ' gradle/verification-metadata.xml) components"
 [ -z "${failed_build:-}" ] || exit 1

@@ -129,9 +129,11 @@ same value from, and neither collision is caught by anything:
   person merging has to notice by hand.
 
 So: **the moment your branch knows it needs an ADR or a `.sqm`, write the
-number into `docs/EPICS.md` on that branch and push.** The number is taken from
-then on. If you find yours already claimed when you rebase, renumber yours — it
-is a file rename and a `git grep`, and it is far cheaper than two documents
+number into `docs/EPICS.md` on that branch and push.** Check that line and the
+open PRs first, and take the next number nobody holds. A claim is a notice, not
+a lock: nothing enforces it, so check again before merging. **If your number is
+taken by then (merged by someone else, or claimed earlier), renumber yours** —
+it is a file rename and a `git grep`, and it is far cheaper than two documents
 sharing an identity on `main`.
 
 ## Working in a git worktree
