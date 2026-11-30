@@ -748,7 +748,57 @@ ivy repository, so it is an ordinary artifact to Gradle).
   artifacts publish no usable PGP key, so signature verification would be a long list
   of `ignored-keys`, which is a weaker statement than a checksum, not a stronger one.
   Checksums it is; revisit if the ecosystem signs consistently.
-- **Binaryen** (the Wasm optimizer, `com.github.webassembly:binaryen`, downloaded by the Kotlin plugin for the production Wasm build) is covered for macOS arm64 and x86_64, Linux x86_64 and Windows x86_64. `update-verification.sh` runs its optimize task (`compileProductionExecutableKotlinWasmJsOptimize`, not the distribution: #873). The Kotlin plugin downloads only the archive for the host it runs on, so each of the three hosts in the sequence restores its own entry (macOS arm64, Linux x86_64, Windows x86_64), and `--prune` drops the rest. **The macOS x86_64 entry has no host in that sequence** (`macos-15` is Apple silicon), so a `--prune` regeneration loses it and nothing restores it automatically. After a prune, restore it by hand on an Intel Mac: run `scripts/gradle/update-verification.sh` there, then check that its sha256 matches the publisher's `binaryen-version_130-x86_64-macos.tar.gz.sha256` file from the `version_130` release (the metadata entry is named `binaryen-130-x86_64-macos.tar.gz`, but the release asset is `binaryen-version_130-…`). The digest GitHub publishes for the same asset gives the same value: `gh api repos/WebAssembly/binaryen/releases/tags/version_130 --jq '.assets[] | select(.name=="binaryen-version_130-x86_64-macos.tar.gz") | .digest'` prints `sha256:<hex>`. Check both before committing the file. The script warns when one of the four Binaryen entries is missing after a run. Any other host (aarch64 Linux, say) fails verification until its checksum is added the same way.
+- **Per-host downloads the Kotlin plugin makes** (outside the build's dependencies, one archive per host): Binaryen (`com.github.webassembly:binaryen:130`, the Wasm optimizer, needed by the production Wasm build, whose optimize task `update-verification.sh` runs, not the distribution: #873) and Node (`org.nodejs:node`, 24.16.0 for the JS lanes and 26.2.0 for Wasm). Yarn is one archive for every host. The plugin names a host `<arch>-<os>`: `uname -m` on macOS and Linux, `os.arch` on Windows. Coverage:
+
+  | Host | Binaryen | Node |
+  |---|---|---|
+  | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
+  | macOS x86_64 | hand-verified (#850) | hand-verified (#850) |
+  | Linux x86_64 | official release asset (#836), also resolved by the Linux leg | the Linux leg |
+  | Linux aarch64 | hand-verified (#850) | hand-verified (#850) |
+  | Windows x86_64 | official release asset (#836), also resolved by the Windows leg | the Windows leg |
+
+  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts, so nothing has built on them yet and they are unproven (#859).
+
+  **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
+- **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
+  entries by hand, because no leg writes them (#859). Set the versions once, then run
+  this block. It downloads the four archives into a fresh directory outside the repo,
+  and prints each one's SHA-256 beside the value the publisher lists for it:
+
+  ```sh
+  BINARYEN=130      # Binaryen release tag version_$BINARYEN
+  NODE=24.16.0      # the JS lane's Node; run again with the Wasm lane's Node (26.2.0 today)
+  dir=$(mktemp -d)  # a fresh directory outside the repo
+  for asset in binaryen-version_$BINARYEN-x86_64-macos.tar.gz binaryen-version_$BINARYEN-aarch64-linux.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(gh api "repos/WebAssembly/binaryen/releases/tags/version_$BINARYEN" --jq ".assets[] | select(.name == \"$asset\") | .digest" | sed 's/^sha256://')"
+  done
+  for asset in node-v$NODE-darwin-x64.tar.gz node-v$NODE-linux-arm64.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://nodejs.org/dist/v$NODE/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(curl -fsSL "https://nodejs.org/dist/v$NODE/SHASUMS256.txt" | awk -v f="$asset" '$2 == f { print $1 }')"
+  done
+  ```
+
+  Each archive needs its two lines equal. Stop at the first that differs. The Gradle
+  artifact names drop `version_` and `v`: `binaryen-$BINARYEN-x86_64-macos.tar.gz`,
+  `binaryen-$BINARYEN-aarch64-linux.tar.gz`, `node-$NODE-darwin-x64.tar.gz`,
+  `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
+  already holds, if there is one, for example
+  `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
+  A missing entry goes in its component, in the same CRLF file, as:
+
+  ```xml
+  <artifact name="binaryen-130-x86_64-macos.tar.gz">
+     <sha256 value="<computed>" origin="Official GitHub release asset version_130, sha256 computed locally and matched to the release digest"/>
+  </artifact>
+  ```
+
+  For Node the origin is `Official nodejs.org tarball, sha256 computed locally and
+  matched to the SHASUMS256.txt of the release`. For Binaryen, write `version_$BINARYEN`
+  in the origin text where the example above says `version_130`.
 - **Not covered, on purpose:** the Kotlin/Native toolchain (`~/.konan`, downloaded by
   the Kotlin plugin outside dependency resolution), npm packages (pinned by
   `kotlin-js-store/yarn.lock`, which CI already checks is current), the JDK and
@@ -759,9 +809,11 @@ ivy repository, so it is an ordinary artifact to Gradle).
   Run it on **all three** hosts in turn, macOS, then Linux, then Windows, each starting
   from the file the previous one wrote: some artifacts are chosen by the host (aapt2,
   Skiko's runtime, the Kotlin/Native toolchain), and the iOS lanes only resolve on
-  macOS. It only adds; `--prune` starts from nothing so stale entries go, which makes
-  the three-host order mandatory after a prune: a macOS-only prune drops the Linux and
-  Windows checksums and fails those lanes. By hand, the easy way is
+  macOS. It only adds. `--prune` drops the checksums Gradle wrote (through
+  `scripts/gradle/strip-generated-checksums.py`) and keeps the hand-verified ones, so
+  the three-host order is mandatory after a prune: a macOS-only prune drops the Linux and
+  Windows checksums and fails those lanes. Hand-verified entries are not expired by a
+  version bump; remove them by hand (#859). By hand, the easy way is
   `gh workflow run gradle-verification.yml --ref <feature-branch>`, which runs the three
   legs; it refuses `develop`, `main`, `release/*` and `hotfix/*`, because the push job's
   App can bypass those branches' rulesets. Fix their checksums through a PR. It is also
@@ -882,39 +934,76 @@ dependency resolves to a license outside the `allow(...)`/`allowUrl(...)`
 list in that build file; bump the list deliberately (not by blanket-allowing
 "unknown") if a legitimately-new license shows up.
 
-What it does *not* do: feed the Settings screen live. `licenseeAndroidRelease`
-only analyzes the **Android** variant's resolved dependency graph (Android is
-this app's primary target, see CLAUDE.md) and writes its
-`build/reports/licensee/androidRelease/artifacts.json` into a module
-(`:app:androidApp`) nothing else depends on — feeding that file's contents
-into `feature/settings/ui`'s Licenses screen without an app→feature dependency
-inversion would need either a cross-module generated-resource pipeline or
-Compose Multiplatform's raw-resource mechanism, either well beyond this
-epic's timebox. Instead, `feature/settings/domain/.../OssLicenses.kt` is a **checked-in**
-`List<OssLicense>` generated from that same `artifacts.json`. To refresh it
-after a dependency change:
+What it does *not* do, by itself: feed the Settings screen live. Each report
+is written into a module's build directory that nothing in the KMP
+`:feature:settings:domain` can depend on, and reading them from there would need
+a cross-module generated-resource pipeline or Compose Multiplatform's
+raw-resource mechanism, well beyond the epic's timebox. Instead,
+`feature/settings/domain/.../OssLicenses.kt` is a **checked-in** `List<OssLicense>`.
+
+**#615: the list covers every shipped target, not only Android.** Each target
+has its own licensee report, all written by the `muviss.licensee` convention
+(build-logic) and all held to one allow-list:
+
+| Target | Task | Report |
+| --- | --- | --- |
+| Android release | `:app:androidApp:licenseeAndroidRelease` | `app/androidApp/build/reports/licensee/androidRelease/artifacts.json` |
+| Desktop (every OS) | `:app:desktopApp:licensee` | `app/desktopApp/build/reports/licensee/artifacts.json` |
+| Web JS | `:app:webApp:licenseeJs` | `app/webApp/build/reports/licensee/js/artifacts.json` |
+| Web Wasm | `:app:webApp:licenseeWasmJs` | `app/webApp/build/reports/licensee/wasmJs/artifacts.json` |
+| iOS (arm64) | `:app:shared:licenseeIosArm64` | `app/shared/build/reports/licensee/iosArm64/artifacts.json` |
+
+The list is the **union** of the five. Two rules keep it independent of the
+machine that builds it:
+
+- The desktop report is taken over a configuration that is the runtime
+  classpath plus the Skiko runtime of every desktop OS Compose ships
+  (`licenseeDesktopAllPlatforms` in `app/desktopApp/build.gradle.kts`).
+  `compose.desktop.currentOs` alone would name a different Skiko artifact on
+  each OS, and the list would then depend on whoever ran the build. The
+  configuration is only ever analyzed, never packaged.
+- The iOS report is arm64 only, since the simulator build is not shipped.
+
+An artifact two targets ship under the same coordinates is one entry. Its name
+must agree across the reports (the screen shows one), and it may carry **at
+most two licence records** (the owner's decision, #615). A second record is
+written as the optional trailing `secondLicenseName`/`secondLicenseUrl` pair of
+`OssLicense(...)`, and the Licenses screen shows both. A third is refused at
+generation, so the build stops and asks for a decision rather than widening the
+screen. `Apache-2.0` alongside `LGPL-2.1-or-later` (JNA, dual-licensed, #826) is
+the case that uses the second record today.
+
+To refresh the list after a dependency change:
 
 ```bash
-./gradlew :app:androidApp:regenerateOssLicenses   # runs licenseeAndroidRelease, then rewrites OssLicenses.kt
+./gradlew :app:androidApp:regenerateOssLicenses   # runs all five report tasks, then rewrites OssLicenses.kt
 git diff feature/settings/domain/src/commonMain/kotlin/com/codingpit/muviss/feature/settings/domain/OssLicenses.kt
 ```
 
+If the regeneration also changes `gradle/verification-metadata.xml` (a new
+artifact on some target), keep the file's CRLF line endings: Gradle writes LF,
+and a whole-file diff hides the real change.
+
 Commit the rewritten file with the dependency change. The generated entries
-come from the report's name and licence exactly as licensee gives them; the
+come from the reports' names and licences exactly as licensee gives them; the
 hand-written tail at the bottom (the bundled Schibsted Grotesk font, which is
 not a Maven artifact) is kept. `verifyOssLicenses` runs in `check` and fails
-when the report lists an artifact with no entry (missing), or when an entry
-names an artifact the report no longer lists (stale), or lists one artifact
-twice (the Licenses screen keys its rows by artifact), so an artifact added or
-removed without a regeneration breaks CI rather than under-reporting or
-over-reporting on the About screen (#562, #616). It also fails when an entry's
-name, licence or licence URL differs from the report at the same coordinates
-(a version bump that changes what the artifact says it is licensed under,
-#666). Each entry is compared with the text the generator writes for that
-artifact, fallbacks included, so the check and `regenerateOssLicenses` cannot
-disagree. Its failure message names every list and the regenerate command. The
-comparison lives in build-logic's `OssLicensesList` (unit-tested in
-`build-logic/src/test`).
+when a report lists an artifact with no entry (missing; the failure names the
+target it is from), or when an entry names an artifact no report lists any
+more (stale), or lists one artifact twice (the Licenses screen keys its rows by
+artifact), so an artifact added or removed without a regeneration breaks CI
+rather than under-reporting or over-reporting on the About screen (#562, #616,
+#615). It also fails when an entry's name, licence or licence URL differs from
+the union at the same coordinates (a version bump that changes what the artifact
+says it is licensed under, #666). Each entry is compared with the text the
+generator writes for that artifact, fallbacks included, so the check and
+`regenerateOssLicenses` cannot disagree. Its failure message names every list
+and the regenerate command. The comparison lives in build-logic's
+`OssLicensesList` (unit-tested in `build-logic/src/test`).
+
+Not covered by licensee, so not in the list (#825): the npm packages the web
+bundle ships (`sql.js` and the SQLDelight worker), and any iOS framework pulled
+in through SPM or CocoaPods (Sentry's Cocoa SDK, for one).
 
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth

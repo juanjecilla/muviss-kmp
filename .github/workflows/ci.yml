@@ -292,6 +292,15 @@ jobs:
       - name: Compile web targets (JS + Wasm) and bundle them
         run: ./gradlew compileKotlinJs compileKotlinWasmJs :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack --stacktrace
 
+      # The production Wasm bundle (wasmJsBrowserDistribution) is not built on
+      # PRs while web is deferred (#851), but it is the build that fails when
+      # the Binaryen download is missing from gradle/verification-metadata.xml
+      # (#836). Its setup task is that download, so run only that: seconds, not
+      # the optimize pass. The Kotlin plugin picks the artifact per host, so
+      # this guards the Linux x86_64 one, the host this job runs on.
+      - name: Binaryen download passes dependency verification
+        run: ./gradlew :app:webApp:kotlinWasmBinaryenSetup --stacktrace
+
       # kotlin-js-store/ pins every npm package the JS and Wasm builds resolve.
       # Kotlin's own store task does not fail on a stale lock — it rewrites the
       # file with whatever yarn just resolved — so the check is ours: resolve,
@@ -322,9 +331,11 @@ jobs:
       # every PR (debug-signed without the keystore, which is fine here) and
       # fails if R8 wrote no mapping or reported missing classes. The licence
       # allow-list (licensee) is part of `check`, which nothing ran either.
-      # verifyOssLicenses (#562, #616) fails when About > Licenses is missing an
-      # entry for an artifact the release report lists, or keeps one for an
-      # artifact the report no longer lists.
+      # verifyOssLicenses (#562, #616, #615) fails when About > Licenses is missing an
+      # entry for an artifact a shipped target's licensee report lists (the union of
+      # the Android, desktop, web and iOS reports), or keeps one no report lists.
+      # This job runs on Linux, so it is also the check that the list does not
+      # depend on the machine that generated it.
       #
       # The bundle and its two verify tasks are the RC's own command
       # (android-release-build.yml). They are here because the 1.1.0 RC failed
