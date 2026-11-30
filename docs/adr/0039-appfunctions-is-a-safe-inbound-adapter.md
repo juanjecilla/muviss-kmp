@@ -26,9 +26,12 @@ nothing else.
   Unknown or unaired episodes are rejected. The progress write itself raises the title's stored `airedEpisodes` in
   the same transaction (#1115, ADR 0037), so a tick on an episode that aired after the snapshot was last refreshed
   cannot leave `seenEpisodes` above it.
-- **Errors.** Each function body runs through one guard. AppFunction exceptions pass through; a `MetadataError`
-  maps to a fixed text; any other failure is recorded and answered with fixed text. No exception message reaches the
-  agent, because Ktor messages can carry the request URL and a TMDB key.
+- **Errors.** Each function body runs through one guard. An `AppFunctionException` passes through, and so do the
+  messages of `InvalidAgentArgument` and `MissingAgentItem`. Those messages are constants written in this module
+  (the argument help texts, the tick refusals, "not in the library"), never a value the agent sent back and never
+  text from a network or library exception. A `MetadataError` maps to a fixed text with no cause kept. Any other
+  failure is recorded to crash reporting and answered with the fixed `GENERIC_FAILURE_TEXT`, and that catch-all is
+  the only branch that drops the exception message, because Ktor messages can carry the request URL and a TMDB key.
 - **Personal data.** The functions hand library data to any caller that Android lets reach them, and that caller may
   process it on a server. `docs/PRIVACY.md` says so.
 - **Gating.** The functions are on by default in the manifest and declare no `AppFunctionAccessLevel`, so the

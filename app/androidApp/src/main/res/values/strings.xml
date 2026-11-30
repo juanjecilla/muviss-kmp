@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name" translatable="false">Muviss</string>
+    <!-- The description the system shows for Muviss's AppFunctions (EPIC 701), in its assistant settings. User-visible. -->
+    <string name="appfunctions_display_description">Muviss: track movies and TV shows, and see what to watch next.</string>
     <!-- Shown under the widget's preview in the launcher's widget picker. -->
     <string name="widget_description">The shows you are part-way through, with a one-tap tick.</string>
     <!-- Sample text in the widget picker preview (widget_preview.xml). Not a real title. -->
