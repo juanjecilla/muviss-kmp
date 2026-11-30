@@ -14,7 +14,10 @@ progress — is stored **only on your device**, in a local SQLite database (see
 ADR 0002, "offline-first, local source of truth"). Muviss has no backend of
 its own and no account system; nobody but you (and whoever has your device,
 or, if you turn on Device Backup below, access to that backup) can see this
-data.
+data. The one exception is on Android: any app that Android lets call Muviss's
+AppFunctions, meaning any app holding the `EXECUTE_APP_FUNCTIONS` permission,
+can read part of it when it asks. That can include system apps, not only
+assistants you choose; see "Assistants on Android" below.
 
 **Device Backup (optional, off by default).** Your phone's own backup can
 include the library, so a new phone picks up where you left off: iCloud or a
@@ -140,6 +143,22 @@ address**; leave anything private out of it.
 
 Muviss makes no other network calls: no analytics, no advertising, no
 telemetry, no third-party trackers.
+
+## Assistants on Android
+
+On Android, any app that holds the `EXECUTE_APP_FUNCTIONS` permission can call Muviss without opening it
+(Android's AppFunctions). Android grants that permission, and it can include privileged system apps as well as
+assistants you choose. Muviss adds no check of its own on which app is calling. Nothing reaches a caller unless
+it makes such a call, and Muviss sends nothing to any app itself. When a caller asks, it can read what it needs to answer:
+your watch-next list, the titles in your library with their status and favorite flag, and how far you have got
+with a title you ask about. It can search the movie database, and it can add a title to your library,
+tick an aired episode as seen, mark a movie watched, set or clear a favorite, or set a rating, on a title in your library. It
+cannot remove a title, clear progress or history, or read your notes, lists, sync data, co-watch
+sessions or your own TMDB key.
+
+What the calling app does with that data after it receives it depends on that app, not on Muviss. An
+assistant may process it on its provider's servers. Whether that happens, and what it keeps, is set by
+the calling app's own privacy policy, which you can read in its app.
 
 ## Data you can delete
 

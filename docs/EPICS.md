@@ -685,6 +685,10 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 **Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
 
+## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
+
+Let a system agent read and update the library without opening the app (`androidx.appfunctions` 1.0.0, Android 16+). Nine functions: reads, and silent progress writes plus the user's own favorite and rating; no destructive ones. Code lives in `:app:androidApp`; no schema change. ADR **0039** is claimed here (0038 is taken by #938, merged). Follow-ups: #1114 device checks (debug and minified release, `app_metadata.xml`); #1115 the tick could pass the snapshot's aired count (ADR 0037), resolved by #1126: a progress write raises the stored count in the same transaction; #1116 (move to the current `androidx.appfunctions` release) is resolved: the library is at 1.0.0 and this PR closes the issue; #1060 landing copy, once the platform leaves private preview.
+
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
 From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. No migration number is reserved.
@@ -695,4 +699,3 @@ From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040
 - **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
 
 **Follow-ups:** "On my services" (#1136), Snooze cards through `summary(id)` (#1137), a people shelf (#1138), studio and network pages (#1139), Supabase-hosted Lineup (#1140).
-

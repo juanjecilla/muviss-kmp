@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The description the system shows for Muviss's AppFunctions (EPIC 701), in its assistant settings. User-visible. -->
+    <string name="appfunctions_display_description">Muviss: sigue tus películas y series, y mira qué ver a continuación.</string>
     <string name="widget_description">Las series que tienes a medias, con un toque para marcarlas.</string>
     <string name="widget_preview_kicker">A continuación</string>
     <string name="widget_preview_title">Tu próximo episodio</string>
