@@ -109,7 +109,7 @@ private fun SpecialUnseenUnderTest() {
     val viewModel = DetailViewModel(
         specialShow,
         MediaDetailUseCase(repo),
-        DetailPeers(collection, progress, FakeTriageApi(), FakeMutingApi()),
+        DetailPeers(collection, progress.over(collection), FakeTriageApi(), FakeMutingApi()),
         WatchProvidersUseCase(repo),
         MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
         SpecialClock(),
