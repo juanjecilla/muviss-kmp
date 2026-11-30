@@ -748,7 +748,57 @@ ivy repository, so it is an ordinary artifact to Gradle).
   artifacts publish no usable PGP key, so signature verification would be a long list
   of `ignored-keys`, which is a weaker statement than a checksum, not a stronger one.
   Checksums it is; revisit if the ecosystem signs consistently.
-- **Binaryen** (the Wasm optimizer, `com.github.webassembly:binaryen`, downloaded by the Kotlin plugin for the production Wasm build) is covered for macOS arm64 and x86_64, Linux x86_64 and Windows x86_64. `update-verification.sh` runs its optimize task (`compileProductionExecutableKotlinWasmJsOptimize`, not the distribution: #873). The Kotlin plugin downloads only the archive for the host it runs on, so each of the three hosts in the sequence restores its own entry (macOS arm64, Linux x86_64, Windows x86_64), and `--prune` drops the rest. **The macOS x86_64 entry has no host in that sequence** (`macos-15` is Apple silicon), so a `--prune` regeneration loses it and nothing restores it automatically. After a prune, restore it by hand on an Intel Mac: run `scripts/gradle/update-verification.sh` there, then check that its sha256 matches the publisher's `binaryen-version_130-x86_64-macos.tar.gz.sha256` file from the `version_130` release (the metadata entry is named `binaryen-130-x86_64-macos.tar.gz`, but the release asset is `binaryen-version_130-…`). The digest GitHub publishes for the same asset gives the same value: `gh api repos/WebAssembly/binaryen/releases/tags/version_130 --jq '.assets[] | select(.name=="binaryen-version_130-x86_64-macos.tar.gz") | .digest'` prints `sha256:<hex>`. Check both before committing the file. The script warns when one of the four Binaryen entries is missing after a run. Any other host (aarch64 Linux, say) fails verification until its checksum is added the same way.
+- **Per-host downloads the Kotlin plugin makes** (outside the build's dependencies, one archive per host): Binaryen (`com.github.webassembly:binaryen:130`, the Wasm optimizer, needed by the production Wasm build, whose optimize task `update-verification.sh` runs, not the distribution: #873) and Node (`org.nodejs:node`, 24.16.0 for the JS lanes and 26.2.0 for Wasm). Yarn is one archive for every host. The plugin names a host `<arch>-<os>`: `uname -m` on macOS and Linux, `os.arch` on Windows. Coverage:
+
+  | Host | Binaryen | Node |
+  |---|---|---|
+  | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
+  | macOS x86_64 | hand-verified (#850) | hand-verified (#850) |
+  | Linux x86_64 | official release asset (#836), also resolved by the Linux leg | the Linux leg |
+  | Linux aarch64 | hand-verified (#850) | hand-verified (#850) |
+  | Windows x86_64 | official release asset (#836), also resolved by the Windows leg | the Windows leg |
+
+  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts, so nothing has built on them yet and they are unproven (#859).
+
+  **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
+- **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
+  entries by hand, because no leg writes them (#859). Set the versions once, then run
+  this block. It downloads the four archives into a fresh directory outside the repo,
+  and prints each one's SHA-256 beside the value the publisher lists for it:
+
+  ```sh
+  BINARYEN=130      # Binaryen release tag version_$BINARYEN
+  NODE=24.16.0      # the JS lane's Node; run again with the Wasm lane's Node (26.2.0 today)
+  dir=$(mktemp -d)  # a fresh directory outside the repo
+  for asset in binaryen-version_$BINARYEN-x86_64-macos.tar.gz binaryen-version_$BINARYEN-aarch64-linux.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(gh api "repos/WebAssembly/binaryen/releases/tags/version_$BINARYEN" --jq ".assets[] | select(.name == \"$asset\") | .digest" | sed 's/^sha256://')"
+  done
+  for asset in node-v$NODE-darwin-x64.tar.gz node-v$NODE-linux-arm64.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://nodejs.org/dist/v$NODE/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(curl -fsSL "https://nodejs.org/dist/v$NODE/SHASUMS256.txt" | awk -v f="$asset" '$2 == f { print $1 }')"
+  done
+  ```
+
+  Each archive needs its two lines equal. Stop at the first that differs. The Gradle
+  artifact names drop `version_` and `v`: `binaryen-$BINARYEN-x86_64-macos.tar.gz`,
+  `binaryen-$BINARYEN-aarch64-linux.tar.gz`, `node-$NODE-darwin-x64.tar.gz`,
+  `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
+  already holds, if there is one, for example
+  `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
+  A missing entry goes in its component, in the same CRLF file, as:
+
+  ```xml
+  <artifact name="binaryen-130-x86_64-macos.tar.gz">
+     <sha256 value="<computed>" origin="Official GitHub release asset version_130, sha256 computed locally and matched to the release digest"/>
+  </artifact>
+  ```
+
+  For Node the origin is `Official nodejs.org tarball, sha256 computed locally and
+  matched to the SHASUMS256.txt of the release`. For Binaryen, write `version_$BINARYEN`
+  in the origin text where the example above says `version_130`.
 - **Not covered, on purpose:** the Kotlin/Native toolchain (`~/.konan`, downloaded by
   the Kotlin plugin outside dependency resolution), npm packages (pinned by
   `kotlin-js-store/yarn.lock`, which CI already checks is current), the JDK and
@@ -759,9 +809,11 @@ ivy repository, so it is an ordinary artifact to Gradle).
   Run it on **all three** hosts in turn, macOS, then Linux, then Windows, each starting
   from the file the previous one wrote: some artifacts are chosen by the host (aapt2,
   Skiko's runtime, the Kotlin/Native toolchain), and the iOS lanes only resolve on
-  macOS. It only adds; `--prune` starts from nothing so stale entries go, which makes
-  the three-host order mandatory after a prune: a macOS-only prune drops the Linux and
-  Windows checksums and fails those lanes. By hand, the easy way is
+  macOS. It only adds. `--prune` drops the checksums Gradle wrote (through
+  `scripts/gradle/strip-generated-checksums.py`) and keeps the hand-verified ones, so
+  the three-host order is mandatory after a prune: a macOS-only prune drops the Linux and
+  Windows checksums and fails those lanes. Hand-verified entries are not expired by a
+  version bump; remove them by hand (#859). By hand, the easy way is
   `gh workflow run gradle-verification.yml --ref <feature-branch>`, which runs the three
   legs; it refuses `develop`, `main`, `release/*` and `hotfix/*`, because the push job's
   App can bypass those branches' rulesets. Fix their checksums through a PR. It is also
