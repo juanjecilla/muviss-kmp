@@ -143,7 +143,7 @@ private fun DetailUnderTest(details: MediaDetails, seen: Set<EpisodeId>, countSp
     val viewModel = DetailViewModel(
         show,
         MediaDetailUseCase(repo),
-        DetailPeers(collection, progress, FakeTriageApi(), FakeMutingApi()),
+        DetailPeers(collection, progress.over(collection), FakeTriageApi(), FakeMutingApi()),
         WatchProvidersUseCase(repo),
         MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
         SpecialsClock(),

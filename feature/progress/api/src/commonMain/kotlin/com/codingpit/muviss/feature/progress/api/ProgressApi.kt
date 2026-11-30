@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.progress.api
 
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.flow.Flow
@@ -310,6 +311,13 @@ interface ProgressApi {
      * (ADR 0037, #1125). Unticking never raises.
      */
     suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = tickEpisode(episodeId, seen)
+
+    /**
+     * Saves [details] to the library when the title is not in it, then applies [tick], in one transaction: a failure
+     * leaves neither (ADR 0037). Single and movie ticks report a Completion as [tickEpisode] and [tickMovie] do.
+     * Fakes that never tick an unsaved title need not implement it.
+     */
+    suspend fun tickAddingToLibrary(details: MediaDetails, tick: LibraryTick): LibraryTickResult = throw UnsupportedOperationException("tickAddingToLibrary")
 
     /** [setMovieWatched] for a tick the person makes by hand; see [tickEpisode]. */
     suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = setMovieWatched(mediaId, watched)

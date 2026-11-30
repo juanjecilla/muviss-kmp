@@ -12,6 +12,8 @@ import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.NextEpisodes
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
@@ -400,6 +402,15 @@ class DetailViewModel(
     }
 
     /**
+     * Applies [tick], adding the loaded title first when it is not saved, in one transaction (ADR 0037). Null when the
+     * details have not loaded, so there is nothing to add the title from.
+     */
+    private suspend fun tickAdding(tick: LibraryTick): LibraryTickResult? = membershipLock.withLock {
+        val details = _state.value.details ?: return@withLock null
+        progressApi.tickAddingToLibrary(details, tick)
+    }
+
+    /**
      * Puts the loaded title in the library before a tick saves progress for it (ADR 0037): a tick the user
      * makes on an unsaved title must not leave progress the library cannot show. Returns true when this call
      * created the entry, so the Undo that follows can take it back. Never adds a title already saved.
@@ -503,9 +514,7 @@ class DetailViewModel(
             ?.let { UiText.Resource(Res.string.tick_caught_up, it.summary.title) }
         launchWrite {
             if (episodeId in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
-            val created = addIfAbsent()
-            // The displayed catalog can be newer than the stored one, so the tick raises the snapshot to it too (#1125).
-            progressApi.tickEpisode(episodeId, true, _state.value.details?.seasons.orEmpty())
+            val created = tickAdding(LibraryTick.Single(episodeId))?.addedEntry ?: return@launchWrite
             if (caughtUp != null) _state.update { it.copy(celebration = Celebration(caughtUp, ++celebrations)) }
             offerUndo(
                 listOf(episodeId),
@@ -530,8 +539,7 @@ class DetailViewModel(
             ?.let { UiText.Resource(Res.string.tick_caught_up, it.summary.title) }
         launchWrite {
             if (episode in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
-            val created = addIfAbsent()
-            progressApi.tickEpisode(episode, true, _state.value.details?.seasons.orEmpty())
+            val created = tickAdding(LibraryTick.Single(episode))?.addedEntry ?: return@launchWrite
             if (caughtUp != null) _state.update { it.copy(celebration = Celebration(caughtUp, ++celebrations)) }
             offerUndo(listOf(episode), UiText.Resource(Res.string.tick_next_seen, episode.seasonNumber, episode.episodeNumber), createdEntry = created)
         }
@@ -544,8 +552,7 @@ class DetailViewModel(
             if (mediaId.type != MediaType.MOVIE) return@launchWrite
             val id = EpisodeId.forMovie(mediaId)
             if (id in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
-            val created = addIfAbsent()
-            progressApi.tickMovie(mediaId, true)
+            val created = tickAdding(LibraryTick.Movie)?.addedEntry ?: return@launchWrite
             offerUndo(listOf(id), UiText.Resource(Res.string.movie_marked_watched), createdEntry = created)
         }
     }
@@ -563,9 +570,8 @@ class DetailViewModel(
     fun markSeasonSeen(season: Season) {
         launchWrite {
             if (airedUnseen(listOf(season)).isEmpty()) return@launchWrite
-            val created = addIfAbsent()
-            val written = progressApi.markSeasonAiredSeen(season, clock.todayEpochDay())
-            offerUndo(written, UiText.Resource(Res.string.undo_season_seen, season.name), createdEntry = created)
+            val result = tickAdding(LibraryTick.SeasonAired(season, clock.todayEpochDay())) ?: return@launchWrite
+            offerUndo(result.written, UiText.Resource(Res.string.undo_season_seen, season.name), createdEntry = result.addedEntry)
         }
     }
 
@@ -582,9 +588,8 @@ class DetailViewModel(
         val seasons = _state.value.details?.seasons ?: return
         launchWrite {
             if (airedUnseen(seasons).isEmpty()) return@launchWrite
-            val created = addIfAbsent()
-            val written = progressApi.markShowAiredSeen(seasons, clock.todayEpochDay())
-            offerUndo(written, UiText.Resource(Res.string.undo_show_seen), createdEntry = created)
+            val result = tickAdding(LibraryTick.ShowAired(seasons, clock.todayEpochDay())) ?: return@launchWrite
+            offerUndo(result.written, UiText.Resource(Res.string.undo_show_seen), createdEntry = result.addedEntry)
         }
     }
 
@@ -624,8 +629,7 @@ class DetailViewModel(
     /** "I watched this again": records another viewing, leaving earlier ones intact. */
     fun recordRewatch(episodeId: EpisodeId) {
         launchWrite {
-            addIfAbsent()
-            progressApi.recordPlay(episodeId)
+            tickAdding(LibraryTick.Rewatch(episodeId)) ?: return@launchWrite
             releaseUndoFor(episodeId)
         }
     }
@@ -681,10 +685,9 @@ class DetailViewModel(
             // Already seen through here: nothing would be ticked, so the title is not saved for it (ADR 0037).
             val seen = progressApi.observeSeenEpisodes(mediaId).first()
             if (EpisodeOrdering.upToInclusive(aired, episodeId).all { it in seen }) return@launchWrite
-            val created = addIfAbsent()
-            val written = progressApi.markPreviousSeen(aired, episodeId)
+            val result = tickAdding(LibraryTick.UpTo(aired, episodeId)) ?: return@launchWrite
             // Nothing ticked here releases the Undo already on screen's library entry (see offerUndo).
-            offerUndo(written, UiText.Resource(Res.string.undo_caught_up_through, episodeId.seasonNumber, episodeId.episodeNumber), createdEntry = created)
+            offerUndo(result.written, UiText.Resource(Res.string.undo_caught_up_through, episodeId.seasonNumber, episodeId.episodeNumber), createdEntry = result.addedEntry)
         }
     }
 }

@@ -100,7 +100,7 @@ class DetailExternalLinksLanguageTest {
         return DetailViewModel(
             movie,
             MediaDetailUseCase(repo),
-            DetailPeers(collection, FakeProgressApi(), FakeTriageApi(), FakeMutingApi()),
+            DetailPeers(collection, FakeProgressApi().over(collection), FakeTriageApi(), FakeMutingApi()),
             WatchProvidersUseCase(repo),
             MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
             LinksDayClock(),

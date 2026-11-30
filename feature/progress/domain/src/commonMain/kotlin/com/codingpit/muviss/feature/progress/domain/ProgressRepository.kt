@@ -15,9 +15,17 @@ import kotlinx.coroutines.flow.Flow
  * them from drifting (ADR 0011).
  */
 interface ProgressRepository {
+    /**
+     * Runs [block] as one transaction that the progress writes inside it join, as can another feature's writes to the
+     * same database. [block] must stay on the database dispatcher: no network, no Flow collection, no dispatcher
+     * switch, or the transaction fails.
+     */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = block()
+
     // The writes that can mark something seen take `aired`: the episodes known to have aired (see [AiredCoverage]).
     // When it is non-null, each written title's library snapshot is raised, in the same transaction, to cover them
     // together with the title's seen episodes (ADR 0037). Null raises nothing: sync, restore and unticks.
+
     /** Every ticked-or-unticked row stored for [mediaId]; recomputed whenever it changes. */
     fun observeForMedia(mediaId: MediaId): Flow<List<EpisodeProgress>>
 
