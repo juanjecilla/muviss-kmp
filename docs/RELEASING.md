@@ -754,26 +754,51 @@ ivy repository, so it is an ordinary artifact to Gradle).
   |---|---|---|
   | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
   | macOS x86_64 | hand-verified (#850) | hand-verified (#850) |
-  | Linux x86_64 | official release asset (#850), also resolved by the Linux leg | the Linux leg |
+  | Linux x86_64 | official release asset (#836), also resolved by the Linux leg | the Linux leg |
   | Linux aarch64 | hand-verified (#850) | hand-verified (#850) |
-  | Windows x86_64 | official release asset (#850), also resolved by the Windows leg | the Windows leg |
+  | Windows x86_64 | official release asset (#836), also resolved by the Windows leg | the Windows leg |
 
   Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts, so nothing has built on them yet and they are unproven (#859).
 
   **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
 - **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
-  entries by hand, because no leg writes them (#859). For each of those archives,
-  download it from the release (Binaryen: `binaryen-version_<N>-x86_64-macos.tar.gz`
-  or `binaryen-version_<N>-aarch64-linux.tar.gz` from
-  `https://github.com/WebAssembly/binaryen/releases/tag/version_<N>`; Node:
-  `node-v<V>-darwin-x64.tar.gz` or `node-v<V>-linux-arm64.tar.gz` from
-  `https://nodejs.org/dist/v<V>/`), compute its SHA-256, and compare it with the
-  Binaryen asset digest (`gh api repos/WebAssembly/binaryen/releases/tags/version_<N> --jq '.assets[] | select(.name=="binaryen-version_<N>-x86_64-macos.tar.gz") | .digest'`)
-  or with the `SHASUMS256.txt` in the same Node directory. Only when they match, add
-  the entry to `gradle/verification-metadata.xml` under the Gradle artifact name
-  (`binaryen-<N>-x86_64-macos.tar.gz`, `node-<V>-darwin-x64.tar.gz`: no `version_` and
-  no `v`), with the origin text the existing hand-verified entries carry. Keep the
-  file's CRLF line endings.
+  entries by hand, because no leg writes them (#859). Set the versions once, then run
+  this block. It downloads the four archives into a fresh directory outside the repo,
+  and prints each one's SHA-256 beside the value the publisher lists for it:
+
+  ```sh
+  BINARYEN=130      # Binaryen release tag version_$BINARYEN
+  NODE=24.16.0      # the JS lane's Node; run again with the Wasm lane's Node (26.2.0 today)
+  dir=$(mktemp -d)  # a fresh directory outside the repo
+  for asset in binaryen-version_$BINARYEN-x86_64-macos.tar.gz binaryen-version_$BINARYEN-aarch64-linux.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(gh api "repos/WebAssembly/binaryen/releases/tags/version_$BINARYEN" --jq ".assets[] | select(.name == \"$asset\") | .digest" | sed 's/^sha256://')"
+  done
+  for asset in node-v$NODE-darwin-x64.tar.gz node-v$NODE-linux-arm64.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://nodejs.org/dist/v$NODE/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(curl -fsSL "https://nodejs.org/dist/v$NODE/SHASUMS256.txt" | awk -v f="$asset" '$2 == f { print $1 }')"
+  done
+  ```
+
+  Each archive needs its two lines equal. Stop at the first that differs. The Gradle
+  artifact names drop `version_` and `v`: `binaryen-$BINARYEN-x86_64-macos.tar.gz`,
+  `binaryen-$BINARYEN-aarch64-linux.tar.gz`, `node-$NODE-darwin-x64.tar.gz`,
+  `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
+  already holds, if there is one, for example
+  `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
+  A missing entry goes in its component, in the same CRLF file, as:
+
+  ```xml
+  <artifact name="binaryen-130-x86_64-macos.tar.gz">
+     <sha256 value="<computed>" origin="Official GitHub release asset version_130, sha256 computed locally and matched to the release digest"/>
+  </artifact>
+  ```
+
+  For Node the origin is `Official nodejs.org tarball, sha256 computed locally and
+  matched to the SHASUMS256.txt of the release`. For Binaryen, write `version_$BINARYEN`
+  in the origin text where the example above says `version_130`.
 - **Not covered, on purpose:** the Kotlin/Native toolchain (`~/.konan`, downloaded by
   the Kotlin plugin outside dependency resolution), npm packages (pinned by
   `kotlin-js-store/yarn.lock`, which CI already checks is current), the JDK and
