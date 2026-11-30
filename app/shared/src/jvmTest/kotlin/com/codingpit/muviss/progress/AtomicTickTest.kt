@@ -8,6 +8,8 @@ import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.progress.api.Completion
 import com.codingpit.muviss.feature.progress.api.CompletionKind
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
@@ -18,6 +20,7 @@ import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -34,6 +37,8 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /**
  * A tick and the snapshot's aired count commit together or not at all (ADR 0037, #1115, #1125).
@@ -145,18 +150,15 @@ class AtomicTickTest {
     @Test
     fun `every bulk or on-screen write raises aired with it, and rolls back with it`() = runBlocking {
         writes.forEach { write ->
-            stopGraph()
-            startGraph()
-            staleCaughtUp()
-            breakViewingInserts()
+            restartWithTrigger(seed = ::staleCaughtUp)
 
-            assertFails(write.name) { write.run() }
+            assertWriteFails(write.name) { write.run() }
 
             assertEquals(WatchStatus.WATCHED, entry().status, "${write.name} left a half write")
             assertEquals(1, entry().seenEpisodes, write.name)
 
             repairViewingInserts()
-            write.run()
+            withTimeout(TIMEOUT_MS) { write.run() }
 
             assertEquals(write.statusAfter, entry().status, write.name)
 
@@ -217,6 +219,101 @@ class AtomicTickTest {
         collector.cancel()
 
         assertEquals(emptyList(), seen)
+    }
+
+    private val addingTicks = listOf<LibraryTick>(
+        LibraryTick.Single(EpisodeId(show, 1, 1)),
+        LibraryTick.SeasonAired(season(2), TODAY),
+        LibraryTick.ShowAired(listOf(season(2)), TODAY),
+        LibraryTick.UpTo(listOf(season(2)), EpisodeId(show, 1, 2)),
+        LibraryTick.Rewatch(EpisodeId(show, 1, 1)),
+    )
+
+    @Test
+    fun `a failed tick on an unsaved title leaves it out of the library`() = runBlocking {
+        addingTicks.forEach { tick ->
+            restartWithTrigger()
+
+            assertWriteFails("$tick") { progress.tickAddingToLibrary(details(episodes = 2), tick) }
+
+            assertEquals(emptyList(), withTimeout(TIMEOUT_MS) { collection.observeSummaries().first() }, "$tick left an entry")
+        }
+    }
+
+    @Test
+    fun `a failed tick on a removed title leaves it removed`() = runBlocking {
+        addingTicks.forEach { tick ->
+            restartWithTrigger(seed = {
+                collection.add(details(episodes = 2))
+                collection.remove(show)
+            })
+
+            assertWriteFails("$tick") { progress.tickAddingToLibrary(details(episodes = 2), tick) }
+
+            assertEquals(emptyList(), withTimeout(TIMEOUT_MS) { collection.observeSummaries().first() }, "$tick brought back the removed entry")
+        }
+    }
+
+    @Test
+    fun `ticking the last episode of an unsaved title adds it and reports completion`() = runBlocking {
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
+
+        val result = progress.tickAddingToLibrary(details(episodes = 1), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(LibraryTickResult(addedEntry = true, written = listOf(EpisodeId(show, 1, 1))), result)
+        assertEquals(Completion(show, CompletionKind.CAUGHT_UP), withTimeout(TIMEOUT_MS) { completion.await() })
+        assertEquals(WatchStatus.WATCHED, entry().status)
+    }
+
+    @Test
+    fun `an unsaved movie is added, watched and reported finished`() = runBlocking {
+        val movie = MediaId.tmdbMovie("603")
+        val film = MediaDetails(summary = MediaSummary(movie, "Film"), productionStatus = ProductionStatus.RELEASED, seasons = emptyList())
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
+
+        val result = progress.tickAddingToLibrary(film, LibraryTick.Movie)
+
+        assertEquals(true, result.addedEntry)
+        assertEquals(Completion(movie, CompletionKind.FINISHED), withTimeout(TIMEOUT_MS) { completion.await() })
+    }
+
+    @Test
+    fun `a tick on a saved title adds nothing`() = runBlocking {
+        collection.add(details(episodes = 2))
+
+        val result = progress.tickAddingToLibrary(details(episodes = 2), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(false, result.addedEntry)
+        assertEquals(WatchStatus.WATCHING, entry().status)
+    }
+
+    /**
+     * [block] must fail, within [TIMEOUT_MS], with the trigger's own error. A hang is a failure, not an expected throw:
+     * the timeout is checked apart from the assertion, so it cannot pass as one. The cause chain must carry the
+     * trigger's message, so a busy timeout or any other error cannot pass as the intended failure either.
+     */
+    private suspend fun assertWriteFails(name: String, block: suspend () -> Unit) {
+        val failure: Throwable? = try {
+            withTimeout(TIMEOUT_MS) { block() }
+            null
+        } catch (hang: TimeoutCancellationException) {
+            throw AssertionError("$name hung instead of failing", hang)
+        } catch (failed: Throwable) {
+            failed
+        }
+        assertNotNull(failure, "$name did not fail")
+        assertTrue(
+            generateSequence(failure) { it.cause }.any { it.message?.contains("boom") == true },
+            "$name failed, but not on the trigger: $failure",
+        )
+    }
+
+    /** The timeout bounds the restart and the trigger's setup too, not just the write under test. */
+    private suspend fun restartWithTrigger(seed: suspend () -> Unit = {}) = withTimeout(TIMEOUT_MS) {
+        stopGraph()
+        startGraph()
+        seed()
+        breakViewingInserts()
     }
 
     private fun repairViewingInserts() {
