@@ -164,7 +164,7 @@ private fun DetailUnderTest(darkTheme: Boolean, width: Dp) {
     val viewModel = DetailViewModel(
         severance,
         MediaDetailUseCase(repo),
-        DetailPeers(collection, progress, FakeTriageApi(), FakeMutingApi()),
+        DetailPeers(collection, progress.over(collection), FakeTriageApi(), FakeMutingApi()),
         WatchProvidersUseCase(repo),
         MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
         FixedClock(),
