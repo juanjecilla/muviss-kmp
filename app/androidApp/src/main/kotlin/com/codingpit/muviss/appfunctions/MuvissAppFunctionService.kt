@@ -13,8 +13,8 @@ import org.koin.core.component.inject
 
 /**
  * The entry point the system binds to. KSP generates `MuvissAppFunctionService` from this class; the manifest
- * names the generated one. The functions are the whole assistant surface (EPIC 701): reads and safe, silent
- * writes, nothing destructive. Each one delegates to [AppFunctionLibrary] through [guardAppFunction].
+ * names the generated one. The functions are the whole assistant surface (EPIC 701): reads, silent progress
+ * writes, and the user's own favorite and rating; nothing destructive. Each one delegates to [AppFunctionLibrary] through [guardAppFunction].
  */
 @RequiresApi(36)
 @AppFunctionServiceEntryPoint(
@@ -100,7 +100,7 @@ abstract class BaseMuvissAppFunctionService :
     suspend fun setFavorite(mediaId: String, favorite: Boolean) = guardAppFunction { library.setFavorite(parseMediaId(mediaId), favorite) }
 
     /**
-     * Sets the user's personal rating of a title in the library.
+     * Sets the user's personal rating of a title in the library, replacing any rating already set.
      * Required workflow: Call "getLibrary" first to obtain a valid mediaId; the title must already be in the library.
      *
      * @param mediaId The title's mediaId, such as tmdb:movie:603.

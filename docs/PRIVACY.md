@@ -152,7 +152,7 @@ assistants you choose. Muviss adds no check of its own on which app is calling. 
 it makes such a call, and Muviss sends nothing to any app itself. When a caller asks, it can read what it needs to answer:
 your watch-next list, the titles in your library with their status and favorite flag, and how far you have got
 with a title you ask about. It can search the movie database, and it can add a title to your library,
-tick an aired episode as seen, mark a movie watched, set a favorite or rate a title in your library. It
+tick an aired episode as seen, mark a movie watched, set or clear a favorite, or set a rating, on a title in your library. It
 cannot remove a title, clear progress or history, or read your notes, lists, sync data, co-watch
 sessions or your own TMDB key.
 

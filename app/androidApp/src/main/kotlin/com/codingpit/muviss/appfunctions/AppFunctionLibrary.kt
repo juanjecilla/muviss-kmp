@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
  * bodies start on the main thread.
  *
  * Writes on a title require the title to be in the library first (ADR 0037: a tick on a title that is not saved
- * leaves progress the user cannot see). Only `seen = true` is ever written: `setEpisodeSeen(…, false)` clears
+ * leaves progress the user cannot see). Only `seen = true` is ever written to progress: `setEpisodeSeen(…, false)` clears
  * an episode's history, so there is no un-tick here.
  */
 internal class AppFunctionLibrary(

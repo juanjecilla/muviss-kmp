@@ -13,10 +13,12 @@ nothing else.
   `tickEpisode`, `addToLibrary`, `setFavorite`, `rateTitle`, `markMovieWatched`. Anything destructive (remove,
   clear progress or plays, delete a list, erase, restore), lists, notes, co-watch, sync, the Own TMDB Key and the
   triage verdicts stay out. Adding a function is a new decision, not a tweak.
-- **Writes are silent and forward-only.** An agent tick calls `ProgressApi.setEpisodeSeen(id, true)` and writes
-  no completion prompt, the same as the home-screen widget. There is no un-tick: `setEpisodeSeen(…, false)` clears
-  an episode's history, and `setMovieWatched` is only called with `true`. Nothing bulk-ticks (`markPreviousSeen`
-  would tick unaired episodes and break `WatchProgress`'s invariant).
+- **Progress writes are silent and forward-only.** `tickEpisode` calls `ProgressApi.setEpisodeSeen(id, true)` and
+  `markMovieWatched` calls `setMovieWatched(…, true)`. Both write no completion prompt, the same as the home-screen
+  widget. Neither un-ticks: `setEpisodeSeen(…, false)` clears an episode's history and is never called from here.
+  Nothing bulk-ticks (`markPreviousSeen` would tick unaired episodes and break `WatchProgress`'s invariant).
+  The user's own flags are not forward-only: `setFavorite(…, false)` removes a favorite, and `rateTitle` replaces
+  any rating already set.
 - **A write on a title needs the title in the library first.** `tickEpisode`, `setFavorite`, `rateTitle` and
   `markMovieWatched` fail with a not-found error for a title that is not saved, so an agent cannot leave progress the
   user cannot see (ADR 0037). `addToLibrary` is the only way in.
