@@ -27,10 +27,12 @@ nothing else.
 - **Errors.** Each function body runs through one guard. AppFunction exceptions pass through; a `MetadataError`
   maps to a fixed text; any other failure is recorded and answered with fixed text. No exception message reaches the
   agent, because Ktor messages can carry the request URL and a TMDB key.
-- **Personal data.** The functions hand library data to whichever agent the user has chosen, and that agent may
+- **Personal data.** The functions hand library data to any caller that Android lets reach them, and that caller may
   process it on a server. `docs/PRIVACY.md` says so.
-- **Gating.** The functions are on by default in the manifest. The platform only lets callers with
-  `EXECUTE_APP_FUNCTIONS` reach them, and that is a private preview today.
+- **Gating.** The functions are on by default in the manifest and declare no `AppFunctionAccessLevel`, so the
+  platform's default applies: any caller holding `EXECUTE_APP_FUNCTIONS` can reach them. That permission is granted
+  by Android and can include privileged system apps, not only assistants the user picked. Restricting it further is
+  a separate decision. The platform is a private preview today.
 
 ## Why not the alternatives
 
