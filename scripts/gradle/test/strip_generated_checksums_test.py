@@ -58,10 +58,10 @@ class StripGeneratedChecksumsTest(unittest.TestCase):
     def run_script(self, text):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "verification-metadata.xml")
-            with open(path, "w", encoding="utf-8") as f:
+            with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
             subprocess.run([sys.executable, "-I", SCRIPT, path], check=True)
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8", newline="") as f:
                 return f.read()
 
     def test_keeps_hand_verified_checksums_and_drops_generated_ones(self):
@@ -79,6 +79,17 @@ class StripGeneratedChecksumsTest(unittest.TestCase):
         text = self.run_script(FIXTURE)
         self.assertNotIn('name="gradle-made"', text)
         self.assertNotIn('name="binaryen-130-arm64-macos.tar.gz"', text)
+
+    def test_keeps_crlf_line_endings_and_declaration(self):
+        # The committed metadata is CRLF; a prune must not turn the whole file into an LF diff.
+        out = self.run_script(FIXTURE.replace("\n", "\r\n"))
+        self.assertTrue(out.startswith('<?xml version="1.0" encoding="UTF-8"?>\r\n'), out[:80])
+        self.assertEqual(out.count("\n"), out.count("\r\n"))
+        self.assertTrue(out.endswith("</verification-metadata>\r\n"))
+        self.assertEqual(
+            {("com.github.webassembly", "binaryen", "130"), ("com.example", "mixed", "2.0")},
+            {key[0] for key in entries(out)},
+        )
 
     def test_leaves_the_verification_policy_alone(self):
         text = self.run_script(FIXTURE)

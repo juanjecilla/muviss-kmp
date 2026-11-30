@@ -752,15 +752,28 @@ ivy repository, so it is an ordinary artifact to Gradle).
 
   | Host | Binaryen | Node |
   |---|---|---|
-  | macOS arm64 | hand-verified (#849) | the macOS leg |
+  | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
   | macOS x86_64 | hand-verified (#850) | hand-verified (#850) |
-  | Linux x86_64 | the Linux leg | the Linux leg |
+  | Linux x86_64 | official release asset (#850), also resolved by the Linux leg | the Linux leg |
   | Linux aarch64 | hand-verified (#850) | hand-verified (#850) |
-  | Windows x86_64 | the Windows leg | the Windows leg |
+  | Windows x86_64 | official release asset (#850), also resolved by the Windows leg | the Windows leg |
 
-  "Hand-verified" means the checksum was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node), and no leg can write it. Nothing has yet built on those hosts, so they are unproven (#859). `--prune` keeps these entries.
+  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts, so nothing has built on them yet and they are unproven (#859).
 
   **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
+- **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
+  entries by hand, because no leg writes them (#859). For each of those archives,
+  download it from the release (Binaryen: `binaryen-version_<N>-x86_64-macos.tar.gz`
+  or `binaryen-version_<N>-aarch64-linux.tar.gz` from
+  `https://github.com/WebAssembly/binaryen/releases/tag/version_<N>`; Node:
+  `node-v<V>-darwin-x64.tar.gz` or `node-v<V>-linux-arm64.tar.gz` from
+  `https://nodejs.org/dist/v<V>/`), compute its SHA-256, and compare it with the
+  Binaryen asset digest (`gh api repos/WebAssembly/binaryen/releases/tags/version_<N> --jq '.assets[] | select(.name=="binaryen-version_<N>-x86_64-macos.tar.gz") | .digest'`)
+  or with the `SHASUMS256.txt` in the same Node directory. Only when they match, add
+  the entry to `gradle/verification-metadata.xml` under the Gradle artifact name
+  (`binaryen-<N>-x86_64-macos.tar.gz`, `node-<V>-darwin-x64.tar.gz`: no `version_` and
+  no `v`), with the origin text the existing hand-verified entries carry. Keep the
+  file's CRLF line endings.
 - **Not covered, on purpose:** the Kotlin/Native toolchain (`~/.konan`, downloaded by
   the Kotlin plugin outside dependency resolution), npm packages (pinned by
   `kotlin-js-store/yarn.lock`, which CI already checks is current), the JDK and
