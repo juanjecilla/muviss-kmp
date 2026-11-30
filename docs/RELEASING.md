@@ -666,7 +666,8 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   approval; a person merging a moved head by hand is the open case.
 - **The same App approves green Dependabot PRs** (`dependabot-approve.yml`,
   from the same environment). It approves only a PR Dependabot opened and whose
-  green CI run Dependabot triggered, pinned to that commit, and never merges.
+  required checks are green on the commit it is pinned to, once CI and PR guards
+  have both finished, and never merges.
   A Dependabot branch that a bot commit changed (checksums, worker lockfiles)
   waits for a person. Not yet run on a real bump.
 - **Forward PRs are not covered.** They carry a fix into other branches, which

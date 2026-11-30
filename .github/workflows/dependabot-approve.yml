@@ -4,12 +4,18 @@ name: Dependabot approve
 # review seat"), so a Dependabot PR never gets the one approval the develop
 # ruleset requires and sits unmergeable however green it is.
 #
-# This workflow supplies that approval once CI has finished green on the PR, as
-# the approver App that back-merge-auto.yml already uses (it holds Pull requests
-# write and nothing else). It is a CI-is-green stamp, not a code review: the
-# ruleset's required status checks still gate the merge, and nothing here merges.
+# This workflow supplies that approval once the required checks have finished
+# green on the PR, as the approver App that back-merge-auto.yml already uses (it
+# holds Pull requests write and nothing else). It is a CI-is-green stamp, not a
+# code review: the ruleset's required status checks still gate the merge, and
+# nothing here merges.
 #
-# Runs on `workflow_run` of CI, so it runs from the default branch, can read the
+# Runs on `workflow_run` of CI and of PR guards (which carries the develop-required
+# "Release tooling tests" check, and runs for a website-only bump where CI skips
+# its build lanes). Whichever completes last sees the other green and approves;
+# a pending required check exits cleanly and the other run's completion retries.
+#
+# Runs on `workflow_run`, so it runs from the default branch, can read the
 # `back-merge` environment (restricted to develop), never executes the PR's code
 # and checks nothing out. The gate is the same shape as
 # dependabot-worker-locks.yml: the PR must be opened by Dependabot, the run
@@ -17,15 +23,19 @@ name: Dependabot approve
 # else pushed to (a checksum or lockfile bot commit) is left for a person.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, PR guards]
     types: [completed]
 
 permissions:
   contents: read
 
+# Not cancelled mid-run: CI and PR guards finish on the same head close together,
+# and cancelling a run between its approval POST and its summary would leave the
+# step half done. Runs queue behind each other; each one decides on the head as it
+# is when it runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   approve:
@@ -68,7 +78,8 @@ jobs:
             exit 0
           fi
           # Approve only a PR whose required checks all passed on that head. A
-          # pending check is a clean exit; its CI run completing starts this again.
+          # pending check is a clean exit; the completion of the run that owns it
+          # (CI or PR guards) starts this again.
           if ! gh pr checks "$number" --required >/dev/null; then
             echo "PR #$number has a required check that is not green; not approving"
             exit 0
