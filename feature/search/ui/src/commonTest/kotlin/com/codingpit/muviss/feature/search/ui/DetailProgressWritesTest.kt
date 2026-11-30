@@ -67,7 +67,7 @@ class DetailProgressWritesTest {
         return DetailViewModel(
             id,
             MediaDetailUseCase(repo),
-            DetailPeers(collectionApi, progressApi, fakes.triageApi, FakeMutingApi()),
+            DetailPeers(collectionApi, progressApi.over(collectionApi), fakes.triageApi, FakeMutingApi()),
             WatchProvidersUseCase(repo),
             MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
             FakeClock(20L * 86_400_000L),
