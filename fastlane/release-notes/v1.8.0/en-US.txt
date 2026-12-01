@@ -1,0 +1,11 @@
+What's new in Muviss 1.8.0:
+- Load specials and count them by choice
+- Link a title or person out to IMDb, Wikipedia and TMDB
+- A Person screen with their filmography
+- Show a title's cast and key crew on Detail
+- Discover has a Refresh action
+- Discover's For you opens offline
+- Offer bundled movie and TV genres on the Taste page
+- Fullscreen Image Viewer with swipe and zoom
+- About > Licenses covers every shipped target
+- Bug fixes and improvements.
