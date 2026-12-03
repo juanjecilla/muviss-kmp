@@ -683,8 +683,10 @@ the PR's title, body or commit messages):
   `release-X.Y.Z`), from this repository, opened by the release App;
 - its head is still the commit CI ran on;
 - the original #N is merged into a `release/*` or `hotfix/*` branch, was not
-  opened by a bot, and has an approving review by someone other than its author
-  that still stands;
+  opened by a bot, and has a standing approval from the repository owner or
+  CodeRabbit (matched by exact login and bot type). A later changes-request or a
+  dismissal by that reviewer voids it. An approval from anyone else holds the PR
+  for a person;
 - the head is one commit on top of the base, committed by the release App;
 - git's cherry-pick of the original's change onto that commit's parent gives
   exactly that commit's tree. A conflict, a person's edit or extra commit, and a
@@ -700,10 +702,10 @@ the approval there only records the check.
 
 Owner decision (2026-12-03): no ruleset, secret, environment or App permission
 changed. The approver App already has Pull requests write on this repository.
-The approval rests on the original's review, and a `release/*` fix needs no
-approval to merge (that ruleset asks for checks only), so the strength of this
-path is the strength of that review. Until a live forward PR has run, nothing
-here is verified end to end (#573).
+The approval rests on the original's review by the owner or CodeRabbit only. A
+`release/*` fix needs no approval to merge (that ruleset asks for checks only),
+so an original that merged without either review holds here. Until a live
+forward PR has run, nothing here is verified end to end (#573).
 
 ### The release App
 

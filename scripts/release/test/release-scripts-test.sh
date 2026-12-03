@@ -926,12 +926,24 @@ exit 0
 FAKEGH
 chmod +x "$fdbin/gh"
 # fdecide HEAD_REF BASE_REF AUTHOR SAME_REPO HEAD_SHA TESTED_SHA ORIG_JSON REVIEWS_JSON
-R_OK='[{"id":1,"state":"APPROVED","user":{"login":"bob"}}]'
-R_SELF='[{"id":1,"state":"APPROVED","user":{"login":"alice"}}]'
+rv() { printf '[{"id":%s,"state":"%s","user":{"login":"%s","type":"%s"}}]' "$1" "$2" "$3" "$4"; }
+R_OK="$(rv 1 APPROVED juanjecilla User)"
+R_CR="$(rv 1 APPROVED 'coderabbitai[bot]' Bot)"
+R_BOB="$(rv 1 APPROVED bob User)"
+R_SELF="$(rv 1 APPROVED alice User)"
 R_NONE='[]'
+R_CHANGED='[{"id":1,"state":"APPROVED","user":{"login":"juanjecilla","type":"User"}},{"id":2,"state":"CHANGES_REQUESTED","user":{"login":"juanjecilla","type":"User"}}]'
+R_DISMISSED='[{"id":1,"state":"DISMISSED","user":{"login":"juanjecilla","type":"User"}}]'
+R_CR_COMMENTED='[{"id":1,"state":"APPROVED","user":{"login":"coderabbitai[bot]","type":"Bot"}},{"id":2,"state":"COMMENTED","user":{"login":"coderabbitai[bot]","type":"Bot"}}]'
+R_BOTH='[{"id":1,"state":"APPROVED","user":{"login":"juanjecilla","type":"User"}},{"id":2,"state":"APPROVED","user":{"login":"bob","type":"User"}}]'
+R_LOOKALIKE_LOGIN="$(rv 1 APPROVED juanjecilla2 User)"
+R_LOOKALIKE_BOT="$(rv 1 APPROVED 'juanjecilla[bot]' Bot)"
+R_CR_AS_USER="$(rv 1 APPROVED 'coderabbitai[bot]' User)"
+R_CR_NO_SUFFIX="$(rv 1 APPROVED coderabbitai Bot)"
+R_PREFIX_BOT="$(rv 1 APPROVED 'xcoderabbitai[bot]' Bot)"
 fdecide() {
   (cd "$fw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
-    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test FA_ORIG="$7" FA_REVIEWS="$8" \
+    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
     PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
 }
 FB=forward/pr-7-to-develop
@@ -960,6 +972,28 @@ expect_eq "an original a bot opened waits" \
   "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes muviss-release[bot])" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original whose only approval is its author's waits" \
   "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
+expect_eq "an approval by another human alone waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
+expect_eq "the owner and another human both approving waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
+expect_eq "a look-alike login (owner prefix) does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
+expect_eq "a look-alike bot named after the owner does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
+expect_eq "CodeRabbit's login as a User does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
+expect_eq "a CodeRabbit login without the bot suffix does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
+expect_eq "a bot whose login only ends in CodeRabbit's does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
+expect_eq "an owner approval changed later by request is void" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval that was dismissed is void" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
+expect_eq "a later comment does not void a CodeRabbit approval" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
 expect_eq "an original with no standing approval waits" \
   "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
 expect_eq "a forward branch with a person's commit on top waits" \

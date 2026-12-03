@@ -7,12 +7,13 @@ name: Forward auto-approve
 # back-merge-auto.yml uses (#890), and merges it with a merge commit as the
 # release App (ADR 0030, amendment of 2026-12-03).
 #
-# It approves only a forward PR that is provably the fix already merged: the
-# head is one commit on the base, authored by the release App, and recomputing
-# the original's change on that commit's parent gives the same tree
-# (scripts/release/forward-approve.sh decide). Any conflict resolution, any
-# person's edit, any extra commit, and any release notes the forward left out
-# hold it open for a person, with the reason in the job summary.
+# It approves only a forward PR that is provably the fix already merged. Its
+# original must carry a standing approval from the repository owner or CodeRabbit
+# and none from anyone else. The head is one commit on the base, committed by the
+# release App, and recomputing the original's change on that commit's parent
+# gives the same tree (scripts/release/forward-approve.sh decide). A conflict
+# resolution, a person's edit, an extra commit, and release notes the forward left
+# out all hold it open for a person, with the reason in the job summary.
 #
 # It bypasses nothing. develop still asks for its approval and required checks;
 # a release/* branch asks for its status checks only. The approval waits on the
@@ -103,6 +104,7 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           APP_EMAIL: ${{ steps.identity.outputs.email }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          REPO_OWNER: ${{ github.repository_owner }}
           FORWARD_FETCH: "1"
         run: |
           set -euo pipefail

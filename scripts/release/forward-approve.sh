@@ -8,7 +8,7 @@
 #
 #   forward-approve.sh decide     one line: `merge`, `hold: <why>` or `ignore: <why>`
 #                                 env: HEAD_REF BASE_REF AUTHOR SAME_REPO HEAD_SHA
-#                                      TESTED_SHA APP_LOGIN APP_EMAIL GH_REPO
+#                                      TESTED_SHA APP_LOGIN APP_EMAIL GH_REPO REPO_OWNER
 #                                      FORWARD_FETCH (1: fetch a missing commit by SHA)
 #
 # `decide` says `merge` only when the forward PR is the change of its original,
@@ -18,8 +18,10 @@
 #     from this repository, opened by the release App;
 #   - the head is still the commit CI ran on (TESTED_SHA);
 #   - the original #N is merged into a release or hotfix branch, was not opened
-#     by a bot, and has an approving review by someone other than its author that
-#     is still standing (the release branches' ruleset asks for no approval);
+#     by a bot, and has a standing approval from the repository owner or CodeRabbit
+#     (exact login and bot type; a later changes-request or dismissal voids it),
+#     and no standing approval from anyone else (the release branches' ruleset asks
+#     for no approval);
 #   - the head is exactly one commit on top of the base, whose parent is an
 #     ancestor of the base (so the PR's diff is that commit's diff), committed by
 #     the release App (its author is the original's, as cherry-pick keeps it);
@@ -61,7 +63,7 @@ decide() {
 
   # The original, from GitHub's API: a merged fix, into a release or hotfix
   # branch, that a person (not a bot) opened and that was approved.
-  local pr_json approvals merge_sha login base
+  local pr_json merge_sha login base
   pr_json="$(gh api "repos/$GH_REPO/pulls/$orig")" || hold "could not read the original #$orig"
   [ -n "$(jq -r '.merged_at // ""' <<<"$pr_json")" ] || hold "the original #$orig is not merged"
   base="$(jq -r '.base.ref' <<<"$pr_json")"
@@ -70,10 +72,24 @@ decide() {
   [[ "$login" != *"[bot]" ]] || hold "the original #$orig was opened by a bot"
   merge_sha="$(jq -r '.merge_commit_sha // ""' <<<"$pr_json")"
   # An approval by the original's own author is not a review of it.
-  approvals="$(ORIG_AUTHOR="$login" gh api --paginate "repos/$GH_REPO/pulls/$orig/reviews" \
-    --jq '.[] | select(.state == "APPROVED" and .user.login != env.ORIG_AUTHOR) | .id')" \
+  # Only the repository owner (a User) or CodeRabbit (its exact bot login, a Bot)
+  # approves a fix on the owner's behalf. A reviewer's standing state is its last
+  # decisive review: a later CHANGES_REQUESTED or a dismissal voids it. Any other
+  # reviewer whose standing state is an approval holds the PR for a person.
+  local reviews counts trusted other
+  reviews="$(gh api --paginate "repos/$GH_REPO/pulls/$orig/reviews" \
+    --jq '.[] | {state, login: .user.login, type: .user.type}')" \
     || hold "could not read the reviews of #$orig"
-  [ -n "$approvals" ] || hold "the original #$orig has no approving review"
+  counts="$(printf '%s\n' "$reviews" | jq -rs --arg owner "${REPO_OWNER:-}" --arg author "$login" '
+    def trusted: (.login == $owner and .type == "User") or (.login == "coderabbitai[bot]" and .type == "Bot");
+    [ .[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+          | select(.login != $author) ]
+    | group_by([.login, .type]) | map(last)
+    | "\([.[] | select(trusted and .state == "APPROVED")] | length) \([.[] | select((trusted | not) and .state == "APPROVED")] | length)"')" \
+    || hold "could not read the reviews of #$orig"
+  read -r trusted other <<<"$counts"
+  [ "$other" = 0 ] || hold "the original #$orig has a standing approval from someone other than the owner or CodeRabbit"
+  [ "$trusted" -gt 0 ] || hold "the original #$orig has no standing approval from the owner or CodeRabbit"
 
   # The change itself, from git objects.
   need_commit "$merge_sha" || hold "could not read the original's merge commit $merge_sha"
