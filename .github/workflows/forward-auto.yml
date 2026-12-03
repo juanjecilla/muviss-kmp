@@ -1,0 +1,219 @@
+name: Forward auto-approve
+
+# release-forward.yml opens `forward/pr-N-to-TARGET` as the release App: the fix
+# #N, cherry-picked into develop or a newer release/X.Y.Z. CodeRabbit skips
+# App-authored PRs, so nothing approved it, and every forward PR waited for a
+# person (#573). This workflow approves it as the approver App, the second App
+# back-merge-auto.yml uses (#890), and merges it with a merge commit as the
+# release App (ADR 0030, amendment of 2026-12-03).
+#
+# It approves only a forward PR that is provably the fix already merged: the
+# head is one commit on the base, authored by the release App, and recomputing
+# the original's change on that commit's parent gives the same tree
+# (scripts/release/forward-approve.sh decide). Any conflict resolution, any
+# person's edit, any extra commit, and any release notes the forward left out
+# hold it open for a person, with the reason in the job summary.
+#
+# It bypasses nothing. develop still asks for its approval and required checks;
+# a release/* branch asks for its status checks only. The approval waits on the
+# required checks of the forward PR's own head (the run that completes last is
+# the one that decides), and it is pinned to that commit (commit_id). The merge
+# is --match-head-commit on the same commit, so a head a person pushed to after
+# the approval is refused, and then the approval is dismissed. A later push
+# leaves the approval standing: develop does not dismiss stale approvals, the
+# accepted gap of #986.
+#
+# Who approves, and why not GITHUB_TOKEN: as back-merge-auto.yml. The approver's
+# key is a secret of the `back-merge` environment, restricted to develop. A
+# workflow_run job runs from the default branch, so this one can read it, and
+# the environment's branch rule is checked against that ref, not the PR's base.
+#
+# Runs from the default branch: it never executes the PR's code.
+on:
+  workflow_run:
+    workflows: [CI, PR guards]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    name: Approve and merge an untouched forward PR
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'forward/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # On the job, not the workflow: a run this job's `if` skips never enters the
+    # group, so it cannot replace a pending run that is waiting for checks.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    # Holds the approver App's key; restricted to develop (owner-setup.sh). The
+    # rule is on the default branch this job runs from, so forward PRs into a
+    # release/* branch need no change to it.
+    environment: back-merge
+    permissions:
+      contents: read
+    steps:
+      - name: Check for the approver App
+        env:
+          APPROVER_ID: ${{ secrets.APPROVER_APP_ID }}
+        run: |
+          if [ -z "$APPROVER_ID" ]; then
+            echo "::error::The back-merge environment has no APPROVER_APP_ID (scripts/release/owner-setup.sh). The forward PR stays open for a person."
+            exit 1
+          fi
+
+      - name: Mint a release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      # The default branch, for the script. Never the PR. Full history and every
+      # branch, so the forward branch, its base and the original's merge commit
+      # are local; a commit missing from the clone is fetched by SHA in Decide.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The git identity the release App's forward commits carry (forward-fix.sh).
+      - name: Identify the release App's commits
+        id: identity
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          USER_ID="$(gh api "/users/${SLUG}[bot]" --jq .id)"
+          echo "email=${USER_ID}+${SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          APP_EMAIL: ${{ steps.identity.outputs.email }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          FORWARD_FETCH: "1"
+        run: |
+          set -euo pipefail
+          # --limit: the fork filter runs after the list, so a capped list could drop the same-repo PR.
+          pr="$(gh pr list --head "$BRANCH" --state open --limit 100 \
+            --json number,author,baseRefName,headRefName,headRefOid,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)] | .[0] // empty')"
+          if [ -z "$pr" ]; then
+            echo "no open forward PR for $BRANCH; nothing to do"
+            { echo "### Forward PR"; echo "No open PR for \`$BRANCH\`; nothing to do."; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          number="$(jq -r .number <<<"$pr")"
+          verdict="$(HEAD_REF="$(jq -r .headRefName <<<"$pr")" BASE_REF="$(jq -r .baseRefName <<<"$pr")" \
+            AUTHOR="$(jq -r .author.login <<<"$pr")" \
+            SAME_REPO="$(jq -r 'if .isCrossRepository then "false" else "true" end' <<<"$pr")" \
+            HEAD_SHA="$(jq -r .headRefOid <<<"$pr")" scripts/release/forward-approve.sh decide)"
+          echo "#$number: $verdict"
+          case "$verdict" in
+            merge) ;;
+            hold:*)
+              { echo "### Forward PR #$number is left open for a person"; echo "${verdict#hold: }"; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+            *)
+              { echo "### Forward PR #$number"; echo "Not handled here: $verdict"; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+          esac
+          # The required checks of the forward PR's head may still be running;
+          # their own completion starts this job again. Pending and failing are
+          # the same clean exit; a lookup that could not be read fails the run.
+          checks="$(GH_REPO="$GH_REPO" gh pr checks "$number" --required --json bucket \
+            --jq '[.[].bucket] | if length == 0 then "none" elif any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end' \
+            2>"$RUNNER_TEMP/checks.err")" || true
+          case "$checks" in
+            pass) ;;
+            pending|fail)
+              echo "#$number has required checks that are $checks; the next run decides"
+              exit 0 ;;
+            *)
+              cat "$RUNNER_TEMP/checks.err" >&2
+              echo "::error::could not read the required checks of #$number; rerun this workflow"
+              exit 1 ;;
+          esac
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Mint an approver App token
+        id: approver
+        if: steps.decide.outputs.number != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APPROVER_APP_ID }}
+          private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          # Writes the review. Nothing else.
+          permission-pull-requests: write
+
+      # Pinned to the head that was verified and tested (commit_id). `gh pr review`
+      # would approve whatever the head is when it is submitted.
+      - name: Approve as the approver App
+        id: approve
+        if: steps.decide.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.decide.outputs.number }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
+        run: |
+          set -euo pipefail
+          # An approval already on this commit, not dismissed, is enough.
+          have="$(gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
+            --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.TESTED_SHA) | .id' \
+            | wc -l)"
+          if [ "$have" -gt 0 ]; then
+            echo "#$NUMBER is already approved on $TESTED_SHA"; exit 0
+          fi
+          review="$(gh api -X POST "repos/$GH_REPO/pulls/$NUMBER/reviews" \
+            -f commit_id="$TESTED_SHA" -f event=APPROVE \
+            -f body="Forward PR #$NUMBER is the change of the fix it forwards, recomputed from git objects: its one commit is that change applied to its base, and its required checks are green on $TESTED_SHA. Approved by the forward workflow because CodeRabbit skips App-authored PRs; this is not a code review." \
+            --jq .id)"
+          echo "review_id=$review" >> "$GITHUB_OUTPUT"
+
+      - name: Merge with a merge commit, as the release App
+        id: merge
+        if: steps.decide.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.decide.outputs.number }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # A merge commit keeps the verified commit in history; a squash would
+          # replace it with a commit nobody checked. --match-head-commit refuses
+          # if a person pushed since the approval.
+          gh pr merge "$NUMBER" --merge --match-head-commit "$TESTED_SHA"
+          echo "Merged forward PR #$NUMBER." >> "$GITHUB_STEP_SUMMARY"
+
+      # If the merge fails after this run approved, the approval would still count
+      # for a head it never reviewed, so it is dismissed here (as back-merge-auto.yml).
+      # Untested live: whether the approver App may dismiss its own review.
+      - name: Dismiss the approval when the merge did not happen
+        if: failure() && steps.approve.outputs.review_id != ''
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.decide.outputs.number }}
+          REVIEW_ID: ${{ steps.approve.outputs.review_id }}
+        run: |
+          set -euo pipefail
+          if ! gh api -X PUT "repos/$GH_REPO/pulls/$NUMBER/reviews/$REVIEW_ID/dismissals" \
+            -f message="The forward PR did not merge at this commit; the approval no longer applies." >/dev/null; then
+            echo "::error::could not dismiss the approval $REVIEW_ID on #$NUMBER; dismiss it by hand before merging anything else"
+            exit 1
+          fi

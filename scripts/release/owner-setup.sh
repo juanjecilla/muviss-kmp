@@ -124,8 +124,9 @@ check_approver() {
     && gh secret list --repo "$REPO" --env back-merge --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID
 }
 do_approver() {
-  say "The back-merge PR (main into develop, after every release) is approved by a workflow,"
-  say "and only when it is untouched. Create a second private GitHub App for that approval:"
+  say "The back-merge PR (main into develop, after every release) and the forward PRs (a fix"
+  say "carried into develop or a newer release line) are approved by a workflow, and only when"
+  say "they are untouched or provably the same change. Create a second private GitHub App for that approval:"
   say "  name: muviss-approver   homepage: https://github.com/$REPO   webhook: off"
   say "  repository permissions: Pull requests RW, Metadata R. Nothing else."
   say "  where can it be installed: only this account"
