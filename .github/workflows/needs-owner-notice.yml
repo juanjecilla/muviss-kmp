@@ -1,0 +1,47 @@
+name: Needs-owner notice
+
+# A label on its own notifies nobody: a human-applied label is a change the owner does not
+# hear about, and a label added with GITHUB_TOKEN triggers no workflow. So when an issue or PR
+# gets `needs-owner` (it waits on the maintainer), this posts one comment that @-mentions the
+# owner, from github-actions[bot], which is the actor GitHub notifies on.
+# Logic: scripts/ci/needs-owner-notice.sh (tests: scripts/ci/test/needs-owner-notice-test.sh).
+#
+# pull_request_target runs this file from the base branch and gives fork PRs a write token.
+# Nothing here checks out or runs PR code, and no PR-controlled text reaches a run block:
+# the only inputs are numbers and the repository's own names. Keep it that way.
+# A PR into a branch that lacks this file (release/*, main) gets no notice until the file is there.
+
+on:
+  issues:
+    types: [labeled]
+  pull_request_target:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Mention the owner on a needs-owner item
+    if: github.event.label.name == 'needs-owner'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: needs-owner-notice-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # The default branch, never the PR head: the script is trusted repository code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/ci/needs-owner-notice.sh
+          persist-credentials: false
+      - name: Post the notice once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: bash scripts/ci/needs-owner-notice.sh
