@@ -281,8 +281,8 @@ jobs:
           # Xcode build phase runs `./gradlew :app:shared:embedAndSignAppleFrameworkForXcode`,
           # which inherits this environment from xcodebuild (fastlane's build_app), and Gradle
           # reads each one from the environment (core/network, core/remoteconfig, app/shared).
-          # Blank means the build ships without it, as on Android. The Sentry *upload* secrets
-          # stay with the dSYM step: the framework build never sends an event.
+          # Blank means the build ships without it, as on Android. SENTRY_AUTH_TOKEN, _ORG and
+          # _PROJECT stay with the dSYM step: the build reads only the DSN and the environment.
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
