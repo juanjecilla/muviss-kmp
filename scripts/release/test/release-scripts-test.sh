@@ -880,5 +880,8 @@ expect_eq "a test FAILED line with no explaining cause fails the leg" "$status" 
 # Both calls above are classify-only: they read a log and never write gradle/verification-metadata.xml,
 # so nothing needs restoring. A checkout of that path would discard a developer's unstaged edits.
 
+echo "iOS build-time values match Android and desktop (#1161)"
+ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
