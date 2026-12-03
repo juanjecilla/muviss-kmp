@@ -21,6 +21,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -53,7 +54,7 @@ class SqlDelightCollectionRepository(
     // fixed at write time; the Flow re-runs on every table this query reads, so a tick or a setting change refreshes it.
     // The aired day is the day an episode counts as aired for the specials counts (#938). Each query re-runs when the
     // local day changes (#951), so a special that airs at midnight is counted without waiting for a write.
-    override fun observeAll(): Flow<List<CollectionEntry>> = localDays().flatMapLatest { today ->
+    override fun observeAll(): Flow<List<CollectionEntry>> = localDays().distinctUntilChanged().flatMapLatest { today ->
         queries.selectAllWithSeen(today, ::entryOf)
             .asFlow()
             .mapToList(dispatchers.io)
@@ -68,7 +69,10 @@ class SqlDelightCollectionRepository(
 
     /**
      * The local epoch day now, then again at each local midnight. Re-emits only when the day changes, so a subscriber
-     * pays one extra query per day rather than one per second.
+     * pays one extra query per day rather than one per second. `distinctUntilChanged` is what makes that hold: the timer
+     * can wake without the day having moved, and each re-emit restarts the `flatMapLatest` query below, so an unchanged
+     * day restarting it forever keeps the first list from ever arriving. That happens under a test's virtual clock, where
+     * the sleep to midnight returns at once (#1130).
      */
     private fun localDays(): Flow<Long> = flow {
         while (true) {
