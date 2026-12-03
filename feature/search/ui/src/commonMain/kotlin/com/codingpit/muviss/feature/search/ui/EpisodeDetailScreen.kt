@@ -66,6 +66,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history_
 import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history_question
 import com.codingpit.muviss.feature.search.ui.generated.resources.crew
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_code
+import com.codingpit.muviss.feature.search.ui.generated.resources.episode_log_needs_show
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_mark_watched
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_not_watched
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_watched_again
@@ -280,11 +281,24 @@ private fun WatchHistorySection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onWatchedAgain, shape = CircleShape) {
-                    Text(stringResource(if (state.seen) Res.string.episode_watched_again else Res.string.episode_mark_watched))
+            if (state.aired) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = onWatchedAgain, enabled = state.canLog, shape = CircleShape) {
+                        Text(stringResource(if (state.seen) Res.string.episode_watched_again else Res.string.episode_mark_watched))
+                    }
+                    if (state.seen) {
+                        OutlinedButton(onClick = onUndoLatest, shape = CircleShape) { Text(stringResource(Res.string.undo_last)) }
+                    }
                 }
-                if (state.seen) {
+                if (!state.canLog) {
+                    Text(
+                        stringResource(Res.string.episode_log_needs_show),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (state.seen) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
                     OutlinedButton(onClick = onUndoLatest, shape = CircleShape) { Text(stringResource(Res.string.undo_last)) }
                 }
             }

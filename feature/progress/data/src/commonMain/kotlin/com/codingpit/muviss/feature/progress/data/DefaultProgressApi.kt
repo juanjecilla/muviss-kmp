@@ -91,7 +91,9 @@ internal class DefaultProgressApi(
 
     override suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = ticks.tickMovie(mediaId, watched)
 
-    override suspend fun tickAddingToLibrary(details: MediaDetails, tick: LibraryTick) = ticks.addingToLibrary(details, tick)
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick) = ticks.addingToLibrary(mediaId, details, tick)
+
+    override suspend fun <T> inTransaction(block: suspend () -> T): T = ticks.repository.inTransaction(block)
 
     override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = ticks.tickEpisode(episodeId, seen, EpisodeOrdering.airedBy(displayed, ticks.clock.todayEpochDay()))
 }

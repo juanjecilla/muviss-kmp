@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.epochDayOfCivil
 import com.codingpit.muviss.core.common.epochMsAtStartOfDay
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase
+import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
@@ -43,6 +44,11 @@ internal class FakeEpisodeRepo(private val result: Result<EpisodeDetails>) : Sea
     override suspend fun episodeDetails(episodeId: EpisodeId) = result
 }
 
+/** Answers `details` for the show; the Episode Detail tests that add a show use it. */
+private class FakeShowRepo(private val result: Result<MediaDetails>) : SearchRepository by FakeEpisodeRepo(Result.failure(MetadataError.NotFound())) {
+    override suspend fun details(id: MediaId) = result
+}
+
 class EpisodeDetailViewModelTest {
 
     @BeforeTest
@@ -53,13 +59,30 @@ class EpisodeDetailViewModelTest {
 
     private val show = MediaId.tmdbTv("1399")
     private val episodeId = EpisodeId(show, 3, 9)
-    private val details = EpisodeDetails(episodeId, "The Rains of Castamere", 3, 9, overview = "Robb visits the Twins.")
+    private val details = EpisodeDetails(
+        episodeId,
+        "The Rains of Castamere",
+        3,
+        9,
+        overview = "Robb visits the Twins.",
+        // Aired long before any test clock, including the zones whose day is a little before the epoch.
+        airDateEpochDay = -3650L,
+    )
 
     private fun viewModel(
         result: Result<EpisodeDetails> = Result.success(details),
         progressApi: FakeProgressApi = FakeProgressApi(),
         clock: AppClock = UtcClock,
-    ) = EpisodeDetailViewModel(episodeId, EpisodeDetailUseCase(FakeEpisodeRepo(result)), progressApi, clock)
+        library: FakeCollectionApi = FakeCollectionApi(),
+        showDetails: Result<MediaDetails> = Result.success(MediaDetails(MediaSummary(show, "Game of Thrones"))),
+    ) = EpisodeDetailViewModel(
+        episodeId,
+        EpisodeDetailUseCase(FakeEpisodeRepo(result)),
+        MediaDetailUseCase(FakeShowRepo(showDetails)),
+        progressApi.over(library),
+        library,
+        clock,
+    )
 
     private object UtcClock : AppClock {
         override fun nowEpochMs(): Long = 0L
@@ -205,5 +228,73 @@ class EpisodeDetailViewModelTest {
 
         val expected = epochDayOfCivil(2026, 3, 29)
         assertEquals(listOf(expected, expected), vm.state.value.playDays)
+    }
+
+    @Test
+    fun an_unaired_episode_offers_no_mark_watched() = runTest {
+        val future = details.copy(airDateEpochDay = epochDayOfCivil(2999, 1, 1))
+        val vm = viewModel(result = Result.success(future))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.aired)
+    }
+
+    @Test
+    fun marking_an_unseen_episode_watched_is_one_first_viewing_that_adds_the_show() = runTest {
+        val library = FakeCollectionApi()
+        val progressApi = FakeProgressApi()
+        val vm = viewModel(progressApi = progressApi, library = library)
+        advanceUntilIdle()
+
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(listOf(show), library.added, "the show is added, as Detail adds it")
+        assertEquals(1, vm.state.value.playCount, "one first viewing, not a tick plus a second play")
+        assertTrue(vm.state.value.seen)
+    }
+
+    @Test
+    fun watching_again_for_an_orphan_play_adds_the_show_and_records_one_viewing() = runTest {
+        val library = FakeCollectionApi()
+        val vm = viewModel(library = library)
+        advanceUntilIdle()
+        vm.recordRewatch()
+        advanceUntilIdle()
+        library.remove(show)
+
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.value.playCount)
+        assertEquals(listOf(show, show), library.added)
+    }
+
+    @Test
+    fun an_absent_show_whose_details_fail_to_load_cannot_be_ticked() = runTest {
+        val library = FakeCollectionApi()
+        val vm = viewModel(library = library, showDetails = Result.failure(MetadataError.Offline()))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.canLog)
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(0, vm.state.value.playCount, "a viewing for a title the library does not hold is never written")
+        assertEquals(emptyList(), library.added)
+    }
+
+    @Test
+    fun a_saved_show_can_be_ticked_even_when_its_details_are_offline() = runTest {
+        val library = FakeCollectionApi()
+        library.add(MediaDetails(MediaSummary(show, "Game of Thrones")))
+        val vm = viewModel(library = library, showDetails = Result.failure(MetadataError.Offline()))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.canLog)
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(1, vm.state.value.playCount)
     }
 }

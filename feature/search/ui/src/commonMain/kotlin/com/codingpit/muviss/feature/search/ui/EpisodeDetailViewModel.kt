@@ -6,20 +6,28 @@ import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.core.common.localEpochDayOf
+import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
+import com.codingpit.muviss.feature.collection.api.CollectionApi
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
+import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase
+import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class EpisodeDetailUiState(
     val loading: Boolean = true,
@@ -29,6 +37,13 @@ data class EpisodeDetailUiState(
     val plays: List<EpisodePlay> = emptyList(),
     /** [plays] as the person's local epoch day, in the same order, for the date text (#756). */
     val playDays: List<Long> = emptyList(),
+    /** False until the episode has aired: "Mark watched" is not offered for an episode that has not aired (ADR 0037). */
+    val aired: Boolean = true,
+    /**
+     * False when the show is not in the library, was never saved and its details have not loaded: a tick could not add
+     * it, so the tick is not offered as one (ADR 0037). True while that is unknown.
+     */
+    val canLog: Boolean = true,
 ) {
     val playCount: Int get() = plays.size
     val seen: Boolean get() = plays.isNotEmpty()
@@ -46,12 +61,20 @@ data class EpisodeDetailUiState(
 class EpisodeDetailViewModel(
     private val episodeId: EpisodeId,
     private val loadEpisode: EpisodeDetailUseCase,
+    private val loadShow: MediaDetailUseCase,
     private val progressApi: ProgressApi,
+    private val collectionApi: CollectionApi,
     private val clock: AppClock,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(EpisodeDetailUiState())
     val state: StateFlow<EpisodeDetailUiState> = _state.asStateFlow()
+
+    /** The show's details, when they have loaded. Needed only to add a show that is not in the library (ADR 0037). */
+    private var showDetails: MediaDetails? = null
+
+    /** Serializes the ticks, so a double tap cannot write two first plays or add the show twice (as Detail does). */
+    private val writeLock = Mutex()
 
     init {
         load()
@@ -60,21 +83,51 @@ class EpisodeDetailViewModel(
                 _state.update { it.copy(plays = plays, playDays = plays.map { play -> clock.localEpochDayOf(play.watchedAtEpochMs) }) }
             }
             .launchInReporting(viewModelScope)
+        collectionApi.observeMembership(episodeId.show)
+            .onEach { refreshLibrary() }
+            .launchInReporting(viewModelScope)
     }
 
     fun load() {
         viewModelScope.launchReporting {
             _state.update { it.copy(loading = true, error = null) }
             loadEpisode(episodeId).fold(
-                onSuccess = { d -> _state.update { it.copy(loading = false, details = d) } },
+                onSuccess = { d ->
+                    _state.update { it.copy(loading = false, details = d, aired = d.airDateEpochDay?.let { day -> day <= clock.todayEpochDay() } == true) }
+                    refreshLibrary()
+                },
                 onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
             )
         }
     }
 
-    /** Records another viewing. */
+    /**
+     * Reads whether the show is in the library. A show that is not in it needs its details to be added by a tick, so
+     * they are loaded now; when they cannot be, the tick is not offered (ADR 0037). A saved or removed show needs none.
+     */
+    private suspend fun refreshLibrary() {
+        val state = collectionApi.presence(episodeId.show).state
+        if (state == LibraryState.ABSENT && showDetails == null) {
+            showDetails = loadShow(episodeId.show).getOrNull()
+        }
+        _state.update { it.copy(canLog = state != LibraryState.ABSENT || showDetails != null) }
+    }
+
+    /**
+     * "Mark watched" on an episode not yet seen is the first viewing, one tick that also marks it seen (the same use case
+     * as the Detail row); "Watched again" records another viewing. Either adds a show that is not in the library first,
+     * in one transaction (ADR 0037).
+     */
     fun recordRewatch() {
-        viewModelScope.launchReporting { progressApi.recordPlay(episodeId) }
+        viewModelScope.launchReporting {
+            writeLock.withLock {
+                val current = _state.value
+                if (!current.aired || !current.canLog) return@withLock
+                val tick = if (current.seen) LibraryTick.Rewatch(episodeId) else LibraryTick.Single(episodeId)
+                progressApi.tickAddingToLibrary(episodeId.show, showDetails, tick)
+                refreshLibrary()
+            }
+        }
     }
 
     /** Drops the most recent viewing only — the same "that tick was a mistake" as the detail screen. */

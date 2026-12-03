@@ -13,6 +13,8 @@ import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.feature.collection.domain.CollectionEntry
 import com.codingpit.muviss.feature.collection.domain.CollectionRepository
+import com.codingpit.muviss.feature.collection.domain.MembershipState
+import com.codingpit.muviss.feature.collection.domain.Presence
 import com.codingpit.muviss.feature.collection.domain.airedEpisodeCount
 import com.codingpit.muviss.feature.collection.domain.totalEpisodeCount
 import com.codingpit.muviss.models.MediaDetails
@@ -152,6 +154,16 @@ class SqlDelightCollectionRepository(
     override suspend fun remove(mediaId: MediaId) = withContext(dispatchers.io) {
         queries.softDelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
+    }
+
+    override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {
+        // A one-shot read, not a Flow: it may run inside the progress or triage transaction (ADR 0010, #1076).
+        val row = queries.selectById(mediaId.toString()).awaitAsOneOrNull()
+        when {
+            row == null -> Presence(MembershipState.ABSENT, null)
+            row.deleted -> Presence(MembershipState.REMOVED, row.addedAtEpochMs)
+            else -> Presence(MembershipState.SAVED, row.addedAtEpochMs)
+        }
     }
 
     override suspend fun restore(mediaId: MediaId) = withContext(dispatchers.io) {

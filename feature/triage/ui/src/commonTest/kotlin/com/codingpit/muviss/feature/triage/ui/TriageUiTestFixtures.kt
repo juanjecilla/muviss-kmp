@@ -10,6 +10,8 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -240,6 +242,11 @@ internal class FakeCollectionApi : CollectionApi {
     }
 
     override fun observeSummaries(): Flow<List<CollectionSummary>> = summaries
+
+    override suspend fun presence(mediaId: MediaId): LibraryPresence {
+        summaries.value.firstOrNull { it.mediaId == mediaId }?.let { return LibraryPresence(LibraryState.SAVED, it.addedAtEpochMs) }
+        return LibraryPresence(if (mediaId in removed) LibraryState.REMOVED else LibraryState.ABSENT, null)
+    }
 
     override suspend fun add(details: MediaDetails) {
         added += details.id

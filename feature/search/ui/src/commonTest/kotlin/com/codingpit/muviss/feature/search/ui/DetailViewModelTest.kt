@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
@@ -128,6 +130,12 @@ internal class FakeCollectionApi : CollectionApi {
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
         membership.value = null
+    }
+
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = when {
+        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = null)
+        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = null)
+        else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
     }
 
     /** Un-deletes the entry; the real one keeps favorite, rating and the stored Snapshot, which this fake does not model. */
@@ -262,13 +270,15 @@ internal class FakeProgressApi : ProgressApi {
 
     fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
 
-    override suspend fun tickAddingToLibrary(details: MediaDetails, tick: LibraryTick): LibraryTickResult {
-        val collection = checkNotNull(library) { "call over(collectionApi) first" }
-        val adding = collection.observeMembership(details.summary.id).first() == null
-        if (adding) collection.add(details)
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
+        // No library wired (an Episode Detail test that does not care): the tick writes as if the title were saved.
+        val collection = library
+        val adding = collection != null && details != null && collection.observeMembership(mediaId).first() == null
+        if (adding && collection != null && details != null) collection.add(details)
+        val seasons = details?.seasons.orEmpty()
         val written = when (tick) {
-            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, details.seasons) }
-            LibraryTick.Movie -> listOf(EpisodeId.forMovie(details.summary.id)).also { tickMovie(details.summary.id, true) }
+            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, seasons) }
+            LibraryTick.Movie -> listOf(EpisodeId.forMovie(mediaId)).also { tickMovie(mediaId, true) }
             is LibraryTick.SeasonAired -> markSeasonAiredSeen(tick.season, tick.todayEpochDay)
             is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
             is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)
