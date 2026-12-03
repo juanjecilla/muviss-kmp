@@ -68,12 +68,15 @@ class SqlDelightCollectionRepository(
     }
 
     /**
-     * The local epoch day now, then again on every timer wake, which is each local midnight in practice. It does not
-     * filter repeats itself: the timer can wake without the day having moved. `observeAll()` applies
-     * `distinctUntilChanged` before its `flatMapLatest`, so a subscriber there pays one query per day rather than one per
-     * wake. An unchanged day restarting that query forever would keep the first list from ever arriving, which happens
-     * under a test's virtual clock, where the sleep to midnight returns at once (#1130). `observeEntry()` applies no
-     * such filter, so it re-queries on every emission.
+     * The local epoch day now, then again after each timer wake. The timer is scheduled for the next local midnight, but
+     * a wake can arrive without the day having moved, so this flow emits repeated days. It does not filter them itself.
+     *
+     * `observeAll()` applies `distinctUntilChanged` to this stream before its `flatMapLatest`. A repeated same-day
+     * emission therefore does not start a new query subscription. Table changes still re-run the active query any number
+     * of times per day. Without the filter, a restart on every same-day emission would keep the first list from ever
+     * arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
+     *
+     * `observeEntry()` has no such filter. Every emission, including a same-day wake, starts a new query subscription.
      */
     private fun localDays(): Flow<Long> = flow {
         while (true) {
