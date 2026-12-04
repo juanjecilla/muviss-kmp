@@ -207,7 +207,7 @@ fun LicensesContent(
     }
 
     if (filterSheetOpen) {
-        MuvissModalBottomSheet(onDismissRequest = { filterSheetOpen = false }) {
+        MuvissModalBottomSheet(onDismissRequest = { filterSheetOpen = false }, skipPartiallyExpanded = true) {
             LicenseFilterSheetContent(
                 licenses = state.licenses,
                 selected = state.query.license,
@@ -220,7 +220,7 @@ fun LicensesContent(
         }
     }
     if (sortSheetOpen) {
-        MuvissModalBottomSheet(onDismissRequest = { sortSheetOpen = false }) {
+        MuvissModalBottomSheet(onDismissRequest = { sortSheetOpen = false }, skipPartiallyExpanded = true) {
             LicenseSortSheetContent(
                 selected = state.query.sort,
                 onDismiss = { sortSheetOpen = false },
