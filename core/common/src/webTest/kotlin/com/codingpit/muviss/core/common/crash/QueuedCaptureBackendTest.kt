@@ -23,11 +23,13 @@ class QueuedCaptureBackendTest {
         var onLoad: (() -> Unit)? = null
         var initCalls = 0
         val captured = mutableListOf<Triple<String, String, String>>()
+        val crumbs = mutableListOf<Pair<String, String>>()
 
         fun backend() = QueuedCaptureBackend(
             load = { _, callback -> onLoad = callback },
             init = { _, _, _, _, _, _ -> initCalls++ },
             captureException = { type, message, stack -> captured += Triple(type, message, stack) },
+            sendBreadcrumb = { category, message -> crumbs += category to message },
         )
     }
 
@@ -91,5 +93,32 @@ class QueuedCaptureBackendTest {
 
         val (_, message, _) = recorder.captured.single()
         assertTrue(key !in message)
+    }
+
+    @Test
+    fun a_navigation_crumb_made_before_the_script_loads_is_sent_once_it_has() {
+        val recorder = Recorder()
+        val backend = recorder.backend()
+        backend.start(config, CrashReportGate())
+
+        backend.addBreadcrumb("navigation", "SearchRoute")
+        assertTrue(recorder.crumbs.isEmpty())
+
+        recorder.onLoad!!.invoke()
+
+        assertEquals(listOf("navigation" to "SearchRoute"), recorder.crumbs)
+    }
+
+    @Test
+    fun only_the_most_recent_pending_crumbs_are_kept_while_the_script_loads() {
+        val recorder = Recorder()
+        val backend = recorder.backend()
+        backend.start(config, CrashReportGate())
+
+        repeat(MAX_PENDING_CRUMBS + 5) { backend.addBreadcrumb("navigation", "Screen$it") }
+        recorder.onLoad!!.invoke()
+
+        assertEquals(MAX_PENDING_CRUMBS, recorder.crumbs.size)
+        assertEquals("Screen${MAX_PENDING_CRUMBS + 4}", recorder.crumbs.last().second)
     }
 }
