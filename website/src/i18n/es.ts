@@ -126,7 +126,7 @@ export const es: Dictionary = {
     },
     email: {
       title: "Correo",
-      body: "Para lo que los formularios no cubran, incluida una duda sobre tus datos o la política de privacidad. Es una dirección provisional mientras se prepara una específica.",
+      body: "Para lo que los formularios no cubran, incluida una duda sobre tus datos, la política de privacidad o una petición para borrar algo que enviaste por un formulario. Escribe aquí y no en una incidencia pública.",
     },
     privacy: "Política de privacidad",
   },

@@ -67,6 +67,21 @@ Something you fixed in the same session does not need an issue. Write it in the
 commit message instead, with the reasoning — this repo's commit messages carry
 the "why", and reviewers read them.
 
+## Waiting on the maintainer: `needs-owner`
+
+Add the `needs-owner` label to any issue or PR that cannot move until the
+maintainer acts: a manual review, a manual workflow run, a device or store check,
+an account step, a rotation, or a decision only they can make. Labels are the
+maintainer's inbox, so one that is not on the item is a step nobody sees.
+
+- The label alone is not a notification. `.github/workflows/needs-owner-notice.yml`
+  posts one @-mention comment when the label lands, and the comment is idempotent.
+- A workflow that adds the label itself must call `scripts/ci/needs-owner-notice.sh`
+  too: a `GITHUB_TOKEN` label event triggers no workflow.
+- Saved filter for the open items: `is:open label:needs-owner`
+  (`https://github.com/juanjecilla/muviss-kmp/issues?q=is%3Aopen+label%3Aneeds-owner`).
+- Remove the label when the maintainer's step is done, not when the work is.
+
 ## Branches, PRs and merging (ADR 0025)
 
 - **Branch from `develop`, open the PR against `develop`.** Name it

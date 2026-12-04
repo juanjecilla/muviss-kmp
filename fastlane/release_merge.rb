@@ -258,8 +258,11 @@ module ReleaseMerge
     # git hands back the changelog's bytes as they are, and it is UTF-8 (the
     # section headings carry an em dash). Under a C locale Open3 would tag them
     # US-ASCII, and matching a heading would raise on the first dash.
+    # Never a shell: the program is the first element of an argv array, and it is
+    # passed as its own argv0 (`[program, program]`), so every argument is one
+    # literal word. Nothing in `cmd` is ever parsed as shell syntax.
     def run(*cmd, env: {}, stdin: nil)
-      out, err, status = Open3.capture3(env, *cmd, chdir: @dir || Dir.pwd, stdin_data: stdin.to_s)
+      out, err, status = Open3.capture3(env, [cmd.first, cmd.first], *cmd.drop(1), chdir: @dir || Dir.pwd, stdin_data: stdin.to_s)
       [out.force_encoding(Encoding::UTF_8), err, status]
     end
   end

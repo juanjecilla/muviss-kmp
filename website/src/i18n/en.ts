@@ -129,7 +129,7 @@ export const en = {
     },
     email: {
       title: "Email",
-      body: "For anything the forms do not fit, including a question about your data or the privacy policy. This is an interim address while a dedicated one is set up.",
+      body: "For anything the forms do not fit, including a question about your data, the privacy policy, or a request to delete something you sent through a form. Write here rather than in a public issue.",
     },
     privacy: "Privacy policy",
   },
