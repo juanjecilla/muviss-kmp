@@ -1,6 +1,7 @@
 require "minitest/autorun"
 require "date"
 require "json"
+require "open3"
 require "tmpdir"
 require_relative "../release_stages"
 
@@ -430,9 +431,49 @@ class ReleaseStagesTest < Minitest::Test
     path = File.join(Dir.tmpdir, "cut-in-slot-#{Process.pid}.json")
     File.write(path, JSON.generate("issues" => [release_issue("1.8.0", "2026-12-01")]))
     script = File.expand_path("../release_stages.rb", __dir__)
-    assert_equal "1.8.0\n", `ruby #{script} cut-in-slot #{path} 2026-11-30`
-    assert_equal "", `ruby #{script} cut-in-slot #{path} 2026-12-02`
+    # The exit status is checked too: a failing run that prints nothing must not pass (#1231).
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-11-30")
+    assert status.success?, err
+    assert_equal "1.8.0\n", out
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-12-02")
+    assert status.success?, err
+    assert_equal "", out
   ensure
     File.delete(path) if path && File.exist?(path)
+  end
+
+  # #1231: every reader of a hand-edited marker date. marker_date is the shared reader; the readers above
+  # and the ones in ios_train.rb and release_promote.rb use it. The render path must not raise on one.
+  def test_marker_date_reads_a_real_date_and_nothing_else
+    assert_equal Date.new(2026, 12, 6), ReleaseStages.marker_date("2026-12-06")
+    assert_nil ReleaseStages.marker_date("2026-13-01")
+    assert_nil ReleaseStages.marker_date("2026-02-30")
+    assert_nil ReleaseStages.marker_date("")
+    assert_nil ReleaseStages.marker_date(nil)
+    assert_nil ReleaseStages.marker_date(20_261_206)
+  end
+
+  def test_the_render_path_shows_an_impossible_ios_beta_done_on_instead_of_raising
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    state["ios"]["stage"] = "beta"
+    state["ios"]["beta_done_on"] = "2026-13-01"
+    body = ReleaseStages.render(state)
+    assert_includes body, "unreadable beta_done_on \"2026-13-01\""
+    assert_equal state, ReleaseStages.parse(body)
+  end
+
+  def test_unreadable_dates_names_each_impossible_date_and_ignores_absent_ones
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    assert_empty ReleaseStages.unreadable_dates(state)
+    assert_nil ReleaseStages.unreadable_dates_reason(state)
+
+    state["beta_on"] = "2026-13-01"
+    state["ios"]["beta_done_on"] = "2026-02-30"
+    state["ios"]["ramp"]["paused_on"] = "not a date"
+    assert_equal ['beta_on "2026-13-01"', 'ios.beta_done_on "2026-02-30"', 'ios.ramp.paused_on "not a date"'],
+                 ReleaseStages.unreadable_dates(state)
+    reason = ReleaseStages.unreadable_dates_reason(state)
+    assert_includes reason, "beta_on"
+    assert_includes reason, "fix it so the train knows when this version is due"
   end
 end

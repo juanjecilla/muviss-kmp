@@ -414,4 +414,15 @@ class IosPromoteTest < Minitest::Test
     state.delete("ios_override_on")
     assert_equal :play_retry, ReleaseGates.due_step(state, SUNDAY + 14)
   end
+
+  # #1231: an impossible date on the iOS step holds the version and submits nothing.
+  def test_an_impossible_beta_on_holds_the_ios_step_and_sends_nothing
+    state = internal_state
+    state["beta_on"] = "2026-13-01"
+    promotion, gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(state)])
+    outcome = promotion.run.first
+    assert_equal :held, outcome.status
+    assert_empty lanes.calls
+    assert_includes ReleaseStages.ios_of(ReleaseStages.parse(gh.updates.last[1]))["holds"].first, "beta_on"
+  end
 end
