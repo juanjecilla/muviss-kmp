@@ -5,7 +5,9 @@ package com.codingpit.muviss.feature.search.ui
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.epochDayOfCivil
 import com.codingpit.muviss.core.common.epochMsAtStartOfDay
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase
+import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
@@ -17,7 +19,9 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.WatchProviders
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -43,6 +47,16 @@ internal class FakeEpisodeRepo(private val result: Result<EpisodeDetails>) : Sea
     override suspend fun episodeDetails(episodeId: EpisodeId) = result
 }
 
+/**
+ * Answers the show's `details`: the n-th request awaits the n-th of [answers], and every request past the last awaits
+ * the last. The Episode Detail tests that add a show use it.
+ */
+private class FakeShowRepo(private val answers: List<CompletableDeferred<Result<MediaDetails>>>) : SearchRepository by FakeEpisodeRepo(Result.failure(MetadataError.NotFound())) {
+    private var requests = 0
+
+    override suspend fun details(id: MediaId) = answers[minOf(requests++, answers.lastIndex)].await()
+}
+
 class EpisodeDetailViewModelTest {
 
     @BeforeTest
@@ -52,14 +66,32 @@ class EpisodeDetailViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private val show = MediaId.tmdbTv("1399")
+    private val gameOfThrones = MediaDetails(MediaSummary(show, "Game of Thrones"))
     private val episodeId = EpisodeId(show, 3, 9)
-    private val details = EpisodeDetails(episodeId, "The Rains of Castamere", 3, 9, overview = "Robb visits the Twins.")
+    private val details = EpisodeDetails(
+        episodeId,
+        "The Rains of Castamere",
+        3,
+        9,
+        overview = "Robb visits the Twins.",
+        // Aired long before any test clock, including the zones whose day is a little before the epoch.
+        airDateEpochDay = -3650L,
+    )
 
     private fun viewModel(
         result: Result<EpisodeDetails> = Result.success(details),
         progressApi: FakeProgressApi = FakeProgressApi(),
         clock: AppClock = UtcClock,
-    ) = EpisodeDetailViewModel(episodeId, EpisodeDetailUseCase(FakeEpisodeRepo(result)), progressApi, clock)
+        library: FakeCollectionApi = FakeCollectionApi(),
+        showAnswers: List<CompletableDeferred<Result<MediaDetails>>> = listOf(CompletableDeferred(Result.success(gameOfThrones))),
+    ) = EpisodeDetailViewModel(
+        episodeId,
+        EpisodeDetailUseCase(FakeEpisodeRepo(result)),
+        MediaDetailUseCase(FakeShowRepo(showAnswers)),
+        progressApi.over(library),
+        library,
+        clock,
+    )
 
     private object UtcClock : AppClock {
         override fun nowEpochMs(): Long = 0L
@@ -205,5 +237,174 @@ class EpisodeDetailViewModelTest {
 
         val expected = epochDayOfCivil(2026, 3, 29)
         assertEquals(listOf(expected, expected), vm.state.value.playDays)
+    }
+
+    @Test
+    fun an_unaired_episode_offers_no_mark_watched() = runTest {
+        val future = details.copy(airDateEpochDay = epochDayOfCivil(2999, 1, 1))
+        val vm = viewModel(result = Result.success(future))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.aired)
+    }
+
+    @Test
+    fun marking_an_unseen_episode_watched_is_one_first_viewing_that_adds_the_show() = runTest {
+        val library = FakeCollectionApi()
+        val progressApi = FakeProgressApi()
+        val vm = viewModel(progressApi = progressApi, library = library)
+        advanceUntilIdle()
+
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(listOf(show), library.added, "the show is added, as Detail adds it")
+        assertEquals(1, vm.state.value.playCount, "one first viewing, not a tick plus a second play")
+        assertTrue(vm.state.value.seen)
+    }
+
+    @Test
+    fun watching_again_after_the_show_was_removed_restores_it_and_records_one_viewing() = runTest {
+        val library = FakeCollectionApi()
+        val vm = viewModel(library = library)
+        advanceUntilIdle()
+        vm.recordRewatch()
+        advanceUntilIdle()
+        library.remove(show)
+
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.value.playCount)
+        assertEquals(listOf(show), library.added, "the first viewing added the show")
+        assertEquals(listOf(show), library.restored, "the second brought the removed row back rather than rebuilding it")
+    }
+
+    /** The show's details, as the test holds them: loaded, still loading, or failed. */
+    private enum class ShowLoad { LOADED, PENDING, FAILED }
+
+    private suspend fun FakeCollectionApi.holding(state: LibraryState) = apply {
+        if (state != LibraryState.ABSENT) add(gameOfThrones)
+        if (state == LibraryState.REMOVED) remove(show)
+    }
+
+    private data class LogRow(
+        val library: LibraryState,
+        val load: ShowLoad,
+        val canLog: Boolean?,
+        val plays: Int,
+        val added: Int,
+        val restored: Int,
+    )
+
+    /**
+     * Every library state against every outcome of the show's details: what the screen offers, and what one tap writes.
+     * Only an absent show depends on the details; while they load the tick is neither offered nor refused.
+     */
+    @Test
+    fun logging_is_offered_only_once_a_tick_could_be_written() = runTest {
+        val table = listOf(
+            LogRow(LibraryState.SAVED, ShowLoad.LOADED, canLog = true, plays = 1, added = 0, restored = 0),
+            LogRow(LibraryState.SAVED, ShowLoad.PENDING, canLog = true, plays = 1, added = 0, restored = 0),
+            LogRow(LibraryState.SAVED, ShowLoad.FAILED, canLog = true, plays = 1, added = 0, restored = 0),
+            LogRow(LibraryState.REMOVED, ShowLoad.LOADED, canLog = true, plays = 1, added = 0, restored = 1),
+            LogRow(LibraryState.REMOVED, ShowLoad.PENDING, canLog = true, plays = 1, added = 0, restored = 1),
+            LogRow(LibraryState.REMOVED, ShowLoad.FAILED, canLog = true, plays = 1, added = 0, restored = 1),
+            LogRow(LibraryState.ABSENT, ShowLoad.LOADED, canLog = true, plays = 1, added = 1, restored = 0),
+            LogRow(LibraryState.ABSENT, ShowLoad.PENDING, canLog = null, plays = 0, added = 0, restored = 0),
+            LogRow(LibraryState.ABSENT, ShowLoad.FAILED, canLog = false, plays = 0, added = 0, restored = 0),
+        )
+        for (row in table) {
+            val library = FakeCollectionApi().holding(row.library)
+            val addedBefore = library.added.size
+            val answer = when (row.load) {
+                ShowLoad.LOADED -> CompletableDeferred(Result.success(gameOfThrones))
+                ShowLoad.PENDING -> CompletableDeferred()
+                ShowLoad.FAILED -> CompletableDeferred(Result.failure(MetadataError.Offline()))
+            }
+            val vm = viewModel(library = library, showAnswers = listOf(answer))
+            advanceUntilIdle()
+
+            assertEquals(row.canLog, vm.state.value.canLog, "$row: offered")
+            vm.recordRewatch()
+            advanceUntilIdle()
+
+            assertEquals(row.plays, vm.state.value.playCount, "$row: viewings written")
+            assertEquals(row.added, library.added.size - addedBefore, "$row: adds")
+            assertEquals(row.restored, library.restored.size, "$row: restores")
+            answer.complete(Result.failure(MetadataError.Offline()))
+            advanceUntilIdle()
+        }
+    }
+
+    /**
+     * An older library read held on the show's details must not write its stale "absent" over a newer read of the saved
+     * show: the refreshes run one at a time. The episode's load reads first and its details request hangs; any later
+     * request fails at once, so without the ordering the membership refreshes would finish around the held one.
+     */
+    @Test
+    fun a_stale_absent_read_cannot_take_logging_away_from_a_show_saved_meanwhile() = runTest {
+        val library = FakeCollectionApi()
+        val held = CompletableDeferred<Result<MediaDetails>>()
+        val vm = viewModel(library = library, showAnswers = listOf(held, CompletableDeferred(Result.failure(MetadataError.Offline()))))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.canLog != true, "the show is absent and its details are not there")
+
+        library.add(gameOfThrones)
+        advanceUntilIdle()
+        held.complete(Result.failure(MetadataError.Offline()))
+        advanceUntilIdle()
+
+        assertEquals(true, vm.state.value.canLog)
+    }
+
+    /**
+     * A second viewing tapped before the screen has seen the first one's write is still recorded: the tick reads the
+     * stored viewings, not the screen's copy, so it is not taken for a first viewing that writes nothing.
+     */
+    @Test
+    fun a_quick_second_viewing_is_recorded_even_before_the_screen_sees_the_first() = runTest {
+        val progressApi = FakeProgressApi().apply { playsLive.value = false }
+        val vm = viewModel(progressApi = progressApi)
+        advanceUntilIdle()
+
+        vm.recordRewatch()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.seen, "the screen has not seen the first viewing yet")
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(2, progressApi.observePlays(episodeId).first().size)
+        progressApi.playsLive.value = true
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.playCount)
+    }
+
+    @Test
+    fun an_absent_show_whose_details_fail_to_load_cannot_be_ticked() = runTest {
+        val library = FakeCollectionApi()
+        val vm = viewModel(library = library, showAnswers = listOf(CompletableDeferred(Result.failure(MetadataError.Offline()))))
+        advanceUntilIdle()
+
+        assertEquals(false, vm.state.value.canLog)
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(0, vm.state.value.playCount, "a viewing for a title the library does not hold is never written")
+        assertEquals(emptyList(), library.added)
+    }
+
+    @Test
+    fun a_saved_show_can_be_ticked_even_when_its_details_are_offline() = runTest {
+        val library = FakeCollectionApi()
+        library.add(MediaDetails(MediaSummary(show, "Game of Thrones")))
+        val vm = viewModel(library = library, showAnswers = listOf(CompletableDeferred(Result.failure(MetadataError.Offline()))))
+        advanceUntilIdle()
+
+        assertEquals(true, vm.state.value.canLog)
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(1, vm.state.value.playCount)
     }
 }

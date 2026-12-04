@@ -407,7 +407,7 @@ class DetailViewModel(
      */
     private suspend fun tickAdding(tick: LibraryTick): LibraryTickResult? = membershipLock.withLock {
         val details = _state.value.details ?: return@withLock null
-        progressApi.tickAddingToLibrary(details, tick)
+        progressApi.tickAddingToLibrary(details.summary.id, details, tick)
     }
 
     /**
