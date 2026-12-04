@@ -82,6 +82,8 @@ class AppGraphTest {
     }
 
     private fun startGraph(): Koin {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
         val directory = createTempDirectory("muviss-app-graph").toFile()
         val app = startKoin {
             modules(
