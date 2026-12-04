@@ -94,7 +94,7 @@
     <string name="episode_watched_many">Lo has visto %1$d×</string>
     <string name="episode_watched_again">Visto otra vez</string>
     <string name="episode_mark_watched">Marcar como visto</string>
-    <string name="episode_log_needs_show">Añade la serie para registrarlo</string>
+    <string name="episode_log_details_unavailable">No se pudieron cargar los datos de la serie. Conéctate a internet y vuelve a intentarlo.</string>
     <string name="undo_last">Deshacer el último</string>
     <!-- Screen-reader state of a season header (EPIC 31b, #164). -->
     <string name="a11y_expanded">Desplegada</string>
