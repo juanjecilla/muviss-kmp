@@ -82,10 +82,13 @@ class RecordDecisionAtomicityTest {
     private suspend fun assertNothingWritten(name: String) {
         assertEquals(emptyList(), collectionApi.observeSummaries().first(), "$name left an entry")
         assertEquals(0, database.episodePlayQueries.selectAll().executeAsList().size, "$name left a viewing")
+        assertEquals(0, database.episodeProgressQueries.selectAll().executeAsList().size, "$name left a tick")
         val decision = triageRepository.observeDecision(ended.id).first()
         assertTrue(decision != null, "the decision is recorded before the transaction, so it survives")
         assertFalse(decision.resolved, "$name left the decision resolved")
         assertFalse(decision.createdEntry, "$name left a claim that names no entry")
+        assertEquals(null, decision.entryAddedAtEpochMs, "$name left a stamp for an entry that is not there")
+        assertEquals(emptyList(), decision.tickedPlayIds, "$name left viewing ids that name nothing")
     }
 
     @Test
@@ -104,6 +107,16 @@ class RecordDecisionAtomicityTest {
         assertFailsWithBoom("a viewing write") { record(ended.summary, TriageVerdict.CAUGHT_UP).getOrThrow() }
 
         assertNothingWritten("a viewing write")
+    }
+
+    /** The first viewing is written and the next one fails: the one already written goes too, with the entry and claim. */
+    @Test
+    fun a_failed_later_viewing_write_takes_back_the_viewings_already_written() = runBlocking {
+        failOn("fail_later_play", "episodePlay", "WHEN (SELECT COUNT(*) FROM episodePlay) >= 1")
+
+        assertFailsWithBoom("a later viewing write") { record(ended.summary, TriageVerdict.CAUGHT_UP).getOrThrow() }
+
+        assertNothingWritten("a later viewing write")
     }
 
     @Test

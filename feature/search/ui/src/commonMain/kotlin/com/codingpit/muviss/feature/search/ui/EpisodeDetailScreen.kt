@@ -283,14 +283,14 @@ private fun WatchHistorySection(
             }
             if (state.aired) {
                 Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = onWatchedAgain, enabled = state.canLog, shape = CircleShape) {
+                    Button(onClick = onWatchedAgain, enabled = state.canLog == true, shape = CircleShape) {
                         Text(stringResource(if (state.seen) Res.string.episode_watched_again else Res.string.episode_mark_watched))
                     }
                     if (state.seen) {
                         OutlinedButton(onClick = onUndoLatest, shape = CircleShape) { Text(stringResource(Res.string.undo_last)) }
                     }
                 }
-                if (!state.canLog) {
+                if (state.canLog == false) {
                     Text(
                         stringResource(Res.string.episode_log_needs_show),
                         style = MaterialTheme.typography.bodySmall,

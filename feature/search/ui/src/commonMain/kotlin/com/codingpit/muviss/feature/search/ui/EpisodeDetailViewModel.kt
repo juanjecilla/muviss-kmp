@@ -24,6 +24,7 @@ import com.codingpit.muviss.models.MediaDetails
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -40,10 +41,12 @@ data class EpisodeDetailUiState(
     /** False until the episode has aired: "Mark watched" is not offered for an episode that has not aired (ADR 0037). */
     val aired: Boolean = true,
     /**
-     * False when the show is not in the library, was never saved and its details have not loaded: a tick could not add
-     * it, so the tick is not offered as one (ADR 0037). True while that is unknown.
+     * Whether a tick can be written (ADR 0037). True for a saved or removed show, and for an absent one whose details
+     * have loaded; false for an absent show whose details could not load, since a tick could not add it. Null while
+     * that is unknown: the library has not been read yet, or an absent show's details are still loading. Only true
+     * offers the tick.
      */
-    val canLog: Boolean = true,
+    val canLog: Boolean? = null,
 ) {
     val playCount: Int get() = plays.size
     val seen: Boolean get() = plays.isNotEmpty()
@@ -76,6 +79,12 @@ class EpisodeDetailViewModel(
     /** Serializes the ticks, so a double tap cannot write two first plays or add the show twice (as Detail does). */
     private val writeLock = Mutex()
 
+    /**
+     * Serializes [refreshLibrary]: the membership collector, [load] and a tick each run one, and an older one suspended
+     * on the show's details must not write its stale answer over a newer one's. Taken inside [writeLock], never around it.
+     */
+    private val refreshLock = Mutex()
+
     init {
         load()
         progressApi.observePlays(episodeId)
@@ -105,7 +114,7 @@ class EpisodeDetailViewModel(
      * Reads whether the show is in the library. A show that is not in it needs its details to be added by a tick, so
      * they are loaded now; when they cannot be, the tick is not offered (ADR 0037). A saved or removed show needs none.
      */
-    private suspend fun refreshLibrary() {
+    private suspend fun refreshLibrary() = refreshLock.withLock {
         val state = collectionApi.presence(episodeId.show).state
         if (state == LibraryState.ABSENT && showDetails == null) {
             showDetails = loadShow(episodeId.show).getOrNull()
@@ -122,8 +131,13 @@ class EpisodeDetailViewModel(
         viewModelScope.launchReporting {
             writeLock.withLock {
                 val current = _state.value
-                if (!current.aired || !current.canLog) return@withLock
-                val tick = if (current.seen) LibraryTick.Rewatch(episodeId) else LibraryTick.Single(episodeId)
+                if (!current.aired || current.canLog != true) return@withLock
+                // Read now, not from the state: an absent show without details cannot be added, whatever the state says.
+                if (showDetails == null && collectionApi.presence(episodeId.show).state == LibraryState.ABSENT) return@withLock
+                // The stored viewings, not the state's: the observer may not have seen the previous tick's write yet, and
+                // choosing Single for an episode already seen would record no viewing at all.
+                val seen = progressApi.observePlays(episodeId).first().isNotEmpty()
+                val tick = if (seen) LibraryTick.Rewatch(episodeId) else LibraryTick.Single(episodeId)
                 progressApi.tickAddingToLibrary(episodeId.show, showDetails, tick)
                 refreshLibrary()
             }
