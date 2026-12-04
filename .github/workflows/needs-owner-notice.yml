@@ -6,10 +6,11 @@ name: Needs-owner notice
 # owner, from github-actions[bot], which is the actor GitHub notifies on.
 # Logic: scripts/ci/needs-owner-notice.sh (tests: scripts/ci/test/needs-owner-notice-test.sh).
 #
-# pull_request_target runs this file from the base branch and gives fork PRs a write token.
+# pull_request_target gives fork PRs a write token and runs this file from the repository's
+# default branch, whatever the PR's base (GitHub changelog, 2025-11-07).
 # Nothing here checks out or runs PR code, and no PR-controlled text reaches a run block:
 # the only inputs are numbers and the repository's own names. Keep it that way.
-# A PR into a branch that lacks this file (release/*, main) gets no notice until the file is there.
+# So a PR into release/* gets the notice without a copy of this file on that branch.
 
 on:
   issues:
