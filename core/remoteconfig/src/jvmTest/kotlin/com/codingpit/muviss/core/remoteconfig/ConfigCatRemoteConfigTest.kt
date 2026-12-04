@@ -187,13 +187,20 @@ class ConfigCatRemoteConfigTest {
 
     @Test
     fun a_served_sync_switch_replaces_the_compiled_default() = runTest {
+        // Different values for the two keys, so one read from the other's key cannot pass.
+        assertEquals(true to false, servedSwitches(sync = true, coWatch = false))
+        ConfigCatClient.closeAll()
+        assertEquals(false to true, servedSwitches(sync = false, coWatch = true))
+    }
+
+    private suspend fun servedSwitches(sync: Boolean, coWatch: Boolean): Pair<Boolean, Boolean> {
         body = """
             {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},
-             "f":{"syncEnabled":{"t":0,"v":{"b":true}},"coWatchEnabled":{"t":0,"v":{"b":true}}}}
+             "f":{"syncEnabled":{"t":0,"v":{"b":$sync}},"coWatchEnabled":{"t":0,"v":{"b":$coWatch}}}}
         """.trimIndent()
         val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
         config.refreshIfStale()
-        assertEquals(true to true, config.values.value.let { it.syncEnabled to it.coWatchEnabled })
+        return config.values.value.let { it.syncEnabled to it.coWatchEnabled }
     }
 
     private fun servedForm(provider: String, url: String, bug: String = "none-yet"): String = """

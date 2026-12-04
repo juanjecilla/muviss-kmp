@@ -226,6 +226,22 @@ class CompanionSyncerGateTest {
     }
 
     @Test
+    fun `a switch that turns off during the push stops the cycle before the pull`() = runTest {
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = live)
+        val companion = ScriptedCompanionBackend()
+        val turnsOffOnPush = object : CoWatchSwitch {
+            override val enabled = MutableStateFlow(true)
+
+            override suspend fun isOn() = companion.pushes == 0
+        }
+
+        assertEquals(CompanionSyncResult.Disabled, syncer(backend, companion, turnsOffOnPush).syncNow().getOrThrow())
+        assertEquals(1, companion.pushes, "what was already in flight is sent")
+        assertEquals(0, companion.pulls, "nothing is read once the switch is off")
+    }
+
+    @Test
     fun `signed out is not reported as synced`() = runTest {
         val backend = GateSyncBackend(grantedUntil = live).also { it.current.value = null }
         val companion = ScriptedCompanionBackend()
