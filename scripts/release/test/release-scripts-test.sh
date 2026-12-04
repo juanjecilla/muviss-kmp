@@ -228,6 +228,14 @@ plan_out="$(cd "$r7" && FAKE_ISSUES_JSON="$beta_json" PATH="$fakebin:$PATH" "$RI
 expect_eq "a version in beta does not hold the train" "$(ruby -rjson -e 'print JSON.parse(ARGV[0])["hold"].nil? ? "none" : "held"' "$plan_out")" "none"
 : >"$FAKE_GH_LOG"; (cd "$r7" && PATH="$fakebin:$PATH" "$RI" labels)
 expect_eq "labels are created idempotently (release, release-blocker)" "$(grep -c 'label create' "$FAKE_GH_LOG")" "2"
+# #1169: a late scheduled run (or a manual dispatch) after this slot was cut must find that cut, not report a hold.
+cut_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
+expect_eq "a late run finds the manual cut of its slot" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" "1.8.0"
+expect_eq "a cut before the slot is not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-12-02)" ""
+held_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-23\"} -->"}]'
+expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$held_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" ""
+: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 >/dev/null)
+expect_eq "cut-in-slot reads the release issues with their bodies" "$(grep -c -- 'issue list --label release --state all' "$FAKE_GH_LOG")" "1"
 PATH="$fakebin:$PATH" "$SCRIPTS/release-issue.sh" bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
 echo "version-code.sh (ADR 0030)"
@@ -872,6 +880,29 @@ expect_eq "a test FAILED line with no explaining cause fails the leg" "$status" 
 # Both calls above are classify-only: they read a log and never write gradle/verification-metadata.xml,
 # so nothing needs restoring. A checkout of that path would discard a developer's unstaged edits.
 
+# A Maven repository answering 429 disables itself for the rest of the build (#1211): one more run, no more.
+fake="$(mktemp)"; calls="$(mktemp)"
+cat >"$fake" <<'FAKE'
+#!/usr/bin/env bash
+echo run >>"$FAKE_CALLS"
+[ "$(wc -l <"$FAKE_CALLS")" -gt "$FAKE_FAILURES" ] && exit 0
+printf '> Task :app:desktopApp:checkRuntime FAILED\n> %s\n' "$FAKE_ERROR"
+exit 1
+FAKE
+chmod +x "$fake"
+retry_run() { # <failing runs> <error line>
+  : >"$calls"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$fake" UPDATE_VERIFICATION_RETRY_DELAY=0 FAKE_CALLS="$calls" FAKE_FAILURES="$1" FAKE_ERROR="$2" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+}
+retry_run 1 "Received status code 429 from server: Too Many Requests"
+expect_eq "a 429 is retried and the second run decides" "$status" "0"
+expect_eq "after one 429 gradle ran twice" "$(grep -c run "$calls")" "2"
+retry_run 9 "Received status code 429 from server: Too Many Requests"
+expect_eq "a 429 that stays fails the leg" "$status" "1"
+expect_eq "a 429 that stays is retried only once" "$(grep -c run "$calls")" "2"
+retry_run 9 "Compilation error. See log for more details"
+expect_eq "any other failure is not retried" "$(grep -c run "$calls")" "1"
+rm -f "$fake" "$calls"
 echo "forward-approve.sh (#573)"
 # The automatic approval of a forward PR: it is approved and merged only when
 # it is provably the fix already merged. Real git objects; the GitHub reads go

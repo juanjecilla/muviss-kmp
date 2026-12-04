@@ -24,5 +24,8 @@ sealed interface LibraryTick {
     data class Rewatch(val episodeId: EpisodeId) : LibraryTick
 }
 
-/** [addedEntry]: the tick put the title in the library, so its Undo may take it back. [written]: the episodes it ticked. */
+/**
+ * [addedEntry]: the tick put the title in the library, either as a new entry or by restoring a removed one, so its Undo
+ * may take it back again (a soft delete for a restore, as ADR 0037 says). [written]: the episodes it ticked.
+ */
 data class LibraryTickResult(val addedEntry: Boolean, val written: List<EpisodeId>)

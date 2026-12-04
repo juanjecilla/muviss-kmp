@@ -48,6 +48,12 @@ interface CollectionRepository {
     /** Soft-deletes the entry (the row is kept for a future sync change-log). */
     suspend fun remove(mediaId: MediaId)
 
+    /**
+     * What the library holds for [mediaId] right now, as a single read that suspends without a Flow, so it may run
+     * inside a database transaction (ADR 0010, #1076). Defaulted so fakes that never need it fail loudly.
+     */
+    suspend fun presence(mediaId: MediaId): Presence = throw UnsupportedOperationException("presence")
+
     suspend fun setFavorite(mediaId: MediaId, favorite: Boolean)
 
     /** Per-show opt-out from EPIC 5's new-episode notifications, independent of the global toggle (see [CollectionEntry.notificationsMuted]). */
@@ -64,3 +70,9 @@ interface CollectionRepository {
 
     suspend fun setCoWatchPinned(mediaId: MediaId, pinned: Boolean)
 }
+
+/** Whether the library holds a live entry, a removed one (its row is kept for undo and sync), or nothing. */
+enum class MembershipState { SAVED, REMOVED, ABSENT }
+
+/** [state], with the added-at stamp of the row when there is one (a removed row keeps its stamp). */
+data class Presence(val state: MembershipState, val addedAtEpochMs: Long?)

@@ -1296,7 +1296,7 @@ repo side is built and checked in (ADR 0033; PRs #426, #427 and #432). What is l
 account, which only the owner can create. This section is that runbook, followed by how the
 release train treats iOS once it is set up.
 
-Status on 2026-10-17: no Apple account exists yet. Enrolment is planned for 2026-10-18.
+Status on 2026-12-03: no Apple account exists yet, so release candidates skip the iOS job. #78 tracks readiness.
 Nothing in this section has been run against a live Apple account. Where Apple's own pages
 could not be confirmed, the step says **verify in UI**.
 
@@ -1431,7 +1431,7 @@ Not stored: the Developer ID `.p12` (`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEV
 - Verify: on the first upload, no per-build compliance question appears (ADR 0033 assumption (d); #429 item 7).
 
 **O17. Support URL and privacy URL.** Owner.
-- `fastlane/metadata/ios/en-US/support_url.txt` is `https://muvissapp.com/` because the site has no support page yet (#423). That is acceptable for a first submission only if you are content for support mail to go through the landing. Decide, and add a page or keep the URL on the release issue.
+- `support_url.txt` is `https://muvissapp.com/support/` (`en-US`) and `https://muvissapp.com/es/support/` (`es-ES`). Open both in a private window and check the contact link works.
 - `privacy_url.txt` is `https://muvissapp.com/privacy/`. Open it in a private window before submitting; a 404 blocks the listing.
 - Verify: both URLs open in a private window.
 
