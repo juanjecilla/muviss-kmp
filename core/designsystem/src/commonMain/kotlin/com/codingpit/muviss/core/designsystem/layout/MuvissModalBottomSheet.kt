@@ -44,7 +44,13 @@ fun navigationBarBottomHeight(): Dp = WindowInsets.navigationBars.asPaddingValue
 fun MuvissModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: SheetState = rememberModalBottomSheetState(),
+    /**
+     * Opens at the sheet's full height instead of Material's half-screen partial state. A list that must scroll inside the
+     * sheet needs this: at half height its content runs past the visible sheet (#1219 review, S10). Sheets that size to
+     * their content keep the partial state.
+     */
+    skipPartiallyExpanded: Boolean = false,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val navigationBarBottom = with(LocalDensity.current) { LocalNavigationBarBottomInset.current.roundToPx() }
