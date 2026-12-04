@@ -57,9 +57,11 @@ const GRANTS = new Set([
 /**
  * Events that do NOT end access by themselves but may move its end:
  * a cancellation keeps access until the period ends (and a refund sets
- * `expiration_at_ms` to when it took effect), a billing issue's expiration is
- * the end of the store's grace period. A null expiration on one of these is
- * read as "ends now" — never as a grant with no end date.
+ * `expiration_at_ms` to when it took effect); a billing issue keeps it until
+ * the later of `expiration_at_ms` and `grace_period_expiration_at_ms`, so a
+ * store grace period is never cut short whichever of the two carries it. A
+ * null end on one of these is read as "ends now" — never as a grant with no
+ * end date.
  */
 const RESCHEDULES = new Set(["CANCELLATION", "BILLING_ISSUE"]);
 
@@ -149,6 +151,12 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
   const sourceEventAt = iso(at);
 
   if (type === "TRANSFER") {
+    // A TRANSFER body need not list entitlements; when it does and `sync` is
+    // not among them, the purchase that moved grants something else.
+    const ids = e.entitlement_ids;
+    if (Array.isArray(ids) && ids.length > 0 && !ids.includes(SYNC_ENTITLEMENT_ID)) {
+      return { kind: "ignore", reason: `TRANSFER is not for entitlement ${SYNC_ENTITLEMENT_ID}` };
+    }
     const uuids = (v: unknown) => (Array.isArray(v) ? v.filter(isUuid) : []);
     const from = uuids(e.transferred_from);
     const to = uuids(e.transferred_to);
@@ -173,7 +181,9 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
     return { kind: "reject", status: 400, reason: "app_user_id is not a Supabase user id" };
   }
 
-  const expMs = typeof e.expiration_at_ms === "number" ? e.expiration_at_ms : null;
+  let expMs = typeof e.expiration_at_ms === "number" ? e.expiration_at_ms : null;
+  const graceMs = typeof e.grace_period_expiration_at_ms === "number" ? e.grace_period_expiration_at_ms : null;
+  if (type === "BILLING_ISSUE" && graceMs !== null) expMs = expMs === null ? graceMs : Math.max(expMs, graceMs);
   let active: boolean;
   let expiresAt: string | null;
   if (isRevocation) {

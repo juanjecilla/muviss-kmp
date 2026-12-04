@@ -62,14 +62,37 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
         // asking RevenueCat's REST API instead.
         console.warn(`TRANSFER ${p.sourceEvent}: no live grant on the source side to move`);
       }
-      const applied = await deps.store.upsert(rows);
-      return json(200, applied ? { applied: rows.length } : { ignored: "user no longer exists" });
+      const applied = await upsertEach(deps.store, rows);
+      return json(200, applied > 0 ? { applied } : { ignored: "user no longer exists" });
     }
   }
 }
 
+/**
+ * Upsert the rows as one batch and, when that is refused because a user no
+ * longer exists, one row at a time: a single deleted account in a TRANSFER
+ * must not cost every other side its update. Returns how many rows landed.
+ */
+async function upsertEach(store: EntitlementStore, rows: EntitlementRow[]): Promise<number> {
+  if (await store.upsert(rows)) return rows.length;
+  if (rows.length === 1) return 0;
+  let applied = 0;
+  for (const row of rows) {
+    if (await store.upsert([row])) applied++;
+  }
+  return applied;
+}
+
+/** Deadline for each PostgREST request, well inside an Edge Function's run time. */
+export const REQUEST_TIMEOUT_MS = 10_000;
+
 /** PostgREST-backed store, authenticated as the service role (bypasses RLS). */
-export function postgrestStore(supabaseUrl: string, serviceKey: string, fetchFn: typeof fetch = fetch): EntitlementStore {
+export function postgrestStore(
+  supabaseUrl: string,
+  serviceKey: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): EntitlementStore {
   const base = `${supabaseUrl.replace(/\/$/, "")}/rest/v1/entitlement`;
   const headers = {
     apikey: serviceKey,
@@ -82,6 +105,8 @@ export function postgrestStore(supabaseUrl: string, serviceKey: string, fetchFn:
         method: "POST",
         headers: { ...headers, Prefer: "resolution=merge-duplicates,return=minimal" },
         body: JSON.stringify(rows),
+        // A stall throws, and `index.ts` answers 500 so RevenueCat retries.
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) return true;
       const text = await res.text();
@@ -90,7 +115,10 @@ export function postgrestStore(supabaseUrl: string, serviceKey: string, fetchFn:
       throw new Error(`entitlement upsert failed: HTTP ${res.status} ${text}`);
     },
     async read(userIds) {
-      const res = await fetchFn(`${base}?select=active,expires_at&user_id=in.(${userIds.join(",")})`, { headers });
+      const res = await fetchFn(`${base}?select=active,expires_at&user_id=in.(${userIds.join(",")})`, {
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
       if (!res.ok) throw new Error(`entitlement read failed: HTTP ${res.status} ${await res.text()}`);
       return await res.json();
     },

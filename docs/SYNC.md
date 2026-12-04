@@ -585,10 +585,14 @@ binary and a patched client skips any check it likes.
 `RENEWAL`, `UNCANCELLATION`, `NON_RENEWING_PURCHASE`, `PRODUCT_CHANGE`,
 `SUBSCRIPTION_EXTENDED`, `TEMPORARY_ENTITLEMENT_GRANT`, `REFUND_REVERSED` grant
 until `expiration_at_ms` (null = no end). `CANCELLATION` and `BILLING_ISSUE`
-keep access but move its end to `expiration_at_ms` (null = ends now, never
+keep access but move its end to `expiration_at_ms` (for `BILLING_ISSUE`, the
+later of that and `grace_period_expiration_at_ms`; null = ends now, never
 "forever"). `EXPIRATION` revokes. `TRANSFER` revokes every Supabase uid in
 `transferred_from` and gives `transferred_to` the best live grant the sources
-held (best effort; #281). Everything else, including unknown types, is a 200 no-op.
+held (best effort; #281), unless its `entitlement_ids` list other entitlements
+and not `sync`. A transfer row for a deleted account is skipped, not the whole
+transfer. Everything else, including unknown types, is a 200 no-op. Every
+outbound request from both functions has a 10 s deadline; a stall answers 500.
 
 **What a client sees** (observed against the local stack):
 

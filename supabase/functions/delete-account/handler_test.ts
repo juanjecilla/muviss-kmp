@@ -1,5 +1,5 @@
 // deno test supabase/functions  (see docs/SYNC.md "Entitlement")
-import { assertEquals } from "jsr:@std/assert@1.0.13";
+import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.13";
 import { bearer, handle } from "./handler.ts";
 
 const UID = "00000000-0000-0000-0000-0000000000a1";
@@ -87,4 +87,23 @@ Deno.test("only POST", async () => {
   const { f, calls } = fakeFetch(200, { id: UID });
   assertEquals((await handle(req("Bearer x", null, "GET"), deps(f))).status, 405);
   assertEquals(calls.length, 0);
+});
+
+Deno.test("every outbound request has a deadline", async () => {
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const f = ((input: string | URL | Request, init?: RequestInit) => {
+    signals.push(init?.signal);
+    const body = String(input).endsWith("/auth/v1/user") ? JSON.stringify({ id: UID }) : "{}";
+    return Promise.resolve(new Response(body, { status: 200 }));
+  }) as typeof fetch;
+  assertEquals((await handle(req("Bearer x"), deps(f))).status, 200);
+  assertEquals(signals.length, 2);
+  assert(signals.every((x) => x instanceof AbortSignal));
+});
+
+Deno.test("a stalled GoTrue fails instead of hanging", async () => {
+  const stalled =
+    ((_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
+  await assertRejects(() => handle(req("Bearer x"), { ...deps(stalled), timeoutMs: 5 }));
 });

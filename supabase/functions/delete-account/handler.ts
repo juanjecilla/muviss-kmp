@@ -12,7 +12,15 @@ export interface Deps {
   anonKey: string;
   serviceKey: string;
   fetch: typeof fetch;
+  /**
+   * Deadline for each outbound request. A stall throws, and `index.ts`
+   * answers 500 rather than holding the caller until the runtime ends the
+   * invocation.
+   */
+  timeoutMs?: number;
 }
+
+const REQUEST_TIMEOUT_MS = 10_000;
 
 function json(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -36,11 +44,13 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   if (token === deps.anonKey || token === deps.serviceKey) return json(401, { error: "not a user token" });
 
   const base = deps.supabaseUrl.replace(/\/$/, "");
+  const timeoutMs = deps.timeoutMs ?? REQUEST_TIMEOUT_MS;
 
   // 1. Who is calling? GoTrue verifies the token's signature and expiry and
   //    that the session still exists.
   const who = await deps.fetch(`${base}/auth/v1/user`, {
     headers: { apikey: deps.anonKey, Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!who.ok) {
     await who.body?.cancel();
@@ -55,11 +65,13 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     method: "DELETE",
     headers: { apikey: deps.serviceKey, Authorization: `Bearer ${deps.serviceKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({ should_soft_delete: false }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (del.ok || del.status === 404) {
     await del.body?.cancel();
     return json(200, { deleted: user.id });
   }
-  console.error(`admin delete failed: HTTP ${del.status} ${await del.text()}`);
+  // Separate arguments, no template string: this is a log line, not a query.
+  console.error("admin delete failed: HTTP", del.status, await del.text());
   return json(500, { error: "delete failed" });
 }
