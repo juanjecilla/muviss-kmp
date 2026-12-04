@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -38,8 +40,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +115,7 @@ import com.codingpit.muviss.feature.triage.ui.generated.resources.snooze
 import com.codingpit.muviss.feature.triage.ui.generated.resources.snooze_hint
 import com.codingpit.muviss.feature.triage.ui.generated.resources.snoozed
 import com.codingpit.muviss.feature.triage.ui.generated.resources.snoozed_until
+import com.codingpit.muviss.feature.triage.ui.generated.resources.triage_more_actions
 import com.codingpit.muviss.feature.triage.ui.generated.resources.type_movie
 import com.codingpit.muviss.feature.triage.ui.generated.resources.type_tv
 import com.codingpit.muviss.feature.triage.ui.generated.resources.undo_snackbar
@@ -426,9 +431,8 @@ private fun handleKey(
 }
 
 /**
- * The deck's top bar. Every action is an icon with a localized description, so the title keeps the room a phone gives
- * it. Skipped is a skip-forward glyph, not a close X: the X reads as dismiss, and the card's Discard already uses it
- * (#1230 review). The title may still wrap beside the actions (#984).
+ * The deck's top bar: Snoozed is an icon, and the rest sits in one overflow menu, so the title keeps one line on a phone.
+ * Skipped has a skip-forward glyph, not a close X, which reads as dismiss (#1230 review). Each action keeps its label.
  */
 @Composable
 private fun TriageTopBar(
@@ -441,9 +445,30 @@ private fun TriageTopBar(
         title = stringResource(Res.string.fill_library),
         onBack = onBack,
         actions = {
-            IconButton(onClick = onShowTutorial) { Icon(MuvissIcons.Help, contentDescription = stringResource(Res.string.how_it_works)) }
             IconButton(onClick = onOpenSnoozed) { Icon(MuvissIcons.Snooze, contentDescription = stringResource(Res.string.snoozed)) }
-            IconButton(onClick = onOpenSkipped) { Icon(MuvissIcons.SkipNext, contentDescription = stringResource(Res.string.skipped)) }
+            // Two actions, not three: at 412dp a third button leaves the Spanish title too narrow for one line (#1230 review).
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }) { Icon(MuvissIcons.More, contentDescription = stringResource(Res.string.triage_more_actions)) }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.how_it_works)) },
+                        leadingIcon = { Icon(MuvissIcons.Help, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onShowTutorial()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.skipped)) },
+                        leadingIcon = { Icon(MuvissIcons.SkipNext, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSkipped()
+                        },
+                    )
+                }
+            }
         },
     )
 }
