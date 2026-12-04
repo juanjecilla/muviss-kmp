@@ -753,18 +753,20 @@ ivy repository, so it is an ordinary artifact to Gradle).
   | Host | Binaryen | Node |
   |---|---|---|
   | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
-  | macOS x86_64 | hand-verified (#850), built under Rosetta (#859) | hand-verified (#850), built under Rosetta (#859) |
+  | macOS x86_64 | hand-verified (#850), built under Rosetta (#859); the Intel macOS leg resolves it (#1157) | hand-verified (#850), built under Rosetta (#859); the Intel macOS leg (#1157) |
   | Linux x86_64 | official release asset (#836), also resolved by the Linux leg | the Linux leg |
   | Linux aarch64 | hand-verified (#850), built in a linux/arm64 container (#859) | hand-verified (#850), built in a linux/arm64 container (#859) |
   | Windows x86_64 | official release asset (#836), also resolved by the Windows leg | the Windows leg |
 
-  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts. The Wasm production lane was run on each by hand under strict verification from an empty Gradle home (#859), so the checksums are exercised, though no CI leg runs them. `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and tool versions those checksums were checked for: a Kotlin bump fails `check-hand-verified.py` until they are re-verified, and `--prune` drops the hand-verified entries for any version the pins no longer list.
+  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 is a CI host from the Intel macOS leg, which runs the Wasm lane only (`UPDATE_VERIFICATION_LANES=wasm`, #1157). Linux aarch64 is not a CI host. The Wasm production lane was run on each by hand under strict verification from an empty Gradle home (#859), so the checksums are exercised; for macOS x86_64 that is now also CI's job. `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and tool versions those checksums were checked for: a Kotlin bump fails `check-hand-verified.py` until they are re-verified, and `--prune` drops the hand-verified entries for any version the pins no longer list.
 
   **Host requirement:** a bare Linux image needs `libatomic1` (apt) for Node 26.2.0's Wasm tooling, on both aarch64 and x86_64. Without it the checksum passes and the run fails at execution (`libatomic.so.1`, #870, #874). GitHub's ubuntu runners have it.
 
   **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
-- **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
-  entries by hand, because no leg writes them (#859). Set the versions once, then run
+- **After a Binaryen or Node version bump,** add the Linux aarch64 entries by hand, because
+  no leg writes them (#859). The Intel macOS leg writes a *missing* macOS x86_64 entry from
+  its download without comparing it to a digest (#1157), so after a bump check that pair
+  by hand too, with the block below. Set the versions once, then run
   this block. It downloads the four archives into a fresh directory outside the repo,
   and prints each one's SHA-256 beside the value the publisher lists for it:
 
@@ -790,7 +792,7 @@ ivy repository, so it is an ordinary artifact to Gradle).
   `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
   already holds, if there is one, for example
   `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
-  A missing entry goes in its component, in the same CRLF file, as:
+  A missing entry goes in its component, in the same file (LF, see `.gitattributes`, #861), as:
 
   ```xml
   <artifact name="binaryen-130-x86_64-macos.tar.gz">
@@ -813,10 +815,10 @@ ivy repository, so it is an ordinary artifact to Gradle).
   Skiko's runtime, the Kotlin/Native toolchain), and the iOS lanes only resolve on
   macOS. It only adds. `--prune` drops the checksums Gradle wrote (through
   `scripts/gradle/strip-generated-checksums.py`) and keeps the hand-verified ones, so
-  the three-host order is mandatory after a prune: a macOS-only prune drops the Linux and
-  Windows checksums and fails those lanes. Hand-verified entries are not expired by a
+  the host order is mandatory after a prune: a macOS-only prune drops the Linux and
+  Windows checksums and fails those lanes. The order is macOS, Linux, Windows, then the Intel macOS Wasm lane (#1157). Hand-verified entries are not expired by a
   version bump; remove them by hand (#859). By hand, the easy way is
-  `gh workflow run gradle-verification.yml --ref <feature-branch>`, which runs the three
+  `gh workflow run gradle-verification.yml --ref <feature-branch>`, which runs the four
   legs; it refuses `develop`, `main`, `release/*` and `hotfix/*`, because the push job's
   App can bypass those branches' rulesets. Fix their checksums through a PR. It is also
   how a Dependabot PR that a maintainer reopened is regenerated: the automatic run
@@ -830,6 +832,10 @@ ivy repository, so it is an ordinary artifact to Gradle).
   commits only checksum **additions**: the `<configuration>` block (the verification
   policy) must be unchanged, every existing checksum kept, and each new entry shaped
   as Gradle writes it, so a build that tried to write a trust-all rule fails the job.
+  The regeneration also runs `kotlinUpgradeYarnLock` and `kotlinWasmUpgradeYarnLock` before
+  the store checks, and the push commits the two `kotlin-js-store` Yarn locks they rewrite
+  with the checksums, so a Dependabot bump that moves an npm lock arrives green (#1180).
+  The job accepts a lock only if every `resolved` URL is on `https://registry.yarnpkg.com`.
   Removing stale entries is a person's job (`--prune`, by hand, in a reviewed PR).
   **Owner setup, once:** copy `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` into
   Settings → Secrets and variables → **Dependabot** (Dependabot-triggered runs cannot

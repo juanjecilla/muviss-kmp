@@ -904,6 +904,46 @@ retry_run 9 "Compilation error. See log for more details"
 expect_eq "any other failure is not retried" "$(grep -c run "$calls")" "1"
 rm -f "$fake" "$calls"
 
+# The Yarn locks are upgraded before their store checks (#1180). The Intel macOS leg runs only the Wasm
+# lane (#1157), then verifies its downloads in a second run without the write flag, because write mode
+# keeps a wrong existing checksum without failing.
+argsfake="$(mktemp)"; args="$(mktemp)"
+cat >"$argsfake" <<'FAKE'
+#!/usr/bin/env bash
+{ echo "--- call"; printf '%s\n' "$@"; } >>"$FAKE_ARGS"
+case " $* " in *" --write-verification-metadata "*) exit 0 ;; esac
+exit "${FAKE_VERIFY_STATUS:-0}"
+FAKE
+chmod +x "$argsfake"
+run_lanes() { # <lanes> [verify status] -> the arguments of each gradle call, in "$args"
+  : >"$args"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$argsfake" FAKE_ARGS="$args" FAKE_VERIFY_STATUS="${2:-0}" UPDATE_VERIFICATION_LANES="$1" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+}
+run_lanes all
+expect_eq "the full lanes exit cleanly on the fake gradle" "$status" "0"
+expect_eq "the full lanes make one gradle call" "$(grep -c -- '--- call' "$args")" "1"
+up=$(grep -n -x kotlinWasmUpgradeYarnLock "$args" | cut -d: -f1); st=$(grep -n -x kotlinWasmStoreYarnLock "$args" | cut -d: -f1)
+expect_eq "the Wasm lock is upgraded before its store check" "$([ -n "$up" ] && [ -n "$st" ] && [ "$up" -lt "$st" ] && echo yes)" "yes"
+up=$(grep -n -x kotlinUpgradeYarnLock "$args" | cut -d: -f1); st=$(grep -n -x kotlinStoreYarnLock "$args" | cut -d: -f1)
+expect_eq "the JS lock is upgraded before its store check" "$([ -n "$up" ] && [ -n "$st" ] && [ "$up" -lt "$st" ] && echo yes)" "yes"
+expect_eq "the full lanes keep the resolve-all init script" "$(grep -c resolve-all "$args")" "1"
+run_lanes wasm
+expect_eq "the wasm lane exits cleanly on the fake gradle" "$status" "0"
+expect_eq "the wasm lane makes a write run and a verify run" "$(grep -c -- '--- call' "$args")" "2"
+expect_eq "the verify run has no write flag" "$(awk '/--- call/{n++} n==2' "$args" | grep -c -x -- --write-verification-metadata)" "0"
+expect_eq "the verify run checks the Binaryen archive" "$(awk '/--- call/{n++} n==2' "$args" | grep -c -x kotlinWasmBinaryenSetup)" "1"
+expect_eq "the write run names the Binaryen setup" "$(awk '/--- call/{n++} n==1' "$args" | grep -c -x kotlinWasmBinaryenSetup)" "1"
+expect_eq "the wasm lane runs the optimize task" "$(grep -c -x ':app:webApp:compileProductionExecutableKotlinWasmJsOptimize' "$args")" "1"
+expect_eq "the wasm lane skips resolveAllDependencies" "$(grep -c -x resolveAllDependencies "$args")" "0"
+expect_eq "the wasm lane runs without the resolve-all init script" "$(grep -c resolve-all "$args")" "0"
+expect_eq "the wasm lane still upgrades both locks" "$(grep -c -x -e kotlinUpgradeYarnLock -e kotlinWasmUpgradeYarnLock "$args")" "2"
+run_lanes wasm 1
+expect_eq "a failed strict verification fails the wasm leg" "$status" "1"
+expect_eq "and says the downloads failed verification" "$(grep -c '::error::strict verification of the Wasm lane' <<<"$out")" "1"
+out="$(UPDATE_VERIFICATION_GRADLEW="$argsfake" FAKE_ARGS="$args" UPDATE_VERIFICATION_LANES=bogus "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "an unknown lane is refused" "$status" "2"
+rm -f "$argsfake" "$args"
+
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
