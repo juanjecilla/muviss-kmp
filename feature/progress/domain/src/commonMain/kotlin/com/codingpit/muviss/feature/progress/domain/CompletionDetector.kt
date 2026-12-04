@@ -164,4 +164,6 @@ class ProgressTicks(
     /** Supplies "today" for the aired episodes of a displayed catalog (ADR 0037, #1125). */
     val clock: AppClock,
     val addingToLibrary: TickAddingToLibraryUseCase,
+    /** The transaction seam for a caller that writes progress and other tables together (ADR 0010, #1076). */
+    val repository: ProgressRepository,
 )
