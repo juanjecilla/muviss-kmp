@@ -21,7 +21,9 @@ import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -39,7 +41,7 @@ private class GateDispatchers(d: CoroutineDispatcher) : AppDispatchers {
 
 /** A signed-in session whose grant is [grantedUntil] (null: no `sync_until` claim); a renewal grants [renewedGrant]. */
 private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant: Long? = null) : SyncBackend {
-    private val current = MutableStateFlow<SyncSession?>(
+    val current = MutableStateFlow<SyncSession?>(
         SyncSession(SyncBackendId.SUPABASE, "me", null, "access", null, null),
     )
     var refreshes = 0
@@ -69,13 +71,18 @@ private class ScriptedCompanionBackend(
     var pushResult: Result<Unit> = Result.success(Unit),
     var onPush: () -> Unit = {},
     var onPull: () -> Unit = {},
+    var pushGate: CompletableDeferred<Unit>? = null,
+    var pages: List<CompanionPage> = emptyList(),
 ) : CompanionBackend {
     var pushes = 0
     var pulls = 0
+    val pushed = mutableListOf<CompanionChangeSet>()
 
     override suspend fun push(changes: CompanionChangeSet): Result<Unit> {
         pushes++
+        pushed += changes
         onPush()
+        pushGate?.await()
         return pushResult
     }
 
@@ -85,7 +92,7 @@ private class ScriptedCompanionBackend(
     ): Result<Unit> {
         pulls++
         onPull()
-        return Result.success(Unit)
+        return runCatching { pages.forEach { onPage(it) } }
     }
 }
 
@@ -127,6 +134,7 @@ class CompanionSyncerGateTest {
 
     @Test
     fun `an unpaid account with nothing to renew is not entitled and touches neither push nor pull`() = runTest {
+        dirtyLink()
         val backend = GateSyncBackend(grantedUntil = lapsed)
         val companion = ScriptedCompanionBackend()
 
@@ -134,7 +142,7 @@ class CompanionSyncerGateTest {
 
         assertEquals(CompanionSyncResult.NotEntitled, result)
         assertEquals(1, backend.refreshes, "a stale token is renewed once before giving up")
-        assertEquals(0, companion.pushes)
+        assertEquals(0, companion.pushes, "a dirty row is waiting, and still nothing is sent")
         assertEquals(0, companion.pulls, "an unpaid pull is 200 [] and must not read as synced")
     }
 
@@ -190,7 +198,55 @@ class CompanionSyncerGateTest {
 
         assertEquals(CompanionSyncResult.Synced, syncer(backend, companion).syncNow().getOrThrow())
         assertEquals(1, companion.pushes)
+        val link = companion.pushed.single().links.single()
+        assertEquals("me", link.userId)
+        assertEquals("friend", link.recipientId)
+        assertEquals(600L, link.updatedAtEpochMs)
         assertEquals(1, companion.pulls)
         assertTrue(database.companionLinkQueries.selectDirty().awaitAsList().isEmpty())
+    }
+
+    @Test
+    fun `signed out is not reported as synced`() = runTest {
+        val backend = GateSyncBackend(grantedUntil = live).also { it.current.value = null }
+        val companion = ScriptedCompanionBackend()
+
+        assertEquals(CompanionSyncResult.NotSignedIn, syncer(backend, companion).syncNow().getOrThrow())
+        assertEquals(0, companion.pushes)
+        assertEquals(0, companion.pulls)
+    }
+
+    @Test
+    fun `a second cycle waits for the one in flight`() = runTest {
+        // Overlapping, the later cycle could push and clear a newer edit before the earlier push of the
+        // older one lands, which would then overwrite it on the server.
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = live)
+        val companion = ScriptedCompanionBackend(pushGate = CompletableDeferred())
+        val syncer = syncer(backend, companion)
+
+        val first = async { syncer.syncNow() }
+        val second = async { syncer.syncNow() }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, companion.pushes, "the second cycle has not started")
+
+        companion.pushGate!!.complete(Unit)
+        first.await().getOrThrow()
+        second.await().getOrThrow()
+        assertEquals(2, companion.pulls)
+    }
+
+    @Test
+    fun `a page that arrives after another account signed in is not applied and does not move the cursor`() = runTest {
+        val backend = GateSyncBackend(grantedUntil = live)
+        val companion = ScriptedCompanionBackend(
+            onPull = { backend.current.value = backend.current.value!!.copy(userId = "someone-else") },
+            pages = listOf(CompanionPage(CompanionTable.LINK, CompanionChangeSet(), SyncCursor(42L))),
+        )
+
+        val result = syncer(backend, companion).syncNow()
+
+        assertTrue(result.isFailure, "a cycle for an account that is no longer signed in is not a success")
+        assertTrue(database.syncCursorQueries.selectAll().awaitAsList().none { it.seq == 42L })
     }
 }
