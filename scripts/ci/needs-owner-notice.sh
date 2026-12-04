@@ -24,7 +24,10 @@ case "$OWNER" in
     ;;
 esac
 
-comments="$(gh api --paginate "repos/${REPO}/issues/${NUMBER}/comments" --jq '.[].body')"
+# Only the notice this script posts counts: GITHUB_TOKEN posts as github-actions[bot]. A human
+# who quotes the marker must not suppress the owner's first notice.
+comments="$(gh api --paginate "repos/${REPO}/issues/${NUMBER}/comments" \
+  --jq '.[] | select(.user.login == "github-actions[bot]") | .body')"
 case "$comments" in
   *"$MARKER"*)
     echo "needs-owner notice already posted on #${NUMBER}"
