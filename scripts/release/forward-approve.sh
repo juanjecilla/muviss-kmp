@@ -26,9 +26,13 @@
 #     ancestor of the base (so the PR's diff is that commit's diff), committed by
 #     the release App (its author is the original's, as cherry-pick keeps it);
 #   - recomputing the original's change on that parent, with git's three-way
-#     merge (the cherry-pick), gives exactly the commit's tree. A conflict, a
-#     person's edit, an extra commit, and release notes the script left out all
-#     fail that: the PR is then new code and waits for a person.
+#     merge (the cherry-pick) and forward-fix.sh's release-notes rules, gives
+#     exactly the commit's tree. Those rules (#1209): a release note of another
+#     version than the target line's is the parent's, and so is a conflict on it;
+#     a note the target deleted takes the picked side. Anything else that
+#     conflicts, a person's edit, an extra commit, and a note kept or dropped
+#     against those rules all fail that: the PR is then new code and waits for a
+#     person.
 #
 # The required checks are read by the workflow, not here, as back-merge.sh does.
 # Only the forward PR's own commit is trusted, and it is checked against git
@@ -36,6 +40,9 @@
 set -euo pipefail
 
 hold() { echo "hold: $*"; exit 0; }
+
+# Set by expected_tree: the tree forward-fix.sh would commit, or why it has none.
+EXPECTED_TREE="" WHY=""
 
 # A commit is present locally, or (FORWARD_FETCH=1) fetched by its SHA. A SHA
 # that is not a 40-digit hex is refused before it reaches git.
@@ -45,6 +52,91 @@ need_commit() {
   [ "${FORWARD_FETCH:-}" = 1 ] || return 1
   git fetch -q --no-tags origin "$1" 2>/dev/null || return 1
   git cat-file -e "$1^{commit}" 2>/dev/null
+}
+
+# The release-notes rules of forward-fix.sh (#1209), mirrored so the expected tree
+# is the one forward-fix.sh would commit. The paths are the same as its skip
+# (grep) and its conflict resolution (the case globs in resolve_release_notes).
+notes_re='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
+
+notes_version() {
+  case "$1" in
+    fastlane/release-notes/v*/*) local v="${1#fastlane/release-notes/v}"; echo "${v%%/*}" ;;
+    docs/changelog/*.md) local f="${1#docs/changelog/}"; echo "${f%.md}" ;;
+  esac
+}
+
+# A note of another version than WANT's line, which forward-fix.sh drops on that
+# line. develop (WANT empty) takes every version, so nothing is dropped there.
+is_other_version_note() { # PATH WANT
+  [ -n "$2" ] || return 1
+  [[ "$1" =~ $notes_re ]] || return 1
+  [ "$(notes_version "$1")" != "$2" ]
+}
+
+is_release_notes_glob() {
+  case "$1" in fastlane/release-notes/*|docs/changelog/*.md) return 0 ;; *) return 1 ;; esac
+}
+
+# The index forward-fix.sh's merge is written into, when a path is not the tree's.
+index_git() { GIT_INDEX_FILE="$FA_INDEX" git "$@"; }
+
+# Puts PATH in the index as REV has it, or removes it where REV does not.
+take_from() { # REV PATH
+  local mode blob entry
+  entry="$(git ls-tree "$1" -- "$2")" || return 1
+  if [ -z "$entry" ]; then
+    index_git update-index --force-remove -- "$2"
+  else
+    read -r mode _ blob _ <<<"$entry"
+    index_git update-index --add --cacheinfo "$mode" "$blob" "$2"
+  fi
+}
+
+# Builds, in a temporary index, the tree forward-fix.sh commits for PICK onto
+# PARENT (the forward commit's parent, the target as it was when forwarded).
+build_expected() { # PARENT BASE PICK WANT
+  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree conflicted="" path p
+  out="$(git merge-tree --write-tree --name-only --no-messages --merge-base="$base" "$parent" "$pick")" || rc=$?
+  [ "$rc" -le 1 ] || { WHY="the original does not merge onto $parent"; return 1; }
+  tree="${out%%$'\n'*}"
+  [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || { WHY="the merge of the original gave no tree"; return 1; }
+  [ "$rc" = 0 ] || conflicted="$(tail -n +2 <<<"$out")"
+
+  index_git read-tree "$tree" || { WHY="could not read the merged tree"; return 1; }
+  # A conflict is settled as forward-fix.sh settles it: another version's note
+  # is the parent's (skip_other_version_notes), a note the target deleted and the
+  # pick changed takes the picked side (resolve_release_notes, a DU conflict).
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if is_other_version_note "$path" "$want"; then
+      take_from "$parent" "$path" || { WHY="could not restore $path"; return 1; }
+    elif is_release_notes_glob "$path" && ! git cat-file -e "$parent:$path" 2>/dev/null \
+      && git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$pick:$path" 2>/dev/null; then
+      take_from "$pick" "$path" || { WHY="could not take $path from the original"; return 1; }
+    else
+      WHY="the original conflicts on $path, which forward-fix.sh does not resolve"
+      return 1
+    fi
+  done <<<"$conflicted"
+
+  # Every other version's note is the parent's, whether the pick changed it, added
+  # it, or removed it: skip_other_version_notes restores it wherever it differs.
+  while IFS= read -r p; do
+    is_other_version_note "$p" "$want" || continue
+    take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
+  done < <({ git ls-tree -r --name-only "$tree"; git ls-tree -r --name-only "$parent"; } | sort -u)
+
+  EXPECTED_TREE="$(index_git write-tree)" || { WHY="could not write the expected tree"; return 1; }
+}
+
+# Sets EXPECTED_TREE, or WHY and a non-zero status.
+expected_tree() { # PARENT BASE PICK WANT
+  local rc=0
+  FA_INDEX="$(git rev-parse --git-dir)/forward-approve.$$.index"
+  build_expected "$@" || rc=$?
+  rm -f "$FA_INDEX"
+  return "$rc"
 }
 
 decide() {
@@ -112,17 +204,17 @@ decide() {
     || hold "the forward commit was not committed by the release App"
 
   # Git's cherry-pick, as forward-fix.sh runs it: the original's change, taken
-  # against its first parent, applied to the forward commit's parent. A
-  # conflict, or a tree other than that one, is not the original's change.
-  local orig_parents orig_base out expected
+  # against its first parent, applied to the forward commit's parent, then the
+  # release-notes rules. A conflict forward-fix.sh cannot settle, or a tree other
+  # than that one, is not the original's change.
+  local orig_parents orig_base want=""
   read -r -a orig_parents <<<"$(git rev-list --parents -n 1 "$merge_sha")"
   [ "${#orig_parents[@]}" -ge 2 ] || hold "the original's merge commit has no parent"
   orig_base="${orig_parents[1]}"
-  out="$(git merge-tree --write-tree --merge-base="$orig_base" "$parent" "$merge_sha")" \
-    || hold "the original does not apply cleanly to $parent (a conflict)"
-  expected="${out%%$'\n'*}"
-  [ "$expected" = "$(git rev-parse "$commit^{tree}")" ] \
-    || hold "the forward commit is not the original's change on $parent (edited, or release notes left out)"
+  [ "$target" = develop ] || want="${target#release-}"
+  if ! expected_tree "$parent" "$orig_base" "$merge_sha" "$want"; then hold "$WHY"; fi
+  [ "$EXPECTED_TREE" = "$(git rev-parse "$commit^{tree}")" ] \
+    || hold "the forward commit is not the original's change on $parent, with the release notes as forward-fix.sh leaves them (edited, or a note kept or dropped otherwise)"
 
   echo merge
 }
