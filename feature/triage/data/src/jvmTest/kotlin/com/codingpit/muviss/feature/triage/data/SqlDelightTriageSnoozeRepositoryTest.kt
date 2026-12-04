@@ -152,4 +152,38 @@ class SqlDelightTriageSnoozeRepositoryTest {
         assertTrue(repository.observeAll().first().isEmpty())
         assertTrue(repository.due(today = 99_999L).isEmpty())
     }
+
+    @Test
+    fun `refreshing a card rewrites the card and leaves the row clean and unstamped`() = runTest {
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L, title = "Old"))
+        // Pushed, so the row is clean and carries the stamp the snooze wrote.
+        val stamp = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().updatedAtEpochMs
+        database.triageSnoozeQueries.clearDirty(matrix.toString(), stamp)
+
+        repository.refreshCard(snooze(matrix, dueAtEpochDay = 20_007L, title = "New"))
+
+        val row = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne()
+        assertEquals("New", row.title)
+        assertEquals(20_007L, row.dueAtEpochDay)
+        assertEquals(stamp, row.updatedAtEpochMs, "a refresh is not an edit, so it must not restamp the row")
+        assertEquals(false, row.isDirty, "a refresh must not send the row back to the server")
+    }
+
+    @Test
+    fun `a refresh that lands after an unsnooze does not resurrect the row`() = runTest {
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L))
+        repository.unsnooze(matrix)
+
+        repository.refreshCard(snooze(matrix, dueAtEpochDay = 20_007L, title = "Late"))
+
+        assertTrue(repository.observeAll().first().isEmpty())
+        assertTrue(database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().deleted)
+    }
+
+    @Test
+    fun `a refresh for a title with no snooze writes nothing`() = runTest {
+        repository.refreshCard(snooze(matrix, dueAtEpochDay = 20_007L, title = "Ghost"))
+
+        assertNull(database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOneOrNull())
+    }
 }

@@ -26,6 +26,12 @@ interface TriageSnoozeRepository {
     /** Writes (or overwrites) the standing Snooze for a title, reviving a tombstone. */
     suspend fun snooze(snooze: TriageSnooze)
 
+    /**
+     * Writes a refreshed card onto a standing Snooze (#1137): title, year, poster and overview only. Not an edit
+     * the user made, so it neither stamps the row nor marks it dirty. Does nothing if the Snooze is gone.
+     */
+    suspend fun refreshCard(snooze: TriageSnooze)
+
     /** Soft-deletes the Snooze. Idempotent, and what undo and "Unsnooze" both call. */
     suspend fun unsnooze(mediaId: MediaId)
 

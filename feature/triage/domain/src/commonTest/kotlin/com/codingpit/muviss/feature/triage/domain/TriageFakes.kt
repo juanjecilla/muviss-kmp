@@ -242,6 +242,15 @@ internal class FakeTriageSnoozeRepository : TriageSnoozeRepository {
         snoozes.value = snoozes.value + (snooze.mediaId to snooze)
     }
 
+    /** Every card [refreshCard] was asked to write, so a test can prove a refresh did or did not happen. */
+    val refreshed = mutableListOf<TriageSnooze>()
+
+    override suspend fun refreshCard(snooze: TriageSnooze) {
+        val standing = snoozes.value[snooze.mediaId] ?: return
+        refreshed += snooze
+        snoozes.value = snoozes.value + (snooze.mediaId to standing.withCard(snooze.toSummary()))
+    }
+
     override suspend fun unsnooze(mediaId: MediaId) {
         unsnoozed += mediaId
         snoozes.value = snoozes.value - mediaId
