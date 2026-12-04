@@ -588,8 +588,11 @@ binary and a patched client skips any check it likes.
 refund arrives), `REFUND`, `BILLING_ISSUE` and `EXPIRATION` that concern
 `sync`, the user is
 `app_user_id`; for `TRANSFER` it is every Supabase uid on both sides, unless
-its `entitlement_ids` list other entitlements and not `sync`. Everything else,
-including unknown types, is a 200 no-op. Each user's row is then whatever
+its `entitlement_ids` list other entitlements and not `sync`. An event whose
+`environment` is not accepted is ignored; `TRANSFER` and
+`TEMPORARY_ENTITLEMENT_GRANT` may omit it (and the grant may name no
+entitlement), and are read anyway, since the read refuses sandbox grants on
+its own. Everything else, including unknown types, is a 200 no-op. Each user's row is then whatever
 `GET /v1/subscribers/{app_user_id}` says at that moment: no `sync`
 entitlement → inactive; `expires_date` null → active with no end; otherwise
 the end is the later of `expires_date` and `grace_period_expires_date`. Since
@@ -677,7 +680,8 @@ because the policies refuse every sync the moment they land:
 2. Enable the hook on the project (Authentication → Hooks, or
    `supabase config push`) — without it no token carries `sync_until` and
    nobody can sync.
-3. `supabase secrets set REVENUECAT_WEBHOOK_SECRET=…` and
+3. `supabase secrets set REVENUECAT_WEBHOOK_SECRET=… REVENUECAT_SECRET_API_KEY=…`
+   (the webhook answers 500 to every event without either) and
    `supabase functions deploy revenuecat-webhook delete-account`.
 4. In RevenueCat: webhook URL `https://<ref>.supabase.co/functions/v1/revenuecat-webhook`,
    Authorization header value = the same secret, entitlement identifier `sync`.

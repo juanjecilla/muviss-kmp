@@ -138,7 +138,11 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
   if (type === "TEST") return { kind: "ignore", reason: "TEST event" };
 
   const environment = typeof e.environment === "string" ? e.environment.toUpperCase() : "";
-  if (!allowedEnvs.has(environment)) {
+  // RevenueCat marks `environment` optional on these two. Letting one without
+  // it through costs a read of Customer Info, which refuses a sandbox grant
+  // on its own; a present environment that is not accepted is still ignored.
+  const mayOmitEnvironment = type === "TRANSFER" || type === "TEMPORARY_ENTITLEMENT_GRANT";
+  if (!(environment === "" && mayOmitEnvironment) && !allowedEnvs.has(environment)) {
     return { kind: "ignore", reason: `environment ${environment || "(none)"} not accepted` };
   }
 
@@ -169,7 +173,10 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
   if (!ACCESS_EVENTS.has(type)) {
     return { kind: "ignore", reason: `${type} does not change access` };
   }
-  if (!concernsSync(e)) {
+  // RevenueCat's temporary-grant sample names no entitlement; one that names
+  // none may be ours, and reading it only confirms what Customer Info says.
+  const namesNone = e.entitlement_ids === undefined && e.entitlement_id === undefined;
+  if (!(namesNone && type === "TEMPORARY_ENTITLEMENT_GRANT") && !concernsSync(e)) {
     return { kind: "ignore", reason: `${type} is not for entitlement ${SYNC_ENTITLEMENT_ID}` };
   }
 

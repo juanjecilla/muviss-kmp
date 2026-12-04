@@ -64,6 +64,22 @@ Deno.test("sandbox is ignored unless allowed", () => {
   assertEquals(plan(ev({ type: "INITIAL_PURCHASE", environment: "SANDBOX" }), allowedEnvironments("SANDBOX")).kind, "refresh");
 });
 
+Deno.test("a transfer or temporary grant without an environment is still read", () => {
+  // RevenueCat marks `environment` optional on both, and its temporary-grant
+  // sample also omits `entitlement_ids`. The read itself still refuses a sandbox grant.
+  const transfer = plan(ev({ type: "TRANSFER", environment: undefined, transferred_from: [U1], transferred_to: [U2] }), PROD);
+  assertEquals(transfer, { kind: "refresh", userIds: [U1, U2], sourceEvent: "TRANSFER:evt-1" });
+  const grant = plan(ev({ type: "TEMPORARY_ENTITLEMENT_GRANT", environment: undefined, entitlement_ids: undefined }), PROD);
+  assertEquals(grant, { kind: "refresh", userIds: [U1], sourceEvent: "TEMPORARY_ENTITLEMENT_GRANT:evt-1" });
+  // An environment that is present and not accepted is still ignored.
+  assertEquals(plan(ev({ type: "TRANSFER", environment: "SANDBOX", transferred_to: [U2] }), PROD).kind, "ignore");
+  assertEquals(plan(ev({ type: "TEMPORARY_ENTITLEMENT_GRANT", environment: "SANDBOX" }), PROD).kind, "ignore");
+  // Other events still need one.
+  assertEquals(plan(ev({ type: "INITIAL_PURCHASE", environment: undefined }), PROD).kind, "ignore");
+  // A temporary grant that names other entitlements is still not ours.
+  assertEquals(plan(ev({ type: "TEMPORARY_ENTITLEMENT_GRANT", entitlement_ids: ["pro"] }), PROD).kind, "ignore");
+});
+
 Deno.test("a non-uuid app_user_id is rejected", () => {
   const p = plan(ev({ type: "INITIAL_PURCHASE", app_user_id: "$RCAnonymousID:abc" }), PROD);
   assertEquals(p.kind, "reject");
