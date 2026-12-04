@@ -2,6 +2,7 @@ package com.codingpit.muviss.core.common.crash
 
 import io.sentry.kotlin.multiplatform.Sentry
 import io.sentry.kotlin.multiplatform.SentryEvent
+import io.sentry.kotlin.multiplatform.SentryLevel
 import io.sentry.kotlin.multiplatform.protocol.Breadcrumb
 
 /**
@@ -51,6 +52,15 @@ internal object SentryBackend : CrashBackend {
 
     override fun capture(throwable: Throwable) {
         Sentry.captureException(throwable)
+    }
+
+    override fun addBreadcrumb(category: String, message: String) {
+        val crumb = Breadcrumb()
+        crumb.category = category
+        crumb.message = message
+        crumb.type = "navigation"
+        crumb.level = SentryLevel.INFO
+        Sentry.addBreadcrumb(crumb)
     }
 }
 

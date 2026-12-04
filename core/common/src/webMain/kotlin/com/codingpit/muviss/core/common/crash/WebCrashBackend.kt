@@ -49,6 +49,7 @@ internal object WebCrashBackend : CrashBackend by QueuedCaptureBackend(
     load = SentryJs::load,
     init = SentryJs::init,
     captureException = SentryJs::captureException,
+    sendBreadcrumb = SentryJs::addBreadcrumb,
 )
 
 /**
@@ -73,16 +74,20 @@ internal class QueuedCaptureBackend(
         scrub: (String) -> String,
     ) -> Unit,
     private val captureException: (type: String, message: String, stack: String) -> Unit,
+    private val sendBreadcrumb: (category: String, message: String) -> Unit,
 ) : CrashBackend {
 
     @Volatile
     private var ready = false
     private val pending = mutableListOf<Throwable>()
+    private val pendingCrumbs = ArrayDeque<Pair<String, String>>()
 
     override fun start(config: CrashReportingConfig, gate: CrashReportGate) {
         load(SENTRY_BROWSER_SDK_URL) {
             init(config.dsn, config.environment, config.release, config.dist, { gate.enabled }, CrashScrubber::scrub)
             ready = true
+            pendingCrumbs.forEach { (category, message) -> sendBreadcrumb(category, message) }
+            pendingCrumbs.clear()
             val queued = pending.toList()
             pending.clear()
             queued.forEach(::send)
@@ -93,6 +98,19 @@ internal class QueuedCaptureBackend(
         if (ready) send(throwable) else pending += throwable
     }
 
+    /**
+     * Breadcrumbs queue too, but only the most recent [MAX_PENDING_CRUMBS]: the first screen of a cold start is the one
+     * a crash report needs, and a script that never loads must not grow this without bound.
+     */
+    override fun addBreadcrumb(category: String, message: String) {
+        if (ready) {
+            sendBreadcrumb(category, message)
+            return
+        }
+        pendingCrumbs.addLast(category to message)
+        if (pendingCrumbs.size > MAX_PENDING_CRUMBS) pendingCrumbs.removeFirst()
+    }
+
     private fun send(throwable: Throwable) {
         captureException(
             throwable::class.simpleName ?: "Throwable",
@@ -101,6 +119,9 @@ internal class QueuedCaptureBackend(
         )
     }
 }
+
+/** The most breadcrumbs held while the browser SDK is still loading; older ones are dropped first. */
+internal const val MAX_PENDING_CRUMBS = 10
 
 /**
  * Sentry's CDN distribution of `@sentry/browser`, pinned to an exact version —
@@ -141,4 +162,7 @@ internal expect object SentryJs {
     )
 
     fun captureException(type: String, message: String, stack: String)
+
+    /** Adds a breadcrumb to the browser SDK's trail; [message] is a screen name, already scrubbed by its `beforeBreadcrumb`. */
+    fun addBreadcrumb(category: String, message: String)
 }
