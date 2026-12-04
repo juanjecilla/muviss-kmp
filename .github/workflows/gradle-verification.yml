@@ -24,6 +24,11 @@ name: Gradle verification metadata
 # filled in and how it is repaired by hand.
 on:
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run only the Linux leg (no macOS leg, no checksum commit). Repairs or checks the Linux leg in minutes; the macOS leg takes about three hours.
+        type: boolean
+        default: false
   pull_request:
     branches: [ develop ]
     paths:
@@ -51,7 +56,7 @@ jobs:
     # another three-host run, and only a Dependabot-triggered run can read Dependabot secrets.
     # A maintainer who reopens such a PR re-runs it with a dispatch on its branch.
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'hotfix/')) || (github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/gradle/') && github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name == 'workflow_dispatch' && !inputs.linux_only && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'hotfix/')) || (github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/gradle/') && github.event.pull_request.head.repo.full_name == github.repository)
     uses: ./.github/workflows/gradle-verification-leg.yml
     permissions:
       contents: read
@@ -59,7 +64,12 @@ jobs:
       os: macos-15
       ref: ${{ github.head_ref || github.ref_name }}
 
+  # Runs after macOS, which hands over its commit and metadata. A dispatch with linux_only skips
+  # macOS and runs the Linux leg alone from the branch head, under the same branch guards as the
+  # macOS job; its checksums are only uploaded, since the push job needs macOS.
   linux:
+    if: >-
+      !cancelled() && (needs.macos.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.linux_only && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'hotfix/')))
     needs: macos
     uses: ./.github/workflows/gradle-verification-leg.yml
     permissions:
@@ -68,7 +78,7 @@ jobs:
       os: ubuntu-24.04
       ref: ${{ github.head_ref || github.ref_name }}
       sha: ${{ needs.macos.outputs.sha }}
-      previous: macos-15
+      previous: ${{ needs.macos.result == 'success' && 'macos-15' || '' }}
 
   windows:
     needs: [ macos, linux ]

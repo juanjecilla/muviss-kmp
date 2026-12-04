@@ -37,6 +37,12 @@ interface CollectionApi {
     suspend fun remove(mediaId: MediaId)
 
     /**
+     * Whether [mediaId] is saved, removed (its soft-deleted row still there) or absent, read in one step without a Flow,
+     * so a transaction may call it (ADR 0010, #1076). Defaulted to fail loudly: a fake must say what it holds.
+     */
+    suspend fun presence(mediaId: MediaId): LibraryPresence = throw UnsupportedOperationException("presence")
+
+    /**
      * Undoes a [remove] (#721): the entry comes back with its favorite, rating, note, add date and stored
      * Snapshot, which a plain [add] would reset. A no-op for a title that is not removed. Defaulted so
      * fakes that never undo a removal keep compiling.

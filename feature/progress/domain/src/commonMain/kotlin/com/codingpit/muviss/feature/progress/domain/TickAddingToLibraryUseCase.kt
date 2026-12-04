@@ -3,12 +3,14 @@ package com.codingpit.muviss.feature.progress.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.Season
 
 /** The writes a [LibraryTick] can turn into. */
 class LibraryTickWrites(
@@ -20,35 +22,69 @@ class LibraryTickWrites(
 )
 
 /**
- * Adds an unsaved title and ticks it as one transaction (ADR 0037). [collectionApi] is resolved per call, for the
- * construction cycle [WatchNextUseCase] describes. The membership and status reads happen before the transaction:
- * they are Flow reads, which a transaction cannot hold.
+ * Brings a title into the library, or back into it, and applies a tick as one transaction (ADR 0037).
+ *
+ * The library decides which of three things the transaction does, and it decides inside the transaction, so a
+ * concurrent add or remove cannot slip between the decision and the write:
+ * - **absent**: [MediaDetails] are saved as a new entry (`add`), which stamps it;
+ * - **removed**: the soft-deleted row comes back as it was (`restore`), keeping its user fields, stamp and stored
+ *   Snapshot. Rebuilding it from the details on screen would reset all three, and a stale catalog could carry fewer
+ *   aired episodes than the person has seen (ADR 0037);
+ * - **saved**: nothing is written to the entry.
+ *
+ * [CollectionApi] is resolved per call, for the construction cycle [WatchNextUseCase] describes. The membership and
+ * status reads that decide the Completion run before the transaction: they are Flow-backed or need a suspension a
+ * transaction cannot hold.
  */
 class TickAddingToLibraryUseCase(
     private val repository: ProgressRepository,
     private val collectionApi: () -> CollectionApi,
     private val writes: LibraryTickWrites,
     private val detector: CompletionDetector,
+    private val catalog: EpisodeCatalogStore,
 ) {
-    suspend operator fun invoke(details: MediaDetails, tick: LibraryTick): LibraryTickResult {
-        val mediaId = details.summary.id
+    /**
+     * [details] is what the screen has loaded. It may be null only when the title is saved or removed, because the
+     * library then already holds everything the tick needs; an absent title with null details is refused.
+     */
+    suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
         val library = collectionApi()
-        val adding = library.savedDetails(mediaId) == null
+        val before = library.presence(mediaId).state
         // The catalog on screen can be newer than the stored one, so the tick raises the snapshot to it too (#1125).
-        val shown = EpisodeOrdering.airedBy(details.seasons, writes.clock.todayEpochDay())
+        // Without details (Episode Detail, a saved or removed show that did not load), the stored catalog stands in.
+        val seasons: List<Season> = details?.seasons ?: catalog.load(listOf(mediaId))[mediaId].orEmpty()
+        val shown = EpisodeOrdering.airedBy(seasons, writes.clock.todayEpochDay())
         var written = emptyList<EpisodeId>()
+        var added = false
         val write: suspend () -> Unit = {
-            written = repository.inTransaction {
-                if (adding) library.add(details)
+            val result = repository.inTransaction {
+                // Read again inside the transaction: the answer decides the write, so it must be the one the write sees.
+                added = when (library.presence(mediaId).state) {
+                    LibraryState.ABSENT -> {
+                        checkNotNull(details) { "$mediaId is not in the library and no details were given to add it" }
+                        library.add(details)
+                        true
+                    }
+
+                    LibraryState.REMOVED -> {
+                        library.restore(mediaId)
+                        true
+                    }
+
+                    LibraryState.SAVED -> false
+                }
                 apply(mediaId, tick, shown)
             }
+            written = result
         }
+        // A title that is not saved has no stored status, so detection judges it as incomplete when the tick has work to do.
+        val adding = before != LibraryState.SAVED
         when (tick) {
             is LibraryTick.Single -> detector.around(mediaId, true, { writes.toggle.leavesBehind(tick.episodeId, shown) }, adding, write)
             LibraryTick.Movie -> detector.around(mediaId, true, { writes.toggle.leavesBehind(EpisodeId.forMovie(mediaId)) }, adding, write)
             else -> write()
         }
-        return LibraryTickResult(addedEntry = adding, written = written)
+        return LibraryTickResult(addedEntry = added, written = written)
     }
 
     private suspend fun apply(mediaId: MediaId, tick: LibraryTick, shown: List<EpisodeId>): List<EpisodeId> = when (tick) {

@@ -71,6 +71,7 @@ class EpisodeStillSideInsetsTest {
                     onWatchedAgain = {},
                     onUndoLatest = {},
                     onClearHistory = {},
+                    onRetryLibrary = {},
                     onOpenImage = { _: ImageKind, _: String -> },
                     onOpenPerson = null,
                     horizontalInsets = cutout,

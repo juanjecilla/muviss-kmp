@@ -654,8 +654,13 @@ jobs:
       # decides which Kotlin/Native version and which dependency set the caches
       # belong to. The restore-key prefix means a build-script edit warm-starts
       # from the previous cache rather than falling back to cold.
-      - name: Cache Kotlin/Native toolchain and compiler caches
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore on every run, but save only from push runs (#1148). The repo's
+      # 10 GB Actions cache is shared by every ref, and a pull_request run's
+      # entry (~550 MB, refs/pull/N/merge) competes with develop's for that room.
+      # A PR still restores develop's entry, which is what it needs.
+      - name: Restore Kotlin/Native toolchain and compiler caches
+        id: konan
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
@@ -747,6 +752,16 @@ jobs:
             -scheme iosApp \
             -destination "platform=iOS Simulator,id=$udid" \
             CODE_SIGNING_ALLOWED=NO
+
+      # Last step on purpose: the caches above are populated by the link and test
+      # steps, so saving earlier would store a half-built ~/.konan. Only push runs
+      # (develop, main, release/*, hotfix/*) save; pull_request runs never do (#1148).
+      - name: Save Kotlin/Native toolchain and compiler caches
+        if: github.event_name == 'push' && steps.konan.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
 
       # packageDmg used to run here, riding the macOS runner this job already
       # pays for. It was costing 2m30s — 25 billed minutes at the 10x macOS
