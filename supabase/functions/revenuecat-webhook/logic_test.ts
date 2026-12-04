@@ -1,28 +1,9 @@
 // deno test supabase/functions  (see docs/SYNC.md "Entitlement")
-import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.13";
-import { allowedEnvironments, authorized, plan, transferRows } from "./logic.ts";
-import { type EntitlementStore, handle, postgrestStore } from "./handler.ts";
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.13";
+import { allowedEnvironments, authorized, CustomerInfoError, plan, rowFromCustomerInfo } from "./logic.ts";
+import { customerInfo, ev, EXP, iso, READ, T, U1, U2 } from "./test_fixtures.ts";
 
-const U1 = "00000000-0000-0000-0000-0000000000a1";
-const U2 = "00000000-0000-0000-0000-0000000000a2";
 const PROD = allowedEnvironments(undefined);
-const T = Date.UTC(2026, 9, 10, 12, 0, 0);
-const EXP = Date.UTC(2026, 10, 10, 12, 0, 0);
-
-function ev(fields: Record<string, unknown>) {
-  return {
-    api_version: "1.0",
-    event: {
-      id: "evt-1",
-      event_timestamp_ms: T,
-      app_user_id: U1,
-      entitlement_ids: ["sync"],
-      environment: "PRODUCTION",
-      expiration_at_ms: EXP,
-      ...fields,
-    },
-  };
-}
 
 Deno.test("authorized: only the exact secret passes", async () => {
   assert(await authorized("s3cret", "s3cret"));
@@ -39,71 +20,30 @@ Deno.test("allowedEnvironments defaults to PRODUCTION", () => {
   assertEquals([...allowedEnvironments(",")], ["PRODUCTION"]);
 });
 
-Deno.test("a purchase grants until its expiration", () => {
-  assertEquals(plan(ev({ type: "INITIAL_PURCHASE" }), PROD), {
-    kind: "write",
-    rows: [{
-      user_id: U1,
-      active: true,
-      expires_at: new Date(EXP).toISOString(),
-      source_event: "INITIAL_PURCHASE:evt-1",
-      source_event_at: new Date(T).toISOString(),
-    }],
-  });
-});
+// ------------------------------------------------------------------- plan ---
 
-Deno.test("a grant with no expiration has no end", () => {
-  const p = plan(ev({ type: "NON_RENEWING_PURCHASE", expiration_at_ms: null }), PROD);
-  assert(p.kind === "write");
-  assertEquals(p.rows[0].active, true);
-  assertEquals(p.rows[0].expires_at, null);
-});
-
-Deno.test("renewal, uncancellation, extension and product change all grant", () => {
-  for (const type of ["RENEWAL", "UNCANCELLATION", "SUBSCRIPTION_EXTENDED", "PRODUCT_CHANGE", "TEMPORARY_ENTITLEMENT_GRANT"]) {
-    const p = plan(ev({ type }), PROD);
-    assert(p.kind === "write", type);
-    assertEquals(p.rows[0].active, true, type);
+Deno.test("every access event refreshes the user it names, whatever its own dates say", () => {
+  for (
+    const type of [
+      "INITIAL_PURCHASE",
+      "RENEWAL",
+      "UNCANCELLATION",
+      "NON_RENEWING_PURCHASE",
+      "PRODUCT_CHANGE",
+      "SUBSCRIPTION_EXTENDED",
+      "TEMPORARY_ENTITLEMENT_GRANT",
+      "REFUND_REVERSED",
+      "CANCELLATION",
+      "BILLING_ISSUE",
+      "EXPIRATION",
+    ]
+  ) {
+    assertEquals(plan(ev({ type, expiration_at_ms: null }), PROD), {
+      kind: "refresh",
+      userIds: [U1],
+      sourceEvent: `${type}:evt-1`,
+    }, type);
   }
-});
-
-Deno.test("expiration revokes", () => {
-  const p = plan(ev({ type: "EXPIRATION", expiration_at_ms: T }), PROD);
-  assert(p.kind === "write");
-  assertEquals(p.rows[0].active, false);
-});
-
-Deno.test("cancellation keeps access until the period ends", () => {
-  const p = plan(ev({ type: "CANCELLATION" }), PROD);
-  assert(p.kind === "write");
-  assertEquals(p.rows[0].active, true);
-  assertEquals(p.rows[0].expires_at, new Date(EXP).toISOString());
-});
-
-Deno.test("a cancellation with no expiration ends access now, never forever", () => {
-  const p = plan(ev({ type: "CANCELLATION", expiration_at_ms: null }), PROD);
-  assert(p.kind === "write");
-  assertEquals(p.rows[0].active, false);
-  assertEquals(p.rows[0].expires_at, new Date(T).toISOString());
-});
-
-Deno.test("a billing issue keeps access through the grace period", () => {
-  const GRACE = EXP + 16 * 86_400_000;
-  const p = plan(ev({ type: "BILLING_ISSUE", expiration_at_ms: T, grace_period_expiration_at_ms: GRACE }), PROD);
-  assert(p.kind === "write");
-  assertEquals(p.rows[0].active, true);
-  assertEquals(p.rows[0].expires_at, new Date(GRACE).toISOString());
-  // An earlier grace end never shortens the period.
-  const q = plan(ev({ type: "BILLING_ISSUE", grace_period_expiration_at_ms: T }), PROD);
-  assert(q.kind === "write");
-  assertEquals(q.rows[0].expires_at, new Date(EXP).toISOString());
-  // Grace alone is enough; neither is "ends now".
-  const r = plan(ev({ type: "BILLING_ISSUE", expiration_at_ms: null, grace_period_expiration_at_ms: GRACE }), PROD);
-  assert(r.kind === "write");
-  assertEquals([r.rows[0].active, r.rows[0].expires_at], [true, new Date(GRACE).toISOString()]);
-  const n = plan(ev({ type: "BILLING_ISSUE", expiration_at_ms: null }), PROD);
-  assert(n.kind === "write");
-  assertEquals([n.rows[0].active, n.rows[0].expires_at], [false, new Date(T).toISOString()]);
 });
 
 Deno.test("events that do not change access are ignored", () => {
@@ -115,12 +55,12 @@ Deno.test("events that do not change access are ignored", () => {
 Deno.test("other entitlements are ignored", () => {
   assertEquals(plan(ev({ type: "INITIAL_PURCHASE", entitlement_ids: ["pro"] }), PROD).kind, "ignore");
   // Deprecated singular field, consulted only without the array.
-  assertEquals(plan(ev({ type: "INITIAL_PURCHASE", entitlement_ids: undefined, entitlement_id: "sync" }), PROD).kind, "write");
+  assertEquals(plan(ev({ type: "INITIAL_PURCHASE", entitlement_ids: undefined, entitlement_id: "sync" }), PROD).kind, "refresh");
 });
 
 Deno.test("sandbox is ignored unless allowed", () => {
   assertEquals(plan(ev({ type: "INITIAL_PURCHASE", environment: "SANDBOX" }), PROD).kind, "ignore");
-  assertEquals(plan(ev({ type: "INITIAL_PURCHASE", environment: "SANDBOX" }), allowedEnvironments("SANDBOX")).kind, "write");
+  assertEquals(plan(ev({ type: "INITIAL_PURCHASE", environment: "SANDBOX" }), allowedEnvironments("SANDBOX")).kind, "refresh");
 });
 
 Deno.test("a non-uuid app_user_id is rejected", () => {
@@ -135,21 +75,9 @@ Deno.test("malformed bodies are rejected", () => {
   assertEquals(plan(ev({ type: "RENEWAL", id: undefined }), PROD).kind, "reject");
 });
 
-Deno.test("transfer moves the best live grant and revokes the source", () => {
-  const p = plan(ev({ type: "TRANSFER", transferred_from: [U1, "$RCAnonymousID:x"], transferred_to: [U2] }), PROD);
-  assert(p.kind === "transfer");
-  assertEquals(p.from, [U1]);
-  const now = new Date(T);
-  const rows = transferRows(p, [
-    { active: true, expires_at: new Date(EXP).toISOString() },
-    { active: false, expires_at: null },
-  ], now);
-  assertEquals(rows.map((r) => [r.user_id, r.active, r.expires_at]), [
-    [U1, false, new Date(T).toISOString()],
-    [U2, true, new Date(EXP).toISOString()],
-  ]);
-  // Nothing live to move: the source still loses, the destination gets nothing.
-  assertEquals(transferRows(p, [], now).map((r) => r.user_id), [U1]);
+Deno.test("a transfer refreshes both sides, Supabase uids only, once each", () => {
+  const p = plan(ev({ type: "TRANSFER", transferred_from: [U1, "$RCAnonymousID:x", U2], transferred_to: [U2] }), PROD);
+  assertEquals(p, { kind: "refresh", userIds: [U1, U2], sourceEvent: "TRANSFER:evt-1" });
 });
 
 Deno.test("a transfer that names only other entitlements is ignored", () => {
@@ -157,132 +85,107 @@ Deno.test("a transfer that names only other entitlements is ignored", () => {
   assertEquals(plan(body, PROD).kind, "ignore");
 });
 
-Deno.test("a transfer without entitlement ids still moves sync", () => {
+Deno.test("a transfer without entitlement ids still refreshes", () => {
   const body = ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2] });
   delete (body.event as Record<string, unknown>).entitlement_ids;
-  assertEquals(plan(body, PROD).kind, "transfer");
-  assertEquals(plan(ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2], entitlement_ids: [] }), PROD).kind, "transfer");
+  assertEquals(plan(body, PROD).kind, "refresh");
+  assertEquals(plan(ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2], entitlement_ids: [] }), PROD).kind, "refresh");
 });
 
 Deno.test("transfer between non-Supabase ids is ignored", () => {
   assertEquals(plan(ev({ type: "TRANSFER", transferred_from: ["a"], transferred_to: ["b"] }), PROD).kind, "ignore");
 });
 
-function fakeStore(upsertResult = true) {
-  const writes: unknown[] = [];
-  const store: EntitlementStore = {
-    upsert: (rows) => {
-      writes.push(...rows);
-      return Promise.resolve(upsertResult);
-    },
-    read: () => Promise.resolve([]),
-  };
-  return { store, writes };
+// --------------------------------------------------- Customer Info -> row ---
+
+function row(info: unknown, allowSandbox = false) {
+  const s = rowFromCustomerInfo(U1, info, "RENEWAL:evt-1", allowSandbox);
+  assert(s.kind === "row", s.kind === "skip" ? s.reason : "");
+  return s.row;
 }
 
-function req(body: unknown, auth: string | null = "s3cret", method = "POST") {
-  const headers = new Headers({ "Content-Type": "application/json" });
-  if (auth !== null) headers.set("Authorization", auth);
-  return new Request("http://local/revenuecat-webhook", {
-    method,
-    headers,
-    body: method === "POST" ? JSON.stringify(body) : undefined,
+Deno.test("a live entitlement grants until it ends, stamped with the read's time", () => {
+  assertEquals(row(customerInfo()), {
+    user_id: U1,
+    active: true,
+    expires_at: iso(EXP),
+    source_event: "RENEWAL:evt-1",
+    source_event_at: iso(READ),
   });
-}
-
-Deno.test("handle: refuses a wrong secret before touching storage", async () => {
-  const { store, writes } = fakeStore();
-  const res = await handle(req(ev({ type: "RENEWAL" }), "wrong"), {
-    secret: "s3cret",
-    allowedEnvironments: undefined,
-    store,
-    now: () => new Date(T),
-  });
-  assertEquals(res.status, 401);
-  assertEquals(writes.length, 0);
 });
 
-Deno.test("handle: 500 when the secret is not configured", async () => {
-  const { store } = fakeStore();
-  const res = await handle(req(ev({ type: "RENEWAL" })), { secret: "", allowedEnvironments: undefined, store, now: () => new Date(T) });
-  assertEquals(res.status, 500);
+Deno.test("an entitlement with no end date is active with no end", () => {
+  const r = row(customerInfo({ sync: { expires_date: null, product_identifier: "sync_monthly" } }));
+  assertEquals([r.active, r.expires_at], [true, null]);
 });
 
-Deno.test("handle: writes a grant, and answers 200 for a deleted user", async () => {
-  const ok = fakeStore();
-  const res = await handle(req(ev({ type: "RENEWAL" })), {
-    secret: "s3cret",
-    allowedEnvironments: undefined,
-    store: ok.store,
-    now: () => new Date(T),
-  });
-  assertEquals(res.status, 200);
-  assertEquals(ok.writes.length, 1);
-
-  const gone = fakeStore(false);
-  const res2 = await handle(req(ev({ type: "RENEWAL" })), {
-    secret: "s3cret",
-    allowedEnvironments: undefined,
-    store: gone.store,
-    now: () => new Date(T),
-  });
-  assertEquals(res2.status, 200);
-  assertEquals((await res2.json()).ignored, "user no longer exists");
+Deno.test("an ended entitlement is inactive at its end", () => {
+  const r = row(customerInfo({ sync: { expires_date: iso(T), product_identifier: "sync_monthly" } }));
+  assertEquals([r.active, r.expires_at], [false, iso(T)]);
 });
 
-Deno.test("handle: a deleted user in a transfer does not drop the other rows", async () => {
-  const GONE = "00000000-0000-0000-0000-0000000000ff";
-  const writes: string[] = [];
-  const store: EntitlementStore = {
-    // Like PostgREST: one foreign-key violation rejects the whole batch.
-    upsert: (rows) => {
-      if (rows.some((r) => r.user_id === GONE)) return Promise.resolve(false);
-      writes.push(...rows.map((r) => r.user_id));
-      return Promise.resolve(true);
+Deno.test("no sync entitlement is inactive, ending at the read", () => {
+  const r = row(customerInfo({ sync: null }));
+  assertEquals([r.active, r.expires_at, r.source_event_at], [false, iso(READ), iso(READ)]);
+});
+
+Deno.test("a billing-issue grace period keeps access past the period's end", () => {
+  const GRACE = T + 16 * 86_400_000;
+  const r = row(
+    customerInfo({ sync: { expires_date: iso(T), grace_period_expires_date: iso(GRACE), product_identifier: "sync_monthly" } }),
+  );
+  assertEquals([r.active, r.expires_at], [true, iso(GRACE)]);
+  // An earlier grace end never shortens the period.
+  const q = row(customerInfo({ sync: { expires_date: iso(EXP), grace_period_expires_date: iso(T), product_identifier: "sync_monthly" } }));
+  assertEquals([q.active, q.expires_at], [true, iso(EXP)]);
+});
+
+Deno.test("overlapping purchases: RevenueCat's folded entitlement wins over one product's expiry", () => {
+  // One product expired, another still grants: Customer Info's entitlement
+  // already names the live one, so the row stays active.
+  const info = customerInfo({
+    sync: { expires_date: iso(EXP), product_identifier: "sync_yearly" },
+    subscriptions: {
+      sync_monthly: { expires_date: iso(T), is_sandbox: false },
+      sync_yearly: { expires_date: iso(EXP), is_sandbox: false },
     },
-    read: () => Promise.resolve([{ active: true, expires_at: new Date(EXP).toISOString() }]),
-  };
-  const body = ev({ type: "TRANSFER", transferred_from: [U1, GONE], transferred_to: [U2] });
-  const res = await handle(req(body), { secret: "s3cret", allowedEnvironments: undefined, store, now: () => new Date(T) });
-  assertEquals(res.status, 200);
-  assertEquals(await res.json(), { applied: 2 });
-  assertEquals(writes.sort(), [U1, U2]);
+  });
+  assertEquals(row(info).active, true);
 });
 
-Deno.test("handle: a transfer to deleted users only is ignored", async () => {
-  const { store } = fakeStore(false);
-  const body = ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2] });
-  const res = await handle(req(body), { secret: "s3cret", allowedEnvironments: undefined, store, now: () => new Date(T) });
-  assertEquals(res.status, 200);
-  assertEquals((await res.json()).ignored, "user no longer exists");
+Deno.test("a sandbox grant is skipped unless sandbox is accepted", () => {
+  const sandbox = customerInfo({ subscriptions: { sync_monthly: { expires_date: iso(EXP), is_sandbox: true } } });
+  assertEquals(rowFromCustomerInfo(U1, sandbox, "RENEWAL:evt-1", false).kind, "skip");
+  assertEquals(row(sandbox, true).active, true);
+  // A purchase Customer Info cannot place is not proven production either.
+  assertEquals(rowFromCustomerInfo(U1, customerInfo({ subscriptions: {} }), "RENEWAL:evt-1", false).kind, "skip");
+  // Non-subscription purchases are looked up too.
+  const lifetime = customerInfo({
+    sync: { expires_date: null, product_identifier: "sync_lifetime" },
+    subscriptions: {},
+    nonSubscriptions: { sync_lifetime: [{ id: "p1", is_sandbox: false }] },
+  });
+  assertEquals(row(lifetime).active, true);
+  const mixed = customerInfo({
+    sync: { expires_date: null, product_identifier: "sync_lifetime" },
+    subscriptions: {},
+    nonSubscriptions: { sync_lifetime: [{ id: "p1", is_sandbox: false }, { id: "p2", is_sandbox: true }] },
+  });
+  assertEquals(rowFromCustomerInfo(U1, mixed, "RENEWAL:evt-1", false).kind, "skip");
 });
 
-Deno.test("postgrestStore: every request has a deadline", async () => {
-  const signals: (AbortSignal | null | undefined)[] = [];
-  const f = ((_input: string | URL | Request, init?: RequestInit) => {
-    signals.push(init?.signal);
-    return Promise.resolve(new Response("[]", { status: 200 }));
-  }) as typeof fetch;
-  const s = postgrestStore("http://local", "service-key", f);
-  await s.upsert([]);
-  await s.read([U1]);
-  assertEquals(signals.length, 2);
-  assert(signals.every((x) => x instanceof AbortSignal));
-});
-
-Deno.test("postgrestStore: a stalled request fails instead of hanging", async () => {
-  const stalled =
-    ((_input: string | URL | Request, init?: RequestInit) =>
-      new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
-  const s = postgrestStore("http://local", "service-key", stalled, 5);
-  await assertRejects(() => s.upsert([]));
-  await assertRejects(() => s.read([U1]));
-});
-
-Deno.test("handle: unknown types are 200, non-POST is 405", async () => {
-  const { store, writes } = fakeStore();
-  const deps = { secret: "s3cret", allowedEnvironments: undefined, store, now: () => new Date(T) };
-  assertEquals((await handle(req(ev({ type: "NEW_THING" })), deps)).status, 200);
-  assertEquals((await handle(req(null, "s3cret", "GET"), deps)).status, 405);
-  assertEquals(writes.length, 0);
+Deno.test("malformed Customer Info throws, with no payload in the message", () => {
+  const SENTINEL = "payload-sentinel";
+  const bad: unknown[] = [
+    null,
+    { request_date_ms: "soon", subscriber: { entitlements: {} } },
+    { request_date_ms: READ },
+    { request_date_ms: READ, subscriber: { entitlements: [] } },
+    { request_date_ms: READ, subscriber: { entitlements: { sync: SENTINEL } } },
+    { request_date_ms: READ, subscriber: { entitlements: { sync: { expires_date: SENTINEL } } } },
+  ];
+  for (const info of bad) {
+    const e = assertThrows(() => rowFromCustomerInfo(U1, info, "RENEWAL:evt-1", true), CustomerInfoError);
+    assert(!e.message.includes(SENTINEL), e.message);
+  }
 });

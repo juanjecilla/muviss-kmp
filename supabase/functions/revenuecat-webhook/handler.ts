@@ -1,7 +1,7 @@
-// The request half of the RevenueCat webhook. Storage is injected so the
-// tests can drive it without a database; `index.ts` binds it to PostgREST
-// with the service role.
-import { allowedEnvironments, authorized, type EntitlementRow, type HeldGrant, plan, transferRows } from "./logic.ts";
+// The request half of the RevenueCat webhook. Storage and RevenueCat are
+// injected so the tests can drive it without a database or a network;
+// `index.ts` binds them to PostgREST (service role) and RevenueCat's REST API.
+import { allowedEnvironments, authorized, type EntitlementRow, plan, rowFromCustomerInfo } from "./logic.ts";
 
 export interface EntitlementStore {
   /**
@@ -9,14 +9,23 @@ export interface EntitlementStore {
    * exists (a deleted account), which is answered 200: retrying cannot help.
    */
   upsert(rows: EntitlementRow[]): Promise<boolean>;
-  read(userIds: string[]): Promise<HeldGrant[]>;
+}
+
+export interface RevenueCat {
+  /**
+   * The body of `GET /v1/subscribers/{appUserId}`. Throws on a timeout, a
+   * non-2xx answer or a body that is not JSON, with a message that carries
+   * neither the key nor the body.
+   */
+  customerInfo(appUserId: string): Promise<unknown>;
 }
 
 export interface Deps {
   secret: string | undefined;
   allowedEnvironments: string | undefined;
   store: EntitlementStore;
-  now: () => Date;
+  /** Null when `REVENUECAT_SECRET_API_KEY` is not set. */
+  revenueCat: RevenueCat | null;
 }
 
 function json(status: number, body: Record<string, unknown>): Response {
@@ -25,10 +34,14 @@ function json(status: number, body: Record<string, unknown>): Response {
 
 export async function handle(req: Request, deps: Deps): Promise<Response> {
   if (req.method !== "POST") return json(405, { error: "method not allowed" });
+  // Misconfigured, not unauthorized: a 5xx makes RevenueCat retry once the
+  // setting is in place, where a 401 would read as RevenueCat's mistake.
   if (!deps.secret) {
-    // Misconfigured, not unauthorized: a 5xx makes RevenueCat retry once the
-    // secret is set, where a 401 would read as RevenueCat's mistake.
     console.error("REVENUECAT_WEBHOOK_SECRET is not set");
+    return json(500, { error: "not configured" });
+  }
+  if (deps.revenueCat === null) {
+    console.error("REVENUECAT_SECRET_API_KEY is not set");
     return json(500, { error: "not configured" });
   }
   if (!(await authorized(req.headers.get("Authorization"), deps.secret))) {
@@ -42,26 +55,27 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     return json(400, { error: "body is not JSON" });
   }
 
-  const p = plan(body, allowedEnvironments(deps.allowedEnvironments));
+  const envs = allowedEnvironments(deps.allowedEnvironments);
+  const p = plan(body, envs);
   switch (p.kind) {
     case "reject":
       console.warn(`rejected: ${p.reason}`);
       return json(p.status, { error: p.reason });
     case "ignore":
       return json(200, { ignored: p.reason });
-    case "write": {
-      const applied = await deps.store.upsert(p.rows);
-      return json(200, applied ? { applied: p.rows.length } : { ignored: "user no longer exists" });
-    }
-    case "transfer": {
-      const held = p.from.length > 0 ? await deps.store.read(p.from) : [];
-      const rows = transferRows(p, held, deps.now());
-      if (rows.length === 0) return json(200, { ignored: "TRANSFER moved no known grant" });
-      if (p.to.length > 0 && !rows.some((r) => r.active)) {
-        // The destination gets nothing until its next RENEWAL; #281 is about
-        // asking RevenueCat's REST API instead.
-        console.warn(`TRANSFER ${p.sourceEvent}: no live grant on the source side to move`);
-      }
+    case "refresh": {
+      // Every read before any write: if one fails, the whole event is
+      // answered 500 (RevenueCat retries it) and nothing is written.
+      const revenueCat = deps.revenueCat;
+      const infos = await Promise.all(p.userIds.map((u) => revenueCat.customerInfo(u)));
+      const rows: EntitlementRow[] = [];
+      const skipped: string[] = [];
+      p.userIds.forEach((u, i) => {
+        const s = rowFromCustomerInfo(u, infos[i], p.sourceEvent, envs.has("SANDBOX"));
+        if (s.kind === "row") rows.push(s.row);
+        else skipped.push(s.reason);
+      });
+      if (rows.length === 0) return json(200, { ignored: skipped[0] ?? "nothing to write" });
       const applied = await upsertEach(deps.store, rows);
       return json(200, applied > 0 ? { applied } : { ignored: "user no longer exists" });
     }
@@ -83,8 +97,41 @@ async function upsertEach(store: EntitlementStore, rows: EntitlementRow[]): Prom
   return applied;
 }
 
-/** Deadline for each PostgREST request, well inside an Edge Function's run time. */
+/** Deadline for each outbound request, well inside an Edge Function's run time. */
 export const REQUEST_TIMEOUT_MS = 10_000;
+
+const REVENUECAT_API = "https://api.revenuecat.com/v1";
+
+/**
+ * RevenueCat's REST API v1 with a secret key. `GET /subscribers/{id}` creates
+ * a customer RevenueCat does not know (answering 201), which is why the
+ * webhook only ever reads uids an event named. No `X-Platform` header: this
+ * is an informational read and must not move the customer's `last_seen`.
+ */
+export function revenueCatClient(
+  apiKey: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): RevenueCat {
+  return {
+    async customerInfo(appUserId) {
+      // A stall throws, and `index.ts` answers 500 so RevenueCat retries.
+      const res = await fetchFn(`${REVENUECAT_API}/subscribers/${encodeURIComponent(appUserId)}`, {
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        await res.body?.cancel();
+        throw new Error(`RevenueCat customer read failed: HTTP ${res.status}`);
+      }
+      try {
+        return await res.json();
+      } catch {
+        throw new Error("RevenueCat customer read failed: body is not JSON");
+      }
+    },
+  };
+}
 
 /** PostgREST-backed store, authenticated as the service role (bypasses RLS). */
 export function postgrestStore(
@@ -112,15 +159,9 @@ export function postgrestStore(
       const text = await res.text();
       // 23503: foreign_key_violation — the auth user was deleted.
       if (res.status === 409 && text.includes("23503")) return false;
-      throw new Error(`entitlement upsert failed: HTTP ${res.status} ${text}`);
-    },
-    async read(userIds) {
-      const res = await fetchFn(`${base}?select=active,expires_at&user_id=in.(${userIds.join(",")})`, {
-        headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) throw new Error(`entitlement read failed: HTTP ${res.status} ${await res.text()}`);
-      return await res.json();
+      // Only the SQLSTATE: PostgREST's message can quote the row.
+      const code = /"code"\s*:\s*"([0-9A-Z]{5}|PGRST\d+)"/.exec(text)?.[1] ?? "unknown";
+      throw new Error(`entitlement upsert failed: HTTP ${res.status} code ${code}`);
     },
   };
 }

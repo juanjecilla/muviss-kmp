@@ -575,24 +575,39 @@ binary and a patched client skips any check it likes.
 
 | Piece | What it does |
 |---|---|
-| `public.entitlement(user_id, active, expires_at, updated_at, source_event, source_event_at)` | The mirror of RevenueCat's answer. RLS on; a client may **select its own row** and nothing else; there is no insert/update/delete policy, so only the service role writes. A trigger refuses an event older than the one already applied (`source_event_at`), because webhooks arrive at least once and in any order. |
+| `public.entitlement(user_id, active, expires_at, updated_at, source_event, source_event_at)` | The mirror of RevenueCat's answer. RLS on; a client may **select its own row** and nothing else; there is no insert/update/delete policy, so only the service role writes. A trigger refuses an update older than the one already applied (`source_event_at`, which holds the instant of the RevenueCat read the row came from, not the event's timestamp), because webhooks arrive at least once and in any order and two reads can finish in either order. |
 | `public.custom_access_token_hook(event jsonb)` | Supabase Auth's custom access token hook, enabled in `config.toml` (`[auth.hook.custom_access_token]`). Runs on every token GoTrue mints (sign-in and every refresh) and stamps `sync_until` — the grant's end as `YYYY-MM-DDTHH:MM:SSZ`, or `9999-12-31T23:59:59Z` for an active grant with no end. Inactive, expired or absent → the claim is **omitted** (and stripped if it came in). |
 | Every synced table's policy | `auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now()` in both `using` and `with check` (co-watch: `(auth.uid() = user_id or auth.uid() = recipient_id) and …` / `auth.uid() = user_id and …`). Still flat — ADR 0022's invariant 4. A missing claim casts to null and fails closed. |
-| `functions/revenuecat-webhook` | RevenueCat → `entitlement`, as the service role. Checks `Authorization` against `REVENUECAT_WEBHOOK_SECRET` (constant time), only acts on entitlement id `sync`, requires `app_user_id` to be a Supabase uid, answers 200 for event types that do not change access. `REVENUECAT_ALLOWED_ENVIRONMENTS` (default `PRODUCTION`) decides whether `SANDBOX` purchases count. JWT verification is off for this function only. |
+| `functions/revenuecat-webhook` | RevenueCat → `entitlement`, as the service role. Checks `Authorization` against `REVENUECAT_WEBHOOK_SECRET` (constant time), only acts on entitlement id `sync`, requires `app_user_id` to be a Supabase uid, answers 200 for event types that do not change access. Reads each named user's Customer Info from RevenueCat's REST API with `REVENUECAT_SECRET_API_KEY` (a secret key, server-side only; without it every event is answered 500 and nothing is written). `REVENUECAT_ALLOWED_ENVIRONMENTS` (default `PRODUCTION`) decides whether `SANDBOX` purchases count. JWT verification is off for this function only. |
 | `functions/delete-account` | `POST` with the caller's own access token. Resolves the user through GoTrue (`/auth/v1/user`) and hard-deletes exactly that user with the admin API; every table cascades from `auth.users`. Never takes a user id from the request. |
 
-**Event mapping** (`revenuecat-webhook/logic.ts`): `INITIAL_PURCHASE`,
-`RENEWAL`, `UNCANCELLATION`, `NON_RENEWING_PURCHASE`, `PRODUCT_CHANGE`,
-`SUBSCRIPTION_EXTENDED`, `TEMPORARY_ENTITLEMENT_GRANT`, `REFUND_REVERSED` grant
-until `expiration_at_ms` (null = no end). `CANCELLATION` and `BILLING_ISSUE`
-keep access but move its end to `expiration_at_ms` (for `BILLING_ISSUE`, the
-later of that and `grace_period_expiration_at_ms`; null = ends now, never
-"forever"). `EXPIRATION` revokes. `TRANSFER` revokes every Supabase uid in
-`transferred_from` and gives `transferred_to` the best live grant the sources
-held (best effort; #281), unless its `entitlement_ids` list other entitlements
-and not `sync`. A transfer row for a deleted account is skipped, not the whole
-transfer. Everything else, including unknown types, is a 200 no-op. Every
-outbound request from both functions has a 10 s deadline; a stall answers 500.
+**Event mapping** (`revenuecat-webhook/logic.ts`, #1232): an event only says
+*who* to look at. For `INITIAL_PURCHASE`, `RENEWAL`, `UNCANCELLATION`,
+`NON_RENEWING_PURCHASE`, `PRODUCT_CHANGE`, `SUBSCRIPTION_EXTENDED`,
+`TEMPORARY_ENTITLEMENT_GRANT`, `REFUND_REVERSED`, `CANCELLATION`,
+`BILLING_ISSUE` and `EXPIRATION` that concern `sync`, the user is
+`app_user_id`; for `TRANSFER` it is every Supabase uid on both sides, unless
+its `entitlement_ids` list other entitlements and not `sync`. Everything else,
+including unknown types, is a 200 no-op. Each user's row is then whatever
+`GET /v1/subscribers/{app_user_id}` says at that moment: no `sync`
+entitlement → inactive; `expires_date` null → active with no end; otherwise
+the end is the later of `expires_date` and `grace_period_expires_date`. Since
+RevenueCat folds every purchase that grants `sync` into one entitlement, two
+overlapping purchases, events delivered out of order or with equal
+timestamps, and a transfer racing a renewal all land on RevenueCat's current
+answer. The row's `source_event_at` is that read's `request_date_ms`, so the
+trigger also discards a slower, older read that finishes after a newer one
+(two reads in the same millisecond are taken as the same instant).
+
+All reads happen before any write: a failed, timed-out (10 s) or malformed
+read answers 500, RevenueCat retries, and nothing is written. The read
+**creates** a RevenueCat customer it does not know, which is why only uids an
+event named are ever read. While `SANDBOX` is not accepted, a user whose
+`sync` entitlement comes from a sandbox purchase (or from a purchase Customer
+Info cannot place) is skipped, so a sandbox purchase neither grants sync nor
+lowers a stored production grant. A row for a deleted account is skipped, not
+the whole event. Logs carry status codes only, never the key or a payload.
+Every outbound request from both functions has a 10 s deadline.
 
 **What a client sees** (observed against the local stack):
 
@@ -643,7 +658,9 @@ docker run --rm -v "$PWD/supabase/functions:/fn" -w /fn denoland/deno:2.1.4 \
 ```
 
 To exercise the functions against the local stack, put
-`REVENUECAT_WEBHOOK_SECRET=…` (and `REVENUECAT_ALLOWED_ENVIRONMENTS=SANDBOX,PRODUCTION`)
+`REVENUECAT_WEBHOOK_SECRET=…`, `REVENUECAT_SECRET_API_KEY=…` (the webhook
+reads RevenueCat's real API with it; without it every event is a 500) and
+`REVENUECAT_ALLOWED_ENVIRONMENTS=SANDBOX,PRODUCTION`
 in an env file outside the repo and run `supabase functions serve --env-file <it>`;
 they answer on `http://127.0.0.1:54321/functions/v1/<name>`. A local user with
 a password (admin API, `email_confirm: true`) signs in with

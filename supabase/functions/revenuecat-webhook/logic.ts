@@ -1,9 +1,21 @@
-// Pure half of the RevenueCat webhook (ADR 0019): authorization and the
-// mapping from a RevenueCat event to `public.entitlement` rows. No I/O here,
-// so `deno test` covers every decision without a database or a network.
+// Pure half of the RevenueCat webhook (ADR 0019): authorization, which users
+// an event concerns, and the mapping from RevenueCat's Customer Info to a
+// `public.entitlement` row. No I/O here, so `deno test` covers every decision
+// without a database or a network.
 //
-// Payload reference: RevenueCat "Event Types and Fields"
-// (https://www.revenuecat.com/docs/integrations/webhooks/event-types-and-fields).
+// An event is only a signal that something changed. What gets written is
+// never derived from the event's own fields: the handler reads each named
+// user's current Customer Info from RevenueCat's REST API
+// (`GET /v1/subscribers/{app_user_id}`) and writes that (#1232). RevenueCat
+// already folds every purchase that grants `sync` into one entitlement, so
+// overlapping purchases, events delivered out of order or with equal
+// timestamps, and a TRANSFER racing a renewal all resolve to whatever
+// RevenueCat says at the moment of the read.
+//
+// References: RevenueCat "Event Types and Fields"
+// (https://www.revenuecat.com/docs/integrations/webhooks/event-types-and-fields)
+// and the REST API v1 Customer Info model
+// (https://www.revenuecat.com/docs/api-v1/customer-info-model).
 
 /** The RevenueCat entitlement identifier that unlocks sync and co-watch. */
 export const SYNC_ENTITLEMENT_ID = "sync";
@@ -12,6 +24,12 @@ export const SYNC_ENTITLEMENT_ID = "sync";
  * Rendered by the access token hook for an active row with no end date; a
  * row written here with `expires_at: null` and `active: true` means exactly
  * that (a promotional or lifetime grant).
+ *
+ * `source_event_at` is the instant of the RevenueCat read the row came from
+ * (Customer Info's `request_date_ms`), not the event's timestamp: the
+ * `discard_stale_entitlement_event()` trigger refuses an update older than
+ * the stored one, so a slower, older read can never replace a newer one.
+ * `source_event` names the event that prompted the read, for diagnosis.
  */
 export interface EntitlementRow {
   user_id: string;
@@ -24,14 +42,8 @@ export interface EntitlementRow {
 export type Plan =
   | { kind: "ignore"; reason: string }
   | { kind: "reject"; status: number; reason: string }
-  | { kind: "write"; rows: EntitlementRow[] }
-  | {
-    kind: "transfer";
-    from: string[];
-    to: string[];
-    sourceEvent: string;
-    sourceEventAt: string;
-  };
+  /** Read these users' Customer Info from RevenueCat and write what it says. */
+  | { kind: "refresh"; userIds: string[]; sourceEvent: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -39,11 +51,8 @@ export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
 }
 
-/**
- * Events that (re)grant the entitlement up to `expiration_at_ms`. A null
- * expiration on one of these is a grant with no end date.
- */
-const GRANTS = new Set([
+/** Event types after which the `sync` entitlement may have changed. */
+const ACCESS_EVENTS = new Set([
   "INITIAL_PURCHASE",
   "RENEWAL",
   "UNCANCELLATION",
@@ -52,21 +61,10 @@ const GRANTS = new Set([
   "SUBSCRIPTION_EXTENDED",
   "TEMPORARY_ENTITLEMENT_GRANT",
   "REFUND_REVERSED",
+  "CANCELLATION",
+  "BILLING_ISSUE",
+  "EXPIRATION",
 ]);
-
-/**
- * Events that do NOT end access by themselves but may move its end:
- * a cancellation keeps access until the period ends (and a refund sets
- * `expiration_at_ms` to when it took effect); a billing issue keeps it until
- * the later of `expiration_at_ms` and `grace_period_expiration_at_ms`, so a
- * store grace period is never cut short whichever of the two carries it. A
- * null end on one of these is read as "ends now" — never as a grant with no
- * end date.
- */
-const RESCHEDULES = new Set(["CANCELLATION", "BILLING_ISSUE"]);
-
-/** RevenueCat's own word that access is over. */
-const REVOCATIONS = new Set(["EXPIRATION"]);
 
 /**
  * SHA-256 both sides and compare the digests byte by byte without an early
@@ -99,10 +97,6 @@ export function allowedEnvironments(raw: string | undefined): Set<string> {
   return new Set(list.length > 0 ? list : ["PRODUCTION"]);
 }
 
-function iso(ms: number): string {
-  return new Date(ms).toISOString();
-}
-
 function concernsSync(event: Record<string, unknown>): boolean {
   const ids = event.entitlement_ids;
   if (Array.isArray(ids)) return ids.includes(SYNC_ENTITLEMENT_ID);
@@ -112,7 +106,7 @@ function concernsSync(event: Record<string, unknown>): boolean {
 }
 
 /**
- * Decide what one webhook body does to `public.entitlement`.
+ * Decide which users one webhook body concerns.
  *
  * - `reject` for a body that is not a RevenueCat event, or whose
  *   `app_user_id` is not a Supabase auth uid (the client must configure
@@ -121,6 +115,8 @@ function concernsSync(event: Record<string, unknown>): boolean {
  *   point: such an event is a client bug, not a no-op.
  * - `ignore` (answered 200) for event types that do not change access, for
  *   other entitlements, and for environments not allowed here.
+ * - `refresh` names only uids the event itself carries. RevenueCat's read
+ *   creates a customer it does not know, so nothing else is ever read.
  */
 export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
   if (typeof body !== "object" || body === null) {
@@ -148,7 +144,6 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
     return { kind: "reject", status: 400, reason: "no event.id or event.event_timestamp_ms" };
   }
   const sourceEvent = `${type}:${id}`;
-  const sourceEventAt = iso(at);
 
   if (type === "TRANSFER") {
     // A TRANSFER body need not list entitlements; when it does and `sync` is
@@ -158,18 +153,16 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
       return { kind: "ignore", reason: `TRANSFER is not for entitlement ${SYNC_ENTITLEMENT_ID}` };
     }
     const uuids = (v: unknown) => (Array.isArray(v) ? v.filter(isUuid) : []);
-    const from = uuids(e.transferred_from);
-    const to = uuids(e.transferred_to);
-    if (from.length === 0 && to.length === 0) {
+    // Both sides are read: the source may still hold another purchase, and
+    // the destination gets whatever RevenueCat now says it has.
+    const userIds = [...new Set([...uuids(e.transferred_from), ...uuids(e.transferred_to)])];
+    if (userIds.length === 0) {
       return { kind: "ignore", reason: "TRANSFER between no Supabase users" };
     }
-    return { kind: "transfer", from, to, sourceEvent, sourceEventAt };
+    return { kind: "refresh", userIds, sourceEvent };
   }
 
-  const isGrant = GRANTS.has(type);
-  const isReschedule = RESCHEDULES.has(type);
-  const isRevocation = REVOCATIONS.has(type);
-  if (!isGrant && !isReschedule && !isRevocation) {
+  if (!ACCESS_EVENTS.has(type)) {
     return { kind: "ignore", reason: `${type} does not change access` };
   }
   if (!concernsSync(e)) {
@@ -180,73 +173,110 @@ export function plan(body: unknown, allowedEnvs: Set<string>): Plan {
   if (!isUuid(userId)) {
     return { kind: "reject", status: 400, reason: "app_user_id is not a Supabase user id" };
   }
-
-  let expMs = typeof e.expiration_at_ms === "number" ? e.expiration_at_ms : null;
-  const graceMs = typeof e.grace_period_expiration_at_ms === "number" ? e.grace_period_expiration_at_ms : null;
-  if (type === "BILLING_ISSUE" && graceMs !== null) expMs = expMs === null ? graceMs : Math.max(expMs, graceMs);
-  let active: boolean;
-  let expiresAt: string | null;
-  if (isRevocation) {
-    active = false;
-    expiresAt = expMs === null ? sourceEventAt : iso(expMs);
-  } else if (isReschedule) {
-    active = expMs !== null;
-    expiresAt = expMs === null ? sourceEventAt : iso(expMs);
-  } else {
-    active = true;
-    expiresAt = expMs === null ? null : iso(expMs);
-  }
-
-  return {
-    kind: "write",
-    rows: [{ user_id: userId, active, expires_at: expiresAt, source_event: sourceEvent, source_event_at: sourceEventAt }],
-  };
-}
-
-/** What a TRANSFER source currently holds, as read back from the table. */
-export interface HeldGrant {
-  active: boolean;
-  expires_at: string | null;
+  return { kind: "refresh", userIds: [userId], sourceEvent };
 }
 
 /**
- * A TRANSFER moves the store purchase from one App User ID to another; its
- * body does not reliably say what the purchase grants, so the destination
- * takes the best grant any source held (no end date beats any date, a later
- * date beats an earlier one) and every source loses its own.
+ * Customer Info that cannot be read. The message is fixed text: it never
+ * carries the payload, which `index.ts` would otherwise log.
  */
-export function transferRows(
-  p: Extract<Plan, { kind: "transfer" }>,
-  held: HeldGrant[],
-  now: Date,
-): EntitlementRow[] {
-  const live = held.filter((h) => h.active && (h.expires_at === null || new Date(h.expires_at) > now));
-  let best: HeldGrant | null = null;
-  for (const h of live) {
-    if (best === null) best = h;
-    else if (best.expires_at !== null && (h.expires_at === null || new Date(h.expires_at) > new Date(best.expires_at))) {
-      best = h;
-    }
+export class CustomerInfoError extends Error {
+  constructor(what: string) {
+    super(`RevenueCat Customer Info is malformed: ${what}`);
+    this.name = "CustomerInfoError";
   }
-  const rows: EntitlementRow[] = p.from
-    .filter((u) => !p.to.includes(u))
-    .map((u) => ({
-      user_id: u,
-      active: false,
-      expires_at: p.sourceEventAt,
-      source_event: p.sourceEvent,
-      source_event_at: p.sourceEventAt,
-    }));
-  if (best !== null) {
-    for (const u of p.to) {
-      rows.push({
-        user_id: u,
-        active: true,
-        expires_at: best.expires_at,
-        source_event: p.sourceEvent,
-        source_event_at: p.sourceEventAt,
-      });
-    }
+}
+
+export type Snapshot =
+  | { kind: "row"; row: EntitlementRow }
+  | { kind: "skip"; reason: string };
+
+function obj(v: unknown): Record<string, unknown> | null {
+  return typeof v === "object" && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : null;
+}
+
+/** Epoch ms of an ISO date, null for null/absent; throws on anything else. */
+function dateMs(v: unknown, field: string): number | null {
+  if (v === null || v === undefined) return null;
+  const ms = typeof v === "string" ? Date.parse(v) : NaN;
+  if (!Number.isFinite(ms)) throw new CustomerInfoError(field);
+  return ms;
+}
+
+/**
+ * Whether the purchase behind [productId] was made in the sandbox: true,
+ * false, or null when Customer Info does not say.
+ */
+function sandboxPurchase(subscriber: Record<string, unknown>, productId: unknown): boolean | null {
+  if (typeof productId !== "string") return null;
+  const sub = obj(obj(subscriber.subscriptions)?.[productId]);
+  if (sub && typeof sub.is_sandbox === "boolean") return sub.is_sandbox;
+  const non = obj(subscriber.non_subscriptions)?.[productId];
+  if (Array.isArray(non) && non.length > 0) {
+    const flags = non.map((p) => obj(p)?.is_sandbox);
+    if (flags.some((f) => f === true)) return true;
+    if (flags.every((f) => f === false)) return false;
   }
-  return rows;
+  return null;
+}
+
+/**
+ * The row for [userId] from one `GET /v1/subscribers/{id}` response body.
+ *
+ * - No `sync` entitlement: inactive, ending at the read.
+ * - `expires_date` null: active with no end (lifetime or promotional).
+ * - Otherwise it ends at the later of `expires_date` and
+ *   `grace_period_expires_date`, and is active if that is after the read.
+ *
+ * When sandbox purchases are not accepted and the purchase RevenueCat names
+ * for the entitlement is a sandbox one (or Customer Info does not say), the
+ * user is skipped: nothing is written, so a sandbox purchase can neither
+ * grant sync for free nor lower a production grant already stored.
+ */
+export function rowFromCustomerInfo(
+  userId: string,
+  info: unknown,
+  sourceEvent: string,
+  allowSandbox: boolean,
+): Snapshot {
+  const root = obj(info);
+  if (root === null) throw new CustomerInfoError("not an object");
+  const readAt = root.request_date_ms;
+  if (typeof readAt !== "number" || !Number.isFinite(readAt)) throw new CustomerInfoError("request_date_ms");
+  const subscriber = obj(root.subscriber);
+  if (subscriber === null) throw new CustomerInfoError("subscriber");
+  const entitlements = subscriber.entitlements === undefined ? {} : obj(subscriber.entitlements);
+  if (entitlements === null) throw new CustomerInfoError("entitlements");
+  const readAtIso = new Date(readAt).toISOString();
+
+  const raw = entitlements[SYNC_ENTITLEMENT_ID];
+  if (raw === undefined || raw === null) {
+    return {
+      kind: "row",
+      row: { user_id: userId, active: false, expires_at: readAtIso, source_event: sourceEvent, source_event_at: readAtIso },
+    };
+  }
+  const ent = obj(raw);
+  if (ent === null) throw new CustomerInfoError(`entitlements.${SYNC_ENTITLEMENT_ID}`);
+
+  if (!allowSandbox && sandboxPurchase(subscriber, ent.product_identifier) !== false) {
+    return { kind: "skip", reason: "the sync entitlement is not from a production purchase" };
+  }
+
+  const expires = dateMs(ent.expires_date, "expires_date");
+  const grace = dateMs(ent.grace_period_expires_date, "grace_period_expires_date");
+  let active: boolean;
+  let expiresAt: string | null;
+  if (expires === null) {
+    active = true;
+    expiresAt = null;
+  } else {
+    const end = grace === null ? expires : Math.max(expires, grace);
+    active = end > readAt;
+    expiresAt = new Date(end).toISOString();
+  }
+  return {
+    kind: "row",
+    row: { user_id: userId, active, expires_at: expiresAt, source_event: sourceEvent, source_event_at: readAtIso },
+  };
 }
