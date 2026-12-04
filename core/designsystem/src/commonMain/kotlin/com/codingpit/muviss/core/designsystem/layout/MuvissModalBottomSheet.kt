@@ -44,7 +44,7 @@ fun navigationBarBottomHeight(): Dp = WindowInsets.navigationBars.asPaddingValue
 fun MuvissModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    sheetState: SheetState = rememberModalBottomSheetState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val navigationBarBottom = with(LocalDensity.current) { LocalNavigationBarBottomInset.current.roundToPx() }
