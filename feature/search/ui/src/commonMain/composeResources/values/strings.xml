@@ -112,7 +112,7 @@
     <string name="episode_watched_many">You watched this %1$d×</string>
     <string name="episode_watched_again">Watched again</string>
     <string name="episode_mark_watched">Mark watched</string>
-    <string name="episode_log_needs_show">Add the show to log this</string>
+    <string name="episode_log_details_unavailable">Could not load the show's details. Connect to the internet, then try again.</string>
     <string name="undo_last">Undo last</string>
     <!-- Screen-reader state of a season header (EPIC 31b, #164). -->
     <string name="a11y_expanded">Expanded</string>
