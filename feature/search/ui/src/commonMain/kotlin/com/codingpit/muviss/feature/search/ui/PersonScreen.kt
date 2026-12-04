@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.CarouselHeader
@@ -45,6 +46,8 @@ import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.component.PosterCard
 import com.codingpit.muviss.core.designsystem.component.PosterImage
 import com.codingpit.muviss.core.designsystem.component.PosterSize
+import com.codingpit.muviss.core.designsystem.layout.extendIntoTopInset
+import com.codingpit.muviss.core.designsystem.layout.immersiveTopPadding
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.domain.ExternalLinks
 import com.codingpit.muviss.feature.search.domain.Filmography
@@ -85,18 +88,19 @@ fun PersonScreen(
     linkLanguage: String = DEFAULT_LINK_LANGUAGE,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    Box(Modifier.fillMaxSize()) {
+    // Raw, as Detail's is: the screen extends up into the status-bar band ScreenInsets padded, so the scrolled band can
+    // cover the bar too (#1221).
+    val topInset = immersiveTopPadding()
+    Box(Modifier.fillMaxSize().extendIntoTopInset(topInset)) {
         val person = state.person
         val filmography = state.filmography
         when {
             state.loading && person == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).padding(MuvissSpacing.xl))
             state.error != null && person == null -> ErrorState(message = state.error!!, onRetry = viewModel::load, modifier = Modifier.align(Alignment.Center))
-            person != null && filmography != null -> PersonBody(person, filmography, state.libraryIds, onOpenDetail, linkLanguage)
+            person != null && filmography != null -> PersonBody(person, filmography, state.libraryIds, onOpenDetail, linkLanguage, topInset)
         }
-        // The Box already sits below the status-bar band (ScreenInsets pads the NavHost), so the control sits 12 dp into it,
-        // level with Detail's. It used to add the band again through the default, which by the code's arithmetic put it
-        // about twice the band down, over the header and biography (#1221). Not seen on a device yet.
-        BackButton(onBack, topInset = 0.dp)
+        // Level with Detail's: the control sits 12 dp below the status-bar band, which the screen now extends into.
+        BackButton(onBack, topInset = topInset)
     }
 }
 
@@ -107,13 +111,15 @@ internal fun PersonBody(
     libraryIds: Set<MediaId>,
     onOpenDetail: (MediaId) -> Unit,
     linkLanguage: String = DEFAULT_LINK_LANGUAGE,
+    // The status-bar band the screen extends into (see PersonScreen). A parameter because Skiko reports zero insets.
+    topInset: Dp = immersiveTopPadding(),
 ) {
     var onActingTab by rememberSaveable(person.id.toString()) { mutableStateOf(filmography.startsOnActing) }
     val tab = if (onActingTab) filmography.acting else filmography.crew
     val inset = Modifier.padding(horizontal = MuvissSpacing.l)
     val listState = rememberLazyListState()
-    // Past the header is the list under the back control; there is no artwork under the bar here, so the band is just the
-    // control's row (#1221).
+    // Past the header the list runs under the status bar and the back control, so the band covers both (#1221). There is
+    // no artwork here, so the band shows as soon as the list scrolls.
     val artwork = remember { ImmersiveArtwork() }
     val scrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
@@ -124,7 +130,7 @@ internal fun PersonBody(
         LazyColumn(
             Modifier.fillMaxSize().testTag(PERSON_LIST_TAG),
             state = listState,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = MuvissSpacing.xxl, bottom = MuvissSpacing.bottomContent),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = MuvissSpacing.xxl + topInset, bottom = MuvissSpacing.bottomContent),
             verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s),
         ) {
             item(key = "header", contentType = "header") { PersonHeader(person, inset) }
@@ -154,7 +160,7 @@ internal fun PersonBody(
                 CreditEntryRow(entry, inLibrary = entry.title.id in libraryIds, onClick = { onOpenDetail(entry.title.id) }, modifier = inset)
             }
         }
-        ScrolledTopBar(artwork, topInset = 0.dp)
+        ScrolledTopBar(artwork, topInset)
     }
 }
 
