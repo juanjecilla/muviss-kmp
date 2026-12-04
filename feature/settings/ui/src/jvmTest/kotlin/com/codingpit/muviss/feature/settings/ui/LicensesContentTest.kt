@@ -10,11 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -67,6 +70,23 @@ class LicensesContentTest {
         OssLicense("org.slf4j", "slf4j-api", "SLF4J API Module", mit, null),
         OssLicense("androidx.compose.ui", "ui", "Compose UI", apache, null),
     )
+
+    @Test
+    fun the_bar_names_the_screen_as_a_heading() = runComposeUiTest {
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                LicensesPage(
+                    state = licensesStateFor(all, LicenseQuery(), all.licenseNames()),
+                    onBack = {},
+                    onSearch = {},
+                    onLicense = {},
+                    onSort = {},
+                    onClearFilters = {},
+                )
+            }
+        }
+        onNode(hasText("Open source licenses") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+    }
 
     @Composable
     private fun Harness() {

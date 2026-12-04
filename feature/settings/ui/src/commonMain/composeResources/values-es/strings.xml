@@ -210,7 +210,6 @@
     <string name="licenses_sort_button">Ordenar licencias, actual: %1$s</string>
     <string name="licenses_filter_sheet_title">Filtrar por licencia</string>
     <string name="licenses_sort_sheet_title">Ordenar licencias</string>
-    <string name="licenses_back">Atrás</string>
     <string name="licenses_empty">Ninguna licencia coincide con estos filtros</string>
     <string name="licenses_clear">Limpiar</string>
     <string name="licenses_clear_all">Limpiar búsqueda y filtros</string>

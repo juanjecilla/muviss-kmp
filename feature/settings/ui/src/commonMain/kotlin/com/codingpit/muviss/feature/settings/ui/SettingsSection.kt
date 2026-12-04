@@ -33,13 +33,13 @@ fun NavGraphBuilder.settingsSection(
         LicensesScreen(koinViewModel<LicensesViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<MutedGenresRoute> {
-        MutedGenresScreen(koinViewModel<MutedGenresViewModel>())
+        MutedGenresScreen(koinViewModel<MutedGenresViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<TasteProfileRoute> {
-        TasteProfileScreen(koinViewModel<TasteProfileViewModel>())
+        TasteProfileScreen(koinViewModel<TasteProfileViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<ImportRoute> {
         val viewModel = koinViewModel<ImportViewModel>()
-        ImportScreen(viewModel, onDone = { navController.popBackStack() })
+        ImportScreen(viewModel, onBack = { navController.popBackStack() }, onDone = { navController.popBackStack() })
     }
 }
