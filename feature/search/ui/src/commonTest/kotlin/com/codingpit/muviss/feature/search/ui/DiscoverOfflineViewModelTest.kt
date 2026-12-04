@@ -209,28 +209,30 @@ class DiscoverOfflineViewModelTest {
         val settings = FakeMutingApi(MutedGenres(setOf(talk)))
         val gate = CompletableDeferred<Unit>()
         var holding = false
-        val vm = viewModel(
-            FakeRepo(
-                discoverGate = { _, _ -> if (holding) gate.await() },
-                discoverResult = { type, page, _ ->
-                    Result.success(PagedResult(if (type == MediaType.TV) listOf(talkShow, drama) else emptyList(), page, page))
-                },
-            ),
-            cache,
-            FakeClock(epochMs = 1_000L),
-            settings = settings,
+        val repo = FakeRepo(
+            discoverGate = { _, _ -> if (holding) gate.await() },
+            discoverResult = { type, page, _ ->
+                Result.success(PagedResult(if (type == MediaType.TV) listOf(talkShow, drama) else emptyList(), page, page))
+            },
         )
+        val vm = viewModel(repo, cache, FakeClock(epochMs = 1_000L), settings = settings)
         advanceUntilIdle()
         assertEquals(listOf(drama), vm.state.value.popularTv, "the talk show is muted in the stored copy")
+        assertEquals(0, repo.discoverExcluded.size, "a fresh stored copy is shown without a request")
 
         holding = true
         vm.onQueryChange("drama")
         settings.configured.value = MutedGenres.NONE
         vm.onQueryChange("")
         advanceUntilIdle() // the forced refresh is now held on the gate
+        val heldRequests = repo.discoverExcluded.size
+        assertTrue(heldRequests > 0, "the muting change sent the refresh, and it is waiting on the gate")
+
         vm.onQueryChange("dra") // cancels that refresh while it waits
         vm.onQueryChange("")
         advanceUntilIdle()
+        assertTrue(repo.discoverExcluded.size > heldRequests, "clearing the query sent a new discover request after the cancelled one")
+
         gate.complete(Unit)
         advanceUntilIdle()
 
