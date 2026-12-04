@@ -168,6 +168,11 @@ internal object TmdbMapper {
         )
     }
 
+    /** The region's catalogue in TMDB's display-priority order (ties by name, so the order is stable across calls). */
+    fun watchProviderCatalogToModel(dto: TmdbWatchProviderCatalogDto): List<WatchProvider> = dto.results
+        .sortedWith(compareBy<TmdbCatalogProviderDto> { it.displayPriority }.thenBy { it.providerName })
+        .map { WatchProvider(id = it.providerId.toString(), name = it.providerName, logoUrl = logoUrl(it.logoPath)) }
+
     private fun TmdbWatchProviderDto.toModel() = WatchProvider(
         id = providerId.toString(),
         name = providerName,

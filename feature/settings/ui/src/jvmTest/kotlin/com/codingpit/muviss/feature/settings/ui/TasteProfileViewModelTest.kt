@@ -6,14 +6,17 @@ import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.domain.AppSettings
 import com.codingpit.muviss.feature.settings.domain.GenreCatalog
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
+import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
 import com.codingpit.muviss.feature.settings.domain.TasteCatalog
+import com.codingpit.muviss.feature.settings.domain.WatchProviderCatalog
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MetadataError
+import com.codingpit.muviss.models.WatchProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +49,20 @@ private class FakeCatalog(var failure: Throwable? = null) : GenreCatalog {
     override suspend fun examples(type: MediaType, genreId: String, limit: Int): Result<List<MediaSummary>> = Result.success(emptyList())
 }
 
+/** TMDB's service lists per region and media type; a region absent from [byRegion] fails, as an offline call does. */
+private class FakeServices(val byRegion: Map<String, List<WatchProvider>>) : WatchProviderCatalog {
+    var offline = false
+    val asked = mutableListOf<String>()
+
+    override suspend fun providers(type: MediaType, region: String): Result<List<WatchProvider>> {
+        asked += region
+        val listed = byRegion[region]
+        return if (offline || listed == null) Result.failure(MetadataError.Offline()) else Result.success(listed)
+    }
+}
+
+private fun service(id: String, name: String) = WatchProvider(id = id, name = name)
+
 /**
  * The editor's view model over fakes: what is liked, what is muted and what TMDB offers
  * combine into the chips the screen draws.
@@ -62,9 +79,11 @@ class TasteProfileViewModelTest {
         api: TasteProfileApi,
         muted: Set<GenreKey>,
         catalog: GenreCatalog,
+        services: WatchProviderCatalog = FakeServices(emptyMap()),
+        region: String = "US",
     ): Pair<TasteProfileViewModel, FakeRepository> {
-        val repository = FakeRepository(AppSettings(mutedGenres = muted.map { MutedGenreEntry(it, "") }))
-        val vm = TasteProfileViewModel(api, ObserveSettingsUseCase(repository), LoadGenresUseCase(catalog))
+        val repository = FakeRepository(AppSettings(region = region, mutedGenres = muted.map { MutedGenreEntry(it, "") }))
+        val vm = TasteProfileViewModel(api, ObserveSettingsUseCase(repository), LoadGenresUseCase(catalog), LoadServiceCatalogUseCase(services))
         return vm to repository
     }
 
@@ -146,5 +165,55 @@ class TasteProfileViewModelTest {
         val (vm, _) = viewModel(api, emptySet(), FakeCatalog())
 
         assertEquals(listOf("movie:28"), vm.state.first { !it.loading }.movieGenres.map { it.item.value })
+    }
+
+    @Test
+    fun the_editor_lists_the_services_tmdb_offers_in_the_region() = runTest {
+        val services = FakeServices(mapOf("ES" to listOf(service("119", "Amazon Prime Video"), service("8", "Netflix"))))
+        val (vm, _) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "ES")
+
+        val state = vm.state.first { !it.loading }
+
+        assertEquals(listOf("119", "8"), state.services.map { it.item.value }, "TMDB order is kept")
+        assertFalse(state.services.any { it.item.value == "15" }, "Hulu is not offered in Spain, so it is not listed")
+        assertEquals("Amazon Prime Video", state.services.single { it.item.value == "119" }.item.label)
+    }
+
+    @Test
+    fun a_saved_service_the_region_does_not_list_is_still_offered_so_it_can_be_unliked() = runTest {
+        val hulu = TasteItem(TasteKind.SERVICE, "15", "Hulu")
+        val api = FakeTasteApi().apply { liked.value = listOf(hulu) }
+        val services = FakeServices(mapOf("ES" to listOf(service("8", "Netflix"))))
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), services, region = "ES")
+
+        val state = vm.state.first { !it.loading }
+
+        val saved = state.services.single { it.item.value == "15" }
+        assertTrue(saved.liked)
+        assertEquals(listOf("8", "15"), state.services.map { it.item.value })
+    }
+
+    @Test
+    fun offline_the_fixed_services_are_offered_and_a_saved_one_is_not_lost() = runTest {
+        val netflix = TasteItem(TasteKind.SERVICE, "8", "Netflix")
+        val api = FakeTasteApi().apply { liked.value = listOf(netflix) }
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), FakeServices(emptyMap()))
+
+        val state = vm.state.first { !it.loading }
+
+        assertEquals(TasteCatalog.services.map { it.id }, state.services.map { it.item.id })
+        assertTrue(state.services.single { it.item.id == netflix.id }.liked)
+    }
+
+    @Test
+    fun changing_region_reloads_the_services_for_the_new_region() = runTest {
+        val services = FakeServices(mapOf("US" to listOf(service("15", "Hulu")), "ES" to listOf(service("2241", "Movistar Plus+"))))
+        val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "US")
+        assertEquals(listOf("15"), vm.state.first { !it.loading }.services.map { it.item.value })
+
+        repository.settings.value = repository.settings.value.copy(region = "ES")
+
+        assertEquals(listOf("2241"), vm.state.value.services.map { it.item.value })
+        assertEquals(listOf("US", "US", "ES", "ES"), services.asked)
     }
 }

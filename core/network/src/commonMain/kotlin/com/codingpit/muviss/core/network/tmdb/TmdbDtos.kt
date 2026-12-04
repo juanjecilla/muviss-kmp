@@ -217,6 +217,21 @@ internal data class TmdbWatchProviderDto(
     @SerialName("logo_path") val logoPath: String? = null,
 )
 
+/** `/watch/providers/{movie|tv}?watch_region=`: every service TMDB lists in that region (#585). */
+@Serializable
+internal data class TmdbWatchProviderCatalogDto(
+    val results: List<TmdbCatalogProviderDto> = emptyList(),
+)
+
+/** One entry of [TmdbWatchProviderCatalogDto]. [displayPriority] orders the list; lower is more common. */
+@Serializable
+internal data class TmdbCatalogProviderDto(
+    @SerialName("provider_id") val providerId: Long,
+    @SerialName("provider_name") val providerName: String,
+    @SerialName("logo_path") val logoPath: String? = null,
+    @SerialName("display_priority") val displayPriority: Int = Int.MAX_VALUE,
+)
+
 /** One region's entry in `/{movie|tv}/{id}/watch/providers`'s `results` map. */
 @Serializable
 internal data class TmdbWatchProviderRegionDto(
