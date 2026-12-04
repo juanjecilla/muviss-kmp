@@ -1,6 +1,6 @@
 # Privacy Policy — Muviss
 
-_Last updated: 2026-10-22._
+_Last updated: 2026-12-03._
 
 Muviss is a personal, offline-first tracker for movies and TV shows. There are
 no user accounts, no social features, and no analytics/advertising SDKs. This
@@ -176,22 +176,21 @@ the computer that holds an iPhone backup).
 exception: it lives outside the app, so deleting data in Muviss cannot remove it. It can
 exist in up to three places: with the form provider, in the notification email
 the provider sends us, and, if it was copied there, in a public issue (its
-text only, never your email address). Ask us through the contact below and we
-will delete all three: the response at the provider, the email, and the issue
-or the copied text in it. The
-issue tracker is public, so do not put your email address or the text of the
-request or report in that issue: say only that you want one deleted, and we will
-reply there with a private way to identify it.)
+text only, never your email address). Write to support@muvissapp.com, which is
+private, and we will delete all three: the response at the provider, the email,
+and the issue or the copied text in it. Do not put your email address or the
+text of a request or report in a public issue. If you already have, write to
+that address instead and say which issue it is.)
 Settings → Data → Export saves a copy first if you might want it back.
 
 ## Contact
 
 Muviss is developed by Juanje Cilla. The [support page](https://muvissapp.com/support/)
-lists how to reach the developer. Email is the private channel. The in-app forms
-are for bug reports and feature requests, and what you write in them may be
-copied to the public issue tracker (see above).
+lists how to reach the developer. Email is the private channel: support@muvissapp.com.
+The in-app forms are for bug reports and feature requests, and what you write in
+them may be copied to the public issue tracker (see above).
 For a question about your data, or to ask for something you sent through a form
-to be deleted, use the email address there rather than a public GitHub issue.
+to be deleted, write to support@muvissapp.com rather than a public GitHub issue.
 The project's GitHub repository also takes issues for anything that is fine to
 say in public.
 

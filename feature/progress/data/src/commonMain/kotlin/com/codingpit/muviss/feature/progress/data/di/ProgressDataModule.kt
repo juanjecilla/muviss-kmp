@@ -78,8 +78,8 @@ val progressDataModule: Module = module {
     factory { TickMovieUseCase(get(), get()) }
     factory { LibraryTickWrites(get(), get(), get(), get(), get()) }
     // `{ get() }`: resolved per call, the same construction cycle as WatchNextUseCase.
-    factory { TickAddingToLibraryUseCase(get(), { get() }, get(), get()) }
-    factory { ProgressTicks(get(), get(), get(), get(), get()) }
+    factory { TickAddingToLibraryUseCase(get(), { get() }, get(), get(), get()) }
+    factory { ProgressTicks(get(), get(), get(), get(), get(), get()) }
     factory { MarkSeasonAiredSeenUseCase(get(), get()) }
     factory { MarkShowAiredSeenUseCase(get(), get()) }
     factory { UnmarkSeasonsUseCase(get()) }

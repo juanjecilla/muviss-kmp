@@ -56,15 +56,19 @@ class PickSession private constructor(
     /** How many questions have been shown so far (answered or skipped). */
     val asked: Int get() = shown
 
-    /** Records [answer] to the current question. An answer to a different question is a programming error. */
+    /**
+     * Records [answer] to the current question. A finished session returns itself: an answer that lands after the
+     * last question (a double tap, a late event) changes nothing and must not throw (#1164). An answer to a question
+     * that is not the current one is a programming error, and the caller is expected to drop it before it gets here.
+     */
     fun answer(answer: PickAnswer): PickSession {
-        val current = requireNotNull(question) { "the session is complete" }
+        val current = question ?: return this
         require(answer.question == current) { "asked $current, got ${answer.question}" }
         return advance(answer.applyTo(criteria), current)
     }
 
-    /** Skips the current question: no constraint, one slot spent. */
-    fun skip(): PickSession = advance(criteria, requireNotNull(question) { "the session is complete" })
+    /** Skips the current question: no constraint, one slot spent. A finished session returns itself (#1164). */
+    fun skip(): PickSession = advance(criteria, question ?: return this)
 
     private fun advance(next: PickCriteria, done: PickQuestion) = PickSession(context, next, shown + 1, settled + done)
 

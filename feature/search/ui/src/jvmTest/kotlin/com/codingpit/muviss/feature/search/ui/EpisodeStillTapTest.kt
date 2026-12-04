@@ -16,6 +16,7 @@ import com.codingpit.muviss.core.common.SystemClock
 import com.codingpit.muviss.core.designsystem.component.PosterSize
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase
+import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.ImageKind
@@ -90,7 +91,7 @@ private fun EpisodeWithStill(stillUrl: String, onOpenImage: (ImageKind, String) 
     val repo = FakeEpisodeRepo(
         Result.success(EpisodeDetails(id = id, name = "The Long Night", seasonNumber = 3, episodeNumber = 9, stillUrl = stillUrl)),
     )
-    val viewModel = EpisodeDetailViewModel(id, EpisodeDetailUseCase(repo), FakeProgressApi(), SystemClock())
+    val viewModel = EpisodeDetailViewModel(id, EpisodeDetailUseCase(repo), MediaDetailUseCase(repo), FakeProgressApi(), FakeCollectionApi(), SystemClock())
     MuvissTheme(darkTheme = true) {
         EpisodeDetailScreen(viewModel = viewModel, onBack = {}, onOpenImage = onOpenImage)
     }
