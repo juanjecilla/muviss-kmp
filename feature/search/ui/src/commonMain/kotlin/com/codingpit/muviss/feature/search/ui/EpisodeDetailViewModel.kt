@@ -144,6 +144,11 @@ class EpisodeDetailViewModel(
         }
     }
 
+    /** Asks again for the show's details, after a failed load left the tick disabled (ADR 0037). */
+    fun retryLibrary() {
+        viewModelScope.launchReporting { refreshLibrary() }
+    }
+
     /** Drops the most recent viewing only — the same "that tick was a mistake" as the detail screen. */
     fun undoLatestPlay() {
         viewModelScope.launchReporting { progressApi.removeLatestPlay(episodeId) }

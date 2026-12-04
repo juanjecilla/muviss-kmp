@@ -49,12 +49,18 @@ internal class FakeEpisodeRepo(private val result: Result<EpisodeDetails>) : Sea
 
 /**
  * Answers the show's `details`: the n-th request awaits the n-th of [answers], and every request past the last awaits
- * the last. The Episode Detail tests that add a show use it.
+ * the last. The Episode Detail tests that add a show use it; a test may replace [answers] to change what comes next.
  */
-private class FakeShowRepo(private val answers: List<CompletableDeferred<Result<MediaDetails>>>) : SearchRepository by FakeEpisodeRepo(Result.failure(MetadataError.NotFound())) {
+private class FakeShowRepo(var answers: List<CompletableDeferred<Result<MediaDetails>>>) : SearchRepository by FakeEpisodeRepo(Result.failure(MetadataError.NotFound())) {
     private var requests = 0
 
     override suspend fun details(id: MediaId) = answers[minOf(requests++, answers.lastIndex)].await()
+
+    /** Every later request gets [result]. */
+    fun answerFromNowOn(result: Result<MediaDetails>) {
+        answers = listOf(CompletableDeferred(result))
+        requests = 0
+    }
 }
 
 class EpisodeDetailViewModelTest {
@@ -405,6 +411,32 @@ class EpisodeDetailViewModelTest {
         vm.recordRewatch()
         advanceUntilIdle()
 
+        assertEquals(1, vm.state.value.playCount)
+    }
+
+    @Test
+    fun retrying_the_show_details_enables_the_tick_once_they_load() = runTest {
+        val library = FakeCollectionApi()
+        val shows = FakeShowRepo(listOf(CompletableDeferred(Result.failure(MetadataError.Offline()))))
+        val progressApi = FakeProgressApi()
+        val vm = EpisodeDetailViewModel(
+            episodeId,
+            EpisodeDetailUseCase(FakeEpisodeRepo(Result.success(details))),
+            MediaDetailUseCase(shows),
+            progressApi.over(library),
+            library,
+            UtcClock,
+        )
+        advanceUntilIdle()
+        assertEquals(false, vm.state.value.canLog)
+
+        shows.answerFromNowOn(Result.success(gameOfThrones))
+        vm.retryLibrary()
+        advanceUntilIdle()
+
+        assertEquals(true, vm.state.value.canLog, "a retry that loads the show's details offers the tick again")
+        vm.recordRewatch()
+        advanceUntilIdle()
         assertEquals(1, vm.state.value.playCount)
     }
 }
