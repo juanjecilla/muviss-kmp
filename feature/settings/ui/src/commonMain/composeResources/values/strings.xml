@@ -202,12 +202,14 @@
         <item quantity="one">%1$d result</item>
         <item quantity="other">%1$d results</item>
     </plurals>
-    <string name="licenses_sort_format">Sort: %1$s</string>
     <string name="licenses_sort_name_asc">Name, A to Z</string>
     <string name="licenses_sort_name_desc">Name, Z to A</string>
     <string name="licenses_sort_license_asc">License, A to Z</string>
     <string name="licenses_sort_license_desc">License, Z to A</string>
-    <string name="licenses_filter_format">License: %1$s</string>
+    <string name="licenses_filter_button">Filter licenses, current: %1$s</string>
+    <string name="licenses_sort_button">Sort licenses, current: %1$s</string>
+    <string name="licenses_filter_sheet_title">Filter by license</string>
+    <string name="licenses_sort_sheet_title">Sort licenses</string>
     <string name="licenses_empty">No license matches these filters</string>
     <string name="licenses_clear">Clear</string>
     <string name="licenses_clear_all">Clear search and filters</string>

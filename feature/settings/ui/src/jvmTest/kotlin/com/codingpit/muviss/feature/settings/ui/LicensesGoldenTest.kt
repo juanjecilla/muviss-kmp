@@ -20,8 +20,9 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 
 /**
- * About > Licenses with the MIT filter chosen and sorted by license: the search field, the filter row, the result bar
- * and the first rows of the list. Renders the stateless [LicensesContent] over the real generated list.
+ * About > Licenses with the MIT filter and a license sort applied: the search field, the filter and sort icon buttons
+ * with their active badges, the result bar and the first rows of the list. Renders the stateless [LicensesContent] over
+ * the real generated list. The filter sheet is framed on its own, since a modal's window is laid out outside a frame.
  *
  * `darkTheme` is passed explicitly, as CLAUDE.md asks; the Locale is pinned to US like the other settings goldens.
  */
@@ -39,6 +40,24 @@ class LicensesGoldenTest {
     fun tearDown() {
         Dispatchers.resetMain()
         Locale.setDefault(original)
+    }
+
+    @Test
+    fun licenses_filter_sheet_light() = runComposeUiTest {
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                GoldenSurface {
+                    LicenseFilterSheetContent(
+                        licenses = ossLicenses.licenseNames(),
+                        selected = "MIT License",
+                        onDismiss = {},
+                        onChoose = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        assertMatchesGolden("licenses-filter-sheet", tolerance = LICENSES_TOLERANCE)
     }
 
     @Test

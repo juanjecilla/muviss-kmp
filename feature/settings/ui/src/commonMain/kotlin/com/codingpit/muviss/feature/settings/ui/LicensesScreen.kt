@@ -1,19 +1,29 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,10 +33,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.OssLicense
@@ -35,14 +54,16 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_cle
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_clear_all
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_empty
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_filter_all
-import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_filter_format
+import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_filter_button
+import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_filter_sheet_title
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_results
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_search_label
-import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_format
+import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_button
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_license_asc
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_license_desc
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_name_asc
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_name_desc
+import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_sort_sheet_title
 import kotlinx.serialization.Serializable
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
@@ -54,18 +75,19 @@ data object LicensesRoute
 const val LICENSES_SEARCH_TAG = "licensesSearch"
 const val LICENSES_LIST_TAG = "licensesList"
 const val LICENSES_EMPTY_TAG = "licensesEmpty"
-const val LICENSES_LICENSE_MENU_TAG = "licensesLicenseMenu"
-const val LICENSES_SORT_MENU_TAG = "licensesSortMenu"
+const val LICENSES_FILTER_BUTTON_TAG = "licensesFilterButton"
+const val LICENSES_SORT_BUTTON_TAG = "licensesSortButton"
+const val LICENSES_SHEET_LIST_TAG = "licensesSheetList"
 
-/** Test tag of a license menu entry; null is the "All" entry. */
+/** Test tag of a license option in the filter sheet; null is the "All" option. */
 fun licenseOptionTag(license: String?): String = "licenseOption-${license ?: "all"}"
 
-/** Test tag of a sort menu entry. */
+/** Test tag of a sort option in the sort sheet. */
 fun sortOptionTag(sort: LicenseSort): String = "sortOption-${sort.name}"
 
 /**
- * Every OSS dependency this app ships and its license (see `OssLicenses.kt`), with a search, a license filter and a
- * sort. The list is lazy; only the controls above it are fixed.
+ * Every OSS dependency this app ships and its license (see `OssLicenses.kt`), with a search, and two icon buttons that
+ * open the license filter and the sort in a bottom sheet. The list is lazy; only the controls above it are fixed.
  */
 @Composable
 fun LicensesScreen(viewModel: LicensesViewModel) {
@@ -79,7 +101,8 @@ fun LicensesScreen(viewModel: LicensesViewModel) {
     )
 }
 
-/** Stateless so the tests and the screenshot render exactly what ships. */
+/** Stateless so the tests and the screenshot render exactly what ships. Only which sheet is open is kept here. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LicensesContent(
     state: LicensesUiState,
@@ -88,34 +111,37 @@ fun LicensesContent(
     onSort: (LicenseSort) -> Unit,
     onClearFilters: () -> Unit,
 ) {
+    var filterSheetOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    val allLabel = stringResource(Res.string.licenses_filter_all)
+    val licenseLabel = state.query.license ?: allLabel
+    val sortName = sortLabel(state.query.sort)
+
     Column(Modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l)) {
-        OutlinedTextField(
-            value = state.query.text,
-            onValueChange = onSearch,
-            label = { Text(stringResource(Res.string.licenses_search_label)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(top = MuvissSpacing.s).testTag(LICENSES_SEARCH_TAG),
-        )
         Row(
-            Modifier.fillMaxWidth().padding(top = MuvissSpacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s),
+            Modifier.fillMaxWidth().padding(top = MuvissSpacing.s),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val all = stringResource(Res.string.licenses_filter_all)
-            ChoiceMenu(
-                text = stringResource(Res.string.licenses_filter_format, state.query.license ?: all),
-                options = listOf<Pair<String?, String>>(null to all) + state.licenses.map { it to it },
-                onChoose = onLicense,
-                optionTag = ::licenseOptionTag,
-                triggerTag = LICENSES_LICENSE_MENU_TAG,
-                modifier = Modifier.weight(1f),
+            OutlinedTextField(
+                value = state.query.text,
+                onValueChange = onSearch,
+                label = { Text(stringResource(Res.string.licenses_search_label)) },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag(LICENSES_SEARCH_TAG),
             )
-            ChoiceMenu(
-                text = stringResource(Res.string.licenses_sort_format, sortLabel(state.query.sort)),
-                options = LicenseSort.entries.map { it to sortLabel(it) },
-                onChoose = onSort,
-                optionTag = ::sortOptionTag,
-                triggerTag = LICENSES_SORT_MENU_TAG,
-                modifier = Modifier.weight(1f),
+            ControlIconButton(
+                icon = MuvissIcons.Filter,
+                description = stringResource(Res.string.licenses_filter_button, licenseLabel),
+                active = state.query.license != null,
+                tag = LICENSES_FILTER_BUTTON_TAG,
+                onClick = { filterSheetOpen = true },
+            )
+            ControlIconButton(
+                icon = MuvissIcons.Sort,
+                description = stringResource(Res.string.licenses_sort_button, sortName),
+                active = state.query.sort != LicenseSort.NAME_ASC,
+                tag = LICENSES_SORT_BUTTON_TAG,
+                onClick = { sortSheetOpen = true },
             )
         }
         ResultBar(state, onClearFilters)
@@ -130,34 +156,133 @@ fun LicensesContent(
             }
         }
     }
+
+    if (filterSheetOpen) {
+        ModalBottomSheet(onDismissRequest = { filterSheetOpen = false }) {
+            LicenseFilterSheetContent(
+                licenses = state.licenses,
+                selected = state.query.license,
+                onDismiss = { filterSheetOpen = false },
+                onChoose = {
+                    onLicense(it)
+                    filterSheetOpen = false
+                },
+            )
+        }
+    }
+    if (sortSheetOpen) {
+        ModalBottomSheet(onDismissRequest = { sortSheetOpen = false }) {
+            LicenseSortSheetContent(
+                selected = state.query.sort,
+                onDismiss = { sortSheetOpen = false },
+                onChoose = {
+                    onSort(it)
+                    sortSheetOpen = false
+                },
+            )
+        }
+    }
 }
 
-/** A text button that opens a menu of [options]; the menu closes on a choice. */
+/**
+ * The license filter sheet's content, without the modal chrome: the golden frames this directly, since a modal's window
+ * is laid out outside a test frame.
+ */
 @Composable
-private fun <T> ChoiceMenu(
-    text: String,
+internal fun LicenseFilterSheetContent(licenses: List<String>, selected: String?, onDismiss: () -> Unit, onChoose: (String?) -> Unit) {
+    val all = stringResource(Res.string.licenses_filter_all)
+    SheetOptions(
+        title = stringResource(Res.string.licenses_filter_sheet_title),
+        options = listOf<Pair<String?, String>>(null to all) + licenses.map { it to it },
+        selected = selected,
+        onDismiss = onDismiss,
+        onChoose = onChoose,
+        optionTag = ::licenseOptionTag,
+    )
+}
+
+/** The sort sheet's content, without the modal chrome (see [LicenseFilterSheetContent]). */
+@Composable
+internal fun LicenseSortSheetContent(selected: LicenseSort, onDismiss: () -> Unit, onChoose: (LicenseSort) -> Unit) {
+    SheetOptions(
+        title = stringResource(Res.string.licenses_sort_sheet_title),
+        options = LicenseSort.entries.map { it to sortLabel(it) },
+        selected = selected,
+        onDismiss = onDismiss,
+        onChoose = onChoose,
+        optionTag = ::sortOptionTag,
+    )
+}
+
+/**
+ * A heading and one single-select group of options. The selected option carries `selected` in its semantics through
+ * `selectable`, and choosing one applies it; the caller closes the sheet.
+ */
+@Composable
+private fun <T> SheetOptions(
+    title: String,
     options: List<Pair<T, String>>,
+    selected: T,
+    onDismiss: () -> Unit,
     onChoose: (T) -> Unit,
     optionTag: (T) -> String,
-    triggerTag: String,
-    modifier: Modifier,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box(modifier) {
-        TextButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().testTag(triggerTag)) {
-            Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    LazyColumn(
+        Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .selectableGroup()
+            .testTag(LICENSES_SHEET_LIST_TAG)
+            // The sheet's own Escape, for a keyboard or desktop user whose focus is in the list. The modal also
+            // dismisses on Escape where the platform routes it; this makes the answer the same either way.
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            },
+        contentPadding = PaddingValues(horizontal = MuvissSpacing.l, vertical = MuvissSpacing.s),
+    ) {
+        item(key = "title") {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(bottom = MuvissSpacing.s).semantics { heading() },
+            )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { (value, label) ->
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        open = false
-                        onChoose(value)
-                    },
-                    modifier = Modifier.testTag(optionTag(value)),
-                )
+        items(options, key = { optionTag(it.first) }) { (value, label) ->
+            val isSelected = value == selected
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .selectable(selected = isSelected, onClick = { onChoose(value) }, role = Role.RadioButton)
+                    .testTag(optionTag(value)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = isSelected, onClick = null)
+                // Wraps rather than truncates: a dual-license name or a long library name must stay whole.
+                Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = MuvissSpacing.s))
             }
+        }
+    }
+}
+
+/**
+ * A 48dp icon button whose current choice is in its description. [active] adds a badge dot, so a filter or a
+ * non-default sort reads without colour: the dot is a shape, and the tint changes too.
+ */
+@Composable
+private fun ControlIconButton(icon: ImageVector, description: String, active: Boolean, tag: String, onClick: () -> Unit) {
+    BadgedBox(badge = { if (active) Badge() }) {
+        IconButton(onClick = onClick, modifier = Modifier.size(48.dp).testTag(tag)) {
+            Icon(
+                icon,
+                contentDescription = description,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
