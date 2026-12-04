@@ -71,6 +71,15 @@ Deno.test("a token GoTrue refuses deletes nothing", async () => {
   assertEquals(calls.length, 1);
 });
 
+Deno.test("a GoTrue outage is a 502, not an invalid session, and deletes nothing", async () => {
+  for (const status of [500, 503]) {
+    const { f, calls } = fakeFetch(status, { msg: "upstream" });
+    const res = await handle(req("Bearer x"), deps(f));
+    assertEquals(res.status, 502, String(status));
+    assertEquals(calls.length, 1, String(status));
+  }
+});
+
 Deno.test("a user payload without a uuid deletes nothing", async () => {
   const { f, calls } = fakeFetch(200, { id: "../users" });
   const res = await handle(req("Bearer x"), deps(f));

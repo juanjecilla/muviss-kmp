@@ -54,6 +54,9 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   });
   if (!who.ok) {
     await who.body?.cancel();
+    // A GoTrue outage says nothing about the token: answering 401 would make the
+    // client treat a live session as a dead one.
+    if (who.status >= 500) return json(502, { error: "auth unavailable" });
     return json(401, { error: "invalid session" });
   }
   const user = await who.json() as { id?: unknown };

@@ -61,6 +61,10 @@ const ACCESS_EVENTS = new Set([
   "SUBSCRIPTION_EXTENDED",
   "TEMPORARY_ENTITLEMENT_GRANT",
   "REFUND_REVERSED",
+  // RevenueCat reports a refund as CANCELLATION (cancel_reason CUSTOMER_SUPPORT).
+  // Listed in case a REFUND type is ever sent: an access event only triggers a
+  // read of Customer Info, so a type that never arrives costs nothing.
+  "REFUND",
   "CANCELLATION",
   "BILLING_ISSUE",
   "EXPIRATION",
@@ -213,8 +217,9 @@ function sandboxPurchase(subscriber: Record<string, unknown>, productId: unknown
   // Google Play products are `<subscription_id>:<base_plan_id>` in RevenueCat
   // (since 2023) while the entitlement names the subscription id and, in
   // `product_plan_identifier`, the base plan; accept either keying.
-  const keys = [productId];
-  if (typeof planId === "string") keys.push(`${productId}:${planId}`);
+  // The plan-specific key first: it is the entitlement's own purchase, and a
+  // production entry under the bare id must not vouch for a sandbox plan.
+  const keys = typeof planId === "string" ? [`${productId}:${planId}`, productId] : [productId];
   for (const key of keys) {
     const sub = obj(subs[key]);
     if (sub && typeof sub.is_sandbox === "boolean") return sub.is_sandbox;

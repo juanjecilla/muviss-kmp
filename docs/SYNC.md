@@ -584,8 +584,9 @@ binary and a patched client skips any check it likes.
 **Event mapping** (`revenuecat-webhook/logic.ts`, #1232): an event only says
 *who* to look at. For `INITIAL_PURCHASE`, `RENEWAL`, `UNCANCELLATION`,
 `NON_RENEWING_PURCHASE`, `PRODUCT_CHANGE`, `SUBSCRIPTION_EXTENDED`,
-`TEMPORARY_ENTITLEMENT_GRANT`, `REFUND_REVERSED`, `CANCELLATION`,
-`BILLING_ISSUE` and `EXPIRATION` that concern `sync`, the user is
+`TEMPORARY_ENTITLEMENT_GRANT`, `REFUND_REVERSED`, `CANCELLATION` (how a
+refund arrives), `REFUND`, `BILLING_ISSUE` and `EXPIRATION` that concern
+`sync`, the user is
 `app_user_id`; for `TRANSFER` it is every Supabase uid on both sides, unless
 its `entitlement_ids` list other entitlements and not `sync`. Everything else,
 including unknown types, is a 200 no-op. Each user's row is then whatever

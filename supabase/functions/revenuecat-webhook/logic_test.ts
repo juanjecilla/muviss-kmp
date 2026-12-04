@@ -33,6 +33,7 @@ Deno.test("every access event refreshes the user it names, whatever its own date
       "SUBSCRIPTION_EXTENDED",
       "TEMPORARY_ENTITLEMENT_GRANT",
       "REFUND_REVERSED",
+      "REFUND",
       "CANCELLATION",
       "BILLING_ISSUE",
       "EXPIRATION",
@@ -172,6 +173,9 @@ Deno.test("a sandbox grant is skipped unless sandbox is accepted", () => {
   assertEquals(row(play({ "sync:monthly": { is_sandbox: false } })).active, true);
   assertEquals(row(play({ sync: { is_sandbox: false } })).active, true);
   assertEquals(rowFromCustomerInfo(U1, play({ "sync:monthly": { is_sandbox: true } }), "RENEWAL:evt-1", false).kind, "skip");
+  // The entitlement's own plan decides; a production entry under the bare id must not mask it.
+  const masked = play({ sync: { is_sandbox: false }, "sync:monthly": { is_sandbox: true } });
+  assertEquals(rowFromCustomerInfo(U1, masked, "RENEWAL:evt-1", false).kind, "skip");
   const unplanned = customerInfo({
     sync: { expires_date: iso(EXP), product_identifier: "sync" },
     subscriptions: { "sync:yearly": { is_sandbox: false } },
