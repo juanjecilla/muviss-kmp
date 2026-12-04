@@ -174,20 +174,68 @@ val ossLicensesSource =
 // Resolved at configuration time, so the task actions below capture plain values and not this script.
 val ossLicenseReportFiles: List<Pair<String, File>> = ossLicenseTargets.map { it.label to it.report }
 
+// The runtime dependencies licensee cannot see (#825): the npm packages each web target ships and the Sentry Cocoa
+// SDK the iOS app links. They are checked by OssNonMavenLicenses (build-logic) against what the build declares, not
+// against a report. The npm runtime set is the `dependencies` of the package.json Kotlin/JS generates for :app:webApp
+// (hence the two dependsOn below), closed over that target's checked-in yarn lock.
+class WebNpmTarget(val label: String, val generatedPackageJson: File, val yarnLock: File)
+
+val webNpmTargets = listOf(
+    WebNpmTarget(
+        label = "web JS",
+        generatedPackageJson = rootProject.file("build/js/packages/Muviss-app-webApp/package.json"),
+        yarnLock = rootProject.file("kotlin-js-store/yarn.lock"),
+    ),
+    WebNpmTarget(
+        label = "web Wasm",
+        generatedPackageJson = rootProject.file("build/wasm/packages/Muviss-app-webApp/package.json"),
+        yarnLock = rootProject.file("kotlin-js-store/wasm/yarn.lock"),
+    ),
+)
+val sentryBrowserSdkSource =
+    rootProject.file("core/common/src/webMain/kotlin/com/codingpit/muviss/core/common/crash/WebCrashBackend.kt")
+val versionCatalog = rootProject.file("gradle/libs.versions.toml")
+
 val verifyOssLicenses = tasks.register("verifyOssLicenses") {
     group = "verification"
-    description = "Fails if About > Licenses is out of step with the licensee reports of every shipped target (#562, #616, #615)."
+    description = "Fails if About > Licenses is out of step with the licensee reports of every shipped target (#562, #616, #615) " +
+        "or with the npm and iOS runtime dependencies (#825)."
     ossLicenseTargets.forEach {
         dependsOn(it.task)
         inputs.file(it.report)
     }
+    dependsOn(":app:webApp:jsPackageJson", ":app:webApp:wasmJsPackageJson")
+    webNpmTargets.forEach {
+        inputs.file(it.generatedPackageJson)
+        inputs.file(it.yarnLock)
+    }
+    inputs.file(sentryBrowserSdkSource)
+    inputs.file(versionCatalog)
     inputs.file(ossLicensesSource)
     val reports = ossLicenseReportFiles
     val source = ossLicensesSource.asFile
+    val npmTargets = webNpmTargets.map { Triple(it.label, it.generatedPackageJson, it.yarnLock) }
+    val sentryBrowserSource = sentryBrowserSdkSource
+    val catalog = versionCatalog
     doLast {
         val drift = OssLicensesList.drift(reports.map { (label, file) -> OssLicensesList.Report(label, file.readText()) }, source.readText())
         check(drift.isEmpty) { OssLicensesList.failureMessage(drift) }
         logger.lifecycle("About > Licenses matches the licensee reports of ${reports.size} targets, both ways")
+
+        val npm = OssNonMavenLicenses.npmRuntime(
+            npmTargets.map { (label, packageJson, lock) ->
+                OssNonMavenLicenses.WebTarget(label, packageJson.readText(), lock.readText())
+            },
+        )
+        val expected = OssNonMavenLicenses.expectedKeys(
+            npm = npm,
+            sentryBrowserVersion = OssNonMavenLicenses.sentryBrowserVersion(sentryBrowserSource.readText()),
+            sqlDelightVersion = OssNonMavenLicenses.sqlDelightVersion(catalog.readText()),
+            cocoaVersion = OssNonMavenLicenses.cocoaVersion(catalog.readText()),
+        )
+        val nonMaven = OssNonMavenLicenses.drift(expected, source.readText())
+        check(nonMaven.isEmpty) { OssNonMavenLicenses.failureMessage(nonMaven) }
+        logger.lifecycle("About > Licenses covers ${expected.size} npm and iOS runtime packages (#825)")
     }
 }
 

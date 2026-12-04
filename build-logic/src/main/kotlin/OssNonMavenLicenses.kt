@@ -1,0 +1,215 @@
+/**
+ * The runtime dependencies licensee cannot see (#825): the npm packages the web bundle ships and the iOS native SDK the
+ * app links. licensee reads Maven artifacts only, so `OssLicenses.kt`'s generated section never names them.
+ *
+ * What is checked, and against what:
+ * - **npm**: the packages each web target (JS and Wasm) runs, from the `dependencies` of the package.json Kotlin/JS
+ *   generates for `:app:webApp` (its runtime declarations, first-party `file:` links excluded), closed over the
+ *   checked-in yarn lock of that target. A lock entry's own `version` is what is installed: a lock key may name a
+ *   range the lock resolves to a later version, and the entry must say which one, so the check uses that.
+ * - **Sentry's browser SDK**: the CDN bundle `WebCrashBackend` loads, pinned by `SENTRY_BROWSER_SDK_VERSION`.
+ * - **SQLDelight's web worker**: `muviss-sqljs-worker` is a fork of `@cashapp/sqldelight-sqljs-worker`, vendored at the
+ *   SQLDelight version `gradle/libs.versions.toml` pins, so that upstream's Apache-2.0 entry is listed too.
+ * - **iOS**: Sentry Cocoa, the only native SDK, fetched by `:app:shared`'s `sentryCocoa` configuration at the version
+ *   `gradle/libs.versions.toml` pins. The app has no Swift Package Manager or CocoaPods dependencies (checked in
+ *   `app/iosApp`'s project file and the absence of a Podfile).
+ *
+ * Each expected package is an entry in the hand-written tail of `OssLicenses.kt` with its version in the artifact id
+ * (`npm:sql.js@1.17.0`), so a version bump is a drift to re-verify, the way a regenerated Maven report is. The licence
+ * text in an entry is verified from the package itself when it is written: this check cannot fetch it, and it refuses a
+ * licence outside [ALLOWED_LICENCES] (the same classes `muviss.licensee` allows, so BSD-3-Clause is accepted there and
+ * is reported in the PR that adds one).
+ */
+object OssNonMavenLicenses {
+    const val NPM_GROUP = "npm"
+    const val COCOA_GROUP = "io.sentry.cocoa"
+    const val COCOA_ARTIFACT = "Sentry-Dynamic.xcframework"
+    const val SENTRY_BROWSER_PACKAGE = "@sentry/browser"
+    const val SQLDELIGHT_WORKER_PACKAGE = "@cashapp/sqldelight-sqljs-worker"
+
+    /** The licence names an entry may carry: the classes `muviss.licensee` allows for every target. */
+    val ALLOWED_LICENCES: Set<String> = setOf("Apache License 2.0", "MIT", "BSD 3-Clause \"New\" or \"Revised\" License")
+
+    private const val TAIL_HEADER = "// Not a Maven dependency"
+
+    /** One npm package as the lock installs it. */
+    data class NpmPackage(val name: String, val version: String)
+
+    /** One web target: the `dependencies` of its generated package.json, and the checked-in yarn lock it installs from. */
+    class WebTarget(val label: String, val generatedPackageJson: String, val yarnLock: String)
+
+    /** One entry in the hand-written tail that this check compares, in the file's own spelling. */
+    data class Listed(val key: String, val licence: String)
+
+    /**
+     * What the tail must say, and what it says. [missing] and [stale] are `group:artifact` keys; [disallowed] names the
+     * entries whose licence is outside [ALLOWED_LICENCES]; [duplicated] are keys listed twice.
+     */
+    data class Drift(
+        val missing: List<String>,
+        val stale: List<String>,
+        val duplicated: List<String>,
+        val disallowed: List<String>,
+    ) {
+        val isEmpty: Boolean get() = missing.isEmpty() && stale.isEmpty() && duplicated.isEmpty() && disallowed.isEmpty()
+    }
+
+    private val tailEntryRegex = Regex(
+        """OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
+    )
+
+    /** The npm packages every target runs, deduplicated, sorted. First-party `file:` links are not third-party code. */
+    fun npmRuntime(targets: List<WebTarget>): List<NpmPackage> {
+        val installed = linkedSetOf<NpmPackage>()
+        for (target in targets) {
+            val lock = parseYarnLock(target.yarnLock)
+            val roots = packageJsonDependencies(target.generatedPackageJson).filterValues { !it.startsWith("file:") }
+            val queue = ArrayDeque<Pair<String, String>>()
+            roots.forEach { (name, spec) -> queue.add(name to spec) }
+            val seen = mutableSetOf<String>()
+            while (queue.isNotEmpty()) {
+                val (name, spec) = queue.removeFirst()
+                if (!seen.add("$name@$spec")) continue
+                val entry = lock["$name@$spec"]
+                    ?: error("${target.label}: the yarn lock has no entry for $name@$spec, which the generated package.json needs")
+                if (entry.file) continue
+                installed += NpmPackage(name, entry.version)
+                entry.dependencies.forEach { (depName, depSpec) -> queue.add(depName to depSpec) }
+            }
+        }
+        return installed.sortedWith(compareBy({ it.name }, { it.version }))
+    }
+
+    /**
+     * Every `group:artifact` key the runtime must have an entry for: the npm set, the Sentry browser bundle, the upstream
+     * SQLDelight worker that `muviss-sqljs-worker` forks (at SQLDelight's own version), and Sentry Cocoa.
+     */
+    fun expectedKeys(
+        npm: List<NpmPackage>,
+        sentryBrowserVersion: String,
+        sqlDelightVersion: String,
+        cocoaVersion: String,
+    ): Set<String> = buildSet {
+        npm.forEach { add("$NPM_GROUP:${it.name}@${it.version}") }
+        add("$NPM_GROUP:$SENTRY_BROWSER_PACKAGE@$sentryBrowserVersion")
+        add("$NPM_GROUP:$SQLDELIGHT_WORKER_PACKAGE@$sqlDelightVersion")
+        add("$COCOA_GROUP:$COCOA_ARTIFACT@$cocoaVersion")
+    }
+
+    /** The entries of the hand-written tail that this check owns: the npm and Sentry Cocoa groups, in file order. */
+    fun listed(source: String): List<Listed> {
+        require(TAIL_HEADER in source) { "OssLicenses.kt lost its hand-written tail marker ($TAIL_HEADER)" }
+        val tail = source.substring(source.indexOf(TAIL_HEADER))
+        return tailEntryRegex.findAll(tail.replace(Regex("""/\*[\s\S]*?\*/"""), "")).map { match ->
+            val values = match.groupValues.drop(1).map { kotlinLiteralValue(it) }
+            Listed(key = "${values[0]}:${values[1]}", licence = values[3])
+        }.filter { it.key.substringBefore(':') in setOf(NPM_GROUP, COCOA_GROUP) }.toList()
+    }
+
+    /** Compares the owned tail entries with [expected] both ways, and checks each entry's licence. */
+    fun drift(expected: Set<String>, source: String): Drift {
+        val listed = listed(source)
+        val keys = listed.map { it.key }
+        return Drift(
+            missing = (expected - keys.toSet()).sorted(),
+            stale = (keys.toSet() - expected).sorted(),
+            duplicated = keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.sorted(),
+            disallowed = listed.filter { it.licence !in ALLOWED_LICENCES }.map { "${it.key} (${it.licence})" }.sorted(),
+        )
+    }
+
+    /** The message the `verifyOssLicenses` check fails with. */
+    fun failureMessage(drift: Drift): String {
+        val parts = buildList {
+            if (drift.missing.isNotEmpty()) {
+                add("no entry for the ${drift.missing.size} runtime package(s) the web bundle or the iOS build ships: ${drift.missing.joinToString()}")
+            }
+            if (drift.stale.isNotEmpty()) {
+                add("${drift.stale.size} entry(ies) for packages that no longer ship (or whose version moved): ${drift.stale.joinToString()}")
+            }
+            if (drift.duplicated.isNotEmpty()) add("listed more than once: ${drift.duplicated.joinToString()}")
+            if (drift.disallowed.isNotEmpty()) {
+                add("licence outside ${ALLOWED_LICENCES.joinToString()}: ${drift.disallowed.joinToString()}")
+            }
+        }
+        return "About > Licenses does not cover the npm and iOS runtime dependencies: ${parts.joinToString("; ")}. " +
+            "Add or correct the entries in the hand-written tail of OssLicenses.kt, verifying each licence from the " +
+            "package itself (docs/RELEASING.md item 6)."
+    }
+
+    /** `sqldelight` from the version catalogue: the version the vendored worker was taken from (`sqldelightVersion`). */
+    fun sqlDelightVersion(versionsToml: String): String =
+        Regex("""(?m)^sqldelight\s*=\s*"([^"]+)"""").find(versionsToml)?.groupValues?.get(1)
+            ?: error("gradle/libs.versions.toml pins no sqldelight version")
+
+    /** `sentryCocoa` from the version catalogue. */
+    fun cocoaVersion(versionsToml: String): String =
+        Regex("""(?m)^sentryCocoa\s*=\s*"([^"]+)"""").find(versionsToml)?.groupValues?.get(1)
+            ?: error("gradle/libs.versions.toml pins no sentryCocoa version")
+
+    /** `SENTRY_BROWSER_SDK_VERSION` from `WebCrashBackend.kt`, the version of the CDN bundle that is loaded. */
+    fun sentryBrowserVersion(webCrashBackendSource: String): String =
+        Regex("""SENTRY_BROWSER_SDK_VERSION\s*=\s*"([^"]+)"""").find(webCrashBackendSource)?.groupValues?.get(1)
+            ?: error("WebCrashBackend.kt declares no SENTRY_BROWSER_SDK_VERSION")
+
+    /** The `dependencies` map of a package.json, as name to spec. Only the runtime section, never `devDependencies`. */
+    @Suppress("UNCHECKED_CAST")
+    fun packageJsonDependencies(packageJson: String): Map<String, String> {
+        val root = groovy.json.JsonSlurper().parseText(packageJson) as Map<String, Any?>
+        return (root["dependencies"] as? Map<String, Any?>).orEmpty().mapValues { it.value as String }
+    }
+
+    private class LockEntry(val version: String, val file: Boolean, val dependencies: Map<String, String>)
+
+    /**
+     * A yarn v1 lock (what Kotlin/JS writes), keyed by `name@range`, the form a dependency spec resolves through.
+     * Only the fields the closure reads are kept: the version, whether it is a `file:` link, and its dependencies.
+     */
+    private fun parseYarnLock(text: String): Map<String, LockEntry> {
+        class Draft(val keys: List<String>, var version: String? = null, val dependencies: MutableMap<String, String> = linkedMapOf())
+
+        val drafts = mutableListOf<Draft>()
+        var current: Draft? = null
+        var inDependencies = false
+        for (line in text.lines()) {
+            if (line.isBlank() || line.startsWith("#")) continue
+            if (!line.startsWith(" ")) {
+                val keys = line.removeSuffix(":").split(", ").map { it.trim().removeSurrounding("\"") }
+                current = Draft(keys).also { drafts += it }
+                inDependencies = false
+                continue
+            }
+            val draft = current ?: continue
+            when {
+                line.startsWith("    ") && inDependencies -> {
+                    val (name, spec) = line.trim().splitName()
+                    draft.dependencies[name] = spec
+                }
+                line.startsWith("  ") && !line.startsWith("   ") -> {
+                    val field = line.trim()
+                    inDependencies = field == "dependencies:" || field == "optionalDependencies:"
+                    if (field.startsWith("version ")) draft.version = field.removePrefix("version ").trim().removeSurrounding("\"")
+                }
+            }
+        }
+        val byKey = linkedMapOf<String, LockEntry>()
+        for (draft in drafts) {
+            val version = requireNotNull(draft.version) { "yarn lock entry ${draft.keys.first()} has no version" }
+            val entry = LockEntry(version, file = draft.keys.any { it.contains("@file:") }, dependencies = draft.dependencies)
+            draft.keys.forEach { byKey[it] = entry }
+        }
+        return byKey
+    }
+
+    /** The value of a quoted Kotlin string literal as it is written in the file (`\"` is one quote). */
+    private fun kotlinLiteralValue(literal: String): String =
+        literal.removeSurrounding("\"").replace("\\\"", "\"").replace("\\\\", "\\")
+
+    /** `name spec` or `"@scope/name" "spec"` as a pair; the spec is unquoted. */
+    private fun String.splitName(): Pair<String, String> {
+        val nameEnd = if (startsWith("\"")) indexOf('"', 1) + 1 else indexOf(' ')
+        val name = substring(0, nameEnd).removeSurrounding("\"")
+        val spec = substring(nameEnd).trim().removeSurrounding("\"")
+        return name to spec
+    }
+}
