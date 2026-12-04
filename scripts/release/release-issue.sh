@@ -7,6 +7,7 @@
 #   release-issue.sh labels              create the release and release-blocker labels
 #   release-issue.sh plan                the train's stagger decision, as JSON
 #   release-issue.sh cut-date X.Y.Z      the first commit date on release/X.Y.Z past develop
+#   release-issue.sh cut-in-slot DATE    the version a slot already cut (cut_on on or after DATE), or nothing (#1169)
 #   release-issue.sh ensure X.Y.Z [CUT]  milestone + issue, once (CUT defaults to today, UTC)
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 1
@@ -29,6 +30,18 @@ plan() {
   ' >"$input"
   ruby "$STAGES" plan "$input"
   rm -f "$input"
+}
+
+# The version whose release issue was cut for the slot on DATE (YYYY-MM-DD), or nothing. A late scheduled run
+# or a manual dispatch uses it to see that the slot was cut already (#1169).
+cut_in_slot() {
+  local issues input version
+  issues="$(gh issue list --label release --state all --limit 500 --json title,body)"
+  input="$(mktemp)"
+  printf '{"issues": %s}' "$issues" >"$input"
+  version="$(ruby "$STAGES" cut-in-slot "$input" "$1")"
+  rm -f "$input"
+  [ -z "$version" ] || echo "$version"
 }
 
 cut_date() {
@@ -68,6 +81,7 @@ case "${1:-}" in
   labels) labels ;;
   plan) plan ;;
   cut-date) cut_date "${2:?usage: $0 cut-date X.Y.Z}" ;;
+  cut-in-slot) cut_in_slot "${2:?usage: $0 cut-in-slot DATE}" ;;
   ensure) ensure "${2:?usage: $0 ensure X.Y.Z [CUT]}" "${3:-}" ;;
-  *) echo "usage: $0 labels | plan | cut-date X.Y.Z | ensure X.Y.Z [CUT]" >&2; exit 2 ;;
+  *) echo "usage: $0 labels | plan | cut-date X.Y.Z | cut-in-slot DATE | ensure X.Y.Z [CUT]" >&2; exit 2 ;;
 esac

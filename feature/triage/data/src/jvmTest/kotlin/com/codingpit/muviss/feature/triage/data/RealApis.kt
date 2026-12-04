@@ -5,6 +5,8 @@ package com.codingpit.muviss.feature.triage.data
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.collection.data.SqlDelightCollectionRepository
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
@@ -52,6 +54,13 @@ internal class RealCollectionApi(private val repository: SqlDelightCollectionRep
 
     override suspend fun add(details: MediaDetails) = repository.upsertSnapshot(details)
 
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = repository.presence(mediaId).let { p ->
+        LibraryPresence(
+            state = LibraryState.valueOf(p.state.name),
+            addedAtEpochMs = p.addedAtEpochMs,
+        )
+    }
+
     override suspend fun remove(mediaId: MediaId) = repository.remove(mediaId)
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = repository.setFavorite(mediaId, favorite)
@@ -72,6 +81,8 @@ internal class RealCollectionApi(private val repository: SqlDelightCollectionRep
 internal class RealProgressApi(private val repository: SqlDelightProgressRepository) : ProgressApi {
     override fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>> = repository.observeForMedia(mediaId)
         .map { rows -> rows.filter { it.seen }.map { it.episodeId }.toSet() }
+
+    override suspend fun <T> inTransaction(block: suspend () -> T): T = repository.inTransaction(block)
 
     // Watch-next (EPIC 22) — this fake's subject never asks for it.
     override fun observeWatchNext(): Flow<List<WatchNextItem>> = flowOf(emptyList())
