@@ -3,11 +3,20 @@
 # throwaway Android project is written at run time: an ImageView with no label
 # (red), then the same layout labelled (control). Uses the Android SDK the repo
 # builds with (ANDROID_HOME, or sdk.dir in local.properties) and the same AGP
-# version as the app. Slow (about a minute per run).
+# version as the app. The lint block is the app's own (#1299): the error set is
+# read from app/androidApp/build.gradle.kts, and the app's lint-baseline.xml is
+# loaded, so a weakened config or baseline changes what this fixture sees. Slow
+# (about a minute per run).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-repo="$here/../../.."
+repo="$(cd "$here/../../.." && pwd)"
 gradlew="$repo/gradlew"
+app_build="$repo/app/androidApp/build.gradle.kts"
+baseline="$repo/app/androidApp/lint-baseline.xml"
+[ -f "$baseline" ] || { echo "FAIL fixture: no lint baseline at $baseline"; exit 1; }
+# The app's `error += setOf(...)` names, quoted and comma-joined for the Kotlin below.
+lint_errors="$(sed -n '/^        error +=/,/^            )/p' "$app_build" | grep -o '"[A-Za-z]*"' | paste -sd, -)"
+case ",$lint_errors," in *',"ContentDescription",'*) ;; *) echo "FAIL fixture: no ContentDescription in the app's lint error set"; exit 1 ;; esac
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 [ -n "$sdk" ] || sdk="$(sed -n 's/^sdk\.dir=//p' "$repo/local.properties" 2>/dev/null)"
 [ -n "$sdk" ] || { echo "FAIL: no Android SDK (set ANDROID_HOME or sdk.dir in local.properties)"; exit 1; }
@@ -30,7 +39,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "lint-fixture"
 KTS
-cat > "$proj/build.gradle.kts" <<'KTS'
+cat > "$proj/build.gradle.kts" <<KTS
 plugins {
     id("com.android.application") version "9.2.1"
 }
@@ -39,8 +48,11 @@ android {
     compileSdk = 37
     defaultConfig { applicationId = "fixture.lint"; minSdk = 26 }
     lint {
+        checkDependencies = true
         abortOnError = true
-        error += setOf("ContentDescription")
+        warningsAsErrors = false
+        baseline = file("$baseline")
+        error += setOf($lint_errors)
     }
 }
 KTS
