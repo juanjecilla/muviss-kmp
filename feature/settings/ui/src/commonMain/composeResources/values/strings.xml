@@ -196,7 +196,7 @@
     <string name="taste_company_partner">Partner</string>
     <string name="taste_company_family">Family</string>
     <!-- About > Licenses (#1219): search, license filter and sort over the bundled dependency list. -->
-    <string name="licenses_search_label">Search name or package</string>
+    <string name="licenses_search_label">Search libraries</string>
     <string name="licenses_filter_all">All</string>
     <plurals name="licenses_results">
         <item quantity="one">%1$d result</item>
