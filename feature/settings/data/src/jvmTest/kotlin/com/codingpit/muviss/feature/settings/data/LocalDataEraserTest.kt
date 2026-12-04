@@ -5,10 +5,12 @@ import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
+import com.codingpit.muviss.core.network.tmdb.SaveOwnKeyResult
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -25,18 +27,23 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** EPIC 29 (#72): Settings > Delete all data leaves a fresh install behind. */
@@ -65,13 +72,16 @@ class LocalDataEraserTest {
         database.profileQueries.ensureRow()
         database.profileQueries.updateDisplayName("Juanje")
         database.syncCursorQueries.upsert("collectionEntry", 42L)
-        database.remoteConfigCacheQueries.upsert("config", "{}")
+        database.remoteConfigCacheQueries.updateIfChanged(value = "{}", key = "config")
+        database.remoteConfigCacheQueries.insertIfAbsent(key = "config", value = "{}")
         database.mutedGenreQueries.upsert("movie", 27L, "Horror", deleted = false, isDirty = true, updatedAtEpochMs = 1L)
         database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 1L, isDirty = true)
         database.triageDeckCursorQueries.upsert("movie|any|-|en-US", 2L, 2L, 2L, 2L, 1L)
         database.discoverCacheQueries.upsert(cacheKey = "genres:tv|en-US", json = "[]", fetchedAtEpochMs = 1L)
+        database.forYouCacheQueries.upsert(cacheKey = "foryou:0000000000000001", json = "{}")
+        val erasures = DataEraseFence()
         val secrets = InMemorySecretStore()
-        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }))
+        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), erasures)
         secrets.put(OwnTmdbKey.STORE_NAME, "c".repeat(32))
         secrets.put("something-else", "x")
 
@@ -83,6 +93,7 @@ class LocalDataEraserTest {
             secrets,
             widgetRefresher = WidgetRefresher { widgetRefreshes++ },
             syncBackend = NoOpSyncBackend(),
+            erasures = erasures,
         ).deleteAllData()
 
         val export = Json.decodeFromString<MuvissDataExport>(repository.exportData())
@@ -91,6 +102,7 @@ class LocalDataEraserTest {
         assertTrue(export.mutedGenres.isEmpty() && export.mutedGenreChoice == null, "Muted Genres decisions and the choice are the person's own data")
         assertEquals(null, database.triageDeckCursorQueries.selectByKey("movie|any|-|en-US").awaitAsOneOrNull(), "the deck's saved position is this device's, and goes too")
         assertEquals(null, database.discoverCacheQueries.selectByKey("genres:tv|en-US").awaitAsOneOrNull(), "stored Discover answers are this install's cache, and go too")
+        assertEquals(null, database.forYouCacheQueries.selectByKey("foryou:0000000000000001").awaitAsOneOrNull(), "the For you copy is this install's cache too (#785)")
         assertEquals(null, export.profile, "the profile row is gone until something reads it again")
         assertTrue(database.syncCursorQueries.selectAll().awaitAsList().isEmpty())
         assertEquals(null, database.remoteConfigCacheQueries.selectByKey("config").awaitAsOneOrNull(), "the cached remote config is a cache of this install")
@@ -117,8 +129,9 @@ class LocalDataEraserTest {
             AppVersion("1", 1L),
             writes,
         )
+        val erasures = DataEraseFence()
         val secrets = InMemorySecretStore()
-        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }))
+        val ownKey = OwnTmdbKey(secrets, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), erasures)
 
         // The tap parks at the hop to io; Delete all data then runs to completion before it lands.
         launch(start = CoroutineStart.UNDISPATCHED) { repository.setDeviceBackupEnabled(true) }
@@ -130,6 +143,7 @@ class LocalDataEraserTest {
             writes,
             widgetRefresher = WidgetRefresher {},
             syncBackend = NoOpSyncBackend(),
+            erasures = erasures,
         ).deleteAllData()
         advanceUntilIdle()
 
@@ -202,14 +216,64 @@ class LocalDataEraserTest {
         assertEquals(null, database.syncAccountQueries.selectAccount().awaitAsOne().userId)
     }
 
-    private fun eraser(database: MuvissDatabase, backend: SyncBackend, idle: SyncIdleLock = SyncIdleLock.None) = SqlDelightLocalDataEraser(
+    @Test
+    fun `a write requested before deleting everything is dropped by it, and one requested after is kept`() = runTest {
+        val database = inMemoryDatabase()
+        val erasures = DataEraseFence()
+        val requestedBefore = erasures.request()
+
+        eraser(database, NoOpSyncBackend(), erasures = erasures).deleteAllData()
+
+        assertEquals(false, erasures.write(requestedBefore) { error("a write from before the erase must not run") })
+        assertEquals(true, erasures.write(erasures.request()) {}, "a request begun after the erase is not fenced off")
+    }
+
+    @Test
+    fun `a key save held across deleting everything is not stored by it`() = runTest {
+        val database = inMemoryDatabase()
+        val erasures = DataEraseFence()
+        val secrets = InMemorySecretStore()
+        val answer = CompletableDeferred<Unit>()
+        val tmdb = HttpClient(
+            MockEngine {
+                answer.await()
+                respond("{}", HttpStatusCode.OK)
+            },
+        )
+        val ownKey = OwnTmdbKey(secrets, tmdb, erasures)
+
+        // TMDB is still answering when Delete all data runs through the real eraser.
+        val saving = async { ownKey.save("b".repeat(32)) }
+        runCurrent()
+        SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            ownKey,
+            secrets,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = erasures,
+        ).deleteAllData()
+        answer.complete(Unit)
+
+        assertNotEquals(SaveOwnKeyResult.Saved, saving.await(), "a key checked before the erase is not reported as saved")
+        assertNull(secrets.get(OwnTmdbKey.STORE_NAME), "nor stored after the erase wiped the store")
+    }
+
+    private fun eraser(
+        database: MuvissDatabase,
+        backend: SyncBackend,
+        idle: SyncIdleLock = SyncIdleLock.None,
+        erasures: DataEraseFence = DataEraseFence(),
+    ) = SqlDelightLocalDataEraser(
         database,
         dispatchers,
-        OwnTmdbKey(InMemorySecretStore(), HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) })),
+        OwnTmdbKey(InMemorySecretStore(), HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), erasures),
         InMemorySecretStore(),
         widgetRefresher = WidgetRefresher {},
         syncBackend = backend,
         syncIdle = idle,
+        erasures = erasures,
     )
 
     private suspend fun signedIn(database: MuvissDatabase) {

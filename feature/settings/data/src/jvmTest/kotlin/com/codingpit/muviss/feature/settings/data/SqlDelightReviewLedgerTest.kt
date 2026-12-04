@@ -19,7 +19,10 @@ private class ImmediateReviewDispatchers(d: CoroutineDispatcher) : AppDispatcher
 class SqlDelightReviewLedgerTest {
 
     private val database = inMemoryDatabase()
-    private val ledger = SqlDelightReviewLedger(database.appSettingsQueries, ImmediateReviewDispatchers(UnconfinedTestDispatcher()))
+    private val ledger = SqlDelightReviewLedger(
+        database.appSettingsQueries,
+        ImmediateReviewDispatchers(UnconfinedTestDispatcher()),
+    )
 
     @Test
     fun a_fresh_device_reads_as_never_stamped_with_no_ticks_and_no_ask() = runTest {
@@ -58,5 +61,13 @@ class SqlDelightReviewLedgerTest {
         val record = ledger.read()
         assertEquals(1_000L, record.installedAtEpochMs)
         assertNull(record.lastAskedAtEpochMs)
+    }
+
+    @Test
+    fun a_tick_on_a_fresh_row_leaves_the_result_mode_unchosen_so_the_served_default_resolves_on_read() = runTest {
+        // The ledger is often the first writer on a fresh install. It must not seed a result mode: NULL means never chose (#853).
+        ledger.countTick()
+
+        assertNull(database.appSettingsQueries.selectSettings().executeAsOne().nextPickResultMode)
     }
 }

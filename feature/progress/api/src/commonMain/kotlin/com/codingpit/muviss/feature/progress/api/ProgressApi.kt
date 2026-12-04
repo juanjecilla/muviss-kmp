@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.progress.api
 
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.flow.Flow
@@ -32,7 +33,15 @@ data class Completion(val mediaId: MediaId, val kind: CompletionKind)
 data class EpisodePlay(
     val episodeId: EpisodeId,
     val watchedAtEpochMs: Long,
-)
+) {
+    companion object {
+        /**
+         * The id of the viewing of [episodeId] at [watchedAtEpochMs] (ADR 0013). Derived rather than allocated, so the
+         * same viewing has the same id on every device, and a caller can name a viewing before it is written (#790).
+         */
+        fun idOf(episodeId: EpisodeId, watchedAtEpochMs: Long): String = "$episodeId@$watchedAtEpochMs"
+    }
+}
 
 /**
  * One title the user is part-way through, with the next episode they have not
@@ -46,7 +55,8 @@ data class EpisodePlay(
  *
  * [nextEpisode] is null both for a title fully caught up and for one whose
  * catalog is not available yet — a distinction no caller has needed, and one
- * a widget deliberately blurs into "open the app".
+ * a widget deliberately blurs into "open the app". A title whose only unseen
+ * aired episodes are specials is not returned at all (see [hasOnlySpecialsLeft]).
  */
 data class WatchNextItem(
     val mediaId: MediaId,
@@ -55,9 +65,47 @@ data class WatchNextItem(
     val nextEpisode: Episode?,
     val seenCount: Int = 0,
     val airedCount: Int = 0,
+    /**
+     * Whether this title's episode catalog is available (in memory or stored). False means the catalog has not
+     * arrived yet, so [nextEpisode] and [airedCount] are unknown rather than "nothing": a widget says "open the
+     * app" then, and never mistakes it for a caught-up title.
+     */
+    val catalogLoaded: Boolean = false,
 ) {
     /** Fraction of aired episodes seen, for the row's progress bar; null when nothing aired. */
     val progress: Float? get() = if (airedCount > 0) seenCount / airedCount.toFloat() else null
+
+    /**
+     * True when the catalog has loaded and the only aired episodes left unseen are season 0 specials (ADR 0037).
+     * [nextEpisode] is then null, so there is nothing to name, and Watch Next and the Progress tab leave the title
+     * out rather than prompt for a special. An unloaded catalog is never "only specials".
+     */
+    val hasOnlySpecialsLeft: Boolean get() = catalogLoaded && nextEpisode == null && airedCount > seenCount
+}
+
+/**
+ * A title's "next" answer for one screen (Detail's primary button, ADR 0037): [aired] is the next aired episode
+ * still unseen, which is what a tick writes; [announced] is the next unseen episode whose air date is still ahead.
+ */
+data class NextEpisodes(
+    val aired: Episode?,
+    val announced: Episode?,
+    /** The first aired season-0 special not yet seen, when every regular episode is (ADR 0037, #797). Never [aired]. */
+    val unseenSpecial: Episode? = null,
+    /** Whether any episode, special or regular, has aired by today. Zero aired means "not aired yet", not caught up. */
+    val anyAired: Boolean = false,
+) {
+    companion object {
+        val NONE = NextEpisodes(aired = null, announced = null)
+
+        /** The one derivation every "next" answer goes through, so Detail and Progress read the same ordering. */
+        fun of(seasons: List<Season>, seen: Set<EpisodeId>, todayEpochDay: Long): NextEpisodes = NextEpisodes(
+            aired = EpisodeOrdering.nextUnseen(seasons, seen, todayEpochDay),
+            announced = EpisodeOrdering.nextAnnounced(seasons, seen, todayEpochDay),
+            unseenSpecial = EpisodeOrdering.firstUnseenSpecial(seasons, seen, todayEpochDay),
+            anyAired = EpisodeOrdering.airedBy(seasons, todayEpochDay).isNotEmpty(),
+        )
+    }
 }
 
 /**
@@ -69,6 +117,15 @@ data class WatchNextItem(
 interface ProgressApi {
     /** Seen episode ids for [mediaId] (movies use the single id from [EpisodeId.forMovie]). */
     fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>>
+
+    /**
+     * The next-episode answer for a title whose [seasons] the caller already holds (Detail reads them from
+     * TMDB, which can be fresher than the stored catalog), against its [seen] set. Pure: no read, no write.
+     *
+     * It is the same ordering [observeWatchNext] uses ([EpisodeOrdering]), so Detail's button and the Progress
+     * tab cannot disagree about which episode is next. Specials are never returned.
+     */
+    fun nextEpisodes(seasons: List<Season>, seen: Set<EpisodeId>, todayEpochDay: Long): NextEpisodes = NextEpisodes.of(seasons, seen, todayEpochDay)
 
     /**
      * Every title currently being watched, each with its next unseen aired
@@ -168,6 +225,20 @@ interface ProgressApi {
     suspend fun clearPlays(episodeId: EpisodeId)
 
     /**
+     * Ticks each of [episodeIds] as seen. An episode with no viewing yet gets one, stamped [watchedAtEpochMs], whose id
+     * is [EpisodePlay.idOf] of the same arguments: a caller that records that id before calling can take exactly this
+     * viewing back with [removePlay] (triage undo, #790). An episode that already has a viewing is only re-asserted seen.
+     */
+    suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long)
+
+    /**
+     * Takes back the one viewing whose id is [playId] and nothing else (#790). Soft, so the removal syncs and a later
+     * rewatch of the same episode survives. The episode is un-ticked only when no other viewing of it remains. An id
+     * that names no live viewing, such as one already removed or a legacy id, changes nothing.
+     */
+    suspend fun removePlay(playId: String)
+
+    /**
      * Marks every episode of [season] that has aired by [todayEpochDay] as
      * seen, and only those, returning the ids it actually ticked so an undo
      * can take back exactly that.
@@ -193,8 +264,12 @@ interface ProgressApi {
     /** Takes back exactly the ids a bulk mark reported writing — the undo snackbar's action. */
     suspend fun undoBulkMark(episodeIds: List<EpisodeId>)
 
-    /** Marks every episode at or before [target] across [seasons] as seen — the "catch me up" action. Already-seen episodes keep the history they have. */
-    suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId)
+    /**
+     * Marks every episode at or before [target] across [seasons] as seen — the "catch me up" action — and returns
+     * exactly the ids it ticked, so its undo can take back those and nothing else. Already-seen episodes keep the
+     * history they have and are not in the result, so a catch-up that ticks nothing returns an empty list.
+     */
+    suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId): List<EpisodeId>
 
     /**
      * Marks every episode that has aired by [todayEpochDay] as seen, and
@@ -229,6 +304,28 @@ interface ProgressApi {
      * construction rather than by a filter someone has to keep right.
      */
     suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean) = setEpisodeSeen(episodeId, seen)
+
+    /**
+     * [tickEpisode] for a screen that shows the title's catalog: the library snapshot's aired count is raised
+     * to cover [displayed] (which can be newer than the stored catalog) in the same transaction as the tick
+     * (ADR 0037, #1125). Unticking never raises.
+     */
+    suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = tickEpisode(episodeId, seen)
+
+    /**
+     * Applies [tick] to [mediaId], bringing the title into the library first when it is absent (from [details]) or back
+     * when it was removed (its row is restored), in one transaction: a failure leaves neither (ADR 0037). [details] may
+     * be null only for a title that is saved or removed. Single and movie ticks report a Completion as [tickEpisode]
+     * and [tickMovie] do. Fakes that never tick an unsaved title need not implement it.
+     */
+    suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult = throw UnsupportedOperationException("tickAddingToLibrary")
+
+    /**
+     * Runs [block] as one database transaction that the progress writes inside it join (ADR 0010, #1076). The triage
+     * verdict uses it to add, claim and tick together. [block] stays on the database dispatcher: no network, no Flow
+     * collection, no dispatcher switch. Fakes that have no database need not override it.
+     */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = block()
 
     /** [setMovieWatched] for a tick the person makes by hand; see [tickEpisode]. */
     suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = setMovieWatched(mediaId, watched)

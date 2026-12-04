@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The description the system shows for Muviss's AppFunctions (EPIC 701), in its assistant settings. User-visible. -->
+    <string name="appfunctions_display_description">Muviss: sigue tus películas y series, y mira qué ver a continuación.</string>
     <string name="widget_description">Las series que tienes a medias, con un toque para marcarlas.</string>
+    <string name="widget_preview_kicker">A continuación</string>
+    <string name="widget_preview_title">Tu próximo episodio</string>
+    <string name="widget_preview_episode">T2 · E5</string>
     <string name="widget_nothing_title">Nada en curso</string>
     <string name="widget_nothing_body">Empieza a ver algo y aparecerá aquí.</string>
     <string name="widget_no_catalog_title">Abre Muviss una vez</string>
@@ -9,6 +14,7 @@
     <string name="widget_seen">Visto</string>
     <string name="widget_marked_episode">Marcado %1$s ✓</string>
     <string name="widget_open_to_load">Ábrela para cargar episodios</string>
+    <string name="widget_next_pick">¿Qué sigue?</string>
     <string name="notification_tap_to_open">Toca para abrir Muviss</string>
     <string name="notification_episode_out">Ya está disponible %1$s</string>
     <string name="notification_now_available">Ya disponible</string>

@@ -5,10 +5,12 @@ import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.flags.FeatureFlags
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
+import com.codingpit.muviss.core.sync.NoOpTitleRefresher
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -18,11 +20,13 @@ import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncTiming
+import com.codingpit.muviss.core.sync.TitleRefresher
 import com.codingpit.muviss.core.sync.supabase.createSupabaseSyncBackend
 import com.codingpit.muviss.core.testing.CountingDriver
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
@@ -79,11 +83,18 @@ internal class SyncApp(
     entitlement: Entitlement = Entitlement.Active,
     backgroundAvailable: Boolean = true,
     timing: SyncTiming? = null,
+    remoteConfig: RemoteConfig? = null,
 ) {
     val driver = CountingDriver(inMemoryDriver())
     val database = MuvissDatabase(driver)
     val entitlements = ControllableEntitlements(entitlement)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    // The shared modules keep their singletons across graphs; without this a new app would reuse the last app's
+    // SyncEngine, scope and database (#1130). Runs before `koin` below is built.
+    init {
+        dropSharedSingletons()
+    }
 
     val koin: Koin = koinApplication {
         allowOverride(true)
@@ -105,6 +116,13 @@ internal class SyncApp(
                     }
                 }
                 single<EntitlementProvider> { entitlements }
+                if (remoteConfig != null) single<RemoteConfig> { remoteConfig }
+                // A pull that touches a title hands it to the collection bridge, which refetches its
+                // metadata from TMDB over the network. Its continuation then resumes on an HTTP thread while
+                // the test thread drives the UnconfinedTestDispatcher: the race behind #1045. No sync test
+                // here asserts on metadata, so the refresh is switched off at the seam. This fixture's module is
+                // appended after `appModules`, so its binding wins over `collectionSyncBridgeModule`.
+                single<TitleRefresher> { NoOpTitleRefresher }
                 single<SyncBackend> {
                     createSupabaseSyncBackend(
                         client = HttpClient(server.engine) {

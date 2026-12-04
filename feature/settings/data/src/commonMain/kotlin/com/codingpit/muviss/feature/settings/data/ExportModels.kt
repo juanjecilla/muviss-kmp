@@ -104,6 +104,8 @@ data class CollectionEntryExport(
     val notificationsMuted: Boolean = false,
     val rating: Int? = null,
     val note: String? = null,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -123,6 +125,8 @@ data class EpisodePlayExport(
     val watchedAtEpochMs: Long,
     /** v2; a v1 play restores with its [watchedAtEpochMs], which is what its stamp was when it was written. */
     val updatedAtEpochMs: Long? = null,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -136,6 +140,8 @@ data class TriageSnoozeExport(
     val snoozedAtEpochMs: Long,
     val dueAtEpochDay: Long,
     val updatedAtEpochMs: Long,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -144,6 +150,8 @@ data class MediaListExport(
     val name: String,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -152,9 +160,14 @@ data class ListEntryExport(
     val mediaId: String,
     val addedAtEpochMs: Long,
     val updatedAtEpochMs: Long,
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )
 
-/** One Taste Profile item (EPIC 51, #402). [id] is the derived `kind:value` key the row is stored under. */
+/**
+ * One Taste Profile item (EPIC 51, #402). [id] is the derived `kind:value` key the row is stored under.
+ * [deleted] is the tombstone of an unlike; it defaults to false so a backup from before it still parses.
+ */
 @Serializable
 data class TasteProfileItemExport(
     val id: String,
@@ -162,6 +175,7 @@ data class TasteProfileItemExport(
     val value: String,
     val label: String,
     val updatedAtEpochMs: Long,
+    val deleted: Boolean = false,
 )
 
 @Serializable
@@ -226,4 +240,19 @@ data class TriageDecisionExport(
     val updatedAtEpochMs: Long,
     /** v2; whether a CaughtUp's ticks were written (ADR 0010). A v1 decision restores as resolved. */
     val resolved: Boolean = true,
+    /**
+     * Whether this verdict created its library entry (#767). Defaulted to true, the value
+     * every decision written before the field existed was made under, so an older backup
+     * restores with undo behaving as it always has.
+     */
+    val createdEntry: Boolean = true,
+    /**
+     * The added-at stamp of the entry this verdict created (#902). Null for a backup written before the field
+     * existed, and for a verdict that created no entry: undo then never removes an entry on this row's behalf.
+     */
+    val entryAddedAtEpochMs: Long? = null,
+    /** Comma-separated viewing ids (EpisodePlay.idOf) this verdict wrote (#790). Empty for a backup written before the field. */
+    val tickedEpisodeIds: String = "",
+    /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
+    val deleted: Boolean = false,
 )

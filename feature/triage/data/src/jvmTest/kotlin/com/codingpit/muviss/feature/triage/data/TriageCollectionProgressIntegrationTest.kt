@@ -8,6 +8,7 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.collection.data.SqlDelightCollectionRepository
+import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.feature.triage.domain.DeckCursor
@@ -18,6 +19,7 @@ import com.codingpit.muviss.feature.triage.domain.LoadDeckUseCase
 import com.codingpit.muviss.feature.triage.domain.RecordDecisionUseCase
 import com.codingpit.muviss.feature.triage.domain.TriageSnoozeRepository
 import com.codingpit.muviss.feature.triage.domain.UndoDecisionUseCase
+import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaSummary
@@ -81,6 +83,10 @@ class TriageCollectionProgressIntegrationTest {
         record = RecordDecisionUseCase(triageRepository, collectionApi, progressApi, detailsSource, clock)
     }
 
+    private companion object {
+        const val ONE_DAY_MS = 86_400_000L
+    }
+
     private suspend fun statusOf(details: MediaDetails): WatchStatus? = collectionApi.observeSummaries().first().firstOrNull { it.mediaId == details.id }?.status
 
     @Test
@@ -132,6 +138,29 @@ class TriageCollectionProgressIntegrationTest {
     }
 
     @Test
+    fun `undo of a watching verdict on a listed title takes back only its viewing and keeps a later rewatch`() = runTest {
+        // The title is listed before the verdict, so undo must not remove the entry; only the viewing is the verdict's.
+        collectionApi.add(ongoing)
+        record(ongoing.summary, TriageVerdict.WATCHING).getOrThrow()
+        val episode = EpisodeId(ongoing.id, seasonNumber = 1, episodeNumber = 1)
+        val verdictViewing = EpisodePlay.idOf(episode, NOW_EPOCH_MS)
+        // The person rewatches the same episode a day later, from Detail, through the real rewatch path.
+        val rewatchAt = NOW_EPOCH_MS + ONE_DAY_MS
+        (deckClock as FakeClock).epochMs = rewatchAt
+        progressApi.recordPlay(episode)
+
+        UndoDecisionUseCase(triageRepository, collectionApi, progressApi)(ongoing.id, TriageVerdict.WATCHING)
+
+        // Live viewings are the rewatch alone (selectForEpisode filters deleted rows).
+        assertEquals(listOf(rewatchAt), database.episodePlayQueries.selectForEpisode(episode.toString()).executeAsList().map { it.watchedAtEpochMs })
+        // The verdict's viewing is tombstoned, not hard-deleted, so the removal syncs.
+        assertTrue(database.episodePlayQueries.selectById(verdictViewing).executeAsOne().deleted)
+        // The episode keeps its seen flag because the rewatch is still a viewing of it.
+        assertTrue(database.episodeProgressQueries.selectForMedia(ongoing.id.toString()).executeAsList().single { it.episodeId == episode.toString() }.seen)
+        assertTrue(database.collectionEntryQueries.selectById(ongoing.id.toString()).executeAsOne().deleted.not(), "the listed title stays")
+    }
+
+    @Test
     fun `caught up on a movie derives Watched via the synthetic movie tick`() = runTest {
         record(film.summary, TriageVerdict.CAUGHT_UP).getOrThrow()
 
@@ -169,6 +198,23 @@ class TriageCollectionProgressIntegrationTest {
         assertNull(statusOf(ended))
         // Ticks are cleared, not left behind marking a show nobody watched.
         assertEquals(0, database.episodeProgressQueries.selectForMedia(ended.id.toString()).executeAsList().count { it.seen })
+    }
+
+    @Test
+    fun `an entry added while the deck was open keeps its ticks through undo`() = runTest {
+        // Added from Detail after the card was shown, with an episode ticked there.
+        collectionApi.add(ongoing)
+        progressApi.setEpisodeSeen(EpisodeId(ongoing.id, 1, 1), seen = true)
+
+        record(ongoing.summary, TriageVerdict.WATCHING).getOrThrow()
+        UndoDecisionUseCase(triageRepository, collectionApi, progressApi)(ongoing.id, TriageVerdict.WATCHING)
+
+        // The person's entry and their own tick are not the verdict's to take back.
+        assertTrue(statusOf(ongoing) != null)
+        val seen = database.episodeProgressQueries.selectForMedia(ongoing.id.toString()).executeAsList()
+            .filter { it.seen }
+            .map { it.episodeId }
+        assertTrue(EpisodeId(ongoing.id, 1, 1).toString() in seen, "the person's own tick must survive undo")
     }
 
     @Test

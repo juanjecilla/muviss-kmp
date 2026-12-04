@@ -124,6 +124,8 @@ otherwise.
   `0.1.0-dev.<count>+<short-sha>` (and `0.1.0-dev.<count>` if git itself
   isn't available, e.g. a source-only archive).
 
+**An in-place install of a develop debug build over a released build needs `-d`.** A debug build that is not on an exact tag keeps the commit count (411 on develop), and that sorts below every released code (1.3.0 is 1030000). So `adb install -r <apk>` fails with `INSTALL_FAILED_VERSION_DOWNGRADE`. Use `adb install -r -d <apk>`. `-d` only works for a debuggable build, and the base install must be a debug build signed with the same debug keystore: a Play or release-signed install fails on the signature whatever flags you pass. This is not a user-facing downgrade, because Play builds always carry their tag. The debug versionCode is deliberately unchanged (#932): `versionCode` is set once in `defaultConfig`, shared by debug and release. A debug-only code would need a per-variant override, and it would have to sort above the release's own code, so `installRelease` over a debug build would then fail the same way in reverse.
+
 Release candidates are tagged `vX.Y.Z-rcN` and carry the **final** versionName
 `X.Y.Z` — the pattern drops `-rcN` — because production promotes the RC binary
 itself (ADR 0025). Nothing is bumped by hand; how versions are chosen and tagged
@@ -337,6 +339,7 @@ the schedule, the gates and where a fix goes.
 | `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, build (`android-release-build.yml`), Play internal, pre-release |
 | `release-promote.yml` | Sunday 10:00 UTC; dispatch (`dry_run` defaults on) | every gate, then internal → beta, or merge beta's release PR into `main` as the App and promote beta → production (20%). A merge GitHub refuses over `CHANGELOG.md` alone is resolved by the union of both sides and pushed as the App (#712) |
 | `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%), desktop installers, GitHub Release, back-merge PR |
+| `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
@@ -420,16 +423,42 @@ the schedule, the gates and where a fix goes.
   dispatch bypasses the day gate, so the cut runs too.
 - **A scheduled run is judged by the time it was due.** GitHub can start a cron
   hours late, past midnight. `release-train.yml` judges its train day from the
-  scheduled time, not the start (`scripts/release/train_day.rb`, #714).
+  scheduled time, not the start (`scripts/release/train_day.rb`, #714): the UTC
+  day of the start less 23 hours, so any start up to a day late counts (a fixed
+  6-hour bound skipped 1.7.0 on a start 7h47m late, #1050). The nightly check
+  also raises a "Release train blocked" issue the day after a train day that cut
+  nothing although develop had changes at the slot.
   `release-promote.yml` needs no such judgement: its due checks compare with `>=`,
   and a beta step run on a Sunday, Monday or Tuesday counts as that Sunday
   (`beta_done_day`), so a late run keeps the cadence (audited under #714).
   Scheduled runs read their workflow files and scripts from the default branch,
   which is `develop`, so a change to them takes effect on the first scheduled run
   after it merges there.
-- **Ship release does not self-resolve yet.** Its manual merge (`ship-release.yml`)
-  still uses `gh pr merge`, so a `CHANGELOG.md` conflict there needs a hand
-  resolution on the branch (#717).
+- **Ship release settles a `CHANGELOG.md`-only conflict by merging main into the
+  release branch (#717, #882).** Before it waits, `ship-release.yml` runs
+  `fastlane/release_merge.rb sync BRANCH` in the branch's checkout. When main and
+  the branch conflict only in `CHANGELOG.md`, it merges main in (that file resolved
+  as the union of both sides) and pushes the merge to the branch as the App, with a
+  plain push that refuses a branch that moved. A conflict in any other path holds,
+  naming it, and pushes nothing. A branch that merges cleanly is left alone, since
+  GitHub merges it. Only `ship` pushes; `merge` holds on a conflicting PR and says
+  to run `ship`.
+  **The approval contract.** Every push to a release branch is a new release
+  candidate (`vX.Y.Z-rcN`, built and uploaded to internal). Production gets the
+  newest candidate, so a merge is only allowed when that candidate is built from
+  the approved head (`release_merge.rb rc`). A sync push therefore stops the run:
+  the new candidate has to be tested on internal, and then ship is run again. The
+  approval is given on the head that is then merged; an approval given before a
+  sync does not carry over, because the head has moved. The push gives the PR a new head: its checks run there, and the
+  run waits for an approval of that new head, then merges with GitHub's own merge
+  pinned to it (`--match-head-commit`). Nothing is pushed to main by this job, so
+  there is no ruleset bypass. A merge that fails leaves the checkout clean and pushes
+  nothing. The script it runs is this run's own commit's copy, not the release
+  branch's. The Sunday step still judges the branch head's runs, a gap tracked in #854.
+- **Rehearse the Sunday merge without moving main (#732).** Dispatch
+  `release-promote.yml` with `rehearse` and `version` (`rehearse_push` also puts the
+  merge commit on `rehearsal/X.Y.Z` as the App, then deletes it). It prints the
+  verdict, the tree and the paths the merge changes; main does not move.
 - **Brakes.** `gh workflow run play-promote.yml -f action=halt` stops a production
   rollout (the ramp leaves a halted release alone until `resume`). A
   `release-blocker` issue or PR in the milestone holds the next Sunday step. The
@@ -490,12 +519,20 @@ with no `--write` to preview). One file per listing locale,
   `web`, `desktop`), and anything paid or remotely dark (sync, co-watch, the own
   TMDB key), which never appear in public copy. Phrase a `feat`/`fix` subject
   as something a user would recognise; it is the store text.
-  - **Opting a commit out.** A commit whose body ends in a `Notes: none` trailer
-    (key and value in any case, anywhere in the trailer block) is left out of
-    both the English list and the Spanish count. A `Notes: none` line in prose
-    above the last paragraph does not count. It is for a `feat` with nothing a
-    user can see yet; the version bump still follows the type, so this does not
-    stop a release being a minor one.
+  - **Opting a PR out.** A PR labelled `no-notes` is left out of both the English
+    list and the Spanish count, by the PR number that ends its squash subject
+    (`#572`; one `gh pr list --label no-notes` per run). It is for a `feat` with
+    nothing a user can see yet. A `feat` labelled `no-landing` that changes
+    `feature/` or `app/` must carry `no-notes` too (`landing-guard.sh`). Without
+    a token the label cannot be read: the notes still write, with a notice, and
+    only the trailer below counts. A read that fails is a warning.
+  - **Opting a commit out by trailer (before #572).** A commit whose body ends
+    in a `Notes: none` trailer (key and value in any case, anywhere in the
+    trailer block) is still left out of both lists, so commits already on a
+    release branch keep their meaning. A `Notes: none` line in prose above the
+    last paragraph does not count. Neither opt-out changes the version bump: a
+    `feat` still makes the next release a minor, which is kept on purpose (the
+    version follows the commit type, ADR 0025).
 - **Spanish (and any other non-English locale)** gets one sentence that counts
   the changes ("Muviss 1.2.0 trae 3 novedades y 1 corrección de errores."): a
   commit subject cannot be translated here.
@@ -557,10 +594,12 @@ Then:
    waits for the approval and checks, and merges it that way.
 5. On a manual merge, approve the `production` deployment in the run. The ramp
    takes it from there; halt with `gh workflow run play-promote.yml -f action=halt`.
-6. Merge the back-merge PR into `develop` **with a merge commit** (it is labelled
-   `no-landing`; resolve conflicts on its `back-merge/vX.Y.Z` branch) — or run
-   **Ship release** with `action: back-merge` (pass the version as `branch` when
-   more than one back-merge PR is open).
+6. The back-merge PR into `develop` merges by itself once its checks are green
+   (`back-merge-auto.yml`, see **Back-merges** below). When it does not, merge
+   it **with a merge commit** (it is labelled `no-landing`; resolve conflicts on
+   its `back-merge/vX.Y.Z` branch) — or run **Ship release** with
+   `action: back-merge` (pass the version as `branch` when more than one
+   back-merge PR is open).
 
 Production gets the build on the beta track: the RC that the Sunday step promoted
 to beta, which its gates required to be the branch head. If the branch has moved
@@ -581,6 +620,9 @@ Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
   (ADR 0030). Its gates, not the approval, are what stand in for it.
 - **develop**: PR, 1 approval, squash or merge, checks `build`, `desktop`, `ios`,
   `Release tooling tests`, `Features reach the landing`.
+- **release-and-hotfix** (`release/*`, `hotfix/*`): status checks only (`build`,
+  `desktop`, `ios`, `Release tooling tests`). No approval, deletion or
+  non-fast-forward rule, so the release App and people can push the branch.
 - **release-tags** (`refs/tags/v*`): only admins and the `muviss-release` App
   create, move or delete them.
 
@@ -588,6 +630,42 @@ The approval is **CodeRabbit**'s (`.coderabbit.yaml`, request-changes workflow):
 it approves once every comment it made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
+
+### Back-merges (#890)
+
+`release.yml` opens `back-merge/vX.Y.Z → develop` as the release App. `develop`
+asks for one approval, and CodeRabbit does not review an App-authored PR, so
+until 1.4.0 that PR waited for a person every week.
+
+`back-merge-auto.yml` now approves it as a second App, the approver, and merges
+it with a merge commit as the release App. It bypasses nothing: `develop`'s ruleset still
+requires the approval and the checks, and GitHub refuses the merge without them.
+
+- **Untouched only.** The approval says "this is the release that already
+  shipped", not "this code was reviewed". It is given only while the PR head is
+  the commit the `vX.Y.Z` tag is on (`scripts/release/back-merge.sh decide`). A
+  branch someone pushed to, to resolve a conflict, is new code: it waits for a
+  person, and the "Release X.Y.Z" issue says so once.
+- **A conflicting back-merge never reaches the workflow.** GitHub runs no CI on
+  a PR it cannot merge, so nothing triggers it. The nightly train run comments
+  on the release issue when a back-merge PR has been open for more than a day
+  (`back-merge.sh stale`).
+- **The approver is a second App, and its key is fenced.** The release App is
+  the PR's author and GitHub does not count an author's approval. The approver
+  App holds Pull requests write and nothing else. Its key is a secret of the
+  `back-merge` environment, which is restricted to `develop`: a `workflow_run`
+  job runs on the default branch and can read it, a workflow on a pushed branch
+  cannot. `owner-setup.sh` creates the environment. Without the App the
+  workflow fails at its first step and says why; the PR stays open.
+- **Actions is not allowed to approve pull requests, on purpose.** That setting
+  covers the whole repository: any workflow on any pushed branch that asks for
+  `pull-requests: write` could approve its own PR, which makes `develop`'s one
+  approval self-service. Leave it off.
+- **A push after the approval does not dismiss it on develop yet (#986).** The
+  merge is pinned to the approved commit, and a failed merge dismisses the
+  approval; a person merging a moved head by hand is the open case.
+- **Forward PRs are not covered.** They carry a fix into other branches, which
+  is code a person should read (#573).
 
 ### The release App
 
@@ -670,21 +748,59 @@ ivy repository, so it is an ordinary artifact to Gradle).
   artifacts publish no usable PGP key, so signature verification would be a long list
   of `ignored-keys`, which is a weaker statement than a checksum, not a stronger one.
   Checksums it is; revisit if the ecosystem signs consistently.
-- **Per-host downloads the Kotlin plugin makes** (outside the build's dependencies, one archive per host): Binaryen (`com.github.webassembly:binaryen:130`, the Wasm optimizer, needed by `wasmJsBrowserDistribution`) and Node (`org.nodejs:node`, 24.16.0 for the JS lanes and 26.2.0 for Wasm). Yarn is one archive for every host. The plugin names a host `<arch>-<os>`: `uname -m` on macOS and Linux, `os.arch` on Windows. Coverage:
+- **Per-host downloads the Kotlin plugin makes** (outside the build's dependencies, one archive per host): Binaryen (`com.github.webassembly:binaryen:130`, the Wasm optimizer, needed by the production Wasm build, whose optimize task `update-verification.sh` runs, not the distribution: #873) and Node (`org.nodejs:node`, 24.16.0 for the JS lanes and 26.2.0 for Wasm). Yarn is one archive for every host. The plugin names a host `<arch>-<os>`: `uname -m` on macOS and Linux, `os.arch` on Windows. Coverage:
 
   | Host | Binaryen | Node |
   |---|---|---|
-  | macOS arm64 | hand-verified (#849) | the macOS leg |
+  | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
   | macOS x86_64 | hand-verified (#850), built under Rosetta (#859) | hand-verified (#850), built under Rosetta (#859) |
-  | Linux x86_64 | the Linux leg | the Linux leg |
+  | Linux x86_64 | official release asset (#836), also resolved by the Linux leg | the Linux leg |
   | Linux aarch64 | hand-verified (#850), built in a linux/arm64 container (#859) | hand-verified (#850), built in a linux/arm64 container (#859) |
-  | Windows x86_64 | the Windows leg | the Windows leg |
+  | Windows x86_64 | official release asset (#836), also resolved by the Windows leg | the Windows leg |
 
-  "Hand-verified" means the checksum was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node), and no leg can write it. The macOS x86_64 and Linux aarch64 rows were run by hand with `:app:webApp:wasmJsBrowserDistribution` under strict verification, from an empty Gradle home (#859). `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and tool versions those checksums were checked for: a Kotlin bump fails `check-hand-verified.py` until they are re-verified, and `--prune` drops the hand-verified entries for any version the pins no longer list.
+  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts. The Wasm production lane was run on each by hand under strict verification from an empty Gradle home (#859), so the checksums are exercised, though no CI leg runs them. `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and tool versions those checksums were checked for: a Kotlin bump fails `check-hand-verified.py` until they are re-verified, and `--prune` drops the hand-verified entries for any version the pins no longer list.
 
   **Host requirement:** a bare Linux aarch64 image needs `libatomic1` (apt) for Node 26.2.0's Wasm tooling. Without it the checksum passes and the run fails at execution (`libatomic.so.1`, #870). GitHub's ubuntu runners have it. x86_64 is not checked (#874).
 
   **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
+- **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
+  entries by hand, because no leg writes them (#859). Set the versions once, then run
+  this block. It downloads the four archives into a fresh directory outside the repo,
+  and prints each one's SHA-256 beside the value the publisher lists for it:
+
+  ```sh
+  BINARYEN=130      # Binaryen release tag version_$BINARYEN
+  NODE=24.16.0      # the JS lane's Node; run again with the Wasm lane's Node (26.2.0 today)
+  dir=$(mktemp -d)  # a fresh directory outside the repo
+  for asset in binaryen-version_$BINARYEN-x86_64-macos.tar.gz binaryen-version_$BINARYEN-aarch64-linux.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(gh api "repos/WebAssembly/binaryen/releases/tags/version_$BINARYEN" --jq ".assets[] | select(.name == \"$asset\") | .digest" | sed 's/^sha256://')"
+  done
+  for asset in node-v$NODE-darwin-x64.tar.gz node-v$NODE-linux-arm64.tar.gz; do
+    curl -fsSL -o "$dir/$asset" "https://nodejs.org/dist/v$NODE/$asset"
+    echo "$asset computed $(shasum -a 256 "$dir/$asset" | cut -d' ' -f1)"
+    echo "$asset published $(curl -fsSL "https://nodejs.org/dist/v$NODE/SHASUMS256.txt" | awk -v f="$asset" '$2 == f { print $1 }')"
+  done
+  ```
+
+  Each archive needs its two lines equal. Stop at the first that differs. The Gradle
+  artifact names drop `version_` and `v`: `binaryen-$BINARYEN-x86_64-macos.tar.gz`,
+  `binaryen-$BINARYEN-aarch64-linux.tar.gz`, `node-$NODE-darwin-x64.tar.gz`,
+  `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
+  already holds, if there is one, for example
+  `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
+  A missing entry goes in its component, in the same CRLF file, as:
+
+  ```xml
+  <artifact name="binaryen-130-x86_64-macos.tar.gz">
+     <sha256 value="<computed>" origin="Official GitHub release asset version_130, sha256 computed locally and matched to the release digest"/>
+  </artifact>
+  ```
+
+  For Node the origin is `Official nodejs.org tarball, sha256 computed locally and
+  matched to the SHASUMS256.txt of the release`. For Binaryen, write `version_$BINARYEN`
+  in the origin text where the example above says `version_130`.
 - **Not covered, on purpose:** the Kotlin/Native toolchain (`~/.konan`, downloaded by
   the Kotlin plugin outside dependency resolution), npm packages (pinned by
   `kotlin-js-store/yarn.lock`, which CI already checks is current), the JDK and
@@ -820,39 +936,76 @@ dependency resolves to a license outside the `allow(...)`/`allowUrl(...)`
 list in that build file; bump the list deliberately (not by blanket-allowing
 "unknown") if a legitimately-new license shows up.
 
-What it does *not* do: feed the Settings screen live. `licenseeAndroidRelease`
-only analyzes the **Android** variant's resolved dependency graph (Android is
-this app's primary target, see CLAUDE.md) and writes its
-`build/reports/licensee/androidRelease/artifacts.json` into a module
-(`:app:androidApp`) nothing else depends on — feeding that file's contents
-into `feature/settings/ui`'s Licenses screen without an app→feature dependency
-inversion would need either a cross-module generated-resource pipeline or
-Compose Multiplatform's raw-resource mechanism, either well beyond this
-epic's timebox. Instead, `feature/settings/domain/.../OssLicenses.kt` is a **checked-in**
-`List<OssLicense>` generated from that same `artifacts.json`. To refresh it
-after a dependency change:
+What it does *not* do, by itself: feed the Settings screen live. Each report
+is written into a module's build directory that nothing in the KMP
+`:feature:settings:domain` can depend on, and reading them from there would need
+a cross-module generated-resource pipeline or Compose Multiplatform's
+raw-resource mechanism, well beyond the epic's timebox. Instead,
+`feature/settings/domain/.../OssLicenses.kt` is a **checked-in** `List<OssLicense>`.
+
+**#615: the list covers every shipped target, not only Android.** Each target
+has its own licensee report, all written by the `muviss.licensee` convention
+(build-logic) and all held to one allow-list:
+
+| Target | Task | Report |
+| --- | --- | --- |
+| Android release | `:app:androidApp:licenseeAndroidRelease` | `app/androidApp/build/reports/licensee/androidRelease/artifacts.json` |
+| Desktop (every OS) | `:app:desktopApp:licensee` | `app/desktopApp/build/reports/licensee/artifacts.json` |
+| Web JS | `:app:webApp:licenseeJs` | `app/webApp/build/reports/licensee/js/artifacts.json` |
+| Web Wasm | `:app:webApp:licenseeWasmJs` | `app/webApp/build/reports/licensee/wasmJs/artifacts.json` |
+| iOS (arm64) | `:app:shared:licenseeIosArm64` | `app/shared/build/reports/licensee/iosArm64/artifacts.json` |
+
+The list is the **union** of the five. Two rules keep it independent of the
+machine that builds it:
+
+- The desktop report is taken over a configuration that is the runtime
+  classpath plus the Skiko runtime of every desktop OS Compose ships
+  (`licenseeDesktopAllPlatforms` in `app/desktopApp/build.gradle.kts`).
+  `compose.desktop.currentOs` alone would name a different Skiko artifact on
+  each OS, and the list would then depend on whoever ran the build. The
+  configuration is only ever analyzed, never packaged.
+- The iOS report is arm64 only, since the simulator build is not shipped.
+
+An artifact two targets ship under the same coordinates is one entry. Its name
+must agree across the reports (the screen shows one), and it may carry **at
+most two licence records** (the owner's decision, #615). A second record is
+written as the optional trailing `secondLicenseName`/`secondLicenseUrl` pair of
+`OssLicense(...)`, and the Licenses screen shows both. A third is refused at
+generation, so the build stops and asks for a decision rather than widening the
+screen. `Apache-2.0` alongside `LGPL-2.1-or-later` (JNA, dual-licensed, #826) is
+the case that uses the second record today.
+
+To refresh the list after a dependency change:
 
 ```bash
-./gradlew :app:androidApp:regenerateOssLicenses   # runs licenseeAndroidRelease, then rewrites OssLicenses.kt
+./gradlew :app:androidApp:regenerateOssLicenses   # runs all five report tasks, then rewrites OssLicenses.kt
 git diff feature/settings/domain/src/commonMain/kotlin/com/codingpit/muviss/feature/settings/domain/OssLicenses.kt
 ```
 
+If the regeneration also changes `gradle/verification-metadata.xml` (a new
+artifact on some target), keep the file's CRLF line endings: Gradle writes LF,
+and a whole-file diff hides the real change.
+
 Commit the rewritten file with the dependency change. The generated entries
-come from the report's name and licence exactly as licensee gives them; the
+come from the reports' names and licences exactly as licensee gives them; the
 hand-written tail at the bottom (the bundled Schibsted Grotesk font, which is
 not a Maven artifact) is kept. `verifyOssLicenses` runs in `check` and fails
-when the report lists an artifact with no entry (missing), or when an entry
-names an artifact the report no longer lists (stale), or lists one artifact
-twice (the Licenses screen keys its rows by artifact), so an artifact added or
-removed without a regeneration breaks CI rather than under-reporting or
-over-reporting on the About screen (#562, #616). It also fails when an entry's
-name, licence or licence URL differs from the report at the same coordinates
-(a version bump that changes what the artifact says it is licensed under,
-#666). Each entry is compared with the text the generator writes for that
-artifact, fallbacks included, so the check and `regenerateOssLicenses` cannot
-disagree. Its failure message names every list and the regenerate command. The
-comparison lives in build-logic's `OssLicensesList` (unit-tested in
-`build-logic/src/test`).
+when a report lists an artifact with no entry (missing; the failure names the
+target it is from), or when an entry names an artifact no report lists any
+more (stale), or lists one artifact twice (the Licenses screen keys its rows by
+artifact), so an artifact added or removed without a regeneration breaks CI
+rather than under-reporting or over-reporting on the About screen (#562, #616,
+#615). It also fails when an entry's name, licence or licence URL differs from
+the union at the same coordinates (a version bump that changes what the artifact
+says it is licensed under, #666). Each entry is compared with the text the
+generator writes for that artifact, fallbacks included, so the check and
+`regenerateOssLicenses` cannot disagree. Its failure message names every list
+and the regenerate command. The comparison lives in build-logic's
+`OssLicensesList` (unit-tested in `build-logic/src/test`).
+
+Not covered by licensee, so not in the list (#825): the npm packages the web
+bundle ships (`sql.js` and the SQLDelight worker), and any iOS framework pulled
+in through SPM or CocoaPods (Sentry's Cocoa SDK, for one).
 
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth
@@ -1105,7 +1258,7 @@ repo side is built and checked in (ADR 0033; PRs #426, #427 and #432). What is l
 account, which only the owner can create. This section is that runbook, followed by how the
 release train treats iOS once it is set up.
 
-Status on 2026-10-17: no Apple account exists yet. Enrolment is planned for 2026-10-18.
+Status on 2026-12-03: no Apple account exists yet, so release candidates skip the iOS job. #78 tracks readiness.
 Nothing in this section has been run against a live Apple account. Where Apple's own pages
 could not be confirmed, the step says **verify in UI**.
 
@@ -1240,7 +1393,7 @@ Not stored: the Developer ID `.p12` (`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEV
 - Verify: on the first upload, no per-build compliance question appears (ADR 0033 assumption (d); #429 item 7).
 
 **O17. Support URL and privacy URL.** Owner.
-- `fastlane/metadata/ios/en-US/support_url.txt` is `https://muvissapp.com/` because the site has no support page yet (#423). That is acceptable for a first submission only if you are content for support mail to go through the landing. Decide, and add a page or keep the URL on the release issue.
+- `support_url.txt` is `https://muvissapp.com/support/` (`en-US`) and `https://muvissapp.com/es/support/` (`es-ES`). Open both in a private window and check the contact link works.
 - `privacy_url.txt` is `https://muvissapp.com/privacy/`. Open it in a private window before submitting; a 404 blocks the listing.
 - Verify: both URLs open in a private window.
 
@@ -1635,3 +1788,10 @@ A second row, **Report a problem**, sits under **Request a feature** in Settings
 1. `TALLY_FORM_DEFINITION=scripts/feedback/tally-bug-report.json scripts/feedback/tally-form.sh create`, then `publish <id>` with the same variable set (publish re-sends the definition).
 2. `BUG_REPORT_URL=https://tally.so/r/<id>` in `local.properties` / CI secrets, or the ConfigCat text setting **`bugReportUrl`**.
 3. Add the Actions secret `TALLY_BUG_REPORT_FORM_ID` so the Ops Bridge turns each report into an issue.
+
+## 14. Discover Lineup URL (EPIC 54, ADR 0040)
+
+Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing reads it yet** (#1132).
+
+- Compiled default: `LINEUP_URL` in `local.properties` / CI, else `https://muvissapp.com/lineup/v1.json`. `off` means the copy shipped in the app only; a blank value counts as unset.
+- ConfigCat: text setting **`lineupUrl`**. An `https://` URL replaces the default, `off` turns it off, anything else (including a missing setting) keeps the default.

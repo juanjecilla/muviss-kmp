@@ -100,7 +100,7 @@ val settingsDataModule: Module = module {
     factory { LoadGenresUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
@@ -108,7 +108,7 @@ val settingsDataModule: Module = module {
     single<TasteProfileApi> { DefaultTasteProfileApi(get(), get()) }
     factory { DeleteAllDataUseCase(get()) }
     single<FeatureFlags> { AppSettingsFeatureFlags(get(), get(), get(), get()) }
-    single<NextPickPreferences> { AppSettingsNextPickPreferences(get(), get()) }
+    single<NextPickPreferences> { AppSettingsNextPickPreferences(get(), get(), get()) }
 
     single { MutableMetadataLocale() } bind MetadataLocale::class
     single { SettingsLocaleSync(get(), get(), get(), get()) } withOptions { createdAtStart() }

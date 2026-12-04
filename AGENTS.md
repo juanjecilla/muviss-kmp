@@ -67,6 +67,21 @@ Something you fixed in the same session does not need an issue. Write it in the
 commit message instead, with the reasoning — this repo's commit messages carry
 the "why", and reviewers read them.
 
+## Waiting on the maintainer: `needs-owner`
+
+Add the `needs-owner` label to any issue or PR that cannot move until the
+maintainer acts: a manual review, a manual workflow run, a device or store check,
+an account step, a rotation, or a decision only they can make. Labels are the
+maintainer's inbox, so one that is not on the item is a step nobody sees.
+
+- The label alone is not a notification. `.github/workflows/needs-owner-notice.yml`
+  posts one @-mention comment when the label lands, and the comment is idempotent.
+- A workflow that adds the label itself must call `scripts/ci/needs-owner-notice.sh`
+  too: a `GITHUB_TOKEN` label event triggers no workflow.
+- Saved filter for the open items: `is:open label:needs-owner`
+  (`https://github.com/juanjecilla/muviss-kmp/issues?q=is%3Aopen+label%3Aneeds-owner`).
+- Remove the label when the maintainer's step is done, not when the work is.
+
 ## Branches, PRs and merging (ADR 0025)
 
 - **Branch from `develop`, open the PR against `develop`.** Name it
@@ -111,14 +126,7 @@ feature is released. When a PR adds or changes something a user can see:
 A `feat` PR with nothing for the landing — paid, invisible, not user-facing —
 carries the `no-landing` label; CI's `landing-guard` fails it otherwise.
 
-The release notes are built from the same `feat`/`fix` subjects, so a `feat`
-with no user-visible surface (a domain layer with no screen yet, say) must not
-reach them either. It does one of two things: uses a non-`feat` type
-(`refactor`, `chore`) when it is not really a feature, or keeps `feat` and ends
-its commit body with a `Notes: none` trailer, which `release-notes.sh` skips
-(`docs/RELEASING.md` § Release notes). The trailer must be in the squash commit's
-body; when merging, `gh pr merge --squash --body "<body>"` keeps it there. It
-does not change the version bump: a `feat` still makes the next release a minor.
+The release notes are built from the same `feat`/`fix` subjects, so a `feat` with no user-visible surface (a domain layer with no screen yet, say) must not reach them either. It does one of two things: uses a non-`feat` type (`refactor`, `chore`) when it is not really a feature, or keeps `feat` and adds the `no-notes` label to the PR. `release-notes.sh` reads the label by the PR number that ends the squash subject, so the commit body needs nothing. `landing-guard` requires the label on a `feat` that takes `no-landing` and changes `feature/` or `app/`. A `Notes: none` trailer in a commit body still opts that commit out, for commits already on a release branch. The label does not change the version bump: a `feat` still makes the next release a minor. That is deliberate, because the version follows the commit type (ADR 0025), not what users see (#572).
 
 ## Claim ADR and schema numbers when the branch opens, not when it merges
 
@@ -136,10 +144,21 @@ same value from, and neither collision is caught by anything:
   person merging has to notice by hand.
 
 So: **the moment your branch knows it needs an ADR or a `.sqm`, write the
-number into `docs/EPICS.md` on that branch and push.** The number is taken from
-then on. If you find yours already claimed when you rebase, renumber yours — it
-is a file rename and a `git grep`, and it is far cheaper than two documents
+number into `docs/EPICS.md` on that branch and push.** Check that line and the
+open PRs first, and take the next number nobody holds. A claim is a notice, not
+a lock: nothing enforces it, so check again before merging. **If your number is
+taken by then (merged by someone else, or claimed earlier), renumber yours** —
+it is a file rename and a `git grep`, and it is far cheaper than two documents
 sharing an identity on `main`.
+
+## Working in a git worktree
+
+Run `scripts/dev/worktree-setup.sh` once inside a new worktree before any Gradle
+task. `local.properties` (the SDK location and every key) is gitignored and does
+not follow a worktree, so without it Android tasks fail with `SDK location not
+found`. The script copies the main checkout's file and never overwrites one;
+`--link` symlinks it instead (follows key rotations), and `--check` reports a
+stale copy.
 
 ## Before you finish
 

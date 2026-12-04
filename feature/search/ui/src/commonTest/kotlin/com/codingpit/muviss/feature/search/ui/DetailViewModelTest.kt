@@ -7,8 +7,13 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
+import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
@@ -34,8 +39,12 @@ import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -63,11 +72,11 @@ internal class FakeDetailRepo(
     override suspend fun search(query: String, page: Int) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun trending() = Result.success(emptyList<MediaSummary>())
     override suspend fun details(id: MediaId) = detailsFailure?.let { Result.failure<MediaDetails>(it) } ?: Result.success(details)
-    override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
-    override suspend fun genres(type: MediaType) = Result.success(emptyList<Genre>())
+    override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
+    override suspend fun genres(type: MediaType, fresh: Boolean) = Result.success(emptyList<Genre>())
     override suspend fun watchProviders(id: MediaId) = watchProviders
-    override suspend fun recommendations(id: MediaId, page: Int) = recommendations
-    override suspend fun similar(id: MediaId, page: Int) = similar
+    override suspend fun recommendations(id: MediaId, page: Int, fresh: Boolean) = recommendations
+    override suspend fun similar(id: MediaId, page: Int, fresh: Boolean) = similar
     override suspend fun episodeDetails(episodeId: EpisodeId) = Result.success(EpisodeDetails(episodeId, "Episode", episodeId.seasonNumber, episodeId.episodeNumber))
 }
 
@@ -94,7 +103,16 @@ internal class FakeCollectionApi : CollectionApi {
 
     override suspend fun savedDetails(mediaId: MediaId): MediaDetails? = saved
 
-    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = membership
+    /** When set, the next membership collection fails before emitting, as a broken library read would. */
+    var failNextMembershipObservation = false
+
+    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = flow {
+        if (failNextMembershipObservation) {
+            failNextMembershipObservation = false
+            error("library read failed")
+        }
+        emitAll(membership)
+    }
 
     /** Detail must never read the whole library for one title's status (#600); a call here is a regression. */
     override fun observeSummaries(): Flow<List<CollectionSummary>> = error("Detail reads one title's membership, never the whole library (#600)")
@@ -112,6 +130,12 @@ internal class FakeCollectionApi : CollectionApi {
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
         membership.value = null
+    }
+
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = when {
+        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = null)
+        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = null)
+        else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
     }
 
     /** Un-deletes the entry; the real one keeps favorite, rating and the stored Snapshot, which this fake does not model. */
@@ -173,7 +197,42 @@ internal class FakeProgressApi : ProgressApi {
         plays.value = plays.value + (episodeId to (plays.value[episodeId].orEmpty() + now))
     }
 
-    override fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>> = plays.map { all -> all.filterValues { it.isNotEmpty() }.keys }
+    /** Holds back every seen-episodes emission until set, as a slow progress read does (#779). */
+    val seenReady = MutableStateFlow(true)
+
+    /**
+     * What the screen's own collection sees, when it differs from the live state: the first collection (the view
+     * model's, at construction) emits this and then stays quiet, while every later read — a write's fresh `first()`
+     * — sees the live plays. Lets a test hold the UI's copy of "seen" behind a fresh read.
+     */
+    var firstCollectionSnapshot: Set<EpisodeId>? = null
+    private var seenCollections = 0
+
+    /** When set, the next seen-episodes collection fails before emitting, as a broken progress read would. */
+    var failNextSeenObservation = false
+
+    /** Collectors of the seen-episodes flow that are running now: a reload must replace one, never add a second. */
+    var activeSeenCollectors = 0
+        private set
+
+    override fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>> = flow {
+        if (failNextSeenObservation) {
+            failNextSeenObservation = false
+            error("progress read failed")
+        }
+        activeSeenCollectors++
+        try {
+            seenReady.first { it }
+            val snapshot = if (seenCollections++ == 0) firstCollectionSnapshot else null
+            if (snapshot != null) {
+                emit(snapshot)
+                awaitCancellation()
+            }
+            emitAll(plays.map { all -> all.filterValues { it.isNotEmpty() }.keys })
+        } finally {
+            activeSeenCollectors--
+        }
+    }
 
     // Watch-next (EPIC 22) — this fake's subject never asks for it.
     override fun observeWatchNext(): Flow<List<WatchNextItem>> = flowOf(emptyList())
@@ -183,7 +242,19 @@ internal class FakeProgressApi : ProgressApi {
 
     override fun observePlayCounts(mediaId: MediaId): Flow<Map<EpisodeId, Int>> = plays.map { all -> all.filterValues { it.isNotEmpty() }.mapValues { it.value.size } }
 
-    override fun observePlays(episodeId: EpisodeId): Flow<List<EpisodePlay>> = plays.map { all -> all[episodeId].orEmpty().sortedDescending().map { EpisodePlay(episodeId, it) } }
+    /**
+     * While false, a plays collection emits what is stored when it starts and then holds every later write back, as a
+     * slow observer does: the screen's long-lived copy goes stale while a fresh `first()` still reads the truth.
+     */
+    val playsLive = MutableStateFlow(true)
+
+    private fun playsOf(episodeId: EpisodeId, all: Map<EpisodeId, List<Long>>) = all[episodeId].orEmpty().sortedDescending().map { EpisodePlay(episodeId, it) }
+
+    override fun observePlays(episodeId: EpisodeId): Flow<List<EpisodePlay>> = flow {
+        emit(playsOf(episodeId, plays.value))
+        playsLive.first { it }
+        emitAll(plays.map { all -> playsOf(episodeId, all) })
+    }
 
     override fun observeRewatchCounts(sinceEpochMs: Long): Flow<Map<MediaId, Int>> = flowOf(emptyMap())
 
@@ -198,6 +269,41 @@ internal class FakeProgressApi : ProgressApi {
         }
     }
 
+    /** The catalog each on-screen tick carried, newest last. */
+    val tickedWithCatalog = mutableListOf<List<Season>>()
+
+    override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) {
+        tickedWithCatalog += displayed
+        setEpisodeSeen(episodeId, seen)
+    }
+
+    /** The library [tickAddingToLibrary] saves into; set by [over]. */
+    private var library: CollectionApi? = null
+
+    fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
+
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
+        // As the real use case: an absent title is added from [details] (and refused without them), a removed one is
+        // restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
+        val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED
+        when (state) {
+            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details) { "$mediaId is absent and no details were given to add it" })
+            LibraryState.REMOVED -> checkNotNull(library).restore(mediaId)
+            LibraryState.SAVED -> Unit
+        }
+        val adding = state != LibraryState.SAVED
+        val seasons = details?.seasons.orEmpty()
+        val written = when (tick) {
+            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, seasons) }
+            LibraryTick.Movie -> listOf(EpisodeId.forMovie(mediaId)).also { tickMovie(mediaId, true) }
+            is LibraryTick.SeasonAired -> markSeasonAiredSeen(tick.season, tick.todayEpochDay)
+            is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
+            is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)
+            is LibraryTick.Rewatch -> listOf(tick.episodeId).also { recordPlay(tick.episodeId) }
+        }
+        return LibraryTickResult(adding, written)
+    }
+
     override suspend fun recordPlay(episodeId: EpisodeId) = addPlay(episodeId)
 
     override suspend fun removeLatestPlay(episodeId: EpisodeId) {
@@ -209,6 +315,12 @@ internal class FakeProgressApi : ProgressApi {
         clearedEpisodes += episodeId
         plays.value = plays.value - episodeId
     }
+
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
+        episodeIds.filter { plays.value[it].isNullOrEmpty() }.forEach { addPlay(it) }
+    }
+
+    override suspend fun removePlay(playId: String) = error("not used")
 
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> {
         markedSeasons += season
@@ -241,8 +353,18 @@ internal class FakeProgressApi : ProgressApi {
         episodeIds.forEach { removeLatestPlay(it) }
     }
 
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) {
+    /**
+     * Runs once, at the start of the next [markPreviousSeen] call, as a progress write from another view model does
+     * between the caller's seen read and this write (#945). Lets a test tick what the caller still thought unseen.
+     */
+    var beforeNextMarkPreviousSeen: (suspend () -> Unit)? = null
+
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId): List<EpisodeId> {
         markedPrevious += target
+        val race = beforeNextMarkPreviousSeen
+        beforeNextMarkPreviousSeen = null
+        race?.invoke()
+        return EpisodeOrdering.upToInclusive(seasons, target).filter { it !in seenIds }.onEach { addPlay(it) }
     }
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) = Unit
@@ -293,7 +415,7 @@ class DetailViewModelTest {
         return DetailViewModel(
             id,
             MediaDetailUseCase(repo),
-            DetailPeers(collectionApi, progressApi, repoFakes.triageApi, settings),
+            DetailPeers(collectionApi, progressApi.over(collectionApi), repoFakes.triageApi, settings),
             WatchProvidersUseCase(repo),
             MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
             // Day 10 onwards has aired; unairedEpisode (day 9999) has not.
@@ -508,16 +630,22 @@ class DetailViewModelTest {
     }
 
     @Test
-    fun toggleMovieWatched_flips_the_synthetic_movie_episode() = runTest {
-        val progressApi = FakeProgressApi()
-        val vm = viewModel(progressApi = progressApi)
+    fun the_primary_button_is_loading_until_progress_has_reported_and_then_follows_the_shared_next_episode() = runTest {
+        val collection = FakeCollectionApi()
+        collection.add(tvDetails)
+        val progress = FakeProgressApi().apply { seenReady.value = false }
+        val vm = viewModel(collectionApi = collection, progressApi = progress, detailsToLoad = tvDetails, id = show)
         advanceUntilIdle()
 
-        assertFalse(vm.state.value.movieWatched)
-        vm.toggleMovieWatched()
+        // The seen set is still empty, so the button must not offer episode 1 as the next tick yet (#779).
+        assertFalse(vm.state.value.progressLoaded)
+        assertEquals(PrimaryAction.Waiting(PrimaryAction.Waiting.Reason.Loading, null), vm.primaryAction(vm.state.value))
+
+        progress.seenReady.value = true
         advanceUntilIdle()
 
-        assertTrue(vm.state.value.movieWatched)
+        assertTrue(vm.state.value.progressLoaded)
+        assertEquals(PrimaryAction.TickNext(episode1), vm.primaryAction(vm.state.value))
     }
 
     @Test
@@ -575,7 +703,8 @@ class DetailViewModelTest {
         advanceUntilIdle()
         val first = vm.state.value.celebration
 
-        vm.toggleEpisodeSeen(episode2.id)
+        // Undo takes the tick back (a seen episode is no longer a checkmark to toggle), then the same episode is ticked again.
+        vm.undoBulkMark(checkNotNull(vm.state.value.pendingUndo))
         advanceUntilIdle()
         vm.toggleEpisodeSeen(episode2.id)
         advanceUntilIdle()
@@ -667,7 +796,7 @@ class DetailViewModelTest {
         // Names the season, rather than showing a raw template to the user.
         assertEquals("${season.name} marked seen", undo.message.text())
 
-        vm.undoBulkMark()
+        vm.undoBulkMark(checkNotNull(vm.state.value.pendingUndo))
         advanceUntilIdle()
 
         assertTrue(vm.state.value.isSeen(episode1.id), "the undo took back only what the bulk mark wrote")
@@ -789,7 +918,7 @@ class DetailViewModelTest {
 
         vm.markSeasonSeen(tvDetails.seasons.single())
         advanceUntilIdle()
-        vm.dismissUndo()
+        vm.dismissUndo(checkNotNull(vm.state.value.pendingUndo))
 
         assertNull(vm.state.value.pendingUndo)
         assertEquals(2, vm.state.value.seenCountIn(tvDetails.seasons.single()))
@@ -932,7 +1061,7 @@ class DetailViewModelTest {
 
         vm.markMovieWatched()
         assertEquals(true, vm.state.value.pendingUndo?.createdEntry)
-        vm.undoBulkMark()
+        vm.undoBulkMark(checkNotNull(vm.state.value.pendingUndo))
 
         assertEquals(listOf(mediaId), collection.removed)
         assertTrue(progress.seenIds.isEmpty())
@@ -946,7 +1075,7 @@ class DetailViewModelTest {
 
         vm.markMovieWatched()
         assertEquals(false, vm.state.value.pendingUndo?.createdEntry)
-        vm.undoBulkMark()
+        vm.undoBulkMark(checkNotNull(vm.state.value.pendingUndo))
 
         assertTrue(collection.removed.isEmpty())
     }
@@ -961,7 +1090,7 @@ class DetailViewModelTest {
         assertEquals(listOf(mediaId), collection.removed)
         assertEquals(true, vm.state.value.pendingUndo?.removedFromLibrary)
 
-        vm.undoBulkMark()
+        vm.undoBulkMark(checkNotNull(vm.state.value.pendingUndo))
 
         assertEquals(listOf(mediaId), collection.restored)
         assertTrue(collection.removed.size == 1)
