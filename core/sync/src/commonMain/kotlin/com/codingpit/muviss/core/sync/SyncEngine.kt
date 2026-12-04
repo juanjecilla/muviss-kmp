@@ -206,6 +206,9 @@ class SyncEngine(
      */
     suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual) { userId ->
         guarded {
+            // Before either choice touches the library: Discard erases it and Merge marks it all for
+            // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
+            if (!serverWillAcceptSync()) return@guarded SyncOutcome.NotEntitled
             val owner = currentOwner()
             if (owner != null && owner != userId) {
                 when (resolution) {
@@ -406,9 +409,9 @@ class SyncEngine(
     }
 
     private suspend fun deleteAccountLocked(): AccountDeletionOutcome {
-        if (backend.session.first() == null) return AccountDeletionOutcome.NotSignedIn
+        val session = backend.session.first() ?: return AccountDeletionOutcome.NotSignedIn
         return backend.deleteAccount().fold(
-            onSuccess = { eraseAfterAccountDeleted() },
+            onSuccess = { eraseAfterAccountDeleted(deletedAccountId = session.userId) },
             onFailure = { failure ->
                 if (failure is CancellationException) throw failure
                 AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
@@ -416,27 +419,30 @@ class SyncEngine(
         )
     }
 
-    private suspend fun eraseAfterAccountDeleted(): AccountDeletionOutcome {
+    private suspend fun eraseAfterAccountDeleted(deletedAccountId: String): AccountDeletionOutcome {
+        val owner = currentOwner()
         val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull()
         if (erasure is CancellationException) throw erasure
         if (erasure == null) {
             refreshWidgets()
             return AccountDeletionOutcome.Deleted
         }
-        forgetDeletedAccountsSyncState()
+        forgetDeletedAccountsSyncState(owner = owner ?: deletedAccountId)
         refreshWidgets()
         return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
     }
 
     /**
-     * The cursors and the last failure belonged to an account that no longer exists. The owner is
-     * kept on purpose: cleared, the next sign-in would adopt this library and push it to that account.
+     * The cursors and the last failure belonged to an account that no longer exists. The library
+     * keeps an owner on purpose: the one it had, or the deleted account when it never synced. With
+     * none, the next sign-in would adopt this library and push it to that account.
      */
-    private suspend fun forgetDeletedAccountsSyncState() {
+    private suspend fun forgetDeletedAccountsSyncState(owner: String) {
         database.syncStateQueries.ensureRow()
         database.transaction {
             database.syncStateQueries.clearFailure()
             changeLog.resetCursors()
+            database.syncStateQueries.setOwner(owner)
         }
     }
 

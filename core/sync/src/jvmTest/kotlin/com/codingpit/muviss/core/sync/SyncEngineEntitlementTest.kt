@@ -191,6 +191,41 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun a_library_that_never_synced_is_owned_by_the_deleted_account_when_the_erasure_fails() = runTest {
+        // No sync ever ran, so no owner was recorded; left null, the next sign-in would adopt and upload it.
+        seedDirtyEntry()
+        val failingEngine = SyncEngine(
+            backend,
+            database,
+            ImmediateDispatchers(UnconfinedTestDispatcher()),
+            clock,
+            localDataEraser = AccountLocalDataEraser { error("disk full") },
+        )
+
+        assertEquals(AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.Unknown), failingEngine.deleteAccount())
+        assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+        val next = failingEngine.syncNow()
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = FAKE_SESSION.userId, currentAccountId = "someone-else"), next)
+        assertTrue(backend.pushes.isEmpty(), "nothing is uploaded to the new account")
+    }
+
+    @Test
+    fun resolving_an_account_change_without_a_grant_changes_nothing_locally() = runTest {
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("previous")
+        backend.grantedUntil = null
+
+        val outcome = engine.resolveAccountChange(AccountChangeResolution.DiscardLocalData)
+
+        assertEquals(SyncOutcome.NotEntitled, outcome)
+        assertEquals("previous", database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "discarding waits for a grant the server will honour")
+    }
+
+    @Test
     fun the_erasure_can_wait_for_the_sync_lock_that_the_deletion_already_holds() = runTest {
         // The app's eraser is "Delete all data", which runs inside runIdle (#645) — the
         // lock deleteAccount already holds. A Mutex is not reentrant, so this hung for good.
