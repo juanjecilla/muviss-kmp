@@ -57,6 +57,7 @@ module ReleaseStages
     today.wday <= 2 ? today - today.wday : today
   end
 
+  # cut_on is typed by the operator (the render and schedule commands), so an impossible one fails loudly.
   def schedule(cut_on)
     cut = to_date(cut_on)
     beta = beta_on(cut)
@@ -265,8 +266,14 @@ module ReleaseStages
     track["beta_done_on"] || state["beta_on"]
   end
 
+  # The render path runs on every save, so a hand-edited beta_done_on must not raise here: it is shown as
+  # unreadable, and the hold that names it is set by the step that reads it (unreadable_dates_reason).
   def ios_production_text(state, track)
-    track["production_started_on"] || (track["beta_done_on"] ? ReleaseStages.production_on(to_date(track["beta_done_on"])).iso8601 : state["production_on"])
+    return track["production_started_on"] if track["production_started_on"]
+    return state["production_on"] unless track["beta_done_on"]
+
+    done = marker_date(track["beta_done_on"])
+    done ? production_on(done).iso8601 : "unreadable beta_done_on #{track['beta_done_on'].inspect}"
   end
 
   def ios_ramp_text(track)
@@ -331,20 +338,48 @@ module ReleaseStages
       end
       next unless state.is_a?(Hash) && state["cut_on"] && state["version"]
 
-      cut = stored_date(state["cut_on"])
+      cut = marker_date(state["cut_on"])
       [cut, state["version"]] if cut && cut >= slot_date
     end
     cuts.max_by(&:first)&.last
   end
 
-  # A date read from a marker a person may have edited by hand. An impossible one ("2026-13-01") is
-  # valid JSON, so it gets past the parse rescue; it reads as no date for that issue alone, so one bad
-  # historical issue cannot fail the whole train. Arguments the operator types still go through to_date
-  # and error.
-  def stored_date(value)
-    to_date(value)
+  # The shared reader for a date a marker holds. A marker is hand-editable, and an impossible date
+  # ("2026-13-01") is valid JSON, so it gets past the parse rescue. This returns nil for it instead of
+  # raising, and the caller decides what that means for its own issue: cut_in_slot skips that issue, and
+  # the steps that act on a date hold the version (unreadable_dates_reason). Arguments the operator types
+  # still go through to_date and error.
+  def marker_date(value)
+    return nil unless value.is_a?(String)
+
+    Date.iso8601(value)
   rescue Date::Error
     nil
+  end
+
+  # The date fields of a marker that are set but do not read as dates: every key ending in _on on the
+  # top level, the iOS track and its ramp. Absent (nil) dates are not unreadable. Returned as dotted
+  # names with their values, so a hold can say which field to fix.
+  def unreadable_dates(state)
+    return [] unless state.is_a?(Hash)
+
+    ios = state[IOS_KEY].is_a?(Hash) ? state[IOS_KEY] : {}
+    ramp = ios["ramp"].is_a?(Hash) ? ios["ramp"] : {}
+    [["", state], ["ios.", ios], ["ios.ramp.", ramp]].flat_map do |prefix, fields|
+      fields.filter_map do |key, value|
+        next unless key.to_s.end_with?("_on") && !value.nil? && marker_date(value).nil?
+
+        "#{prefix}#{key} #{value.inspect}"
+      end
+    end
+  end
+
+  # The hold reason for a version whose marker has an unreadable date, or nil when every date reads.
+  def unreadable_dates_reason(state)
+    fields = unreadable_dates(state)
+    return nil if fields.empty?
+
+    "the marker has a date that is not a real YYYY-MM-DD: #{fields.join(', ')}; fix it so the train knows when this version is due"
   end
 
   # `state` is a Play state, or an iOS track with `cut_on` merged in: both carry
@@ -372,6 +407,7 @@ module ReleaseStages
     state["production_started_on"] || state["production_on"]
   end
 
+  # For operator-typed arguments only: an impossible one raises Date::Error on purpose.
   def to_date(value)
     value.is_a?(Date) ? value : Date.iso8601(value.to_s)
   end
