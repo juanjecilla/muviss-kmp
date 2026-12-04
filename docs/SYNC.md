@@ -657,9 +657,11 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   first sync with nothing to ask about. The person must be told before this
   runs: the confirmation copy is the calling UI's (none exists yet).
   A failed server call touches **nothing** locally. If the server confirmed and
-  the erase then throws, the account is gone regardless: the engine forgets the
-  owner, the cursors and the last failure, and reports
-  `DeletedLocalDataNotErased(reason)`, not `Failed`. The outcome is
+  the erase then throws, the account is gone regardless: the engine drops the
+  cursors and the last failure, and reports
+  `DeletedLocalDataNotErased(reason)`, not `Failed`. The owner stays the
+  deleted account's id, so the next account to sign in gets `AccountChanged`
+  and chooses; it never adopts and uploads the leftover library unasked. The outcome is
   `AccountDeletionOutcome` (`Deleted` / `DeletedLocalDataNotErased(reason)` /
   `NotSignedIn` / `Failed(reason)`) — no text to show.
   Signing out (as opposed to deleting) still keeps the library; ADR 0019.

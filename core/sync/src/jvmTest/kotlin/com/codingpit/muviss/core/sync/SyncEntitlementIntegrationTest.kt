@@ -162,7 +162,7 @@ class SyncEntitlementIntegrationTest {
     }
 
     @Test
-    fun a_local_erasure_that_fails_after_the_server_deleted_says_so_and_still_forgets_the_owner() = runTest {
+    fun a_local_erasure_that_fails_after_the_server_deleted_says_so_and_the_next_account_is_asked() = runTest {
         val device = TestDevice(server)
         device.saveEntry("tmdb:movie:603")
         assertIs<SyncOutcome.Success>(device.sync())
@@ -174,7 +174,11 @@ class SyncEntitlementIntegrationTest {
         assertTrue(server.isDeleted("alice"))
         assertNull(device.backend.session.first(), "signed out locally, as after a full deletion")
         assertNotNull(device.entry("tmdb:movie:603"), "the erasure threw, so the library is still here")
-        assertNull(state(device)?.ownerAccountId, "it still forgets whose library this is, so the next sign-in is a first sync")
+        assertEquals("alice", state(device)?.ownerAccountId, "still the deleted account's library")
+
+        // Another account must choose; it never adopts and uploads the leftover library unasked.
+        device.signInAs("bob")
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = "alice", currentAccountId = "bob"), device.sync())
     }
 
     @Test

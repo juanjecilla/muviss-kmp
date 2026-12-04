@@ -393,9 +393,11 @@ class SyncEngine(
      *
      * It runs only after the server confirms, and a failed server call touches
      * nothing locally. If the server confirmed but the local erasure throws,
-     * the account is still gone, so the engine forgets whose library this was
-     * (the owner and the cursors) and reports [AccountDeletionOutcome.DeletedLocalDataNotErased]
-     * rather than a success.
+     * the account is still gone, so the engine drops its cursors and last
+     * failure and reports [AccountDeletionOutcome.DeletedLocalDataNotErased]
+     * rather than a success. The owner stays the deleted account: the next
+     * account to sign in then gets [SyncOutcome.AccountChanged] and chooses,
+     * instead of adopting the leftover library and uploading it unasked.
      */
     suspend fun deleteAccount(): AccountDeletionOutcome = withContext(dispatchers.io) {
         syncMutex.withLock {
@@ -421,16 +423,18 @@ class SyncEngine(
             refreshWidgets()
             return AccountDeletionOutcome.Deleted
         }
-        forgetOwner()
+        forgetDeletedAccountsSyncState()
         refreshWidgets()
         return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
     }
 
-    /** The owner, the cursors and the last failure all belonged to an account that no longer exists. */
-    private suspend fun forgetOwner() {
+    /**
+     * The cursors and the last failure belonged to an account that no longer exists. The owner is
+     * kept on purpose: cleared, the next sign-in would adopt this library and push it to that account.
+     */
+    private suspend fun forgetDeletedAccountsSyncState() {
         database.syncStateQueries.ensureRow()
         database.transaction {
-            database.syncStateQueries.setOwner(null)
             database.syncStateQueries.clearFailure()
             changeLog.resetCursors()
         }
