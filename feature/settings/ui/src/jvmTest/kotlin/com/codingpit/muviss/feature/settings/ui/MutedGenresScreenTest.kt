@@ -3,8 +3,12 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -56,6 +60,16 @@ class MutedGenresScreenTest {
         Locale.setDefault(original)
     }
 
+    @Test
+    fun the_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(viewModel(), onBack = { backs++ }) } }
+
+        onNode(hasText("Muted genres") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
+    }
+
     private fun viewModel(repository: FakeRepository = FakeRepository(), genres: FakeGenres = FakeGenres()): MutedGenresViewModel {
         val actions = settingsActions(repository)
         return MutedGenresViewModel(ObserveSettingsUseCase(repository), actions, LoadGenresUseCase(genres))
@@ -64,7 +78,7 @@ class MutedGenresScreenTest {
     @Test
     fun it_lists_the_default_muted_genres_ticked_and_the_catalogue_below() = runComposeUiTest {
         val vm = viewModel()
-        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(vm) } }
+        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(vm, onBack = {}) } }
 
         val talk = GenreOption(GenreKey(MediaType.TV, "10767"), "Talk", true)
         onNodeWithTag(mutedGenreTag(talk)).assertIsOn()
@@ -181,7 +195,7 @@ class MutedGenresScreenTest {
     fun the_search_switch_is_stored() = runComposeUiTest {
         val repository = FakeRepository()
         val vm = viewModel(repository)
-        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(vm) } }
+        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(vm, onBack = {}) } }
 
         onNodeWithText("Also hide in search").performClick()
 
@@ -191,7 +205,7 @@ class MutedGenresScreenTest {
     @Test
     fun the_screen_says_so_when_nothing_is_muted() = runComposeUiTest {
         val repository = FakeRepository(com.codingpit.muviss.feature.settings.domain.AppSettings(mutedGenres = emptyList()))
-        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(viewModel(repository)) } }
+        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(viewModel(repository), onBack = {}) } }
 
         onNodeWithText("Nothing is muted").assertExists()
     }
@@ -227,7 +241,7 @@ class MutedGenresGoldenTest {
     @Composable
     private fun Frame(darkTheme: Boolean) {
         MuvissTheme(darkTheme = darkTheme) {
-            GoldenSurface { MutedGenresContent(state, onToggle = {}, onBrowse = {}, onRetry = {}, onInSearchToggled = {}) }
+            GoldenSurface { MutedGenresPage(state, onToggle = {}, onBrowse = {}, onRetry = {}, onInSearchToggled = {}, onBack = {}) }
         }
     }
 

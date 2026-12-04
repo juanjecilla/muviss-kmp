@@ -75,14 +75,14 @@ class TasteProfileEditorGoldenTest {
 
     @Test
     fun taste_profile_editor_light() = runComposeUiTest {
-        setContent { MuvissTheme(darkTheme = false) { GoldenSurface { TasteProfileContent(profile, onToggle = {}) } } }
+        setContent { MuvissTheme(darkTheme = false) { GoldenSurface { TasteProfilePage(profile, onToggle = {}, onRetryGenres = {}, onBack = {}) } } }
         waitForIdle()
         assertMatchesGolden("taste-profile-editor", tolerance = EDITOR_TOLERANCE)
     }
 
     @Test
     fun taste_profile_editor_dark() = runComposeUiTest {
-        setContent { MuvissTheme(darkTheme = true) { GoldenSurface { TasteProfileContent(profile, onToggle = {}) } } }
+        setContent { MuvissTheme(darkTheme = true) { GoldenSurface { TasteProfilePage(profile, onToggle = {}, onRetryGenres = {}, onBack = {}) } } }
         waitForIdle()
         assertMatchesGolden("taste-profile-editor-dark", tolerance = EDITOR_TOLERANCE)
     }
