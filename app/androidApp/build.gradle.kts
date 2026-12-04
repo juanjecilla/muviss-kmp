@@ -230,6 +230,7 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
         val expected = OssNonMavenLicenses.expectedKeys(
             npm = npm,
             sentryBrowserVersion = OssNonMavenLicenses.sentryBrowserVersion(sentryBrowserSource.readText()),
+            sqlDelightVersion = OssNonMavenLicenses.sqlDelightVersion(catalog.readText()),
             cocoaVersion = OssNonMavenLicenses.cocoaVersion(catalog.readText()),
         )
         val nonMaven = OssNonMavenLicenses.drift(expected, source.readText())

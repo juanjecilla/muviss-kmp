@@ -76,6 +76,7 @@ class OssNonMavenLicensesTest {
         npmEntry("npm", "@scope/peer@1.2.0", "MIT"),
         npmEntry("npm", "bufferutil@4.0.9", "MIT"),
         npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
+        npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
         npmEntry("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "MIT"),
     )
 
@@ -88,6 +89,7 @@ class OssNonMavenLicensesTest {
             OssNonMavenLicenses.NpmPackage("ws", "8.23.0"),
         ),
         sentryBrowserVersion = "11.1.0",
+        sqlDelightVersion = "2.4.1",
         cocoaVersion = "9.29.2",
     )
 
@@ -147,7 +149,7 @@ class OssNonMavenLicensesTest {
     @Test
     fun the_checked_in_tail_matches_the_runtime_set_and_the_pins() {
         val npm = OssNonMavenLicenses.npmRuntime(listOf(webTarget))
-        val drift = OssNonMavenLicenses.drift(OssNonMavenLicenses.expectedKeys(npm, "11.1.0", "9.29.2"), tailMatchingLock)
+        val drift = OssNonMavenLicenses.drift(OssNonMavenLicenses.expectedKeys(npm, "11.1.0", "2.4.1", "9.29.2"), tailMatchingLock)
         assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
     }
 
@@ -169,6 +171,7 @@ class OssNonMavenLicensesTest {
             npmEntry("npm", "@scope/peer@1.2.0", "MIT"),
             npmEntry("npm", "bufferutil@4.0.9", "MIT"),
             npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
+            npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
             npmEntry("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "MIT"),
             npmEntry("npm", "left-behind@1.0.0", "MIT"),
         )
@@ -182,6 +185,7 @@ class OssNonMavenLicensesTest {
         val bumped = OssNonMavenLicenses.expectedKeys(
             npm = listOf(OssNonMavenLicenses.NpmPackage("sql.js", "1.18.0")),
             sentryBrowserVersion = "11.1.0",
+            sqlDelightVersion = "2.4.1",
             cocoaVersion = "9.29.2",
         )
         val drift = OssNonMavenLicenses.drift(bumped, tailMatchingLock)
@@ -213,6 +217,7 @@ class OssNonMavenLicensesTest {
     @Test
     fun the_pins_are_read_from_the_catalogue_and_the_web_crash_backend() {
         assertEquals("9.29.2", OssNonMavenLicenses.cocoaVersion("[versions]\nsentryKmp = \"0.30.0\"\nsentryCocoa = \"9.29.2\"\n"))
+        assertEquals("2.4.1", OssNonMavenLicenses.sqlDelightVersion("[versions]\nsqldelight = \"2.4.1\"\n"))
         assertEquals("11.1.0", OssNonMavenLicenses.sentryBrowserVersion("internal const val SENTRY_BROWSER_SDK_VERSION = \"11.1.0\""))
     }
 }

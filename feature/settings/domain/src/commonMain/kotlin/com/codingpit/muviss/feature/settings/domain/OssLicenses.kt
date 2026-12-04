@@ -832,5 +832,6 @@ val ossLicenses: List<OssLicense> = listOf(
     OssLicense("npm", "sql.js@1.17.0", "sql.js (SQLite engine, web database worker)", "MIT", "https://opensource.org/license/mit"),
     OssLicense("npm", "ws@8.23.0", "ws (web build dev server)", "MIT", "https://opensource.org/license/mit"),
     OssLicense("npm", "@sentry/browser@11.1.0", "Sentry JavaScript SDK (web crash reports, CDN bundle)", "MIT", "https://opensource.org/license/mit"),
+    OssLicense("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "SQLDelight SQL.js worker (base of the web database worker)", "Apache License 2.0", "https://www.apache.org/licenses/LICENSE-2.0"),
     OssLicense("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "Sentry Cocoa SDK (iOS crash reports)", "MIT", "https://github.com/getsentry/sentry-cocoa/blob/9.29.2/LICENSE.md"),
 )

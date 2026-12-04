@@ -8,6 +8,8 @@
  *   checked-in yarn lock of that target. A lock entry's own `version` is what is installed: a lock key may name a
  *   range the lock resolves to a later version, and the entry must say which one, so the check uses that.
  * - **Sentry's browser SDK**: the CDN bundle `WebCrashBackend` loads, pinned by `SENTRY_BROWSER_SDK_VERSION`.
+ * - **SQLDelight's web worker**: `muviss-sqljs-worker` is a fork of `@cashapp/sqldelight-sqljs-worker`, vendored at the
+ *   SQLDelight version `gradle/libs.versions.toml` pins, so that upstream's Apache-2.0 entry is listed too.
  * - **iOS**: Sentry Cocoa, the only native SDK, fetched by `:app:shared`'s `sentryCocoa` configuration at the version
  *   `gradle/libs.versions.toml` pins. The app has no Swift Package Manager or CocoaPods dependencies (checked in
  *   `app/iosApp`'s project file and the absence of a Podfile).
@@ -23,6 +25,7 @@ object OssNonMavenLicenses {
     const val COCOA_GROUP = "io.sentry.cocoa"
     const val COCOA_ARTIFACT = "Sentry-Dynamic.xcframework"
     const val SENTRY_BROWSER_PACKAGE = "@sentry/browser"
+    const val SQLDELIGHT_WORKER_PACKAGE = "@cashapp/sqldelight-sqljs-worker"
 
     /** The licence names an entry may carry: the classes `muviss.licensee` allows for every target. */
     val ALLOWED_LICENCES: Set<String> = setOf("Apache License 2.0", "MIT", "BSD 3-Clause \"New\" or \"Revised\" License")
@@ -77,10 +80,19 @@ object OssNonMavenLicenses {
         return installed.sortedWith(compareBy({ it.name }, { it.version }))
     }
 
-    /** Every `group:artifact` key the runtime must have an entry for, from the npm set and the two pinned versions. */
-    fun expectedKeys(npm: List<NpmPackage>, sentryBrowserVersion: String, cocoaVersion: String): Set<String> = buildSet {
+    /**
+     * Every `group:artifact` key the runtime must have an entry for: the npm set, the Sentry browser bundle, the upstream
+     * SQLDelight worker that `muviss-sqljs-worker` forks (at SQLDelight's own version), and Sentry Cocoa.
+     */
+    fun expectedKeys(
+        npm: List<NpmPackage>,
+        sentryBrowserVersion: String,
+        sqlDelightVersion: String,
+        cocoaVersion: String,
+    ): Set<String> = buildSet {
         npm.forEach { add("$NPM_GROUP:${it.name}@${it.version}") }
         add("$NPM_GROUP:$SENTRY_BROWSER_PACKAGE@$sentryBrowserVersion")
+        add("$NPM_GROUP:$SQLDELIGHT_WORKER_PACKAGE@$sqlDelightVersion")
         add("$COCOA_GROUP:$COCOA_ARTIFACT@$cocoaVersion")
     }
 
@@ -124,6 +136,11 @@ object OssNonMavenLicenses {
             "Add or correct the entries in the hand-written tail of OssLicenses.kt, verifying each licence from the " +
             "package itself (docs/RELEASING.md item 6)."
     }
+
+    /** `sqldelight` from the version catalogue: the version the vendored worker was taken from (`sqldelightVersion`). */
+    fun sqlDelightVersion(versionsToml: String): String =
+        Regex("""(?m)^sqldelight\s*=\s*"([^"]+)"""").find(versionsToml)?.groupValues?.get(1)
+            ?: error("gradle/libs.versions.toml pins no sqldelight version")
 
     /** `sentryCocoa` from the version catalogue. */
     fun cocoaVersion(versionsToml: String): String =
