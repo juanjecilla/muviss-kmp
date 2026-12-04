@@ -196,7 +196,7 @@
     <string name="taste_company_partner">Pareja</string>
     <string name="taste_company_family">Familia</string>
     <!-- Licencias de código abierto (#1219): búsqueda, filtro por licencia y orden. -->
-    <string name="licenses_search_label">Buscar por nombre o paquete</string>
+    <string name="licenses_search_label">Buscar bibliotecas</string>
     <string name="licenses_filter_all">Todas</string>
     <plurals name="licenses_results">
         <item quantity="one">%1$d resultado</item>

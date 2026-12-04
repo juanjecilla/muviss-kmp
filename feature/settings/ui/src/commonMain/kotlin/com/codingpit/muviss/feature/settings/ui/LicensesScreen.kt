@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
@@ -168,8 +169,16 @@ fun LicensesContent(
             OutlinedTextField(
                 value = state.query.text,
                 onValueChange = onSearch,
-                label = { Text(stringResource(Res.string.licenses_search_label)) },
+                // A placeholder, not a label: a floating label wraps inside the narrow field on a phone (#1219 review).
+                placeholder = {
+                    Text(
+                        stringResource(Res.string.licenses_search_label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f).testTag(LICENSES_SEARCH_TAG),
             )
             ControlIconButton(
