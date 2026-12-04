@@ -18,9 +18,11 @@ interface CollectionRepository {
     /**
      * "Add to library": saves the denormalized snapshot for [details] as a user
      * action. Merges into any existing row — re-saving a removed title
-     * un-deletes it and keeps its favorite flag, rating, note and original add
-     * date. A title that is already in the library is left as it was apart from
-     * a snapshot refresh, since saving it again says nothing new.
+     * un-deletes it and keeps its favorite flag, rating, note, revisit answer and
+     * co-watch pin, but takes a new add date (a new stamp, #902) and rebuilds the
+     * Snapshot counts from [details], floored at the ticked episodes. A title that
+     * is already in the library is left as it was apart from a snapshot refresh,
+     * since saving it again says nothing new.
      *
      * A new or revived entry is a synced write. To keep a saved title's
      * provider data current, use [refreshSnapshot].
@@ -33,6 +35,12 @@ interface CollectionRepository {
      * it keep compiling; the SQLDelight repository overrides it.
      */
     suspend fun restore(mediaId: MediaId) = Unit
+
+    /**
+     * Soft-deletes the row only while it is the entry added at [addedAtEpochMs] and live (#1213), in one statement.
+     * Returns whether a row was removed. Defaulted so fakes that never exercise it fail loudly.
+     */
+    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
 
     /**
      * Brings a saved title's provider data (poster, title, episode counts,
