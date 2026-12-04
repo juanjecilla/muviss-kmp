@@ -25,11 +25,12 @@ jobs:
     if: github.event.label.name == 'needs-owner'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # contents: read for the checkout; issues: write covers the label read and the comment POST
-    # (a PR's conversation comments go through the issues API), so pull-requests stays unset.
+    # contents: read for the checkout; issues: write for the label read and the comment POST;
+    # pull-requests: write because a PR comment POST can be refused with issues: write alone.
     permissions:
       contents: read
       issues: write
+      pull-requests: write
     # One run at a time per item: a second labeled event waits and then sees the marker.
     concurrency:
       group: needs-owner-notice-${{ github.event.issue.number || github.event.pull_request.number }}

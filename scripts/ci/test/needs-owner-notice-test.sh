@@ -122,10 +122,11 @@ fi
 job_perms="$(awk '/^    permissions:/{f=1;next} f&&/^    [a-z]/{f=0} f' "$WORKFLOW")"
 if printf '%s\n' "$job_perms" | grep -Eq '^      contents: read$' \
   && printf '%s\n' "$job_perms" | grep -Eq '^      issues: write$' \
-  && ! printf '%s\n' "$job_perms" | grep -q 'pull-requests'; then
-  pass "job permissions are contents: read and issues: write only"
+  && printf '%s\n' "$job_perms" | grep -Eq '^      pull-requests: write$' \
+  && [ "$(printf '%s\n' "$job_perms" | grep -cE '^      [a-z-]+: ')" -eq 3 ]; then
+  pass "job permissions are contents: read, issues: write and pull-requests: write only"
 else
-  fail "job permissions are contents: read and issues: write only: $job_perms"
+  fail "job permissions are contents, issues and pull-requests write only: $job_perms"
 fi
 if grep -Eq 'group: needs-owner-notice-\$\{\{ github\.event\.issue\.number \|\| github\.event\.pull_request\.number \}\}' "$WORKFLOW" \
   && grep -Eq 'cancel-in-progress: false' "$WORKFLOW"; then
