@@ -24,6 +24,14 @@ case "$OWNER" in
     ;;
 esac
 
+# The label may have been removed after the labeled event that started this run: post only while
+# the item still waits on the owner.
+labels="$(gh api --paginate "repos/${REPO}/issues/${NUMBER}/labels" --jq '.[].name')"
+if ! grep -qx 'needs-owner' <<<"$labels"; then
+  echo "#${NUMBER} no longer has needs-owner; nothing to post"
+  exit 0
+fi
+
 # Only the notice this script posts counts: GITHUB_TOKEN posts as github-actions[bot]. A human
 # who quotes the marker must not suppress the owner's first notice.
 comments="$(gh api --paginate "repos/${REPO}/issues/${NUMBER}/comments" \

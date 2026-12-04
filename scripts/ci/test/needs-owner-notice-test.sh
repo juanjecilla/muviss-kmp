@@ -22,6 +22,9 @@ case "$*" in
   *"-X POST"*)
     for a in "$@"; do case "$a" in body=*) printf '%s' "${a#body=}" >"$GH_BODY" ;; esac; done
     ;;
+  *"/labels"*)
+    printf '%s\n' "${FAKE_LABELS:-needs-owner}"
+    ;;
   *)
     jqexpr=""
     prev=""
@@ -38,10 +41,11 @@ chmod +x "$work/bin/gh"
 # One listed comment as the API returns it: <login> <body> -> a JSON array.
 comment_by() { jq -cn --arg l "$1" --arg b "$2" '[{user: {login: $l}, body: $b}]'; }
 
-run() { # <number> <owner> <existing comments as JSON> -> sets rc, posted (count), body
+run() { # <number> <owner> <existing comments as JSON> [labels, one per line] -> sets rc, posted, body
   : >"$work/gh.log"
   rm -f "$work/body.txt"
   PATH="$work/bin:$PATH" GH_LOG="$work/gh.log" GH_BODY="$work/body.txt" FAKE_COMMENTS="$3" \
+    FAKE_LABELS="${4-needs-owner}" \
     GH_TOKEN=x REPO=acme/app OWNER="$2" NUMBER="$1" bash "$SCRIPT" >/dev/null 2>&1
   rc=$?
   posted="$(grep -c -- '-X POST' "$work/gh.log" || true)"
@@ -72,6 +76,13 @@ expect_eq "another bot quoting the marker does not suppress the notice" "$posted
 run 42 alice "$(comment_by alice "a comment without the marker")"
 expect_eq "a comment without the marker does not suppress the notice" "$posted" "1"
 
+run 42 alice "[]" "bug"
+expect_eq "a removed needs-owner label posts nothing" "$posted" "0"
+expect_eq "a removed needs-owner label exits 0" "$rc" "0"
+
+run 42 alice "[]" "needs-owner-later"
+expect_eq "a similarly named label does not count as needs-owner" "$posted" "0"
+
 run "42; rm -rf /" alice "[]"
 expect_eq "a non-numeric number is refused" "$rc" "1"
 expect_eq "a non-numeric number posts nothing" "$posted" "0"
@@ -83,7 +94,7 @@ run 42 "" "[]"
 expect_eq "a missing owner is refused" "$rc" "1"
 
 echo "needs-owner-notice.yml"
-if grep -Eq 'github\.event\.(issue|pull_request)\.(title|body|head\.ref)|head_ref|head\.sha' "$WORKFLOW"; then
+if grep -Eq 'toJSON\(github\.event|github\.event\.(issue|pull_request)\.(title|body|head\.ref)|head_ref|head\.sha' "$WORKFLOW"; then
   fail "workflow reads PR-controlled text or the head"
 else
   pass "workflow reads no PR-controlled text or head ref"
@@ -102,6 +113,25 @@ if grep -Eq 'ref: \$\{\{ github\.event\.repository\.default_branch \}\}' "$WORKF
   pass "checkout pins the default branch, not the PR head"
 else
   fail "checkout pins the default branch"
+fi
+if grep -Eq '^      - uses: actions/checkout' "$WORKFLOW" && grep -Eq '^          sparse-checkout: scripts/ci$' "$WORKFLOW"; then
+  pass "checkout sparse-checks out the scripts/ci directory"
+else
+  fail "checkout sparse-checks out the scripts/ci directory"
+fi
+job_perms="$(awk '/^    permissions:/{f=1;next} f&&/^    [a-z]/{f=0} f' "$WORKFLOW")"
+if printf '%s\n' "$job_perms" | grep -Eq '^      contents: read$' \
+  && printf '%s\n' "$job_perms" | grep -Eq '^      issues: write$' \
+  && ! printf '%s\n' "$job_perms" | grep -q 'pull-requests'; then
+  pass "job permissions are contents: read and issues: write only"
+else
+  fail "job permissions are contents: read and issues: write only: $job_perms"
+fi
+if grep -Eq 'group: needs-owner-notice-\$\{\{ github\.event\.issue\.number \|\| github\.event\.pull_request\.number \}\}' "$WORKFLOW" \
+  && grep -Eq 'cancel-in-progress: false' "$WORKFLOW"; then
+  pass "concurrency is per item and does not cancel a running notice"
+else
+  fail "concurrency is per item and does not cancel a running notice"
 fi
 
 rm -rf "$work"
