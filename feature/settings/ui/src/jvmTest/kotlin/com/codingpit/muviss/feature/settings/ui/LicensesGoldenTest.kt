@@ -69,7 +69,7 @@ class LicensesGoldenTest {
         )
         setContent {
             MuvissTheme(darkTheme = false) {
-                GoldenSurface { LicensesContent(state, onSearch = {}, onLicense = {}, onSort = {}, onClearFilters = {}) }
+                GoldenSurface { LicensesPage(state, onBack = {}, onSearch = {}, onLicense = {}, onSort = {}, onClearFilters = {}) }
             }
         }
         waitForIdle()

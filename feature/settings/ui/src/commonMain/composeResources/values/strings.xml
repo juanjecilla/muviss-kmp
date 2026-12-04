@@ -210,6 +210,7 @@
     <string name="licenses_sort_button">Sort licenses, current: %1$s</string>
     <string name="licenses_filter_sheet_title">Filter by license</string>
     <string name="licenses_sort_sheet_title">Sort licenses</string>
+    <string name="licenses_back">Back</string>
     <string name="licenses_empty">No license matches these filters</string>
     <string name="licenses_clear">Clear</string>
     <string name="licenses_clear_all">Clear search and filters</string>

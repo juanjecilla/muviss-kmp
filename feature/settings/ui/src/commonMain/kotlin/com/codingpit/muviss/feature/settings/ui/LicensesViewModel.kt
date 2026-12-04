@@ -6,6 +6,7 @@ import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.OssLicense
 import com.codingpit.muviss.feature.settings.domain.applyLicenseQuery
 import com.codingpit.muviss.feature.settings.domain.licenseNames
+import com.codingpit.muviss.feature.settings.domain.withCanonicalLicenses
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +27,10 @@ internal fun licensesStateFor(all: List<OssLicense>, query: LicenseQuery, licens
  * list is a few hundred static entries, so this is a few milliseconds of string matching on the main thread, and no
  * coroutine is involved.
  */
-class LicensesViewModel(private val all: List<OssLicense>) : ViewModel() {
+class LicensesViewModel(source: List<OssLicense>) : ViewModel() {
+
+    /** The list with each license under its one canonical name, so "MIT" and "MIT License" are one choice (#1219). */
+    private val all: List<OssLicense> = source.map { it.withCanonicalLicenses() }
 
     private val licenses: List<String> = all.licenseNames()
 

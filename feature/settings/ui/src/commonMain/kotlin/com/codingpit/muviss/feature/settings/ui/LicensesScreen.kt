@@ -24,8 +24,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,8 @@ import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.OssLicense
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
+import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses
+import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_back
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_clear
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_clear_all
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_empty
@@ -90,15 +94,53 @@ fun sortOptionTag(sort: LicenseSort): String = "sortOption-${sort.name}"
  * open the license filter and the sort in a bottom sheet. The list is lazy; only the controls above it are fixed.
  */
 @Composable
-fun LicensesScreen(viewModel: LicensesViewModel) {
+fun LicensesScreen(viewModel: LicensesViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LicensesContent(
+    LicensesPage(
         state = state,
+        onBack = onBack,
         onSearch = viewModel::onSearch,
         onLicense = viewModel::onLicense,
         onSort = viewModel::onSort,
         onClearFilters = viewModel::onClearFilters,
     )
+}
+
+/**
+ * The screen with its top bar and back action. Its own function so the golden frames what ships, top bar included.
+ * Back leaves the screen; an open sheet is dismissed by the modal first, and a search is discarded with the screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LicensesPage(
+    state: LicensesUiState,
+    onBack: () -> Unit,
+    onSearch: (String) -> Unit,
+    onLicense: (String?) -> Unit,
+    onSort: (LicenseSort) -> Unit,
+    onClearFilters: () -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(Res.string.licenses)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.licenses_back))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LicensesContent(
+            state = state,
+            onSearch = onSearch,
+            onLicense = onLicense,
+            onSort = onSort,
+            onClearFilters = onClearFilters,
+            modifier = Modifier.padding(padding),
+        )
+    }
 }
 
 /** Stateless so the tests and the screenshot render exactly what ships. Only which sheet is open is kept here. */
@@ -110,6 +152,7 @@ fun LicensesContent(
     onLicense: (String?) -> Unit,
     onSort: (LicenseSort) -> Unit,
     onClearFilters: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var filterSheetOpen by remember { mutableStateOf(false) }
     var sortSheetOpen by remember { mutableStateOf(false) }
@@ -117,7 +160,7 @@ fun LicensesContent(
     val licenseLabel = state.query.license ?: allLabel
     val sortName = sortLabel(state.query.sort)
 
-    Column(Modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l)) {
+    Column(modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l)) {
         Row(
             Modifier.fillMaxWidth().padding(top = MuvissSpacing.s),
             verticalAlignment = Alignment.CenterVertically,
@@ -276,8 +319,9 @@ private fun <T> SheetOptions(
  */
 @Composable
 private fun ControlIconButton(icon: ImageVector, description: String, active: Boolean, tag: String, onClick: () -> Unit) {
-    BadgedBox(badge = { if (active) Badge() }) {
-        IconButton(onClick = onClick, modifier = Modifier.size(48.dp).testTag(tag)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp).testTag(tag)) {
+        // The badge anchors to the glyph, not to the 48dp touch target around it.
+        BadgedBox(badge = { if (active) Badge() }) {
             Icon(
                 icon,
                 contentDescription = description,

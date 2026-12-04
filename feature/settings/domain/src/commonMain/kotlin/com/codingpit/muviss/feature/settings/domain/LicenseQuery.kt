@@ -37,8 +37,9 @@ fun List<OssLicense>.applyLicenseQuery(query: LicenseQuery): List<OssLicense> {
     return matching.sortedWith(comparatorFor(query.sort))
 }
 
-/** Every license name any entry carries, once each, in name order: the choices the license filter offers. */
+/** Every canonical license name any entry carries, once each, in name order: the choices the license filter offers. */
 fun List<OssLicense>.licenseNames(): List<String> = flatMap { listOfNotNull(it.licenseName, it.secondLicenseName) }
+    .map(::canonicalLicenseName)
     .distinct()
     .sortedBy { it.lowercase() }
 

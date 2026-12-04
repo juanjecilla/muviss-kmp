@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -27,8 +28,10 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
+import com.codingpit.muviss.feature.settings.domain.LicenseQuery
 import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.OssLicense
+import com.codingpit.muviss.feature.settings.domain.licenseNames
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -86,6 +89,25 @@ class LicensesContentTest {
         onNodeWithTag(LICENSES_SEARCH_TAG).performTextInput("ktor")
         onNodeWithText("1 result").assertIsDisplayed()
         onNodeWithText("Ktor Client Core").assertIsDisplayed()
+    }
+
+    @Test
+    fun the_back_button_on_the_page_calls_back() = runComposeUiTest {
+        var backs = 0
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                LicensesPage(
+                    state = licensesStateFor(all, LicenseQuery(), all.licenseNames()),
+                    onBack = { backs++ },
+                    onSearch = {},
+                    onLicense = {},
+                    onSort = {},
+                    onClearFilters = {},
+                )
+            }
+        }
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
     }
 
     @Test

@@ -22,6 +22,20 @@ class LicensesViewModelTest {
     private fun viewModel() = LicensesViewModel(all)
 
     @Test
+    fun mit_and_mit_license_are_one_choice_and_one_name() {
+        val spelledShort = listOf(
+            OssLicense("org.slf4j", "slf4j-api", "SLF4J API Module", "MIT", null),
+            OssLicense("io.ktor", "ktor-client-core", "Ktor Client Core", "MIT License", null),
+        )
+        val vm = LicensesViewModel(spelledShort)
+        assertEquals(listOf("MIT License"), vm.state.value.licenses)
+        assertEquals(listOf("MIT License", "MIT License"), vm.state.value.shown.map { it.licenseName })
+
+        vm.onLicense("MIT License")
+        assertEquals(2, vm.state.value.shown.size)
+    }
+
+    @Test
     fun starts_with_every_entry_in_name_order_and_the_license_choices() {
         val state = viewModel().state.value
         assertEquals(listOf("Compose UI", "Ktor Client Core", "SLF4J API Module"), state.shown.map { it.name })

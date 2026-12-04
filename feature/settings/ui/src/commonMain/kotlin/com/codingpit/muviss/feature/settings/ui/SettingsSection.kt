@@ -30,7 +30,7 @@ fun NavGraphBuilder.settingsSection(
         )
     }
     composable<LicensesRoute> {
-        LicensesScreen(koinViewModel<LicensesViewModel>())
+        LicensesScreen(koinViewModel<LicensesViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<MutedGenresRoute> {
         MutedGenresScreen(koinViewModel<MutedGenresViewModel>())
