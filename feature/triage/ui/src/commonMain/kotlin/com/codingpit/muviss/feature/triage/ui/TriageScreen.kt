@@ -426,10 +426,9 @@ private fun handleKey(
 }
 
 /**
- * The deck's top bar. "How it works" stays a labelled button: it is one-time onboarding copy that would not read as
- * anything from a glyph alone. Snoozed and Skipped are icons, because they are destinations a returning user recognises
- * by icon, the same trade `SnoozeButton` makes on the card (#138). The title may wrap to two lines beside the actions
- * (#984).
+ * The deck's top bar. Every action is an icon with a localized description, so the title keeps the room a phone gives
+ * it. Skipped is a skip-forward glyph, not a close X: the X reads as dismiss, and the card's Discard already uses it
+ * (#1230 review). The title may still wrap beside the actions (#984).
  */
 @Composable
 private fun TriageTopBar(
@@ -442,9 +441,9 @@ private fun TriageTopBar(
         title = stringResource(Res.string.fill_library),
         onBack = onBack,
         actions = {
-            TextButton(onClick = onShowTutorial) { Text(stringResource(Res.string.how_it_works)) }
+            IconButton(onClick = onShowTutorial) { Icon(MuvissIcons.Help, contentDescription = stringResource(Res.string.how_it_works)) }
             IconButton(onClick = onOpenSnoozed) { Icon(MuvissIcons.Snooze, contentDescription = stringResource(Res.string.snoozed)) }
-            IconButton(onClick = onOpenSkipped) { Icon(MuvissIcons.Skip, contentDescription = stringResource(Res.string.skipped)) }
+            IconButton(onClick = onOpenSkipped) { Icon(MuvissIcons.SkipNext, contentDescription = stringResource(Res.string.skipped)) }
         },
     )
 }

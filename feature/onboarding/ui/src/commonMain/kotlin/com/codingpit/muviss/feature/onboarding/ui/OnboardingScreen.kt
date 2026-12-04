@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -222,6 +224,9 @@ internal fun OnboardingContent(
         modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            // The page's own buttons sit at the bottom: they clear the system navigation bar (a replay from Settings drew
+            // "Siguiente" under it, #1230 review).
+            .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = MuvissSpacing.xl, vertical = MuvissSpacing.l),
     ) {
         Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
