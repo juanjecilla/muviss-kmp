@@ -14,14 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -29,7 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.feature.nextpick.api.PickAnchor
 import com.codingpit.muviss.feature.nextpick.api.PickCommitment
 import com.codingpit.muviss.feature.nextpick.api.PickCompany
@@ -42,7 +39,6 @@ import com.codingpit.muviss.feature.nextpick.domain.PickQuestion
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.Res
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_anchor_like
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_anchor_unlike
-import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_back
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_commitment_ended
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_commitment_limited
 import com.codingpit.muviss.feature.nextpick.ui.generated.resources.nextpick_commitment_ongoing
@@ -109,13 +105,9 @@ fun PickSessionScreen(
         // Scaffold must not add its own inset on top of it.
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(Res.string.nextpick_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { if (!viewModel.back()) onLeave() }) {
-                        Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.nextpick_back))
-                    }
-                },
+            MuvissTopBar(
+                title = stringResource(Res.string.nextpick_title),
+                onBack = { if (!viewModel.back()) onLeave() },
             )
         },
     ) { padding ->
