@@ -1,0 +1,258 @@
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package com.codingpit.muviss.feature.search.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertTopPositionInRootIsEqualTo
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.designsystem.layout.ScreenInsets
+import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
+import com.codingpit.muviss.core.testing.TestSafeAreaInsets
+import com.codingpit.muviss.feature.search.domain.PersonDetailUseCase
+import com.codingpit.muviss.feature.search.domain.SearchRepository
+import com.codingpit.muviss.models.EpisodeDetails
+import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.ImageKind
+import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.PersonCredit
+import com.codingpit.muviss.models.PersonDetails
+import com.codingpit.muviss.models.PersonId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+/**
+ * The band that holds content back once an immersive screen has scrolled past its hero or artwork (#1221). Each screen
+ * is tested on the real composable, with a synthetic status-bar band, since Skiko reports zero insets.
+ *
+ * Detail is tested at both widths, because the compact and expanded layouts each own a list. Person is wrapped in
+ * [ScreenInsets] the way the NavHost wraps it in production, so its back control is measured below the band it
+ * really sits under.
+ */
+class ScrolledTopBarTest {
+
+    @BeforeTest
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @AfterTest
+    fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun at_rest_the_hero_owns_the_bar_and_no_band_is_drawn() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        waitForIdle()
+
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(1)
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
+    }
+
+    @Test
+    fun compact_detail_past_its_hero_gets_a_band_over_the_status_bar_and_back_control() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        scrollPastHero()
+
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(0)
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).assertTopPositionInRootIsEqualTo(0.dp).assertHeightIsEqualTo(TOP + BackRowHeight)
+        onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
+    }
+
+    @Test
+    fun expanded_detail_past_its_hero_gets_the_same_band() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = true, width = EXPANDED, topInset = TOP) }
+        scrollPastHero()
+
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(0)
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).assertTopPositionInRootIsEqualTo(0.dp).assertHeightIsEqualTo(TOP + BackRowHeight)
+    }
+
+    /**
+     * The case the band exists for: the action row scrolls up under the back control. The poster hangs below the
+     * backdrop, so the row starts below the poster's bottom, and the band must be up whenever the two overlap.
+     */
+    @Test
+    fun the_band_is_up_whenever_the_action_row_is_under_the_back_control() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        waitForIdle()
+
+        var overlapping = 0
+        repeat(SWEEP_STEPS) {
+            onNodeWithTag(DETAIL_LIST_TAG).performTouchInput { swipeUp(startY = 500f, endY = 460f, durationMillis = 100) }
+            waitForIdle()
+            val actions = onAllNodesWithTag(DETAIL_ACTIONS_TAG).fetchSemanticsNodes().firstOrNull()?.boundsInRoot ?: return@repeat
+            val back = onNodeWithTag(BACK_BUTTON_TAG).fetchSemanticsNode().boundsInRoot
+            if (actions.overlaps(back)) {
+                overlapping++
+                onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(1)
+            }
+        }
+        assertTrue(overlapping > 0, "the sweep never put the action row under the back control, so it proved nothing")
+    }
+
+    /** Without a status bar the band still covers the back control's row, and it waits for the hero to leave that row. */
+    @Test
+    fun with_no_status_bar_the_band_waits_until_the_hero_leaves_the_back_control_row() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = 0.dp) }
+        waitForIdle()
+
+        // The 200 dp backdrop still fills the 60 dp row after 40 px of scroll.
+        onNodeWithTag(DETAIL_LIST_TAG).performTouchInput { swipeUp(startY = 500f, endY = 460f, durationMillis = 100) }
+        waitForIdle()
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
+    }
+
+    @Test
+    fun scrolling_back_to_the_top_hands_the_bar_back_to_the_hero() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        scrollPastHero()
+
+        onNodeWithTag(DETAIL_LIST_TAG).performScrollToIndex(0)
+        waitForIdle()
+
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(1)
+    }
+
+    @Test
+    fun an_episode_scrolled_under_its_still_gets_the_band() = runComposeUiTest {
+        setContent { EpisodeUnderTest(topInset = TOP, scrolled = false) }
+        waitForIdle()
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
+    }
+
+    @Test
+    fun an_episode_scrolled_past_its_still_gets_the_band_and_the_still_band_goes() = runComposeUiTest {
+        setContent { EpisodeUnderTest(topInset = TOP, scrolled = true) }
+        waitForIdle()
+
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(0)
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).assertTopPositionInRootIsEqualTo(0.dp).assertHeightIsEqualTo(TOP + BackRowHeight)
+    }
+
+    @Test
+    fun a_person_scrolled_past_the_header_gets_the_band_and_the_back_control_sits_inside_it() = runComposeUiTest {
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                ScreenInsets(insets = TestSafeAreaInsets) {
+                    PersonUnderTest()
+                }
+            }
+        }
+        waitForIdle()
+        // The NavHost pads the screen by the band, so the control is 12 dp into the content below it, not 12 dp past
+        // the band a second time (the previous placement, 2 x band + 24 dp).
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
+        onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
+
+        onNodeWithTag(PERSON_LIST_TAG).performScrollToIndex(2)
+        waitForIdle()
+
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).assertTopPositionInRootIsEqualTo(TOP).assertHeightIsEqualTo(BackRowHeight)
+        onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
+    }
+
+    private fun androidx.compose.ui.test.ComposeUiTest.scrollPastHero() {
+        onNodeWithTag(DETAIL_LIST_TAG).performScrollToKey("seasonsHeader")
+        waitForIdle()
+    }
+
+    @Composable
+    private fun EpisodeUnderTest(topInset: Dp, scrolled: Boolean) {
+        MuvissTheme(darkTheme = false) {
+            CompositionLocalProvider(LocalImmersiveArtwork provides remember { ImmersiveArtwork() }) {
+                // A short viewport, so the body overflows far past the still (273 dp with the band); scrolled to its end, the
+                // still is out of the bar.
+                val scroll = rememberScrollState()
+                LaunchedEffect(scrolled) {
+                    if (scrolled) {
+                        snapshotFlow { scroll.maxValue }.first { it > 0 }
+                        scroll.scrollTo(scroll.maxValue)
+                    }
+                }
+                Box(Modifier.width(400.dp).height(120.dp)) {
+                    EpisodeBody(
+                        scroll = scroll,
+                        details = episode(),
+                        state = EpisodeDetailUiState(loading = false, details = episode()),
+                        onWatchedAgain = {},
+                        onUndoLatest = {},
+                        onClearHistory = {},
+                        onRetryLibrary = {},
+                        onOpenImage = { _: ImageKind, _: String -> },
+                        onOpenPerson = null,
+                        topInset = topInset,
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PersonUnderTest() {
+        val repo = PersonRepo(person())
+        val viewModel = PersonViewModel(PERSON_ID, PersonDetailUseCase(repo), FakeSearchCollectionApi(), FixedDay)
+        PersonScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {})
+    }
+
+    private fun episode() = EpisodeDetails(
+        id = EpisodeId(MediaId.tmdbTv("1399"), 3, 9),
+        name = "The Long Night",
+        seasonNumber = 3,
+        episodeNumber = 9,
+        stillUrl = null,
+    )
+
+    private fun person() = PersonDetails(
+        id = PERSON_ID,
+        name = "Some Person",
+        knownForDepartment = "Acting",
+        biography = "A short biography.",
+        credits = listOf(
+            PersonCredit(MediaSummary(MediaId.tmdbMovie("27205"), "Inception"), character = "Cobb", acting = true, releaseEpochDay = 14_000L, voteCount = 100),
+            PersonCredit(MediaSummary(MediaId.tmdbMovie("157336"), "Interstellar"), character = "Cooper", acting = true, releaseEpochDay = 13_000L, voteCount = 100),
+        ),
+    )
+
+    private class PersonRepo(private val person: PersonDetails) : SearchRepository by FakeEpisodeRepo(Result.failure(IllegalStateException("unused"))) {
+        override suspend fun person(id: PersonId): Result<PersonDetails> = Result.success(person)
+    }
+
+    private object FixedDay : AppClock {
+        override fun nowEpochMs(): Long = 20_000L * 86_400_000L
+    }
+
+    private companion object {
+        const val SWEEP_STEPS = 25
+        val TOP = 48.dp
+        val COMPACT = 412.dp
+        val EXPANDED = 900.dp
+        val PERSON_ID = PersonId.tmdb("6193")
+    }
+}
