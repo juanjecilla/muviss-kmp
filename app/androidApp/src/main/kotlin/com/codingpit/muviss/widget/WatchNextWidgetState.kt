@@ -54,19 +54,32 @@ sealed interface WatchNextWidgetUi {
     /**
      * Nothing to show, with the reason — the two empties are genuinely
      * different situations and telling them apart is the difference between
-     * a widget that looks broken and one that tells you what to do.
+     * a widget that looks broken and one that tells you what to do. Each one
+     * also names where tapping it goes, see [EmptyAction].
      */
-    enum class Empty : WatchNextWidgetUi {
-        /** No show is in progress. Adding one is an app-side action. */
-        NOTHING_IN_PROGRESS,
+    enum class Empty(val action: EmptyAction) : WatchNextWidgetUi {
+        /**
+         * No show is in progress. Starting one is the Pick Session's job (EPIC 51), so the
+         * empty state is the way into it rather than a dead end.
+         */
+        NOTHING_IN_PROGRESS(EmptyAction.OPEN_NEXT_PICK),
 
         /**
          * Titles are in progress but no episode can be named for any of them,
          * which after an upgrade means the catalog table is still empty (ADR
          * 0013 ships no backfill). Opening the app once fills it.
          */
-        NO_CATALOG_YET,
+        NO_CATALOG_YET(EmptyAction.OPEN_APP),
     }
+}
+
+/** Where tapping an empty widget goes. */
+enum class EmptyAction {
+    /** The Pick Session, through `muviss://next-pick` (`MuvissDeepLinks`). */
+    OPEN_NEXT_PICK,
+
+    /** The app's start screen, as tapping any part of the widget always has. */
+    OPEN_APP,
 }
 
 /**
@@ -78,23 +91,56 @@ sealed interface WatchNextWidgetUi {
  * decision worth asserting — how many rows, which empty state, which row
  * offers Undo, what a row with no catalog does — lives in this function
  * instead, where a plain unit test reaches it.
+ *
+ * [justTicked] and [justTickedTitle] are the widget's own Undo marker (#888).
+ * A tick can remove its title from Watch Next (it completes the title, or it
+ * was the last regular episode and only an aired special is left), so the
+ * shared list no longer has a row to hang Undo on. The widget keeps that
+ * title's row for itself until the marker clears: it is put back at the top,
+ * labelled with the episode it marked. [WatchNextUseCase] is unchanged.
  */
 fun watchNextWidgetUi(
     items: List<WatchNextItem>,
     size: WidgetSize,
     justTicked: EpisodeId? = null,
+    justTickedTitle: String? = null,
 ): WatchNextWidgetUi {
-    if (items.isEmpty()) return WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS
+    val retained = retainedTickRow(items, justTicked, justTickedTitle)
+    if (items.isEmpty() && retained == null) return WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS
 
-    val rows = items.take(size.rows).map { item -> item.toRow(justTicked) }
+    val shownItems = items.take(size.rows - (if (retained != null) 1 else 0))
+    val itemRows = shownItems.map { item -> item.toRow(justTicked) }
 
-    // Every row unnamed means the catalog has not arrived, not that the user
-    // is caught up on everything — a caught-up title leaves `Watching` and
-    // would not be in this list at all.
-    if (rows.all { it.episodeLabel == null && it.undoable == null }) {
+    // Every shown title unnamed AND without a loaded catalog means the catalog has not arrived. A loaded catalog
+    // with no next episode is a title whose only unseen episodes are specials; WatchNextUseCase drops that one,
+    // so it never reaches here as a row that would read as "open the app".
+    val catalogMissing = retained == null && shownItems.zip(itemRows).all { (item, row) ->
+        row.episodeLabel == null && row.undoable == null && !item.catalogLoaded
+    }
+    if (catalogMissing) {
         return WatchNextWidgetUi.Empty.NO_CATALOG_YET
     }
-    return WatchNextWidgetUi.Rows(rows)
+    return WatchNextWidgetUi.Rows(listOfNotNull(retained) + itemRows)
+}
+
+/**
+ * The just-ticked title's row, kept by the widget once the tick has taken it out of the shared list. Null while
+ * the list still has the title (its own row carries the Undo) or when the marker has no title to show.
+ */
+private fun retainedTickRow(items: List<WatchNextItem>, justTicked: EpisodeId?, justTickedTitle: String?): WidgetRow? {
+    if (justTicked == null || justTickedTitle == null) return null
+    if (items.any { it.mediaId == justTicked.show }) return null
+    return WidgetRow(
+        mediaId = justTicked.show.toString(),
+        title = justTickedTitle,
+        posterUrl = null,
+        episodeLabel = null,
+        episodeName = null,
+        progress = null,
+        tickable = null,
+        undoable = justTicked,
+        tickedLabel = seasonEpisodeLabel(justTicked),
+    )
 }
 
 private fun WatchNextItem.toRow(justTicked: EpisodeId?): WidgetRow {

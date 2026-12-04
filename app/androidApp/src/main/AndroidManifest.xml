@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Only network use: TMDB metadata lookups and optional Sentry crash
          reports. Declared explicitly instead of relying on it arriving via
@@ -58,6 +60,19 @@
 
                 <data android:scheme="muviss" android:host="auth-callback" />
             </intent-filter>
+
+            <!-- The Pick Session (EPIC 51, #700), opened by the "Watch next" widget's empty state. The host must
+                 stay `MuvissDeepLinks.HOST_NEXT_PICK` in :app:shared; the widget itself targets this activity
+                 explicitly, so this filter is for links from elsewhere. Its own filter, not a second data element
+                 on the OAuth one, so the redirect's filter above stays byte-identical to the ADR 0014 copies. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="muviss" android:host="next-pick" />
+            </intent-filter>
         </activity>
 
         <!-- "Watch next" home-screen widget (EPIC 22). Runs in this process,
@@ -74,6 +89,30 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/muviss_widget_info" />
         </receiver>
+
+        <!-- AppFunctions (EPIC 701): the assistant surface, bound by the system through this name. KSP generates
+             MuvissAppFunctionService from BaseMuvissAppFunctionService; the v2 property points at the generated
+             function list in assets/. -->
+        <service
+            android:name=".appfunctions.MuvissAppFunctionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"
+            tools:targetApi="36">
+            <property
+                android:name="android.app.appfunctions.schema"
+                android:value="app_functions_schema.xsd" />
+            <property
+                android:name="android.app.appfunctions.v2"
+                android:value="muviss_app_function_service.xml" />
+
+            <intent-filter>
+                <action android:name="android.app.appfunctions.AppFunctionService" />
+            </intent-filter>
+        </service>
+
+        <property
+            android:name="android.app.appfunctions.app_metadata"
+            android:resource="@xml/app_metadata" />
     </application>
 
 </manifest>

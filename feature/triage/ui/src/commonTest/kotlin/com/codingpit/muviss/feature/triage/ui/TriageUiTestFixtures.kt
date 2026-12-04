@@ -10,6 +10,8 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -23,6 +25,7 @@ import com.codingpit.muviss.feature.triage.domain.DeckCursorStore
 import com.codingpit.muviss.feature.triage.domain.DeckLanguage
 import com.codingpit.muviss.feature.triage.domain.DeckLoader
 import com.codingpit.muviss.feature.triage.domain.DeckResumption
+import com.codingpit.muviss.feature.triage.domain.DeckSeeds
 import com.codingpit.muviss.feature.triage.domain.DeckSource
 import com.codingpit.muviss.feature.triage.domain.LoadDeckGenresUseCase
 import com.codingpit.muviss.feature.triage.domain.LoadDeckUseCase
@@ -32,6 +35,7 @@ import com.codingpit.muviss.feature.triage.domain.ObserveTutorialSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.RecordDecisionUseCase
 import com.codingpit.muviss.feature.triage.domain.RetryUnresolvedUseCase
 import com.codingpit.muviss.feature.triage.domain.SavedDeckCursor
+import com.codingpit.muviss.feature.triage.domain.SeededDeckFeed
 import com.codingpit.muviss.feature.triage.domain.SetSnoozeHintSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.SetTutorialSeenUseCase
 import com.codingpit.muviss.feature.triage.domain.SnoozeActions
@@ -59,6 +63,7 @@ import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,6 +139,8 @@ internal class FakeFeatureFlags(
     }
 
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
+    override val countSpecialsTowardProgress: Flow<Boolean> = MutableStateFlow(false)
+    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
 
     override suspend fun setSyncAutomatically(enabled: Boolean) {
         autoSync.value = enabled
@@ -227,16 +234,36 @@ internal class FakeCollectionApi : CollectionApi {
     val added = mutableListOf<MediaId>()
     val removed = mutableListOf<MediaId>()
 
-    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = MutableStateFlow(null)
+    /** Each add that makes a new entry stamps it, so undo can tell the entry the verdict made from a later one (#902). */
+    private var nextAddedAt = 1_000L
+
+    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = summaries.map { all ->
+        all.firstOrNull { it.mediaId == mediaId }?.let { CollectionMembership(it.mediaId, favorite = false) }
+    }
 
     override fun observeSummaries(): Flow<List<CollectionSummary>> = summaries
 
+    override suspend fun presence(mediaId: MediaId): LibraryPresence {
+        summaries.value.firstOrNull { it.mediaId == mediaId }?.let { return LibraryPresence(LibraryState.SAVED, it.addedAtEpochMs) }
+        return LibraryPresence(if (mediaId in removed) LibraryState.REMOVED else LibraryState.ABSENT, null)
+    }
+
     override suspend fun add(details: MediaDetails) {
         added += details.id
+        if (summaries.value.none { it.mediaId == details.id }) {
+            summaries.value = summaries.value + CollectionSummary(
+                mediaId = details.id,
+                title = details.summary.title,
+                posterUrl = details.summary.posterUrl,
+                status = WatchStatus.NOT_STARTED,
+                addedAtEpochMs = nextAddedAt++,
+            )
+        }
     }
 
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
+        summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
     }
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
@@ -277,12 +304,14 @@ internal class FakeProgressApi : ProgressApi {
     override suspend fun recordPlay(episodeId: EpisodeId) = Unit
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = Unit
     override suspend fun clearPlays(episodeId: EpisodeId) = Unit
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = Unit
+    override suspend fun removePlay(playId: String) = Unit
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun markShowAiredSeen(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun unmarkSeason(season: Season) = Unit
     override suspend fun unmarkShow(seasons: List<Season>) = Unit
     override suspend fun undoBulkMark(episodeIds: List<EpisodeId>) = Unit
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = Unit
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = emptyList<EpisodeId>()
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) {
         markedAllAired += todayEpochDay
@@ -426,20 +455,38 @@ internal class TriageHarness(
     fun viewModel() = TriageViewModel(
         LoadDeckUseCase(DeckLoader(source), repository, snoozes, collection, clock, DeckResumption(cursors, DeckLanguage { "en-US" })),
         LoadDeckGenresUseCase(source),
-        TriageActions(
-            record = record,
-            undo = UndoDecisionUseCase(repository, collection, progress),
-            setTutorialSeen = SetTutorialSeenUseCase(preferences),
-            retryUnresolved = RetryUnresolvedUseCase(repository, record),
-            snoozing = SnoozeActions(
-                snooze = SnoozeUseCase(snoozes, clock),
-                unsnooze = UnsnoozeUseCase(snoozes),
-                setSnoozeHintSeen = SetSnoozeHintSeenUseCase(preferences),
-            ),
-        ),
-        TriageOnboarding(ObserveTutorialSeenUseCase(preferences), ObserveSnoozeHintSeenUseCase(preferences)),
+        actions(),
+        onboarding(),
         flags,
         analytics,
         settings,
     )
+
+    /**
+     * The deck Next Pick hands over (#554): the same screen model over a [SeededDeckFeed] of [seeds], sharing this
+     * harness's repository, collection and snoozes, so a swipe in it is visible to the catalogue deck as well.
+     */
+    fun seededViewModel(seeds: List<MediaSummary>): TriageViewModel = TriageViewModel(
+        SeededDeckFeed(DeckSeeds { seeds }, repository, snoozes, collection),
+        LoadDeckGenresUseCase(source),
+        actions(),
+        onboarding(),
+        flags,
+        analytics,
+        settings,
+    )
+
+    private fun actions() = TriageActions(
+        record = record,
+        undo = UndoDecisionUseCase(repository, collection, progress),
+        setTutorialSeen = SetTutorialSeenUseCase(preferences),
+        retryUnresolved = RetryUnresolvedUseCase(repository, record),
+        snoozing = SnoozeActions(
+            snooze = SnoozeUseCase(snoozes, clock),
+            unsnooze = UnsnoozeUseCase(snoozes),
+            setSnoozeHintSeen = SetSnoozeHintSeenUseCase(preferences),
+        ),
+    )
+
+    private fun onboarding() = TriageOnboarding(ObserveTutorialSeenUseCase(preferences), ObserveSnoozeHintSeenUseCase(preferences))
 }

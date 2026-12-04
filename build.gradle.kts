@@ -19,6 +19,7 @@ plugins {
     alias(libs.plugins.kotlinJvm) apply false
     alias(libs.plugins.kotlinMultiplatform) apply false
     alias(libs.plugins.kotlinSerialization) apply false
+    alias(libs.plugins.ksp) apply false
     alias(libs.plugins.sqldelight) apply false
     alias(libs.plugins.spotless)
     alias(libs.plugins.detekt)
@@ -128,6 +129,34 @@ allprojects {
     }
 
     linkSentryCocoaFramework()
+}
+
+// --- Web is deferred (docs/EPICS.md, "Web is deferred") ----------------------
+//
+// `muviss.webTests` in gradle.properties is the one switch for the JS and Wasm
+// *test* tasks. Off (the default while web is deferred), every task that
+// compiles or runs a browser test is disabled in every module, and so is the
+// Compose UI check that cannot pass without a runnable JS binary (#686). The
+// web main compiles, the webpack bundles and the npm lockfile check stay on:
+// they are what catches commonMain code a browser target cannot take (#10).
+// To bring the tests back, set the property to true and restore the `web-tests`
+// job's `if:` in .github/workflows/ci.yml.
+val webTestsEnabled: Boolean = providers.gradleProperty("muviss.webTests").orNull?.toBoolean() ?: false
+
+if (!webTestsEnabled) {
+    // Matches the JS/Wasm test lifecycle tasks, their test compilations (main
+    // compiles are not matched), and the Compose checks for those targets.
+    val webTestTask = Regex(
+        "^(js|wasmJs)(Test|BrowserTest|NodeTest)$" +
+            "|^compileTest.*(Js|WasmJs)(Optimize)?$" +
+            "|^checkComposeUiTestConfigurationFor(Js|WasmJs)$" +
+            "|^check(Js|WasmJs)TestComposeLibrariesCompatibility$",
+    )
+    allprojects {
+        tasks.matching { webTestTask.matches(it.name) }.configureEach {
+            enabled = false
+        }
+    }
 }
 
 // --- Sentry's iOS SDK, for Apple link steps ---------------------------------
@@ -280,22 +309,34 @@ tasks.named("check") { dependsOn("verifyComposeStringEscapes") }
 // keeps a transitive range at whatever version the lock already holds, so a
 // patched release inside the range never arrives. These force the patched
 // minimum for the packages whose fix is compatible with every range that
-// requests them (same major). serialize-javascript (6 -> 7), minimatch, glob and
+// requests them (same major). minimatch, glob and
 // diff are left out: the fix is a major bump their consumers do not accept.
-// brace-expansion is left out too: minimatch 3 asks for ^1.1.7 and minimatch 9
-// for ^2.0.2, and Yarn 1 cannot scope a resolution by range (it reads
-// "brace-expansion@^1.1.7" as a package name and fails the install), so one pin
-// would force a major on one of the two.
+// body-parser and brace-expansion have two majors each in the tree, so one pin
+// would force a major on one of them, and Yarn 1 resolutions do not reach a
+// direct dependency by path ("karma/body-parser" leaves the range in place).
+// Their patches sit inside the ranges already declared, so they are re-resolved
+// in the lock instead: drop the stale `body-parser@^1.19.0:`-style entries from
+// the staged build/js/yarn.lock, `yarn install --ignore-scripts` there with
+// Kotlin's yarn (`~/.gradle/yarn/yarn-v1.22.22`), then copy it back.
+// serialize-javascript is fixed by bumping our own copy-webpack-plugin pin to 14
+// (which asks for ^7), not by a pin here. picomatch has no patched release yet.
+// cross-spawn, terser and http-proxy-middleware (#1191) are pinned the same way:
+// each is requested within its own major (^7.0.6, ^5.51.0, ^4.1.1), and the
+// patch sits inside it. ws and engine.io moved to the patches that clear their
+// alerts (#1191); both are only requested within ws 8 and engine.io 6.
 // Build-time tooling only; none of it ships in the app bundle.
 val yarnSecurityPins = mapOf(
     "fast-uri" to "3.1.9",
-    "ws" to "8.21.1",
+    "ws" to "8.23.0",
     "qs" to "6.16.1",
     "follow-redirects" to "1.16.2",
     "js-yaml" to "4.3.2",
     "source-map-js" to "1.2.2",
     "compression" to "1.8.2",
-    "engine.io" to "6.6.10",
+    "engine.io" to "6.6.12",
+    "cross-spawn" to "7.1.0",
+    "terser" to "5.51.3",
+    "http-proxy-middleware" to "4.2.2",
 )
 rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
     rootProject.extensions.configure<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension> {

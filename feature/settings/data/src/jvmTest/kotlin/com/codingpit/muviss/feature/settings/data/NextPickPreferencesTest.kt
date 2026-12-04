@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
  * The Next Pick settings (EPIC 51, #403) against real SQLite. The defaults are asserted on the raw row, not on
@@ -28,6 +29,7 @@ class NextPickPreferencesTest {
     private lateinit var queries: AppSettingsQueries
     private lateinit var preferences: AppSettingsNextPickPreferences
     private lateinit var flags: AppSettingsFeatureFlags
+    private val remote = DefaultsRemoteConfig(RemoteValues(byokEnabled = false))
 
     @BeforeTest
     fun setUp() {
@@ -37,8 +39,8 @@ class NextPickPreferencesTest {
             override val io: CoroutineDispatcher = dispatcher
         }
         queries = inMemoryDatabase().appSettingsQueries
-        preferences = AppSettingsNextPickPreferences(queries, dispatchers)
-        flags = AppSettingsFeatureFlags(queries, dispatchers, DefaultsRemoteConfig(RemoteValues(byokEnabled = false)), FakeClock(epochMs = 1_000L))
+        preferences = AppSettingsNextPickPreferences(queries, dispatchers, remote)
+        flags = AppSettingsFeatureFlags(queries, dispatchers, remote, FakeClock(epochMs = 1_000L))
     }
 
     @Test
@@ -49,7 +51,8 @@ class NextPickPreferencesTest {
 
         assertEquals(true, row.completionPromptEnabled)
         assertEquals(SessionLength.DEFAULT.name, row.nextPickSessionLength)
-        assertEquals(ResultMode.DEFAULT.name, row.nextPickResultMode)
+        // NULL is "never chose" (#853): the served default and ONE_PICK are resolved on read, never stored.
+        assertNull(row.nextPickResultMode)
     }
 
     @Test

@@ -17,6 +17,7 @@ import com.codingpit.muviss.feature.nextpick.domain.presentation
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,8 @@ sealed interface PickSessionUiState {
         val canGoBack: Boolean,
         /** The title the session is about when it was opened from a Completion; "more like it" is about this one (#548). */
         val anchor: MediaId? = null,
+        /** Whether the person's services are known, so the question offers "only my services" (#815). */
+        val offersServices: Boolean = false,
     ) : PickSessionUiState
 
     /**
@@ -51,8 +54,11 @@ sealed interface PickSessionUiState {
         val failed: Set<MediaId> = emptySet(),
     ) : PickSessionUiState
 
-    /** The rules found nothing that fits; the screen says so and offers to start again. */
-    data object NoPick : PickSessionUiState
+    /**
+     * The rules found nothing that fits; the screen says so and offers to start again. [onlyMyServices] is set when the
+     * answers included "only my services", so the screen can say what an empty result means under that flag (#762).
+     */
+    data class NoPick(val onlyMyServices: Boolean = false) : PickSessionUiState
 
     data object Failed : PickSessionUiState
 }
@@ -83,6 +89,20 @@ class PickSessionViewModel(
 
     private var readContext: PickContext? = null
     private var session: PickSession? = null
+
+    /**
+     * The gather in flight, if any: the pick for the question just answered, the "another" pick, or a fresh session's
+     * first pick. A new gather cancels the one before it, so two never run together (#1143), and "another" is ignored
+     * while one is running.
+     */
+    private var gather: Job? = null
+
+    /**
+     * Bumped whenever the screen moves on from the session it shows: an answer or a skip, back, and a fresh
+     * [start] (before its reads, which suspend, and again once they land). A pick started under an older value
+     * must not write its result, or pool, or it would overwrite the screen the person moved to.
+     */
+    private var generation = 0
     private val previous = ArrayDeque<PickSession>()
     private var mode: NextPickResultMode = NextPickResultMode.ONE_PICK
 
@@ -105,7 +125,10 @@ class PickSessionViewModel(
 
     /** Starts a fresh session, reading the context and the result mode again. Used on open and by "Start again". */
     fun start() {
-        viewModelScope.launchReporting {
+        launchGather {
+            // Bumped before the reads, which suspend: a pick still in flight from the old session must not land over
+            // Loading, or over Failed when a read fails. The bump after the reads catches picks started during them.
+            generation++
             _state.value = PickSessionUiState.Loading
             // The result mode is read here too, so a failed database read ends in Failed, not a spinner.
             val (opened, chosen) = try {
@@ -119,6 +142,7 @@ class PickSessionViewModel(
             readContext = opened
             mode = chosen
             session = PickSession.start(opened)
+            generation++
             previous.clear()
             shown.clear()
             pool = null
@@ -126,7 +150,8 @@ class PickSessionViewModel(
         }
     }
 
-    fun answer(answer: PickAnswer) = step { it.answer(answer) }
+    /** An answer to a question the session has already moved past is a late event and is ignored (a double tap). */
+    fun answer(answer: PickAnswer) = step(expecting = answer.question) { it.answer(answer) }
 
     fun skipQuestion() = step { it.skip() }
 
@@ -134,8 +159,9 @@ class PickSessionViewModel(
     fun back(): Boolean {
         val last = previous.removeLastOrNull() ?: return false
         session = last
+        generation++
         pool = null
-        viewModelScope.launchReporting { advance() }
+        launchGather { advance() }
         return true
     }
 
@@ -144,8 +170,11 @@ class PickSessionViewModel(
      * mode's [NextPickResultMode.pickCount], so One Pick steps to the next single title.
      */
     fun another() {
-        if (session == null) return
-        viewModelScope.launchReporting { pickNext() }
+        // Only once every question is answered: a back into an open question must not draw over it. A gather already
+        // in flight answers this tap (#1143), so a double tap starts one gather, not two.
+        val live = session ?: return
+        if (live.question != null || gather?.isActive == true) return
+        launchGather { pickNext() }
     }
 
     fun add(id: MediaId) = act(id, PickOutcome.ADDED) { actions.add(it.candidate.summary) }
@@ -155,19 +184,36 @@ class PickSessionViewModel(
     fun snooze(id: MediaId) = act(id, PickOutcome.SNOOZED) { actions.snooze(it.candidate.summary) }
 
     /**
-     * The titles the Deck may take: picks the library does not hold. Triage's undo removes a collection entry and
-     * its ticks, and Triage excludes what is already in the library, so a backlog title could not be swiped there.
+     * The titles the Deck may take (#554): the picks the library does not hold and the person has not acted on. Triage's
+     * undo removes a collection entry and its ticks, and Triage excludes what is already in the library, so a backlog
+     * title could not be swiped there. A pick with an outcome, a write in flight, or a failed write is left out: the
+     * person has already ruled on it here, and it must not come back as a card.
      */
-    fun deckSeeds(): List<MediaSummary> = (_state.value as? PickSessionUiState.Result)?.picks.orEmpty()
-        .filter { it.candidate.libraryStatus == null }
-        .map { it.candidate.summary }
+    fun deckSeeds(): List<MediaSummary> {
+        val result = _state.value as? PickSessionUiState.Result ?: return emptyList()
+        val acted = result.outcomes.keys + result.failed + writing
+        return result.picks
+            .filter { it.candidate.libraryStatus == null && it.candidate.id !in acted }
+            .map { it.candidate.summary }
+    }
 
-    private fun step(next: (PickSession) -> PickSession) {
-        val now = session ?: return
+    /**
+     * Applies one answer or skip to the open question. A finished session has no question left, and a late tap for a
+     * question already answered matches nothing: both are ignored, so the session never sees an event it cannot take.
+     */
+    private fun step(expecting: PickQuestion? = null, next: (PickSession) -> PickSession) {
+        val now = session?.takeIf { it.question != null && (expecting == null || it.question == expecting) } ?: return
         previous.addLast(now)
         session = next(now)
+        generation++
         pool = null
-        viewModelScope.launchReporting { advance() }
+        launchGather { advance() }
+    }
+
+    /** Runs [block] as the one gather, cancelling the gather it replaces. Reporting goes through [launchReporting]. */
+    private fun launchGather(block: suspend () -> Unit) {
+        gather?.cancel()
+        gather = viewModelScope.launchReporting { block() }
     }
 
     private suspend fun advance() {
@@ -182,6 +228,7 @@ class PickSessionViewModel(
                 offline = !read.online,
                 canGoBack = previous.isNotEmpty(),
                 anchor = read.anchorCandidate,
+                offersServices = read.servicesKnown,
             )
         } else {
             pickNext()
@@ -192,24 +239,30 @@ class PickSessionViewModel(
         val live = session ?: return
         val read = readContext ?: return
         val count = mode.pickCount
+        val started = generation
         try {
             // A pool that still holds enough unseen picks, or that already held everything the engine had, is reused.
             val cached = pool?.takeIf { held -> held.picks.count { it.candidate.id !in shown } >= count || held.picks.size < poolLimit }
-            val result = cached ?: run {
-                poolLimit = maxOf(POOL_SIZE, shown.size + count)
-                engine.pick(live.criteria, read, limit = poolLimit).also { pool = it }
+            val limit = if (cached == null) maxOf(POOL_SIZE, shown.size + count) else poolLimit
+            val result = cached ?: engine.pick(live.criteria, read, limit = limit)
+            // The person moved on while this pick was in flight (back, or a new session): its result is not theirs to
+            // show, and it must not become the pool either, or a later "another" would draw from the old answers.
+            if (started != generation) return
+            if (cached == null) {
+                pool = result
+                poolLimit = limit
             }
             val next = result.picks.filter { it.candidate.id !in shown }.take(count)
             if (next.isEmpty()) {
-                _state.value = PickSessionUiState.NoPick
+                _state.value = PickSessionUiState.NoPick(onlyMyServices = live.criteria.onlyMyServices)
             } else {
                 shown += next.map { it.candidate.id }
                 _state.value = PickSessionUiState.Result(mode, next, result.offline)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (@Suppress("TooGenericExceptionCaught") failure: Exception) { // Any failure ends the session visibly; rethrown so the crash reporter still gets it.
-            _state.value = PickSessionUiState.Failed
+        } catch (@Suppress("TooGenericExceptionCaught") failure: Exception) { // Any failure ends the session visibly; rethrown so the crash reporter sees it (it drops a Routine Failure, MUVISS-B).
+            if (started == generation) _state.value = PickSessionUiState.Failed
             throw failure
         }
     }

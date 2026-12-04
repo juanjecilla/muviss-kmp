@@ -15,6 +15,8 @@
     <string name="search_clear">Clear search</string>
     <string name="carousel_for_you">For you</string>
     <string name="show_muted">Show muted genres</string>
+    <!-- The refresh control on Discover: its label for screen readers and its tooltip. -->
+    <string name="discover_refresh">Refresh</string>
     <string name="genres_movies">Movie genres</string>
     <string name="genres_tv">TV genres</string>
     <string name="carousel_popular_movies">Popular movies</string>
@@ -89,6 +91,7 @@
     <string name="tick_caught_up">Caught up on %1$s</string>
     <string name="undo_season_seen">%1$s marked seen</string>
     <string name="undo_show_seen">Marked every aired episode seen</string>
+    <string name="undo_caught_up_through">Caught up through S%1$d·E%2$d</string>
 
     <!-- Add to list -->
     <string name="new_list_name">New list name</string>
@@ -109,6 +112,7 @@
     <string name="episode_watched_many">You watched this %1$d×</string>
     <string name="episode_watched_again">Watched again</string>
     <string name="episode_mark_watched">Mark watched</string>
+    <string name="episode_log_details_unavailable">Could not load the show's details. Connect to the internet, then try again.</string>
     <string name="undo_last">Undo last</string>
     <!-- Screen-reader state of a season header (EPIC 31b, #164). -->
     <string name="a11y_expanded">Expanded</string>
@@ -124,13 +128,114 @@
     <string name="primary_mark_next">Mark S%1$d·E%2$d seen</string>
     <string name="primary_mark_next_a11y">Mark season %1$d episode %2$d as seen</string>
     <string name="primary_caught_up">Caught up ✓</string>
+    <string name="primary_special_unseen">Special unseen</string>
+    <string name="primary_special_unseen_a11y">Go to the unseen special, episode %1$d</string>
     <string name="primary_next_up">Next: S%1$d·E%2$d · %3$s</string>
     <string name="primary_not_aired">Not aired yet</string>
     <string name="primary_premieres">Premieres %1$s</string>
     <string name="primary_finished">Finished ✓</string>
+    <string name="primary_loading">Loading…</string>
     <string name="remove_from_library">Remove from library</string>
     <string name="mark_show_seen_none_aired">Nothing has aired yet</string>
     <string name="movie_marked_watched">Marked as watched</string>
     <string name="tick_next_seen">Marked S%1$d·E%2$d seen</string>
     <string name="removed_from_library">Removed from library</string>
+    <plurals name="specials_unseen">
+        <item quantity="one">%1$d unseen</item>
+        <item quantity="other">%1$d unseen</item>
+    </plurals>
+    <string name="cast">Cast</string>
+    <string name="credits_title">Cast &amp; crew</string>
+    <!-- %1$s is one or more names, comma separated. -->
+    <string name="directed_by">Directed by %1$s</string>
+    <string name="created_by">Created by %1$s</string>
+    <!-- %1$s is a character or job, %2$d the episodes it covers. -->
+    <plurals name="credit_role_episodes">
+        <item quantity="one">%1$s · %2$d ep</item>
+        <item quantity="other">%1$s · %2$d eps</item>
+    </plurals>
+    <plurals name="credit_episodes">
+        <item quantity="one">%1$d ep</item>
+        <item quantity="other">%1$d eps</item>
+    </plurals>
+    <string name="department_creator">Creators</string>
+    <string name="department_directing">Directing</string>
+    <string name="department_writing">Writing</string>
+    <string name="department_production">Production</string>
+    <string name="department_camera">Camera</string>
+    <string name="department_editing">Editing</string>
+    <string name="department_sound">Sound</string>
+    <string name="department_art">Art</string>
+    <string name="department_costume">Costume &amp; make-up</string>
+    <string name="department_visual_effects">Visual effects</string>
+    <string name="department_lighting">Lighting</string>
+    <string name="department_crew">Crew</string>
+    <string name="department_other">Other</string>
+    <string name="action_close">Close</string>
+    <string name="image_viewer_position">%1$d / %2$d</string>
+    <string name="image_viewer_backdrop">Backdrop %1$d of %2$d</string>
+    <string name="image_viewer_poster">Poster %1$d of %2$d</string>
+    <string name="image_viewer_still">Still %1$d of %2$d</string>
+    <string name="image_open_backdrop">View backdrop full screen</string>
+    <string name="image_open_poster">View poster full screen</string>
+    <string name="image_open_still">View still full screen</string>
+    <string name="image_name_backdrop">Backdrop</string>
+    <string name="image_name_poster">Poster</string>
+    <string name="image_name_still">Still</string>
+    <string name="person_known_for">Known for</string>
+    <string name="person_tab_acting">Acting</string>
+    <string name="person_in_library">In your library</string>
+    <string name="person_upcoming">Upcoming</string>
+    <string name="person_no_credits">No credits listed.</string>
+    <!-- %1$s is a year, %2$s a place. -->
+    <string name="person_born_in">Born %1$s in %2$s</string>
+    <string name="person_born">Born %1$s</string>
+    <string name="person_died">Died %1$s</string>
+    <string name="person_bio_more">Read more</string>
+    <string name="person_bio_less">Show less</string>
+    <string name="link_imdb">IMDb</string>
+    <string name="link_wikipedia">Wikipedia</string>
+    <string name="link_wikipedia_english">Wikipedia (English)</string>
+    <string name="link_tmdb">TMDB</string>
+
+    <!-- TMDB job names shown under See all (#995). A job not listed here is shown as TMDB gave it. -->
+    <string name="job_director">Director</string>
+    <string name="job_assistant_director">Assistant Director</string>
+    <string name="job_second_unit_director">Second Unit Director</string>
+    <string name="job_writer">Writer</string>
+    <string name="job_screenplay">Screenplay</string>
+    <string name="job_story">Story</string>
+    <string name="job_original_story">Original Story</string>
+    <string name="job_characters">Characters</string>
+    <string name="job_novel">Novel</string>
+    <string name="job_teleplay">Teleplay</string>
+    <string name="job_co_writer">Co-Writer</string>
+    <string name="job_author">Author</string>
+    <string name="job_creator">Creator</string>
+    <string name="job_story_editor">Story Editor</string>
+    <string name="job_script_editor">Script Editor</string>
+    <string name="job_producer">Producer</string>
+    <string name="job_executive_producer">Executive Producer</string>
+    <string name="job_co_producer">Co-Producer</string>
+    <string name="job_associate_producer">Associate Producer</string>
+    <string name="job_line_producer">Line Producer</string>
+    <string name="job_casting_director">Casting Director</string>
+    <string name="job_editor">Editor</string>
+    <string name="job_supervising_editor">Supervising Editor</string>
+    <string name="job_director_of_photography">Director of Photography</string>
+    <string name="job_camera_operator">Camera Operator</string>
+    <string name="job_gaffer">Gaffer</string>
+    <string name="job_key_grip">Key Grip</string>
+    <string name="job_original_music_composer">Original Music Composer</string>
+    <string name="job_music_supervisor">Music Supervisor</string>
+    <string name="job_sound_designer">Sound Designer</string>
+    <string name="job_production_design">Production Design</string>
+    <string name="job_art_direction">Art Direction</string>
+    <string name="job_set_decoration">Set Decoration</string>
+    <string name="job_costume_design">Costume Design</string>
+    <string name="job_makeup_artist">Makeup Artist</string>
+    <string name="job_hairstylist">Hairstylist</string>
+    <string name="job_visual_effects_supervisor">Visual Effects Supervisor</string>
+    <string name="job_stunt_coordinator">Stunt Coordinator</string>
+    <string name="job_storyboard_artist">Storyboard Artist</string>
 </resources>

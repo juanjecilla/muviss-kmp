@@ -39,7 +39,7 @@ jobs:
       - name: Mint a release App token
         id: app
         if: steps.has-app.outputs.ok == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -60,6 +60,9 @@ jobs:
         if: steps.has-app.outputs.ok == 'true'
         env:
           BRANCH: ${{ github.ref_name }}
+          # The no-notes label is read by PR number (release-notes.sh, #572).
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           VERSION="${BRANCH#*/}"
           scripts/release/release-notes.sh "$VERSION" --write
@@ -103,6 +106,18 @@ jobs:
           git push origin "$TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "### Release candidate \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # The release issue names the newest candidate (#695), where "Latest RC" said "none yet" until
+      # the promotion. It is its own step, and does not fail the job: the build and the pre-release
+      # wait on this job, and a missing record is only a stale line on the issue.
+      - name: Record the candidate on the release issue
+        if: steps.has-app.outputs.ok == 'true' && steps.next.outputs.tag != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: ruby fastlane/release_promote.rb record-rc "$TAG"
 
   build:
     needs: tag
@@ -222,7 +237,7 @@ jobs:
 
       - name: Set up JDK 21 (Corretto)
         if: steps.ready.outputs.ok == 'true'
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -244,7 +259,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           bundler-cache: true
 
@@ -261,6 +276,18 @@ jobs:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           # Optional: the internal group(s) to distribute to, comma-separated.
           TESTFLIGHT_GROUPS: ${{ vars.TESTFLIGHT_GROUPS }}
+          # Build-time values, the same set android-release-build.yml and release.yml's desktop
+          # job pass (#1161; scripts/release/test/build_env_parity_test.rb holds them equal). The
+          # Xcode build phase runs `./gradlew :app:shared:embedAndSignAppleFrameworkForXcode`,
+          # which inherits this environment from xcodebuild (fastlane's build_app), and Gradle
+          # reads each one from the environment (core/network, core/remoteconfig, app/shared).
+          # Blank means the build ships without it, as on Android. SENTRY_AUTH_TOKEN, _ORG and
+          # _PROJECT stay with the dSYM step: the build reads only the DSN and the environment.
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          SENTRY_ENVIRONMENT: production
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
@@ -308,7 +335,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true

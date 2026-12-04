@@ -34,12 +34,22 @@ def strip(root):
     return root
 
 
+DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>'
+
+
 def main(path):
+    # Keep the file's own line endings (the metadata is committed with CRLF) and its
+    # declaration: ElementTree would write LF and single quotes, a whole-file diff.
+    with open(path, "rb") as f:
+        raw = f.read()
+    eol = "\r\n" if b"\r\n" in raw else "\n"
     ET.register_namespace("", NS)
     ET.register_namespace("xsi", XSI)
-    tree = ET.parse(path)
-    strip(tree.getroot())
-    tree.write(path, encoding="UTF-8", xml_declaration=True)
+    root = ET.fromstring(raw)
+    strip(root)
+    body = ET.tostring(root, encoding="unicode").replace("\r\n", "\n").replace("\n", eol)
+    with open(path, "wb") as f:
+        f.write((DECLARATION + eol + body + eol).encode("utf-8"))
 
 
 if __name__ == "__main__":
