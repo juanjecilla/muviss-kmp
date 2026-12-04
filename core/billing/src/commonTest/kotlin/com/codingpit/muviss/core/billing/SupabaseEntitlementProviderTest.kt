@@ -2,9 +2,13 @@ package com.codingpit.muviss.core.billing
 
 import app.cash.turbine.test
 import com.codingpit.muviss.core.common.AppClock
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,18 +28,25 @@ class SupabaseEntitlementProviderTest {
         val records = ArrayDeque<Result<EntitlementRecord?>>()
         var lastRecord: Result<EntitlementRecord?> = Result.success(null)
         var refreshFailure: Throwable? = null
+        var signOutOnRefreshFailure = false
+        var fetchGate: CompletableDeferred<Unit>? = null
         val log = mutableListOf<String>()
 
         override suspend fun credentialsGrantUntil(): Long? = grantUntil
 
         override suspend fun fetchRecord(): Result<EntitlementRecord?> {
             log += "fetch"
+            fetchGate?.await()
             return records.removeFirstOrNull()?.also { lastRecord = it } ?: lastRecord
         }
 
         override suspend fun refreshCredentials(): Result<Unit> {
             log += "refresh"
-            refreshFailure?.let { return Result.failure(it) }
+            refreshFailure?.let {
+                // A rejected refresh token clears the session, as SupabaseSyncBackend.renewSession does.
+                if (signOutOnRefreshFailure) credentials.value = null
+                return Result.failure(it)
+            }
             grantAfterRefresh?.let { grantUntil = it }
             credentials.value = "user-1:token-${log.size}"
             return Result.success(Unit)
@@ -117,6 +128,24 @@ class SupabaseEntitlementProviderTest {
     }
 
     @Test
+    fun a_read_in_flight_at_sign_out_never_reports_the_old_account_active() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        source.fetchGate = gate
+        source.lastRecord = Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
+        val seen = mutableListOf<Entitlement>()
+        val collector = launch { provider.entitlement.toList(seen) }
+        runCurrent()
+
+        source.credentials.value = null
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        collector.cancel()
+
+        assertEquals(listOf<Entitlement>(Entitlement.Inactive), seen, "the signed-out account's row arrived late and was dropped")
+    }
+
+    @Test
     fun refresh_reads_again_for_a_live_collector() = runTest {
         provider.entitlement.test {
             assertEquals(Entitlement.Inactive, awaitItem())
@@ -178,6 +207,15 @@ class SupabaseEntitlementProviderTest {
         source.refreshFailure = IllegalStateException("offline")
 
         assertEquals(Entitlement.Unknown, provider.refreshAfterPurchase())
+    }
+
+    @Test
+    fun a_renewal_that_signs_the_account_out_is_inactive() = runTest {
+        source.lastRecord = Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
+        source.refreshFailure = IllegalStateException("refresh token rejected")
+        source.signOutOnRefreshFailure = true
+
+        assertEquals(Entitlement.Inactive, provider.refreshAfterPurchase(), "no account is left to wait for")
     }
 
     @Test

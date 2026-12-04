@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.core.billing
 
 import com.codingpit.muviss.core.common.AppClock
@@ -7,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -42,7 +44,9 @@ class SupabaseEntitlementProvider(
     private val rechecks = MutableStateFlow(0)
 
     override val entitlement: Flow<Entitlement> = combine(source.credentials.distinctUntilChanged(), rechecks) { credentials, _ -> credentials }
-        .map { credentials -> if (credentials == null) Entitlement.Inactive else evaluate() }
+        // Latest, not map: a sign-out (or any new credentials) cancels a read still in flight for the
+        // old ones, which could otherwise land afterwards and report the signed-out account as Active.
+        .mapLatest { credentials -> if (credentials == null) Entitlement.Inactive else evaluate() }
         .distinctUntilChanged()
 
     /** Re-reads, for every collector, on demand (the paywall opening). */
@@ -85,6 +89,8 @@ class SupabaseEntitlementProvider(
         val renewed = source.refreshCredentials()
         renewed.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         refresh()
+        // A rejected refresh token signs the account out; with no account left, there is nothing to wait for.
+        if (source.credentials.first() == null) return Entitlement.Inactive
         return if (renewed.isSuccess && grantIsLive()) Entitlement.Active else Entitlement.Unknown
     }
 
