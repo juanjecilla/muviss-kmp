@@ -17,6 +17,7 @@ import com.codingpit.muviss.feature.nextpick.domain.presentation
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,6 +91,13 @@ class PickSessionViewModel(
     private var session: PickSession? = null
 
     /**
+     * The gather in flight, if any: the pick for the question just answered, the "another" pick, or a fresh session's
+     * first pick. A new gather cancels the one before it, so two never run together (#1143), and "another" is ignored
+     * while one is running.
+     */
+    private var gather: Job? = null
+
+    /**
      * Bumped whenever the screen moves on from the session it shows: an answer or a skip, back, and a fresh
      * [start] (before its reads, which suspend, and again once they land). A pick started under an older value
      * must not write its result, or pool, or it would overwrite the screen the person moved to.
@@ -117,7 +125,7 @@ class PickSessionViewModel(
 
     /** Starts a fresh session, reading the context and the result mode again. Used on open and by "Start again". */
     fun start() {
-        viewModelScope.launchReporting {
+        launchGather {
             // Bumped before the reads, which suspend: a pick still in flight from the old session must not land over
             // Loading, or over Failed when a read fails. The bump after the reads catches picks started during them.
             generation++
@@ -142,7 +150,8 @@ class PickSessionViewModel(
         }
     }
 
-    fun answer(answer: PickAnswer) = step { it.answer(answer) }
+    /** An answer to a question the session has already moved past is a late event and is ignored (a double tap). */
+    fun answer(answer: PickAnswer) = step(expecting = answer.question) { it.answer(answer) }
 
     fun skipQuestion() = step { it.skip() }
 
@@ -152,7 +161,7 @@ class PickSessionViewModel(
         session = last
         generation++
         pool = null
-        viewModelScope.launchReporting { advance() }
+        launchGather { advance() }
         return true
     }
 
@@ -161,8 +170,11 @@ class PickSessionViewModel(
      * mode's [NextPickResultMode.pickCount], so One Pick steps to the next single title.
      */
     fun another() {
-        if (session == null) return
-        viewModelScope.launchReporting { pickNext() }
+        // Only once every question is answered: a back into an open question must not draw over it. A gather already
+        // in flight answers this tap (#1143), so a double tap starts one gather, not two.
+        val live = session ?: return
+        if (live.question != null || gather?.isActive == true) return
+        launchGather { pickNext() }
     }
 
     fun add(id: MediaId) = act(id, PickOutcome.ADDED) { actions.add(it.candidate.summary) }
@@ -185,15 +197,23 @@ class PickSessionViewModel(
             .map { it.candidate.summary }
     }
 
-    private fun step(next: (PickSession) -> PickSession) {
-        // A complete session has no question left to answer: a second tap on the last answer, while its pick is in
-        // flight, is ignored instead of tripping the session's requireNotNull.
-        val now = session?.takeIf { it.question != null } ?: return
+    /**
+     * Applies one answer or skip to the open question. A finished session has no question left, and a late tap for a
+     * question already answered matches nothing: both are ignored, so the session never sees an event it cannot take.
+     */
+    private fun step(expecting: PickQuestion? = null, next: (PickSession) -> PickSession) {
+        val now = session?.takeIf { it.question != null && (expecting == null || it.question == expecting) } ?: return
         previous.addLast(now)
         session = next(now)
         generation++
         pool = null
-        viewModelScope.launchReporting { advance() }
+        launchGather { advance() }
+    }
+
+    /** Runs [block] as the one gather, cancelling the gather it replaces. Reporting goes through [launchReporting]. */
+    private fun launchGather(block: suspend () -> Unit) {
+        gather?.cancel()
+        gather = viewModelScope.launchReporting { block() }
     }
 
     private suspend fun advance() {
