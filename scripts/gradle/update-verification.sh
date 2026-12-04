@@ -25,6 +25,16 @@ if [ "${1:-}" = "--prune" ]; then
   python3 -I scripts/gradle/strip-generated-checksums.py gradle/verification-metadata.xml
 fi
 
+# UPDATE_VERIFICATION_LANES=all (the default) runs every lane below. =wasm runs only the Wasm
+# production lane's Binaryen and Node downloads and its npm lock, which is all the Intel macOS
+# leg of gradle-verification.yml needs to write or verify the x86_64 entries (#1157). The Intel
+# runner has about 14 GB, so it gets the same two-worker budget as Linux, whatever the OS.
+lanes="${UPDATE_VERIFICATION_LANES:-all}"
+case "$lanes" in
+  all | wasm) ;;
+  *) echo "::error::UPDATE_VERIFICATION_LANES must be all or wasm, not '$lanes'"; exit 2 ;;
+esac
+
 case "$(uname -s)" in
   # iosArm64 too: Xcode's build resolves the device klibs and their resource zips (#497).
   Darwin)
@@ -41,6 +51,9 @@ case "$(uname -s)" in
     # budget ci.yml's Linux jobs run under. Darwin keeps the 8 GiB heap, which its leg passes with.
     host_args=(--max-workers=2) ;;
 esac
+if [ "$lanes" = wasm ]; then
+  host_args=(--max-workers=2)
+fi
 
 # The Wasm production lane is its Binaryen optimize task, not wasmJsBrowserDistribution: the
 # distribution runs wasmJsProductionExecutableCompileSync, which writes the packages directory
@@ -78,26 +91,57 @@ log="${UPDATE_VERIFICATION_CLASSIFY_ONLY:-$(mktemp)}"
 status="${UPDATE_VERIFICATION_CLASSIFY_STATUS:-0}"
 run_gradle() {
   set +e
-  "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" \
-    --init-script scripts/gradle/resolve-all.init.gradle.kts \
+  local -a init=() tasks=()
+  if [ "$lanes" = wasm ]; then
+    # Both Yarn locks are upgraded before their store checks: Gradle runs requested tasks in the
+    # order given, and a store check on a stale lock fails the run (#1180). The Intel leg writes the
+    # lock too, so the JS lock must be current on that leg as well.
+    tasks=(kotlinNpmInstall kotlinWasmNpmInstall kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock
+      kotlinStoreYarnLock kotlinWasmStoreYarnLock
+      kotlinWasmNodeJsSetup kotlinWasmBinaryenSetup :app:webApp:compileProductionExecutableKotlinWasmJsOptimize)
+  else
+    init=(--init-script scripts/gradle/resolve-all.init.gradle.kts)
+    tasks=(resolveAllDependencies
+      spotlessCheck detekt
+      jvmTest :app:androidApp:testDebugUnitTest :app:desktopApp:test
+      compileKotlinJs compileKotlinWasmJs allMetadataJar
+      :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack
+      :app:webApp:compileProductionExecutableKotlinWasmJsOptimize
+      "${ios_tasks[@]}"
+      :app:androidApp:assembleDebug :app:androidApp:lintDebug
+      :app:androidApp:assembleRelease :app:androidApp:bundleRelease
+      :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyOssLicenses :app:androidApp:verifyReleaseExceptionClasses
+      :app:desktopApp:packageDistributionForCurrentOS :app:desktopApp:verifyJlinkModules
+      verifySqlDelightMigration koverHtmlReport
+      kotlinNpmInstall kotlinWasmNpmInstall kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock
+      kotlinStoreYarnLock kotlinWasmStoreYarnLock)
+  fi
+  # ${init[@]+...} and ${ios_tasks[@]+...} keep an empty array from tripping `set -u` on older bash.
+  "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" ${init[@]+"${init[@]}"} \
     --write-verification-metadata sha256 \
     "${host_args[@]}" \
     --no-configuration-cache --continue --console=plain \
-    resolveAllDependencies \
-    spotlessCheck detekt \
-    jvmTest :app:androidApp:testDebugUnitTest :app:desktopApp:test \
-    compileKotlinJs compileKotlinWasmJs allMetadataJar \
-    :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack \
-    :app:webApp:compileProductionExecutableKotlinWasmJsOptimize \
-    "${ios_tasks[@]}" \
-    :app:androidApp:assembleDebug :app:androidApp:lintDebug \
-    :app:androidApp:assembleRelease :app:androidApp:bundleRelease \
-    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyOssLicenses :app:androidApp:verifyReleaseExceptionClasses \
-    :app:desktopApp:packageDistributionForCurrentOS :app:desktopApp:verifyJlinkModules \
-    verifySqlDelightMigration koverHtmlReport \
-    kotlinNpmInstall kotlinWasmNpmInstall kotlinStoreYarnLock kotlinWasmStoreYarnLock 2>&1 | tee "$log"
+    "${tasks[@]}" 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   set -e
+}
+
+# Write mode keeps an existing checksum without comparing it: a wrong entry passes the write run
+# and stays in the file (checked with a throwaway project, #1157). So the Wasm lane's downloads are
+# verified again in a run without the write flag, which fails on any mismatch. That run is what
+# proves the hand-verified macOS x86_64 archives on the Intel leg.
+verify_wasm_downloads() {
+  echo "::group::strict verification of the Wasm lane's downloads"
+  set +e
+  "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" "${host_args[@]}" --no-configuration-cache --console=plain \
+    kotlinNpmInstall kotlinWasmNpmInstall kotlinWasmNodeJsSetup kotlinWasmBinaryenSetup
+  local verify_status=$?
+  set -e
+  echo "::endgroup::"
+  if [ "$verify_status" -ne 0 ]; then
+    echo "::error::strict verification of the Wasm lane's downloads failed (a checksum mismatch or a download error); see the log"
+    failed_build=1
+  fi
 }
 
 if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
@@ -109,6 +153,9 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
     echo "::warning::a repository answered 429 Too Many Requests; running Gradle once more in ${delay}s"
     sleep "$delay"
     run_gradle
+  fi
+  if [ "$lanes" = wasm ]; then
+    verify_wasm_downloads
   fi
 fi
 
@@ -129,8 +176,8 @@ elif [ "$status" -ne 0 ]; then
   fi
 fi
 
-# Binaryen's Wasm optimizer archive is resolved per host, and no CI host restores the macOS x86_64
-# one (docs/RELEASING.md, Dependency verification). Say so when a --prune left it out.
+# Binaryen's Wasm optimizer archive is resolved per host. The Intel macOS leg (lanes=wasm) is the
+# CI host that resolves the macOS x86_64 one (#1157); say so when a --prune left any of them out.
 for binaryen in binaryen-130-arm64-macos binaryen-130-x86_64-linux binaryen-130-x86_64-macos binaryen-130-x86_64-windows; do
   grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||
     echo "::warning::no checksum for $binaryen.tar.gz; see docs/RELEASING.md (Dependency verification) for restoring it"
