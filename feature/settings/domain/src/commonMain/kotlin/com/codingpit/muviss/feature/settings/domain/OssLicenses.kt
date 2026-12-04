@@ -824,4 +824,13 @@ val ossLicenses: List<OssLicense> = listOf(
     // Not a Maven dependency: the app-wide type family bundled as a Compose
     // font resource in :core:designsystem (see core/designsystem/FONTS.md).
     OssLicense("com.schibsted", "schibsted-grotesk", "Schibsted Grotesk (font)", "SIL Open Font License 1.1", "https://openfontlicense.org"),
+    // Not Maven dependencies either (#825): the web bundle's npm runtime, and the iOS app's Sentry Cocoa SDK. Each
+    // artifact id carries its version, so a bump is a drift that `verifyOssLicenses` reports until the entry is
+    // re-verified. The licences were read from each package (its package.json and LICENSE, or the repository tag).
+    OssLicense("npm", "@js-joda/core@3.2.0", "@js-joda/core (date and time, web)", "BSD 3-Clause \"New\" or \"Revised\" License", "https://opensource.org/licenses/BSD-3-Clause"),
+    OssLicense("npm", "format-util@1.0.5", "format-util", "MIT", "https://opensource.org/license/mit"),
+    OssLicense("npm", "sql.js@1.17.0", "sql.js (SQLite engine, web database worker)", "MIT", "https://opensource.org/license/mit"),
+    OssLicense("npm", "ws@8.23.0", "ws (web build dev server)", "MIT", "https://opensource.org/license/mit"),
+    OssLicense("npm", "@sentry/browser@11.1.0", "Sentry JavaScript SDK (web crash reports, CDN bundle)", "MIT", "https://opensource.org/license/mit"),
+    OssLicense("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "Sentry Cocoa SDK (iOS crash reports)", "MIT", "https://github.com/getsentry/sentry-cocoa/blob/9.29.2/LICENSE.md"),
 )

@@ -1005,6 +1005,25 @@ Not covered by licensee, so not in the list (#825): the npm packages the web
 bundle ships (`sql.js` and the SQLDelight worker), and any iOS framework pulled
 in through SPM or CocoaPods (Sentry's Cocoa SDK, for one).
 
+**Not Maven (#825).** licensee reads Maven artifacts only, so the runtime
+dependencies it cannot see are checked by the same task, against what the build
+declares. The npm packages each web target ships are the `dependencies` of the
+package.json Kotlin/JS generates for `:app:webApp` (`build/js` and
+`build/wasm`), closed over the checked-in `kotlin-js-store/yarn.lock` and
+`kotlin-js-store/wasm/yarn.lock`; a lock entry's own version is what counts, not
+the range that names it. Sentry's browser SDK is the version in
+`SENTRY_BROWSER_SDK_VERSION` (the CDN bundle `WebCrashBackend` loads), and the
+iOS native SDK is `sentryCocoa` in `gradle/libs.versions.toml`. The app has no
+Swift Package Manager or CocoaPods dependencies. Their entries are hand-written
+in the tail of `OssLicenses.kt`, with the version in the artifact id
+(`npm:sql.js@1.17.0`). A new or bumped package fails `verifyOssLicenses` until
+an entry says it, and an entry whose package no longer ships is stale. The
+check cannot fetch a licence, so read it from the package itself (its
+package.json and LICENSE, or the tag in the repository) when writing the entry.
+A licence outside Apache-2.0, MIT and BSD-3-Clause fails the check, and a
+package that needs one is a decision for the owner, not a silent entry. The
+decisions live in build-logic's `OssNonMavenLicenses` (unit-tested there).
+
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth
 for attribution text; both are now surfaced on the Settings "About" screen.
