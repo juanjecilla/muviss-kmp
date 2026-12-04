@@ -1,14 +1,12 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -155,7 +153,10 @@ fun LicensesContent(
     val licenseLabel = state.query.license ?: allLabel
     val sortName = sortLabel(state.query.sort)
 
-    Column(modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l)) {
+    Column(
+        modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l),
+        verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s),
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(top = MuvissSpacing.s),
             verticalAlignment = Alignment.CenterVertically,
@@ -273,48 +274,45 @@ private fun <T> SheetOptions(
     onChoose: (T) -> Unit,
     optionTag: (T) -> String,
 ) {
-    // The list takes the height the sheet offers and scrolls inside it. Without an explicit height the rows drew past the
-    // sheet's bottom edge, under the system navigation bar (#1219 review, S10).
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        LazyColumn(
-            Modifier
-                .fillMaxWidth()
-                .height(maxHeight)
-                .selectableGroup()
-                .testTag(LICENSES_SHEET_LIST_TAG)
-                // The sheet's own Escape, for a keyboard or desktop user whose focus is in the list. The modal also
-                // dismisses on Escape where the platform routes it; this makes the answer the same either way.
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                        onDismiss()
-                        true
-                    } else {
-                        false
-                    }
-                },
-            contentPadding = PaddingValues(horizontal = MuvissSpacing.l, vertical = MuvissSpacing.s),
-        ) {
-            item(key = "title") {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(bottom = MuvissSpacing.s).semantics { heading() },
-                )
-            }
-            items(options, key = { optionTag(it.first) }) { (value, label) ->
-                val isSelected = value == selected
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .selectable(selected = isSelected, onClick = { onChoose(value) }, role = Role.RadioButton)
-                        .testTag(optionTag(value)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = isSelected, onClick = null)
-                    // Wraps rather than truncates: a dual-license name or a long library name must stay whole.
-                    Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = MuvissSpacing.s))
+    // Wraps its options and scrolls once the sheet's height runs out; the sheet's own bottom inset keeps the last
+    // option above the system navigation bar (#1219 review, S10).
+    LazyColumn(
+        Modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .testTag(LICENSES_SHEET_LIST_TAG)
+            // The sheet's own Escape, for a keyboard or desktop user whose focus is in the list. The modal also
+            // dismisses on Escape where the platform routes it; this makes the answer the same either way.
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
                 }
+            },
+        contentPadding = PaddingValues(horizontal = MuvissSpacing.l, vertical = MuvissSpacing.s),
+    ) {
+        item(key = "title") {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(bottom = MuvissSpacing.s).semantics { heading() },
+            )
+        }
+        items(options, key = { optionTag(it.first) }) { (value, label) ->
+            val isSelected = value == selected
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .selectable(selected = isSelected, onClick = { onChoose(value) }, role = Role.RadioButton)
+                    .testTag(optionTag(value)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = isSelected, onClick = null)
+                // Wraps rather than truncates: a dual-license name or a long library name must stay whole.
+                Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = MuvissSpacing.s))
             }
         }
     }
