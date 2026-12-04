@@ -91,5 +91,7 @@ class TasteProfileEditorGoldenTest {
 /**
  * Chips of text on a flow layout: the same text-edge drift as the Settings goldens, so the same tolerance.
  * CI measures the Ubuntu drift; a failure reports the share.
+* The frame was redrawn with the top bar (#1226): CI has not measured it yet, so the next CI run is the check on
+ * this number for it.
  */
 private const val EDITOR_TOLERANCE = 0.04
