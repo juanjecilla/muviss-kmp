@@ -201,8 +201,21 @@ internal class SupabaseSyncBackend(
      * renew through [withAccessToken], which takes the same lock.
      */
     override suspend fun deleteAccount(): Result<Unit> = runCatching {
-        withAccessToken { token -> functions.deleteAccount(token) }
-        refreshMutex.withLock { clearSession() }
+        // Not withAccessToken: its 401 retry takes whatever session is stored by then, and a sign-in
+        // while the first request was out would make the retry delete that other account. Every
+        // request here carries the account that asked, and the session is cleared only if it is
+        // still that account's.
+        val token = requireAccessToken()
+        val account = sessionState.value?.takeIf { it.accessToken == token }?.userId ?: error(ACCOUNT_CHANGED_DURING_DELETION)
+        try {
+            functions.deleteAccount(token)
+        } catch (e: SupabaseHttpException) {
+            if (e.status != HTTP_UNAUTHORIZED) throw e
+            val renewed = renewSession(replacing = token)
+            check(renewed.userId == account) { ACCOUNT_CHANGED_DURING_DELETION }
+            functions.deleteAccount(renewed.accessToken)
+        }
+        refreshMutex.withLock { if (sessionState.value?.userId == account) clearSession() }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */
@@ -358,6 +371,8 @@ internal class SupabaseSyncBackend(
 
         /** Refresh a minute early rather than at the stroke of expiry, so a request in flight cannot age out mid-round-trip. */
         const val REFRESH_LEEWAY_MS = 60_000L
+
+        const val ACCOUNT_CHANGED_DURING_DELETION = "The signed-in account changed while its deletion was in progress"
     }
 }
 

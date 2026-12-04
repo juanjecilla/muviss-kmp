@@ -396,6 +396,34 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_deletion_retried_after_a_401_never_carries_another_accounts_token() = runTest {
+        // Another account signs in while the first request is out, then that request is a 401:
+        // the retry would otherwise renew to the session now stored, and delete the other account.
+        val store = InMemorySessionStore(sessionExpiringAt(null))
+        lateinit var backend: SupabaseSyncBackend
+        val (created, requests) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/token") -> jsonOk(
+                    """{"access_token":"other-token","refresh_token":"other-refresh","expires_in":3600,"user":{"id":"user-2","email":"other@example.com"}}""",
+                )
+
+                else -> {
+                    backend.beginOAuth(OAuthProvider.GITHUB, REDIRECT)
+                    backend.completeOAuth("auth-code").getOrThrow()
+                    respond("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized)
+                }
+            }
+        }
+        backend = created
+
+        assertTrue(backend.deleteAccount().isFailure)
+
+        val deletions = requests.filter { it.url.encodedPath == "/functions/v1/delete-account" }
+        assertEquals(listOf("Bearer expired-token"), deletions.map { it.headers[HttpHeaders.Authorization] })
+        assertEquals("user-2", backend.session.first()?.userId, "the account that signed in stays signed in")
+    }
+
+    @Test
     fun a_failed_deletion_keeps_the_session() = runTest {
         val store = InMemorySessionStore(sessionExpiringAt(null))
         val (backend, _) = backend(store, FakeClock(1_000L)) { respond("""{"error":"delete failed"}""", HttpStatusCode.InternalServerError) }
