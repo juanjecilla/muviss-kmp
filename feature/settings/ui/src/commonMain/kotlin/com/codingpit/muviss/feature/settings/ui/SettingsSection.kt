@@ -30,7 +30,7 @@ fun NavGraphBuilder.settingsSection(
         )
     }
     composable<LicensesRoute> {
-        LicensesScreen()
+        LicensesScreen(koinViewModel<LicensesViewModel>())
     }
     composable<MutedGenresRoute> {
         MutedGenresScreen(koinViewModel<MutedGenresViewModel>())

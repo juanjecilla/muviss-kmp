@@ -195,4 +195,20 @@
     <string name="taste_company_alone">Solo</string>
     <string name="taste_company_partner">Pareja</string>
     <string name="taste_company_family">Familia</string>
+    <!-- Licencias de código abierto (#1219): búsqueda, filtro por licencia y orden. -->
+    <string name="licenses_search_label">Buscar por nombre o paquete</string>
+    <string name="licenses_filter_all">Todas</string>
+    <plurals name="licenses_results">
+        <item quantity="one">%1$d resultado</item>
+        <item quantity="other">%1$d resultados</item>
+    </plurals>
+    <string name="licenses_sort_format">Orden: %1$s</string>
+    <string name="licenses_sort_name_asc">Nombre, de la A a la Z</string>
+    <string name="licenses_sort_name_desc">Nombre, de la Z a la A</string>
+    <string name="licenses_sort_license_asc">Licencia, de la A a la Z</string>
+    <string name="licenses_sort_license_desc">Licencia, de la Z a la A</string>
+    <string name="licenses_filter_format">Licencia: %1$s</string>
+    <string name="licenses_empty">Ninguna licencia coincide con estos filtros</string>
+    <string name="licenses_clear">Limpiar</string>
+    <string name="licenses_clear_all">Limpiar búsqueda y filtros</string>
 </resources>
