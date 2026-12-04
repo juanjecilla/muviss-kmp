@@ -10,22 +10,40 @@
 # gradle-verification.yml does all three in turn.
 #
 #   scripts/gradle/update-verification.sh          add what a bump needs
-#   scripts/gradle/update-verification.sh --prune  also drop entries nothing resolves any more
+#   scripts/gradle/update-verification.sh --prune  also drop the checksums Gradle wrote that
+#                                                   no lane resolves any more
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# --prune starts from nothing, so only what the lanes resolve today is trusted.
+# --prune drops the checksums Gradle wrote and keeps the hand-verified ones (cross-host
+# archives such as Binaryen's macOS x86_64, which no leg can resolve, #850). Deleting the
+# whole file dropped those too. Each host's lanes then write their own again.
 if [ "${1:-}" = "--prune" ]; then
-  rm -f gradle/verification-metadata.xml
+  python3 -I scripts/gradle/strip-generated-checksums.py gradle/verification-metadata.xml
 fi
 
 case "$(uname -s)" in
   # iosArm64 too: Xcode's build resolves the device klibs and their resource zips (#497).
-  Darwin) ios_tasks=(iosSimulatorArm64Test linkReleaseFrameworkIosSimulatorArm64
-    compileKotlinIosArm64 iosArm64ResolveResourcesFromDependencies linkDebugFrameworkIosArm64) ;;
-  *) ios_tasks=() ;;
+  Darwin)
+    ios_tasks=(iosSimulatorArm64Test linkReleaseFrameworkIosSimulatorArm64
+      compileKotlinIosArm64 iosArm64ResolveResourcesFromDependencies linkDebugFrameworkIosArm64)
+    host_args=(-Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8") ;;
+  *)
+    ios_tasks=()
+    # The Linux leg died in every attempt (#1211): the runner lost communication with the server
+    # ("starves it for CPU/Memory", run 47223991426; exit 143 in run 47169691061). This one Gradle
+    # invocation runs every lane in one daemon, so 8 GiB of Gradle heap sat on top of the 6 GiB
+    # Kotlin daemon from gradle.properties, with the default four workers all in lint and test
+    # JVMs on a ~16 GB runner. Linux keeps gradle.properties' 4 GiB heap and two workers, the
+    # budget ci.yml's Linux jobs run under. Darwin keeps the 8 GiB heap, which its leg passes with.
+    host_args=(--max-workers=2) ;;
 esac
 
+# The Wasm production lane is its Binaryen optimize task, not wasmJsBrowserDistribution: the
+# distribution runs wasmJsProductionExecutableCompileSync, which writes the packages directory
+# that wasmJsBrowserDevelopmentWebpack reads, and Gradle 9.9 rejects the two in one build as an
+# implicit dependency (#873). The optimize task still downloads Binaryen (the checksum #836 added).
+#
 # A lane can fail on a host for reasons that have nothing to do with dependencies (golden images and
 # font rendering differ on Windows, say). The checksums of what that lane resolved are written
 # regardless, and CI is what judges the tests. So a failed *test* task only warns. Any other failed
@@ -55,27 +73,40 @@ explained_by_tests() { # <log> -> exit 0 when there is at least one such cause a
 log="${UPDATE_VERIFICATION_CLASSIFY_ONLY:-$(mktemp)}"
 # Classify-only runs (the release-scripts tests) take the exit status from here instead of Gradle.
 status="${UPDATE_VERIFICATION_CLASSIFY_STATUS:-0}"
-if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+run_gradle() {
   set +e
-  ./gradlew \
+  "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" \
     --init-script scripts/gradle/resolve-all.init.gradle.kts \
     --write-verification-metadata sha256 \
-    -Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8" \
+    "${host_args[@]}" \
     --no-configuration-cache --continue --console=plain \
     resolveAllDependencies \
     spotlessCheck detekt \
     jvmTest :app:androidApp:testDebugUnitTest :app:desktopApp:test \
     compileKotlinJs compileKotlinWasmJs allMetadataJar \
     :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack \
+    :app:webApp:compileProductionExecutableKotlinWasmJsOptimize \
     "${ios_tasks[@]}" \
     :app:androidApp:assembleDebug :app:androidApp:lintDebug \
     :app:androidApp:assembleRelease :app:androidApp:bundleRelease \
-    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyReleaseExceptionClasses \
+    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyOssLicenses :app:androidApp:verifyReleaseExceptionClasses \
     :app:desktopApp:packageDistributionForCurrentOS :app:desktopApp:verifyJlinkModules \
     verifySqlDelightMigration koverHtmlReport \
     kotlinNpmInstall kotlinWasmNpmInstall kotlinStoreYarnLock kotlinWasmStoreYarnLock 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   set -e
+}
+
+if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+  run_gradle
+  # A repository that answers 429 is disabled for the rest of the build, so whatever resolves next
+  # fails (checkRuntime in run 47300851544, #1211). One more run after a pause; the second decides.
+  if [ "$status" -ne 0 ] && grep -q "Received status code 429 from server" "$log"; then
+    delay="${UPDATE_VERIFICATION_RETRY_DELAY:-300}"
+    echo "::warning::a repository answered 429 Too Many Requests; running Gradle once more in ${delay}s"
+    sleep "$delay"
+    run_gradle
+  fi
 fi
 
 failures="$(classify_failures "$log")"
@@ -94,6 +125,13 @@ elif [ "$status" -ne 0 ]; then
     failed_build=1
   fi
 fi
+
+# Binaryen's Wasm optimizer archive is resolved per host, and no CI host restores the macOS x86_64
+# one (docs/RELEASING.md, Dependency verification). Say so when a --prune left it out.
+for binaryen in binaryen-130-arm64-macos binaryen-130-x86_64-linux binaryen-130-x86_64-macos binaryen-130-x86_64-windows; do
+  grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||
+    echo "::warning::no checksum for $binaryen.tar.gz; see docs/RELEASING.md (Dependency verification) for restoring it"
+done
 
 echo "gradle/verification-metadata.xml updated: $(grep -c '<component ' gradle/verification-metadata.xml) components"
 [ -z "${failed_build:-}" ] || exit 1

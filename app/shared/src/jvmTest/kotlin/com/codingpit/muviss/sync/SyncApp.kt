@@ -26,6 +26,7 @@ import com.codingpit.muviss.core.testing.CountingDriver
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
@@ -88,6 +89,12 @@ internal class SyncApp(
     val database = MuvissDatabase(driver)
     val entitlements = ControllableEntitlements(entitlement)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    // The shared modules keep their singletons across graphs; without this a new app would reuse the last app's
+    // SyncEngine, scope and database (#1130). Runs before `koin` below is built.
+    init {
+        dropSharedSingletons()
+    }
 
     val koin: Koin = koinApplication {
         allowOverride(true)

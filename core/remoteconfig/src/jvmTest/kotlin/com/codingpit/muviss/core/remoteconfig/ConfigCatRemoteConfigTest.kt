@@ -34,9 +34,17 @@ class ConfigCatRemoteConfigTest {
     private val defaults = RemoteValues(byokEnabled = false)
 
     private companion object {
-        /** Shaped like a TMDB v4 read token (a JWT); nothing else replaces the built-in one. */
-        const val ROTATED = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJyb3RhdGVkIn0.c2lnbmF0dXJl"
-        const val ROTATED_AGAIN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJyb3RhdGVkQWdhaW4ifQ.c2lnbmF0dXJlMg"
+        /**
+         * Shaped like a TMDB v4 read token (a JWT); nothing else replaces the built-in one.
+         * Assembled at run time from JSON parts, so no JWT-shaped literal sits in source: the
+         * value is the same string the regex and the token-shape checks below expect.
+         */
+        val ROTATED = jwtShaped("""{"alg":"HS256"}""", """{"aud":"rotated"}""", "signature")
+        val ROTATED_AGAIN = jwtShaped("""{"alg":"HS256"}""", """{"aud":"rotatedAgain"}""", "signature2")
+
+        private fun jwtShaped(header: String, payload: String, signature: String): String = listOf(header, payload, signature).joinToString(".") { part ->
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(part.toByteArray())
+        }
     }
     private var requests = 0
 

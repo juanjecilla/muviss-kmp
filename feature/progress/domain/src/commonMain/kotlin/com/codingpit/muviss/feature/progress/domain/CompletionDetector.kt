@@ -67,14 +67,16 @@ class CompletionDetector(
     val completions: Flow<Completion> = emitted.asSharedFlow()
 
     /** Runs [write], then emits a [Completion] if it moved the title of [mediaId] to Watched or Finished. */
-    suspend fun around(mediaId: MediaId, seen: Boolean, behind: suspend () -> Boolean = { false }, write: suspend () -> Unit) {
+    suspend fun around(mediaId: MediaId, seen: Boolean, behind: suspend () -> Boolean = { false }, adding: Boolean = false, write: suspend () -> Unit) {
         // Unticking can never complete a title, so it skips the reads.
         if (!seen) return write()
         val (stored, myGeneration) = lock.withLock { statusOrNull(mediaId) to (generation[mediaId] ?: 0L) }
         // A stale snapshot can read as complete while aired episodes are unseen; [write] raises it with the tick, so
         // the status before has to be judged on what the write is about to count.
         val complete = stored == WatchStatus.WATCHED || stored == WatchStatus.FINISHED
-        val before = if (complete && isBehind(behind)) WatchStatus.WATCHING else stored
+        // A title [write] is about to add has no status yet; it is judged as incomplete if the tick has work to do.
+        val unreliable = complete || (adding && stored == null)
+        val before = if (unreliable && isBehind(behind)) WatchStatus.WATCHING else stored
         write()
         lock.withLock {
             val after = statusOrNull(mediaId)
@@ -161,4 +163,7 @@ class ProgressTicks(
     val detector: CompletionDetector,
     /** Supplies "today" for the aired episodes of a displayed catalog (ADR 0037, #1125). */
     val clock: AppClock,
+    val addingToLibrary: TickAddingToLibraryUseCase,
+    /** The transaction seam for a caller that writes progress and other tables together (ADR 0010, #1076). */
+    val repository: ProgressRepository,
 )

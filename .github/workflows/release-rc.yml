@@ -259,7 +259,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           bundler-cache: true
 
@@ -276,6 +276,18 @@ jobs:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           # Optional: the internal group(s) to distribute to, comma-separated.
           TESTFLIGHT_GROUPS: ${{ vars.TESTFLIGHT_GROUPS }}
+          # Build-time values, the same set android-release-build.yml and release.yml's desktop
+          # job pass (#1161; scripts/release/test/build_env_parity_test.rb holds them equal). The
+          # Xcode build phase runs `./gradlew :app:shared:embedAndSignAppleFrameworkForXcode`,
+          # which inherits this environment from xcodebuild (fastlane's build_app), and Gradle
+          # reads each one from the environment (core/network, core/remoteconfig, app/shared).
+          # Blank means the build ships without it, as on Android. SENTRY_AUTH_TOKEN, _ORG and
+          # _PROJECT stay with the dSYM step: the build reads only the DSN and the environment.
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          SENTRY_ENVIRONMENT: production
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
@@ -323,7 +335,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true

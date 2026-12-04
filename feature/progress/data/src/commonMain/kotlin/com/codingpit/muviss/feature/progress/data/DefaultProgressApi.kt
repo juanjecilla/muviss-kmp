@@ -4,6 +4,7 @@ import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.progress.api.Completion
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
+import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogStore
@@ -18,6 +19,7 @@ import com.codingpit.muviss.feature.progress.domain.ProgressTicks
 import com.codingpit.muviss.feature.progress.domain.RefreshWatchNextCatalogsUseCase
 import com.codingpit.muviss.feature.progress.domain.WatchNextUseCase
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.flow.Flow
@@ -88,6 +90,10 @@ internal class DefaultProgressApi(
     override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean) = ticks.tickEpisode(episodeId, seen)
 
     override suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = ticks.tickMovie(mediaId, watched)
+
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick) = ticks.addingToLibrary(mediaId, details, tick)
+
+    override suspend fun <T> inTransaction(block: suspend () -> T): T = ticks.repository.inTransaction(block)
 
     override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = ticks.tickEpisode(episodeId, seen, EpisodeOrdering.airedBy(displayed, ticks.clock.todayEpochDay()))
 }

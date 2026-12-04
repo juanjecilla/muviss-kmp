@@ -18,6 +18,7 @@ import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogSource
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogStore
 import com.codingpit.muviss.feature.progress.domain.FetchEpisodeCatalogUseCase
+import com.codingpit.muviss.feature.progress.domain.LibraryTickWrites
 import com.codingpit.muviss.feature.progress.domain.MarkAllAiredSeenUseCase
 import com.codingpit.muviss.feature.progress.domain.MarkPreviousSeenUseCase
 import com.codingpit.muviss.feature.progress.domain.MarkSeasonAiredSeenUseCase
@@ -42,6 +43,7 @@ import com.codingpit.muviss.feature.progress.domain.RefreshWatchNextCatalogsUseC
 import com.codingpit.muviss.feature.progress.domain.RemoveLatestPlayUseCase
 import com.codingpit.muviss.feature.progress.domain.RemovePlayUseCase
 import com.codingpit.muviss.feature.progress.domain.SetMovieWatchedUseCase
+import com.codingpit.muviss.feature.progress.domain.TickAddingToLibraryUseCase
 import com.codingpit.muviss.feature.progress.domain.TickEpisodeUseCase
 import com.codingpit.muviss.feature.progress.domain.TickMovieUseCase
 import com.codingpit.muviss.feature.progress.domain.TitleStatusSource
@@ -74,7 +76,10 @@ val progressDataModule: Module = module {
     factory { ToggleEpisodeSeenUseCase(get(), get()) }
     factory { TickEpisodeUseCase(get(), get()) }
     factory { TickMovieUseCase(get(), get()) }
-    factory { ProgressTicks(get(), get(), get(), get()) }
+    factory { LibraryTickWrites(get(), get(), get(), get(), get()) }
+    // `{ get() }`: resolved per call, the same construction cycle as WatchNextUseCase.
+    factory { TickAddingToLibraryUseCase(get(), { get() }, get(), get(), get()) }
+    factory { ProgressTicks(get(), get(), get(), get(), get(), get()) }
     factory { MarkSeasonAiredSeenUseCase(get(), get()) }
     factory { MarkShowAiredSeenUseCase(get(), get()) }
     factory { UnmarkSeasonsUseCase(get()) }
