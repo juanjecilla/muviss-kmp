@@ -3,19 +3,19 @@
 # `scripts/ci/test/decide-lanes-test.sh` can prove the fail-open cases: a guard that skips the build
 # because it could not work out the diff is worse than one that costs a few minutes (#490).
 #
-# Reads EVENT and BASE_REF, writes code=, ios=, supabase= to $GITHUB_OUTPUT.
+# Reads EVENT and BASE_REF, writes code=, ios=, supabase=, web= to $GITHUB_OUTPUT.
 set -uo pipefail
 
 # A lost output is not a decision: the gated jobs would read it as "false" and skip. Fail instead.
-write_lanes() { # code ios supabase
-  printf 'code=%s\nios=%s\nsupabase=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT" || {
+write_lanes() { # code ios supabase web
+  printf 'code=%s\nios=%s\nsupabase=%s\nweb=%s\n' "$1" "$2" "$3" "$4" >> "$GITHUB_OUTPUT" || {
     echo "::error::Could not write the lane decision to \$GITHUB_OUTPUT."
     exit 1
   }
 }
 
 run_everything() {
-  write_lanes true true true
+  write_lanes true true true true
   exit 0
 }
 
@@ -55,6 +55,10 @@ if grep -E "$CODE_PATHS" <<< "$changed" > /dev/null; then code=true; else code=f
 # The server: migrations, pgTAP tests, Edge Functions (#280).
 SUPABASE_PATHS='^supabase/|^\.github/workflows/ci\.yml$|^scripts/ci/decide-lanes\.sh$|^scripts/ci/check-migration-order\.sh$|^scripts/ci/test/migration-order-test\.sh$'
 if grep -E "$SUPABASE_PATHS" <<< "$changed" > /dev/null; then supabase=true; else supabase=false; fi
+# The production Wasm distribution (#851) bundles what the iOS link compiles (shared code and its
+# modules, the Gradle and lockfile inputs) plus the web app itself.
+WEB_PATHS="${IOS_PATHS}"'|^app/webApp/|^kotlin-js-store/'
+if grep -E "$WEB_PATHS" <<< "$changed" > /dev/null; then web=true; else web=false; fi
 
-write_lanes "$code" "$ios" "$supabase"
-echo "Lanes -> code=$code ios=$ios supabase=$supabase"
+write_lanes "$code" "$ios" "$supabase" "$web"
+echo "Lanes -> code=$code ios=$ios supabase=$supabase web=$web"
