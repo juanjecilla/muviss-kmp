@@ -77,6 +77,9 @@ object MuvissIcons {
     /** Skip forward: the Skipped destination. [Skip] is a close X, which reads as dismiss. */
     val SkipNext: ImageVector get() = stroked("SkipNext", "M5 6l8 6-8 6z", "M17 6v12")
 
+    /** Three dots in a column: the overflow menu. */
+    val More: ImageVector get() = filled("More", "M12 3.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2 M12 10.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2 M12 17.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2")
+
     /** A question mark in a ring: the how-it-works help. */
     val Help: ImageVector get() = stroked("Help", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18", "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7", "M12 17.2v.3")
     val Later: ImageVector get() = stroked("Later", "M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z")
