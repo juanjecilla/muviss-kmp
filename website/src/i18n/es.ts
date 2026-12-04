@@ -96,7 +96,7 @@ export const es: Dictionary = {
   openSource: {
     kicker: "Código abierto",
     title: "Hecha a la vista de todos.",
-    body: "Muviss tiene licencia MIT. Un único código Kotlin Multiplatform y Compose Multiplatform da vida a Android, iOS, escritorio y web, y cada decisión de arquitectura está documentada como ADR.",
+    body: "Muviss tiene licencia MIT. Un único código Kotlin Multiplatform y Compose Multiplatform da vida a Android, iOS, escritorio y web, y cada decisión de arquitectura está documentada como ADR. En Ajustes, luego Acerca de, aparece cada biblioteca que usa la app con su licencia, y puedes buscar, filtrar y ordenar esa lista.",
     repo: "Ver el código",
     adrs: "Leer las decisiones",
     contribute: "Cómo trabajamos",

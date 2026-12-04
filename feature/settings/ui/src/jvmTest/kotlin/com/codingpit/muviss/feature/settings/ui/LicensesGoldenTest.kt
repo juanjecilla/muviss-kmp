@@ -54,6 +54,13 @@ class LicensesGoldenTest {
             }
         }
         waitForIdle()
-        assertMatchesGolden("licenses-filtered")
+        assertMatchesGolden("licenses-filtered", tolerance = LICENSES_TOLERANCE)
     }
 }
+
+/**
+ * Text-edge drift only: the same chrome, rows and positions on both hosts, with glyphs drawn heavier by CoreText than
+ * FreeType. CI's Ubuntu run measured 2.697% of pixels moved (the diff is text edges only, no shapes or colours), so
+ * this leaves headroom above that, as the Taste Profile editor's constant does.
+ */
+private const val LICENSES_TOLERANCE = 0.04

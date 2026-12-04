@@ -99,7 +99,7 @@ export const en = {
   openSource: {
     kicker: "Open source",
     title: "Built in the open.",
-    body: "Muviss is MIT-licensed. One Kotlin Multiplatform and Compose Multiplatform codebase ships Android, iOS, desktop and web, and every architectural decision is written down as an ADR.",
+    body: "Muviss is MIT-licensed. One Kotlin Multiplatform and Compose Multiplatform codebase ships Android, iOS, desktop and web, and every architectural decision is written down as an ADR. Settings, then About, lists every library the app ships with its license, and you can search, filter and sort that list.",
     repo: "Browse the code",
     adrs: "Read the decisions",
     contribute: "How we work",
