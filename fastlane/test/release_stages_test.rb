@@ -366,4 +366,73 @@ class ReleaseStagesTest < Minitest::Test
     assert_equal state, ReleaseStages.parse(ReleaseStages.render(state))
     assert_includes ReleaseStages.render(state), "paused by gate since 2026-10-26 (3 of 30 paused days used)"
   end
+
+  # #1169: a late scheduled run, or a manual dispatch, that starts after this slot was already cut. The cut
+  # is the version whose release issue was cut on or after the slot's scheduled date.
+  def release_issue(version, cut_on, stage: "internal")
+    state = ReleaseStages.new_state(version, cut_on).merge("stage" => stage)
+    { "title" => ReleaseStages.title(version), "body" => ReleaseStages.render(state) }
+  end
+
+  def test_a_late_run_after_a_manual_cut_finds_the_cut_of_its_slot
+    # The 2026-11-30 23:00 slot; a manual cut on 12-01 at 08:58 UTC, the run starting at 11:31 UTC.
+    issues = [release_issue("1.8.0", "2026-12-01")]
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_a_cut_on_the_slot_date_itself_is_this_slot_cut
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: [release_issue("1.8.0", "2026-11-30")], slot: "2026-11-30")
+  end
+
+  def test_last_weeks_version_still_in_internal_is_a_genuine_hold_not_this_slot
+    # 1.7.0 was cut on the previous slot and is still in internal: the train must still hold and report it.
+    issues = [release_issue("1.7.0", "2026-11-23")]
+    assert_nil ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+    assert_includes ReleaseStages.plan(open: ["1.7.0"], issues: issues)["hold"], "1.7.0 still in internal"
+  end
+
+  def test_the_newest_cut_is_named_when_a_slot_has_one_and_an_older_one_is_still_held
+    issues = [release_issue("1.7.0", "2026-11-23"), release_issue("1.8.0", "2026-11-30")]
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_an_issue_without_a_readable_marker_is_not_a_cut
+    issues = [{ "title" => "Release 9.9.9", "body" => "no marker here" },
+              { "title" => "Release 9.9.8", "body" => "<!-- muviss-release: {broken -->" }]
+    assert_nil ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_no_release_issues_means_no_cut_in_the_slot
+    assert_nil ReleaseStages.cut_in_slot(issues: [], slot: "2026-11-30")
+  end
+
+  # A hand-edited marker with an impossible cut_on is valid JSON, so it gets past the parse rescue. It must
+  # not fail the lookup for the whole train: that issue is skipped and a valid cut beside it still counts.
+  def invalid_cut_issue(version, cut_on)
+    state = ReleaseStages.new_state(version, "2026-11-23").merge("stage" => "internal", "cut_on" => cut_on)
+    { "title" => ReleaseStages.title(version), "body" => ReleaseStages.render(state) }
+  end
+
+  def test_an_invalid_historical_cut_date_is_skipped_beside_a_valid_matching_cut
+    issues = [invalid_cut_issue("1.7.0", "2026-13-01"), release_issue("1.8.0", "2026-12-01")]
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_an_invalid_historical_cut_date_alone_is_not_a_cut_and_does_not_raise
+    assert_nil ReleaseStages.cut_in_slot(issues: [invalid_cut_issue("1.7.0", "2026-02-30")], slot: "2026-11-30")
+  end
+
+  def test_an_invalid_slot_argument_is_still_an_error
+    assert_raises(Date::Error) { ReleaseStages.cut_in_slot(issues: [release_issue("1.8.0", "2026-12-01")], slot: "2026-13-01") }
+  end
+
+  def test_the_cli_names_the_cut_of_a_slot_from_a_json_file
+    path = File.join(Dir.tmpdir, "cut-in-slot-#{Process.pid}.json")
+    File.write(path, JSON.generate("issues" => [release_issue("1.8.0", "2026-12-01")]))
+    script = File.expand_path("../release_stages.rb", __dir__)
+    assert_equal "1.8.0\n", `ruby #{script} cut-in-slot #{path} 2026-11-30`
+    assert_equal "", `ruby #{script} cut-in-slot #{path} 2026-12-02`
+  ensure
+    File.delete(path) if path && File.exist?(path)
+  end
 end

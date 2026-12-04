@@ -228,6 +228,14 @@ plan_out="$(cd "$r7" && FAKE_ISSUES_JSON="$beta_json" PATH="$fakebin:$PATH" "$RI
 expect_eq "a version in beta does not hold the train" "$(ruby -rjson -e 'print JSON.parse(ARGV[0])["hold"].nil? ? "none" : "held"' "$plan_out")" "none"
 : >"$FAKE_GH_LOG"; (cd "$r7" && PATH="$fakebin:$PATH" "$RI" labels)
 expect_eq "labels are created idempotently (release, release-blocker)" "$(grep -c 'label create' "$FAKE_GH_LOG")" "2"
+# #1169: a late scheduled run (or a manual dispatch) after this slot was cut must find that cut, not report a hold.
+cut_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
+expect_eq "a late run finds the manual cut of its slot" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" "1.8.0"
+expect_eq "a cut before the slot is not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-12-02)" ""
+held_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-23\"} -->"}]'
+expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$held_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" ""
+: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 >/dev/null)
+expect_eq "cut-in-slot reads the release issues with their bodies" "$(grep -c -- 'issue list --label release --state all' "$FAKE_GH_LOG")" "1"
 PATH="$fakebin:$PATH" "$SCRIPTS/release-issue.sh" bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
 echo "version-code.sh (ADR 0030)"
@@ -871,6 +879,9 @@ out="$(UPDATE_VERIFICATION_CLASSIFY_ONLY="$log" UPDATE_VERIFICATION_CLASSIFY_STA
 expect_eq "a test FAILED line with no explaining cause fails the leg" "$status" "1"
 # Both calls above are classify-only: they read a log and never write gradle/verification-metadata.xml,
 # so nothing needs restoring. A checkout of that path would discard a developer's unstaged edits.
+
+echo "iOS build-time values match Android and desktop (#1161)"
+ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
