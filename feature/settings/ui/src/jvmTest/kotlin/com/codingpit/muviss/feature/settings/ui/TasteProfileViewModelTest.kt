@@ -206,6 +206,21 @@ class TasteProfileViewModelTest {
     }
 
     @Test
+    fun offline_in_spain_the_fallback_is_the_spanish_list_and_saved_services_from_other_regions_still_show() = runTest {
+        val paramount = TasteItem(TasteKind.SERVICE, "531", "Paramount+")
+        val amazon = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
+        val api = FakeTasteApi().apply { liked.value = listOf(paramount, amazon) }
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), FakeServices(emptyMap()), region = "ES")
+
+        val state = vm.state.first { !it.loading }
+
+        val spanish = TasteCatalog.servicesFor("ES").map { it.id }
+        assertEquals(spanish + listOf(paramount.id, amazon.id), state.services.map { it.item.id })
+        assertTrue(state.services.single { it.item.id == paramount.id }.liked)
+        assertTrue(state.services.single { it.item.id == amazon.id }.liked)
+    }
+
+    @Test
     fun changing_region_reloads_the_services_for_the_new_region() = runTest {
         val services = FakeServices(mapOf("US" to listOf(service("15", "Hulu")), "ES" to listOf(service("2241", "Movistar Plus+"))))
         val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "US")

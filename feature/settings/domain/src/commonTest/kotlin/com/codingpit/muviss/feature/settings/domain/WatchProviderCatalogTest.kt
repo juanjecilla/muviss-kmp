@@ -86,6 +86,7 @@ class WatchProviderCatalogTest {
             provider(15, "Hulu"),
             provider(1899, "HBO Max"),
             provider(337, "Disney Plus"),
+            provider(2303, "Paramount Plus Premium"),
         ),
         "US:tv" to listOf(
             provider(8, "Netflix"),
@@ -95,6 +96,7 @@ class WatchProviderCatalogTest {
             provider(15, "Hulu"),
             provider(1899, "HBO Max"),
             provider(337, "Disney Plus"),
+            provider(2303, "Paramount Plus Premium"),
         ),
         "ES:movie" to listOf(
             provider(8, "Netflix"),
@@ -113,6 +115,106 @@ class WatchProviderCatalogTest {
             provider(1899, "HBO Max"),
             provider(337, "Disney Plus"),
         ),
+        "GB:movie" to listOf(
+            provider(8, "Netflix"),
+            provider(9, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(1899, "HBO Max"),
+            provider(531, "Paramount Plus"),
+            provider(2303, "Paramount Plus Premium"),
+        ),
+        "GB:tv" to listOf(
+            provider(8, "Netflix"),
+            provider(9, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(1899, "HBO Max"),
+            provider(531, "Paramount Plus"),
+            provider(2303, "Paramount Plus Premium"),
+        ),
+        "FR:movie" to listOf(
+            provider(8, "Netflix"),
+            provider(119, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+            provider(2303, "Paramount Plus Premium"),
+        ),
+        "FR:tv" to listOf(
+            provider(8, "Netflix"),
+            provider(119, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+            provider(2303, "Paramount Plus Premium"),
+        ),
+        "DE:movie" to listOf(
+            provider(8, "Netflix"),
+            provider(9, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+        ),
+        "DE:tv" to listOf(
+            provider(8, "Netflix"),
+            provider(9, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+        ),
+        "IT:movie" to listOf(
+            provider(8, "Netflix"),
+            provider(119, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+        ),
+        "IT:tv" to listOf(
+            provider(8, "Netflix"),
+            provider(119, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+        ),
+        "BR:movie" to listOf(
+            provider(8, "Netflix"),
+            provider(119, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+            provider(2303, "Paramount Plus Premium"),
+        ),
+        "BR:tv" to listOf(
+            provider(8, "Netflix"),
+            provider(119, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(531, "Paramount Plus"),
+            provider(1899, "HBO Max"),
+            provider(2303, "Paramount Plus Premium"),
+        ),
+        "JP:movie" to listOf(
+            provider(8, "Netflix"),
+            provider(9, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(15, "Hulu"),
+        ),
+        "JP:tv" to listOf(
+            provider(8, "Netflix"),
+            provider(9, "Amazon Prime Video"),
+            provider(350, "Apple TV"),
+            provider(337, "Disney Plus"),
+            provider(15, "Hulu"),
+        ),
     )
 
     private fun listedIn(region: String, id: String): Boolean = listOf("movie", "tv").any { type ->
@@ -120,13 +222,48 @@ class WatchProviderCatalogTest {
     }
 
     @Test
-    fun the_curated_netflix_disney_max_and_apple_ids_are_listed_by_tmdb_in_both_regions() {
-        val curated = TasteChoices.services.associateBy { it.label }
-        listOf("Netflix", "Disney+", "Max", "Apple TV+").forEach { label ->
-            val id = curated.getValue(label).value
-            assertTrue(listedIn("US", id), "$label ($id) is listed in US")
-            assertTrue(listedIn("ES", id), "$label ($id) is listed in ES")
+    fun every_supported_region_has_its_own_fallback_list() {
+        assertEquals(SupportedLocales.regions.map { it.code }.toSet(), TasteChoices.serviceRegions)
+    }
+
+    @Test
+    fun every_fallback_id_is_listed_by_tmdb_in_its_own_region() {
+        for (region in SupportedLocales.regions.map { it.code }) {
+            for (item in TasteChoices.servicesFor(region)) {
+                assertTrue(listedIn(region, item.value), "${item.label} (${item.value}) is listed in $region")
+            }
         }
+    }
+
+    @Test
+    fun amazon_prime_video_is_9_where_tmdb_lists_it_as_9_and_119_elsewhere() {
+        assertEquals("9", TasteChoices.servicesFor("US").single { it.label == "Amazon Prime Video" }.value)
+        assertEquals("119", TasteChoices.servicesFor("ES").single { it.label == "Amazon Prime Video" }.value)
+        assertFalse(listedIn("ES", "9"))
+        assertFalse(listedIn("US", "119"))
+    }
+
+    @Test
+    fun paramount_plus_is_531_in_europe_and_brazil_and_premium_in_the_us_and_absent_in_spain_and_japan() {
+        assertEquals("531", TasteChoices.servicesFor("GB").single { it.label == "Paramount+" }.value)
+        assertEquals("2303", TasteChoices.servicesFor("US").single { it.label == "Paramount+" }.value)
+        assertFalse(TasteChoices.servicesFor("ES").any { it.label == "Paramount+" })
+        assertFalse(TasteChoices.servicesFor("JP").any { it.label == "Paramount+" })
+        assertFalse(listedIn("US", "531"))
+        assertFalse(listedIn("ES", "531"))
+        assertFalse(listedIn("JP", "531"))
+    }
+
+    @Test
+    fun max_is_absent_in_japan_where_tmdb_lists_its_u_next_channel_instead() {
+        assertFalse(TasteChoices.servicesFor("JP").any { it.value == "1899" })
+        assertFalse(listedIn("JP", "1899"))
+    }
+
+    @Test
+    fun an_unknown_region_gets_the_us_fallback() {
+        assertEquals(TasteChoices.servicesFor("US"), TasteChoices.servicesFor("XX"))
+        assertEquals(TasteChoices.servicesFor("US"), TasteChoices.services)
     }
 
     @Test
@@ -136,8 +273,7 @@ class WatchProviderCatalogTest {
     }
 
     @Test
-    fun the_curated_amazon_id_is_the_us_storefront_and_spain_lists_another() {
-        // The fixed list is only the offline fallback; the live list names the right id per region.
+    fun the_us_and_spanish_amazon_ids_are_each_listed_only_in_their_region() {
         assertTrue(listedIn("US", "9"))
         assertFalse(listedIn("ES", "9"))
         assertTrue(listedIn("ES", "119"))
