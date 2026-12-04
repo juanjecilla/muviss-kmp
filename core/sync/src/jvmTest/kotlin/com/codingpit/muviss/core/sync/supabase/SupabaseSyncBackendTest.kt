@@ -26,6 +26,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -361,6 +362,37 @@ class SupabaseSyncBackendTest {
         assertEquals("anon-key", request.headers["apikey"])
         assertNull(backend.session.first())
         assertTrue(store.cleared)
+    }
+
+    @Test
+    fun a_refresh_in_flight_cannot_restore_the_session_of_a_deleted_account() = runTest {
+        // The same race as the sign-out one above (#645): a renewal that lands after the
+        // deletion cleared the session would save the deleted account's credentials again.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val refreshing = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/token") -> {
+                    refreshing.complete(Unit)
+                    answer.await()
+                    jsonOk(sessionBody)
+                }
+
+                else -> jsonOk("""{"deleted":"user-1"}""")
+            }
+        }
+
+        val refresh = launch { backend.refreshSession() }
+        refreshing.await()
+        val deletion = async(Dispatchers.Default) { backend.deleteAccount() }
+        withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
+        answer.complete(Unit)
+        refresh.join()
+
+        assertTrue(deletion.await().isSuccess)
+        assertNull(backend.session.first(), "the renewal landed first, and the deletion then ended the session")
+        assertNull(store.load(), "nothing was saved after the deletion cleared the store")
     }
 
     @Test

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlin.coroutines.cancellation.CancellationException
@@ -63,6 +64,8 @@ class SupabaseEntitlementProvider(
      * [Entitlement.Inactive] only when there is no account to wait for.
      */
     override suspend fun refreshAfterPurchase(): Entitlement {
+        // Signed out, every read fails for want of a session and would look like a row not there yet.
+        if (source.credentials.first() == null) return Entitlement.Inactive
         var wait = purchasePolling.initialDelayMs
         repeat(purchasePolling.maxAttempts) { attempt ->
             if (attempt > 0) {

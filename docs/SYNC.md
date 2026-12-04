@@ -687,7 +687,7 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   `NotSignedIn` / `Failed(reason)`) — no text to show.
   Signing out (as opposed to deleting) still keeps the library; ADR 0019.
 
-**Against a project without the `20261010…` migrations** (the hosted one, until
+**Against a project without the `20261126…` migrations** (the hosted one, until
 #282) no token ever carries `sync_until`, so this client reports `NotEntitled`
 on every cycle even with the override. Run against the local stack, or apply
 #282 first.

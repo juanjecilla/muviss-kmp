@@ -15,7 +15,7 @@ import kotlin.time.Instant
  * When the `sync_until` claim in a Supabase access token says this account's
  * sync grant ends, as epoch milliseconds, or null when the token carries no
  * such claim — which is how the token hook says "not entitled" (ADR 0019,
- * `supabase/migrations/20261010000000_entitlement.sql`).
+ * `supabase/migrations/20261126000000_entitlement.sql`).
  *
  * The payload is read, **not verified**. That is enough for what the client
  * uses it for — deciding whether to ask at all, and whether a refusal is the

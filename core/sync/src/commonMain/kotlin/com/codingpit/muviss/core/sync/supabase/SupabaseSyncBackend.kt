@@ -194,10 +194,15 @@ internal class SupabaseSyncBackend(
      * `/logout`: the user and its sessions are already gone server-side, and the
      * access token (valid for up to an hour longer) now addresses rows that no
      * longer exist — a push with it would be a 409 on the missing user.
+     *
+     * The clear waits for the refresh lock, as [signOut] does (#645): a renewal
+     * already in flight would otherwise land after it and save the deleted
+     * account's credentials again. Only the clear: the call itself may need to
+     * renew through [withAccessToken], which takes the same lock.
      */
     override suspend fun deleteAccount(): Result<Unit> = runCatching {
         withAccessToken { token -> functions.deleteAccount(token) }
-        clearSession()
+        refreshMutex.withLock { clearSession() }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */
