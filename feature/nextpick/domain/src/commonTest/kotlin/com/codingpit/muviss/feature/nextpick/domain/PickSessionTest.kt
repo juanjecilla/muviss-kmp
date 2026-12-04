@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PickSessionTest {
@@ -277,10 +278,11 @@ class PickSessionTest {
     }
 
     @Test
-    fun answering_or_skipping_a_finished_session_is_refused() {
+    fun answering_or_skipping_a_finished_session_changes_nothing() {
+        // A late tap that lands after the last question is a no-op, not a crash (#1164)
         val done = PickSession.start(PickContext(length = SessionLength.NONE))
-        assertFailsWith<IllegalArgumentException> { done.skip() }
-        assertFailsWith<IllegalArgumentException> { done.answer(PickAnswer.Company(PickCompany.ALONE)) }
+        assertSame(done, done.skip())
+        assertSame(done, done.answer(PickAnswer.Company(PickCompany.ALONE)))
     }
 
     @Test
