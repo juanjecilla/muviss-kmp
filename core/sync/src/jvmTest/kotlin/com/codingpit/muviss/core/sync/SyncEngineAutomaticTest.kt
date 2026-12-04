@@ -119,12 +119,36 @@ class SyncEngineAutomaticTest {
         dirtyRow()
         remote.on.value = false
         val engine = engine()
-        engine.syncNow()
+        assertEquals(SyncOutcome.Disabled, engine.syncNow())
+        assertTrue(backend.pushes.isEmpty(), "the row waited while the switch was off")
 
         remote.on.value = true
 
         assertTrue(engine.syncNow() is SyncOutcome.Success)
         assertEquals(1, backend.pushes.sumOf { it.collectionEntries.size })
+    }
+
+    @Test
+    fun a_switch_that_turns_off_during_the_push_stops_the_cycle_before_the_pull() = runTest {
+        dirtyRow()
+        // On until the push lands, off from then on: what the engine sees when the fetch arrives mid-cycle.
+        val turnsOffOnPush = object : SyncSwitch {
+            override val enabled = MutableStateFlow(true)
+
+            override suspend fun isOn() = backend.pushes.isEmpty()
+        }
+        val engine = SyncEngine(
+            backend = backend,
+            database = database,
+            dispatchers = ImmediateDispatchers(UnconfinedTestDispatcher()),
+            clock = clock,
+            entitlementGate = EntitlementGate.AlwaysEntitled,
+            syncSwitch = turnsOffOnPush,
+        )
+
+        assertEquals(SyncOutcome.Disabled, engine.syncNow(SyncTrigger.Manual))
+        assertEquals(1, backend.pushes.size, "what was already in flight is sent")
+        assertTrue(backend.pullRequests.isEmpty(), "nothing is read once the switch is off")
     }
 
     @Test

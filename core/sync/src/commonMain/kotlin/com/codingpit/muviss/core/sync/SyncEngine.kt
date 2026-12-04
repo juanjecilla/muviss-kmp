@@ -342,6 +342,9 @@ class SyncEngine(
         database.appSettingsQueries.ensureRow()
 
         val pushed = changeLog.pushDirty { backend.push(it) }
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
+        // What was pushed stays pushed; nothing more is read or applied.
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
 
         var cursors = changeLog.loadCursors()
         val now = clock.nowEpochMs()
