@@ -62,7 +62,7 @@ do_labels() {
 # --- 3. CodeRabbit ------------------------------------------------------------
 check_coderabbit() { marked coderabbit; }
 do_coderabbit() {
-  say "CodeRabbit is the approving reviewer the rulesets count (free for public repos)."
+  say "The rulesets need one approving review, from any reviewer. CodeRabbit reviews ordinary PRs (free for public repos)."
   say "Install it for this repository only; .coderabbit.yaml in the repo configures it."
   open_url "https://github.com/apps/coderabbitai/installations/new"
   wait_enter && mark coderabbit
