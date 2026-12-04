@@ -774,12 +774,15 @@ private fun ActionRow(
     val icons: @Composable () -> Unit = {
         // A FlowRow, not a Row: four 48 dp targets are wider than the 150 dp poster column, so a Row overflowed it.
         FlowRow(Modifier.testTag(DETAIL_ACTIONS_TAG), horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
-            OutlinedIconButton(onClick = viewModel::toggleFavorite) {
-                Icon(
-                    if (state.favorite) MuvissIcons.Favorite else MuvissIcons.FavoriteOutline,
-                    contentDescription = stringResource(if (state.favorite) Res.string.favorite_remove else Res.string.favorite_add),
-                    tint = if (state.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            // A removed title shown from its snapshot is read-only until Add restores it (#1256); a favorite is a library edit.
+            if (!state.readOnly) {
+                OutlinedIconButton(onClick = viewModel::toggleFavorite) {
+                    Icon(
+                        if (state.favorite) MuvissIcons.Favorite else MuvissIcons.FavoriteOutline,
+                        contentDescription = stringResource(if (state.favorite) Res.string.favorite_remove else Res.string.favorite_add),
+                        tint = if (state.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             // Per-show new-episode notification mute (EPIC 5); only meaningful once saved.
             if (state.saved) {
@@ -1115,7 +1118,7 @@ private fun LazyListScope.seasonItems(context: DetailListContext, inset: Modifie
             SeasonsHeader(details.seasons.size)
             // Nothing aired means nothing to mark: the button is off and says so, rather than a silent no-op (#721).
             val anyAired = details.seasons.any { season -> season.episodes.any { it.hasAiredBy(viewModel.todayEpochDay) } }
-            MarkShowSeenButton(enabled = anyAired, onClick = { seasons.confirmMarkShow.value = true })
+            MarkShowSeenButton(enabled = anyAired && !state.readOnly, onClick = { seasons.confirmMarkShow.value = true })
         }
     }
     details.seasons.forEachIndexed { index, season ->
@@ -1138,10 +1141,14 @@ private fun LazyListScope.seasonItems(context: DetailListContext, inset: Modifie
                 },
                 onUnmarkSeason = { viewModel.unmarkSeason(season) },
                 onTapEpisode = { episodeId ->
-                    if (state.isSeen(episodeId)) callbacks.onTapSeenEpisode(episodeId) else viewModel.toggleEpisodeSeen(episodeId)
+                    when {
+                        !state.isSeen(episodeId) -> viewModel.toggleEpisodeSeen(episodeId)
+                        !state.readOnly -> callbacks.onTapSeenEpisode(episodeId)
+                    }
                 },
                 onCatchUp = viewModel::markPreviousSeen,
                 onOpenEpisode = callbacks.navigation.onOpenEpisode,
+                readOnly = state.readOnly,
             ),
             inset = inset,
         )
@@ -1195,6 +1202,8 @@ internal class SeasonActions(
     val onTapEpisode: (EpisodeId) -> Unit,
     val onCatchUp: (EpisodeId) -> Unit,
     val onOpenEpisode: (EpisodeId) -> Unit,
+    /** A removed title shown from its snapshot (#1256): its season and episode ticks take nothing. */
+    val readOnly: Boolean = false,
 )
 
 @Composable
@@ -1390,7 +1399,7 @@ private fun SeasonHeader(
             // would be a control that silently does nothing.
             Checkbox(
                 checked = summary.allAiredSeen,
-                enabled = summary.aired > 0,
+                enabled = summary.aired > 0 && !actions.readOnly,
                 onCheckedChange = { checked -> if (checked) actions.onMarkSeasonSeen() else actions.onUnmarkSeason() },
                 modifier = Modifier
                     .testTag("$SEASON_TOGGLE_TAG_PREFIX${season.number}")
@@ -1431,14 +1440,14 @@ private fun SeasonEpisodeRow(
     val subtitle = code + watchedTimes + notAired
     // Catch-up only makes sense for something already out, and only ahead of
     // where you are.
-    val offerCatchUp = hasAired && !isSeen && episode.id != nextUpId
+    val offerCatchUp = hasAired && !isSeen && episode.id != nextUpId && !actions.readOnly
     EpisodeRow(
         title = episode.name,
         subtitle = subtitle,
         seen = isSeen,
         // An unaired episode cannot be ticked: doing so pushes seen past
         // aired, which WatchProgress forbids and the library would throw on.
-        onToggle = { if (hasAired) actions.onTapEpisode(episode.id) },
+        onToggle = { if (hasAired && !actions.readOnly) actions.onTapEpisode(episode.id) },
         stillUrl = episode.stillUrl,
         nextUp = episode.id == nextUpId,
         onClick = { actions.onOpenEpisode(episode.id) },

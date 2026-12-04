@@ -19,6 +19,7 @@ import com.codingpit.muviss.feature.collection.domain.airedEpisodeCount
 import com.codingpit.muviss.feature.collection.domain.totalEpisodeCount
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
 import kotlinx.coroutines.delay
@@ -172,6 +173,17 @@ class SqlDelightCollectionRepository(
             row.deleted -> Presence(MembershipState.REMOVED, row.addedAtEpochMs)
             else -> Presence(MembershipState.SAVED, row.addedAtEpochMs)
         }
+    }
+
+    override suspend fun removedDetails(mediaId: MediaId): MediaDetails? = withContext(dispatchers.io) {
+        // The row as remove() left it: the snapshot columns are kept, so the title can be shown read-only offline (#1256).
+        val row = queries.selectById(mediaId.toString()).awaitAsOneOrNull()?.takeIf { it.deleted } ?: return@withContext null
+        MediaDetails(
+            summary = MediaSummary(id = mediaId, title = row.title, year = row.releaseYear?.toInt(), posterUrl = row.posterUrl),
+            genres = row.genres.toGenreList(),
+            runtimeMinutes = row.runtimeMinutes?.toInt(),
+            productionStatus = ProductionStatus.valueOf(row.productionStatus),
+        )
     }
 
     override suspend fun restore(mediaId: MediaId) = withContext(dispatchers.io) {

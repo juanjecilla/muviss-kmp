@@ -103,6 +103,11 @@ internal class FakeCollectionApi : CollectionApi {
 
     override suspend fun savedDetails(mediaId: MediaId): MediaDetails? = saved
 
+    /** The snapshot of a removed title, which offline Detail shows read-only (#1256). */
+    var removedSnapshot: MediaDetails? = null
+
+    override suspend fun removedDetails(mediaId: MediaId): MediaDetails? = removedSnapshot.takeIf { membership.value == null && mediaId in removed }
+
     /** When set, the next membership collection fails before emitting, as a broken library read would. */
     var failNextMembershipObservation = false
 

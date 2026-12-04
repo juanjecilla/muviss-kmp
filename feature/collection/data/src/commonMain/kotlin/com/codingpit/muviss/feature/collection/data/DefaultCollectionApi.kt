@@ -74,6 +74,8 @@ internal class DefaultCollectionApi(
 
     override suspend fun restore(mediaId: MediaId) = repository.restore(mediaId)
 
+    override suspend fun removedDetails(mediaId: MediaId): MediaDetails? = repository.removedDetails(mediaId)
+
     override suspend fun presence(mediaId: MediaId): LibraryPresence = repository.presence(mediaId).let { p ->
         LibraryPresence(
             state = when (p.state) {
