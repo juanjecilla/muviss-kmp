@@ -6,8 +6,11 @@ import app.cash.sqldelight.async.coroutines.synchronous
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -175,6 +178,52 @@ class SyncEngineEntitlementTest {
         assertEquals(AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.Unknown), outcome)
         assertNull(database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
         assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the erasure threw, so the library stays")
+    }
+
+    @Test
+    fun the_erasure_can_wait_for_the_sync_lock_that_the_deletion_already_holds() = runTest {
+        // The app's eraser is "Delete all data", which runs inside runIdle (#645) — the
+        // lock deleteAccount already holds. A Mutex is not reentrant, so this hung for good.
+        lateinit var idleEngine: SyncEngine
+        idleEngine = SyncEngine(
+            backend,
+            database,
+            ImmediateDispatchers(UnconfinedTestDispatcher(testScheduler)),
+            clock,
+            localDataEraser = AccountLocalDataEraser { idleEngine.runIdle { erasures++ } },
+        )
+        seedDirtyEntry()
+
+        val outcome = withTimeout(5_000L) { idleEngine.deleteAccount() }
+
+        assertEquals(AccountDeletionOutcome.Deleted, outcome)
+        assertEquals(1, erasures)
+    }
+
+    @Test
+    fun run_idle_from_outside_the_deletion_still_waits_for_it() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val heldEngine = SyncEngine(
+            backend,
+            database,
+            ImmediateDispatchers(UnconfinedTestDispatcher(testScheduler)),
+            clock,
+            localDataEraser = AccountLocalDataEraser {
+                release.await()
+                events += "erased"
+            },
+        )
+
+        val deletion = launch { heldEngine.deleteAccount() }
+        val other = launch { heldEngine.runIdle { events += "other" } }
+        testScheduler.advanceUntilIdle()
+        assertEquals(emptyList(), events, "only the deletion's own erasure may skip the lock")
+
+        release.complete(Unit)
+        deletion.join()
+        other.join()
+        assertEquals(listOf("erased", "other"), events)
     }
 
     @Test

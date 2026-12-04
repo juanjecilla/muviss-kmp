@@ -154,6 +154,17 @@ class SupabaseEntitlementProviderTest {
     }
 
     @Test
+    fun a_purchase_while_signed_out_is_inactive_at_once_without_polling() = runTest {
+        source.credentials.value = null
+
+        val result = provider.refreshAfterPurchase()
+
+        assertEquals(Entitlement.Inactive, result, "there is no account to wait for")
+        assertTrue(source.log.isEmpty())
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
     fun a_renewal_without_a_claim_is_unknown_not_active() = runTest {
         source.lastRecord = Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
         // The hook is off, or lagging: the row says yes and the new token says nothing.

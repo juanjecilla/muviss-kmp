@@ -71,8 +71,9 @@ import java.util.Base64
  * - **RLS by bearer token**: each registered token maps to one user, reads and
  *   writes see only that user's rows, and an unknown or revoked token is a
  *   `401`.
- * - **The paid gate** (ADR 0019, `20261010000000_entitlement.sql` and
- *   `20261010000100_sync_requires_entitlement.sql`): tokens are JWT-shaped
+ * - **The paid gate** (ADR 0019, `20261126000000_entitlement.sql` and
+ *   `20261126000100_sync_requires_entitlement.sql`, with taste profile in
+ *   `20261126000200_taste_profile_requires_entitlement.sql`): tokens are JWT-shaped
  *   ([accessToken]) and every synced table requires a `sync_until` claim in
  *   the future by [serverClock]. Without one a push is `403` / `42501` and a
  *   pull is a silent `200 []`. Tokens are minted with the claim the token hook
@@ -413,7 +414,7 @@ class FakeSupabaseServer(
         if (table == ENTITLEMENT) return entitlement(request, userId)
         val schema = SCHEMAS.getValue(table)
         // `(auth.jwt()->>'sync_until')::timestamptz > now()` in every synced
-        // table's `using` and `with check` (20261010000100): without it a write
+        // table's `using` and `with check` (20261126000100): without it a write
         // is an RLS refusal and a read matches no rows — a silent `200 []`.
         if (!grantsSync(bearer)) {
             return when (request.method) {

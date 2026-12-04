@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -129,6 +130,15 @@ class SyncEngine(
      */
     private val syncMutex = Mutex()
 
+    /**
+     * Marks the coroutine that holds [syncMutex] for [deleteAccount]. Its erasure
+     * is Settings' "Delete all data", which takes [runIdle] itself (#645); a
+     * [Mutex] is not reentrant, so without this the erasure waited on its own
+     * caller for good. One instance per engine, compared by identity: another
+     * engine's marker, or a coroutine outside the deletion, still waits.
+     */
+    private val deletionHoldsLock = HeldSyncLock()
+
     /** The last time [syncNow] completed a full cycle, or null if it never has. Backs the profile screen's "last synced" label. */
     fun observeLastSyncedAt(): Flow<Long?> = database.appSettingsQueries.selectSettings()
         .asFlow()
@@ -140,7 +150,10 @@ class SyncEngine(
     override val lastFinishedAtEpochMs: Long? get() = lastFinished.value
 
     /** Waits for the cycle in flight, then holds [syncMutex] so no cycle starts until [block] returns. */
-    override suspend fun runIdle(block: suspend () -> Unit) = syncMutex.withLock { block() }
+    override suspend fun runIdle(block: suspend () -> Unit) {
+        if (currentCoroutineContext()[HeldSyncLock] === deletionHoldsLock) return block()
+        syncMutex.withLock { block() }
+    }
 
     /** A manual sync: what the "Sync now" button and the end of sign-in ask for. */
     suspend fun syncNow(): SyncOutcome = syncNow(SyncTrigger.Manual)
@@ -386,15 +399,19 @@ class SyncEngine(
      */
     suspend fun deleteAccount(): AccountDeletionOutcome = withContext(dispatchers.io) {
         syncMutex.withLock {
-            if (backend.session.first() == null) return@withLock AccountDeletionOutcome.NotSignedIn
-            backend.deleteAccount().fold(
-                onSuccess = { eraseAfterAccountDeleted() },
-                onFailure = { failure ->
-                    if (failure is CancellationException) throw failure
-                    AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
-                },
-            )
+            withContext(deletionHoldsLock) { deleteAccountLocked() }
         }
+    }
+
+    private suspend fun deleteAccountLocked(): AccountDeletionOutcome {
+        if (backend.session.first() == null) return AccountDeletionOutcome.NotSignedIn
+        return backend.deleteAccount().fold(
+            onSuccess = { eraseAfterAccountDeleted() },
+            onFailure = { failure ->
+                if (failure is CancellationException) throw failure
+                AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
+            },
+        )
     }
 
     private suspend fun eraseAfterAccountDeleted(): AccountDeletionOutcome {
