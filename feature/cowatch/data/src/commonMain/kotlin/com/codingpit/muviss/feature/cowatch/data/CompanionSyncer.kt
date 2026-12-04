@@ -16,6 +16,8 @@ import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.sync.isSyncWriteRefusal
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** What one co-watch cycle came to. [NotEntitled] is the paywall, not a failure (ADR 0019). */
@@ -24,9 +26,15 @@ sealed interface CompanionSyncResult {
 
     data object NotEntitled : CompanionSyncResult
 
-    /** Co-watch is switched off remotely (#1158). Nothing was read from or sent to the server. */
+    /** Co-watch is switched off remotely (#1158). Nothing more was read from or sent to the server. */
     data object Disabled : CompanionSyncResult
+
+    /** No account: nothing was sent or read, so nothing is synced. */
+    data object NotSignedIn : CompanionSyncResult
 }
+
+/** The session changed accounts mid-cycle; what was read for the old one is not applied. */
+internal class CompanionAccountChangedException : IllegalStateException("The signed-in account changed during a co-watch sync")
 
 /**
  * Moves co-watch rows to and from the cloud (EPIC 41, ADR 0022).
@@ -66,11 +74,18 @@ internal class CompanionSyncer(
     private val pools = database.companionPoolQueries
     private val cursors = database.syncCursorQueries
 
+    // One cycle at a time, as SyncEngine does: overlapping, a later cycle could push and clear a
+    // newer edit before an earlier push of the older version lands and overwrites it on the server.
+    private val cycleMutex = Mutex()
+
     /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
     suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
-        if (!coWatchSwitch.isOn()) return@withContext Result.success(CompanionSyncResult.Disabled)
-        val me = backend.session.first()?.userId ?: return@withContext Result.success(CompanionSyncResult.Synced)
-        runCatching { cycle(me) }
+        cycleMutex.withLock {
+            // Asked inside the lock, so a cycle queued behind a slow one does not start once co-watch is off.
+            if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
+            val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
+            runCatching { cycle(me) }
+        }
     }
 
     private suspend fun cycle(me: String): CompanionSyncResult {
@@ -81,6 +96,8 @@ internal class CompanionSyncer(
             if (failure.isSyncWriteRefusal() && !credentialsGrantSync()) return CompanionSyncResult.NotEntitled
             throw failure
         }
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
+        if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         pull(me).getOrThrow()
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
         // over a pull that could not see anything.
@@ -164,6 +181,9 @@ internal class CompanionSyncer(
     }
 
     private suspend fun applyPage(page: CompanionPage, me: String) {
+        // Rows are classified against `me`, and the cursor is shared: a page read under another
+        // account's credentials would be filtered out here and then skipped for good.
+        if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
         page.changes.links.forEach { change -> applyLink(change, me) }
         page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me) }
         cursors.upsert(tableName = page.table.cursorKey, seq = page.cursor.position)
