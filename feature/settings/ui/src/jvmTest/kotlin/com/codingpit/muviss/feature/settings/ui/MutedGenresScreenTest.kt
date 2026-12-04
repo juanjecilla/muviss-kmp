@@ -268,5 +268,9 @@ class MutedGenresGoldenTest {
     }
 }
 
-/** Text from edge to edge; same reasoning and headroom as `SETTINGS_TOLERANCE`. */
+/**
+ * Text from edge to edge; same reasoning and headroom as `SETTINGS_TOLERANCE`.
+ * The frame was redrawn with the top bar (#1226): CI has not measured it yet, so the next CI run is the check on
+ * this number for it.
+ */
 private const val TOLERANCE = 0.04
