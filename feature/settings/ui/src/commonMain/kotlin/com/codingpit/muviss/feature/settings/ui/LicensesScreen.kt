@@ -1,13 +1,14 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,7 +22,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.layout.MuvissModalBottomSheet
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.OssLicense
@@ -210,7 +211,7 @@ fun LicensesContent(
     }
 
     if (filterSheetOpen) {
-        ModalBottomSheet(onDismissRequest = { filterSheetOpen = false }) {
+        MuvissModalBottomSheet(onDismissRequest = { filterSheetOpen = false }) {
             LicenseFilterSheetContent(
                 licenses = state.licenses,
                 selected = state.query.license,
@@ -223,7 +224,7 @@ fun LicensesContent(
         }
     }
     if (sortSheetOpen) {
-        ModalBottomSheet(onDismissRequest = { sortSheetOpen = false }) {
+        MuvissModalBottomSheet(onDismissRequest = { sortSheetOpen = false }) {
             LicenseSortSheetContent(
                 selected = state.query.sort,
                 onDismiss = { sortSheetOpen = false },
@@ -279,44 +280,48 @@ private fun <T> SheetOptions(
     onChoose: (T) -> Unit,
     optionTag: (T) -> String,
 ) {
-    LazyColumn(
-        Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .selectableGroup()
-            .testTag(LICENSES_SHEET_LIST_TAG)
-            // The sheet's own Escape, for a keyboard or desktop user whose focus is in the list. The modal also
-            // dismisses on Escape where the platform routes it; this makes the answer the same either way.
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                    onDismiss()
-                    true
-                } else {
-                    false
+    // The list takes the height the sheet offers and scrolls inside it. Without an explicit height the rows drew past the
+    // sheet's bottom edge, under the system navigation bar (#1219 review, S10).
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        LazyColumn(
+            Modifier
+                .fillMaxWidth()
+                .height(maxHeight)
+                .selectableGroup()
+                .testTag(LICENSES_SHEET_LIST_TAG)
+                // The sheet's own Escape, for a keyboard or desktop user whose focus is in the list. The modal also
+                // dismisses on Escape where the platform routes it; this makes the answer the same either way.
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            contentPadding = PaddingValues(horizontal = MuvissSpacing.l, vertical = MuvissSpacing.s),
+        ) {
+            item(key = "title") {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(bottom = MuvissSpacing.s).semantics { heading() },
+                )
+            }
+            items(options, key = { optionTag(it.first) }) { (value, label) ->
+                val isSelected = value == selected
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = isSelected, onClick = { onChoose(value) }, role = Role.RadioButton)
+                        .testTag(optionTag(value)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = isSelected, onClick = null)
+                    // Wraps rather than truncates: a dual-license name or a long library name must stay whole.
+                    Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = MuvissSpacing.s))
                 }
-            },
-        contentPadding = PaddingValues(horizontal = MuvissSpacing.l, vertical = MuvissSpacing.s),
-    ) {
-        item(key = "title") {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(bottom = MuvissSpacing.s).semantics { heading() },
-            )
-        }
-        items(options, key = { optionTag(it.first) }) { (value, label) ->
-            val isSelected = value == selected
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .selectable(selected = isSelected, onClick = { onChoose(value) }, role = Role.RadioButton)
-                    .testTag(optionTag(value)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = isSelected, onClick = null)
-                // Wraps rather than truncates: a dual-license name or a long library name must stay whole.
-                Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = MuvissSpacing.s))
             }
         }
     }
