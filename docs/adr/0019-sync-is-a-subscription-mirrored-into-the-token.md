@@ -28,6 +28,15 @@ RevenueCat webhook calls a Supabase Edge Function, which checks a shared
 secret and writes `public.entitlement(user_id, active, expires_at)`. Clients
 may read their own row and nobody but that function may write it.
 
+Amended (#1232): the function does not derive the row from the event. The
+event only names the users it concerns; the function reads each one's
+current Customer Info from RevenueCat's REST API with a server-side secret
+key and writes that, ordered by the read's own timestamp. A single row per
+user mirrored event by event could not represent two overlapping purchases,
+and depended on delivery order for events with equal timestamps and for a
+transfer racing a renewal. The secret key lives only in the function's
+environment, never in a binary.
+
 This is **the project's first server-side code**. ADR 0022 counted the
 `discard_stale_write()` trigger as the only one and rejected a server-side
 join partly because standing up a compute tier was "a larger decision than

@@ -313,11 +313,19 @@ interface ProgressApi {
     suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = tickEpisode(episodeId, seen)
 
     /**
-     * Saves [details] to the library when the title is not in it, then applies [tick], in one transaction: a failure
-     * leaves neither (ADR 0037). Single and movie ticks report a Completion as [tickEpisode] and [tickMovie] do.
-     * Fakes that never tick an unsaved title need not implement it.
+     * Applies [tick] to [mediaId], bringing the title into the library first when it is absent (from [details]) or back
+     * when it was removed (its row is restored), in one transaction: a failure leaves neither (ADR 0037). [details] may
+     * be null only for a title that is saved or removed. Single and movie ticks report a Completion as [tickEpisode]
+     * and [tickMovie] do. Fakes that never tick an unsaved title need not implement it.
      */
-    suspend fun tickAddingToLibrary(details: MediaDetails, tick: LibraryTick): LibraryTickResult = throw UnsupportedOperationException("tickAddingToLibrary")
+    suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult = throw UnsupportedOperationException("tickAddingToLibrary")
+
+    /**
+     * Runs [block] as one database transaction that the progress writes inside it join (ADR 0010, #1076). The triage
+     * verdict uses it to add, claim and tick together. [block] stays on the database dispatcher: no network, no Flow
+     * collection, no dispatcher switch. Fakes that have no database need not override it.
+     */
+    suspend fun <T> inTransaction(block: suspend () -> T): T = block()
 
     /** [setMovieWatched] for a tick the person makes by hand; see [tickEpisode]. */
     suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = setMovieWatched(mediaId, watched)
