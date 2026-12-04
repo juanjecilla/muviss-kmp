@@ -73,9 +73,9 @@ explained_by_tests() { # <log> -> exit 0 when there is at least one such cause a
 log="${UPDATE_VERIFICATION_CLASSIFY_ONLY:-$(mktemp)}"
 # Classify-only runs (the release-scripts tests) take the exit status from here instead of Gradle.
 status="${UPDATE_VERIFICATION_CLASSIFY_STATUS:-0}"
-if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+run_gradle() {
   set +e
-  ./gradlew \
+  "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" \
     --init-script scripts/gradle/resolve-all.init.gradle.kts \
     --write-verification-metadata sha256 \
     "${host_args[@]}" \
@@ -95,6 +95,18 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
     kotlinNpmInstall kotlinWasmNpmInstall kotlinStoreYarnLock kotlinWasmStoreYarnLock 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   set -e
+}
+
+if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+  run_gradle
+  # A repository that answers 429 is disabled for the rest of the build, so whatever resolves next
+  # fails (checkRuntime in run 47300851544, #1211). One more run after a pause; the second decides.
+  if [ "$status" -ne 0 ] && grep -q "Received status code 429 from server" "$log"; then
+    delay="${UPDATE_VERIFICATION_RETRY_DELAY:-300}"
+    echo "::warning::a repository answered 429 Too Many Requests; running Gradle once more in ${delay}s"
+    sleep "$delay"
+    run_gradle
+  fi
 fi
 
 failures="$(classify_failures "$log")"

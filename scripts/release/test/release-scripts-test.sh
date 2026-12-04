@@ -880,6 +880,30 @@ expect_eq "a test FAILED line with no explaining cause fails the leg" "$status" 
 # Both calls above are classify-only: they read a log and never write gradle/verification-metadata.xml,
 # so nothing needs restoring. A checkout of that path would discard a developer's unstaged edits.
 
+# A Maven repository answering 429 disables itself for the rest of the build (#1211): one more run, no more.
+fake="$(mktemp)"; calls="$(mktemp)"
+cat >"$fake" <<'FAKE'
+#!/usr/bin/env bash
+echo run >>"$FAKE_CALLS"
+[ "$(wc -l <"$FAKE_CALLS")" -gt "$FAKE_FAILURES" ] && exit 0
+printf '> Task :app:desktopApp:checkRuntime FAILED\n> %s\n' "$FAKE_ERROR"
+exit 1
+FAKE
+chmod +x "$fake"
+retry_run() { # <failing runs> <error line>
+  : >"$calls"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$fake" UPDATE_VERIFICATION_RETRY_DELAY=0 FAKE_CALLS="$calls" FAKE_FAILURES="$1" FAKE_ERROR="$2" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+}
+retry_run 1 "Received status code 429 from server: Too Many Requests"
+expect_eq "a 429 is retried and the second run decides" "$status" "0"
+expect_eq "after one 429 gradle ran twice" "$(grep -c run "$calls")" "2"
+retry_run 9 "Received status code 429 from server: Too Many Requests"
+expect_eq "a 429 that stays fails the leg" "$status" "1"
+expect_eq "a 429 that stays is retried only once" "$(grep -c run "$calls")" "2"
+retry_run 9 "Compilation error. See log for more details"
+expect_eq "any other failure is not retried" "$(grep -c run "$calls")" "1"
+rm -f "$fake" "$calls"
+
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
