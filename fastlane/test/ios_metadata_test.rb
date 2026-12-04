@@ -81,12 +81,12 @@ class IosMetadataTest < Minitest::Test
     end
   end
 
-  def test_review_contact_fields_are_placeholders_not_values
+  def test_review_contact_email_is_the_support_mailbox_and_other_fields_stay_placeholders
     REVIEW.each do |file|
       path = File.join(IOS, "review_information", file)
       assert File.file?(path), "review_information/#{file} is missing"
     end
     assert_equal PLACEHOLDER, File.read(File.join(IOS, "review_information", "first_name.txt")).strip
-    assert_equal PLACEHOLDER, File.read(File.join(IOS, "review_information", "email_address.txt")).strip
+    assert_equal "support@muvissapp.com", File.read(File.join(IOS, "review_information", "email_address.txt")).strip
   end
 end

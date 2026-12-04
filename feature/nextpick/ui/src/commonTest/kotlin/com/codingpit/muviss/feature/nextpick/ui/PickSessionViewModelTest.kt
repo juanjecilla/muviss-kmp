@@ -551,6 +551,72 @@ class PickSessionViewModelTest {
         assertEquals(30, drawn.toSet().size)
     }
 
+    @Test
+    fun a_late_answer_to_a_question_already_answered_is_ignored() {
+        // Given a quick session that has moved on to its second question, as a second tap lands before the screen recomposes
+        val gate = CompletableDeferred<Unit>().apply { complete(Unit) }
+        val viewModel = gatedViewModel(gate, listOf(candidate("1")), { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) })
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        val second = assertIs<PickSessionUiState.Asking>(viewModel.state.value).question
+
+        // When the first question's answer lands a second time
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+
+        // Then it is ignored, rather than thrown from the session's question check, and the screen stays on the second question
+        assertEquals(second, assertIs<PickSessionUiState.Asking>(viewModel.state.value).question)
+    }
+
+    @Test
+    fun another_while_a_gather_is_in_flight_starts_no_second_gather() {
+        // Given a quick session whose last answer starts a gather that has not returned yet
+        val gate = CompletableDeferred<Unit>()
+        var gathers = 0
+        val pool = listOf(candidate("1"), candidate("2"), candidate("3"))
+        val engine = PickEngine(
+            sources = listOf(
+                PickCandidates { _, _ ->
+                    gathers++
+                    gate.await()
+                    pool
+                },
+            ),
+            exclusions = PickExclusions { emptySet() },
+            history = PickHistoryReader { PickHistory() },
+            muting = PickMuting { MutedGenres.NONE },
+        )
+        val viewModel = PickSessionViewModel(
+            context = { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) },
+            engine = engine,
+            actions = RecordingNextPickActions(),
+            preferences = FixedPreferences(),
+        )
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        viewModel.answer(PickAnswer.FormatAndTime(type = null, runtime = null))
+
+        // When "another" is tapped twice before the gather lands
+        viewModel.another()
+        viewModel.another()
+        gate.complete(Unit)
+
+        // Then the sources were asked once, and the one gather's picks are the ones shown
+        assertEquals(1, gathers)
+        assertIs<PickSessionUiState.Result>(viewModel.state.value)
+    }
+
+    @Test
+    fun another_before_the_session_is_complete_draws_nothing() {
+        // Given a session the person stepped back into: its question is open again
+        val viewModel = gatedViewModel(CompletableDeferred<Unit>().apply { complete(Unit) }, listOf(candidate("1")), { PickContext(length = SessionLength.QUICK, online = true, hasBacklog = true) })
+        viewModel.answer(PickAnswer.Source(PickSource.EITHER))
+        assertTrue(viewModel.back())
+
+        // When "another" is tapped
+        viewModel.another()
+
+        // Then no pick is drawn over the open question
+        assertIs<PickSessionUiState.Asking>(viewModel.state.value)
+    }
+
     private fun PickSessionViewModel.onePick() = assertIs<PickSessionUiState.Result>(state.value).picks.first()
 
     @Test
