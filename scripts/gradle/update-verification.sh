@@ -24,9 +24,19 @@ fi
 
 case "$(uname -s)" in
   # iosArm64 too: Xcode's build resolves the device klibs and their resource zips (#497).
-  Darwin) ios_tasks=(iosSimulatorArm64Test linkReleaseFrameworkIosSimulatorArm64
-    compileKotlinIosArm64 iosArm64ResolveResourcesFromDependencies linkDebugFrameworkIosArm64) ;;
-  *) ios_tasks=() ;;
+  Darwin)
+    ios_tasks=(iosSimulatorArm64Test linkReleaseFrameworkIosSimulatorArm64
+      compileKotlinIosArm64 iosArm64ResolveResourcesFromDependencies linkDebugFrameworkIosArm64)
+    host_args=(-Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8") ;;
+  *)
+    ios_tasks=()
+    # The Linux leg died in every attempt (#1211): the runner lost communication with the server
+    # ("starves it for CPU/Memory", run 47223991426; exit 143 in run 47169691061). This one Gradle
+    # invocation runs every lane in one daemon, so 8 GiB of Gradle heap sat on top of the 6 GiB
+    # Kotlin daemon from gradle.properties, with the default four workers all in lint and test
+    # JVMs on a ~16 GB runner. Linux keeps gradle.properties' 4 GiB heap and two workers, the
+    # budget ci.yml's Linux jobs run under. Darwin keeps the 8 GiB heap, which its leg passes with.
+    host_args=(--max-workers=2) ;;
 esac
 
 # The Wasm production lane is its Binaryen optimize task, not wasmJsBrowserDistribution: the
@@ -68,7 +78,7 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
   ./gradlew \
     --init-script scripts/gradle/resolve-all.init.gradle.kts \
     --write-verification-metadata sha256 \
-    -Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8" \
+    "${host_args[@]}" \
     --no-configuration-cache --continue --console=plain \
     resolveAllDependencies \
     spotlessCheck detekt \
