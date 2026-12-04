@@ -80,6 +80,8 @@ class LicensesGoldenTest {
 /**
  * Text-edge drift only: the same chrome, rows and positions on both hosts, with glyphs drawn heavier by CoreText than
  * FreeType. CI's Ubuntu run measured 2.697% of pixels moved (the diff is text edges only, no shapes or colours), so
- * this leaves headroom above that, as the Taste Profile editor's constant does.
+ * this leaves headroom above that, as the Taste Profile editor's constant does. The two frames are redrawn with the
+ * sheet redesign (the badge dots, the sheet): CI has not measured them yet, so the next CI run is the check on this
+ * number for them.
  */
 private const val LICENSES_TOLERANCE = 0.04
