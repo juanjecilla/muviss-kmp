@@ -345,6 +345,20 @@ class DetailProgressWritesTest {
     }
 
     @Test
+    fun mark_previous_seen_on_a_saved_show_does_not_add_it_again() = runTest {
+        val collection = FakeCollectionApi()
+        collection.add(tvDetails)
+        val progress = FakeProgressApi()
+        val vm = viewModel(collectionApi = collection, progressApi = progress, detailsToLoad = tvDetails, id = show)
+        collection.added.clear()
+
+        vm.markPreviousSeen(episode2.id)
+
+        assertTrue(collection.added.isEmpty())
+        assertEquals(listOf(episode2.id), progress.markedPrevious)
+    }
+
+    @Test
     fun catching_up_through_an_already_seen_episode_adds_no_entry_and_writes_nothing() = runTest {
         val collection = FakeCollectionApi()
         val progress = FakeProgressApi()
