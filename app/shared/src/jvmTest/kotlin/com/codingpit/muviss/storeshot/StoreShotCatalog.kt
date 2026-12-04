@@ -120,6 +120,7 @@ internal class StoreShotCatalog(private val today: Long) {
         override val source: SourceId = SourceId.TMDB
         override suspend fun search(query: String, page: Int) = PagedResult(all.values.filter { it.summary.title.contains(query, ignoreCase = true) }.map { it.summary }, page = 1, totalPages = 1)
         override suspend fun trending(): List<MediaSummary> = (freshTitles + library.take(3)).map { it.summary }
+        override suspend fun summary(id: MediaId): MediaSummary = this@StoreShotCatalog.details(id).summary
         override suspend fun details(id: MediaId): MediaDetails = this@StoreShotCatalog.details(id)
         override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean) = PagedResult(if (page == 1) freshTitles.filter { it.summary.type == type }.map { it.summary } else emptyList(), page = page, totalPages = 1)
         override suspend fun genres(type: MediaType, fresh: Boolean): List<Genre> = genres
