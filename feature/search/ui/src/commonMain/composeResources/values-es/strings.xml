@@ -122,6 +122,7 @@
     <string name="movie_marked_watched">Marcada como vista</string>
     <string name="tick_next_seen">T%1$d·E%2$d marcado como visto</string>
     <string name="removed_from_library">Quitada de la biblioteca</string>
+    <string name="tick_needs_details">Carga primero este título y luego regístralo</string>
     <plurals name="specials_unseen">
         <item quantity="one">%1$d sin ver</item>
         <item quantity="other">%1$d sin ver</item>
