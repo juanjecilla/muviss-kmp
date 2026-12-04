@@ -331,10 +331,20 @@ module ReleaseStages
       end
       next unless state.is_a?(Hash) && state["cut_on"] && state["version"]
 
-      cut = to_date(state["cut_on"])
-      [cut, state["version"]] if cut >= slot_date
+      cut = stored_date(state["cut_on"])
+      [cut, state["version"]] if cut && cut >= slot_date
     end
     cuts.max_by(&:first)&.last
+  end
+
+  # A date read from a marker a person may have edited by hand. An impossible one ("2026-13-01") is
+  # valid JSON, so it gets past the parse rescue; it reads as no date for that issue alone, so one bad
+  # historical issue cannot fail the whole train. Arguments the operator types still go through to_date
+  # and error.
+  def stored_date(value)
+    to_date(value)
+  rescue Date::Error
+    nil
   end
 
   # `state` is a Play state, or an iOS track with `cut_on` merged in: both carry

@@ -406,6 +406,26 @@ class ReleaseStagesTest < Minitest::Test
     assert_nil ReleaseStages.cut_in_slot(issues: [], slot: "2026-11-30")
   end
 
+  # A hand-edited marker with an impossible cut_on is valid JSON, so it gets past the parse rescue. It must
+  # not fail the lookup for the whole train: that issue is skipped and a valid cut beside it still counts.
+  def invalid_cut_issue(version, cut_on)
+    state = ReleaseStages.new_state(version, "2026-11-23").merge("stage" => "internal", "cut_on" => cut_on)
+    { "title" => ReleaseStages.title(version), "body" => ReleaseStages.render(state) }
+  end
+
+  def test_an_invalid_historical_cut_date_is_skipped_beside_a_valid_matching_cut
+    issues = [invalid_cut_issue("1.7.0", "2026-13-01"), release_issue("1.8.0", "2026-12-01")]
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_an_invalid_historical_cut_date_alone_is_not_a_cut_and_does_not_raise
+    assert_nil ReleaseStages.cut_in_slot(issues: [invalid_cut_issue("1.7.0", "2026-02-30")], slot: "2026-11-30")
+  end
+
+  def test_an_invalid_slot_argument_is_still_an_error
+    assert_raises(Date::Error) { ReleaseStages.cut_in_slot(issues: [release_issue("1.8.0", "2026-12-01")], slot: "2026-13-01") }
+  end
+
   def test_the_cli_names_the_cut_of_a_slot_from_a_json_file
     path = File.join(Dir.tmpdir, "cut-in-slot-#{Process.pid}.json")
     File.write(path, JSON.generate("issues" => [release_issue("1.8.0", "2026-12-01")]))
