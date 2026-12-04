@@ -162,7 +162,7 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
-    fun a_local_erasure_failure_after_the_server_confirmed_is_reported_and_still_forgets_the_owner() = runTest {
+    fun a_local_erasure_failure_after_the_server_confirmed_is_reported_and_keeps_the_library_owned_by_the_deleted_account() = runTest {
         seedDirtyEntry()
         assertIs<SyncOutcome.Success>(engine.syncNow())
         val failingEngine = SyncEngine(
@@ -176,8 +176,18 @@ class SyncEngineEntitlementTest {
         val outcome = failingEngine.deleteAccount()
 
         assertEquals(AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.Unknown), outcome)
-        assertNull(database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+        val state = database.syncStateQueries.selectState().executeAsOne()
+        assertEquals(FAKE_SESSION.userId, state.ownerAccountId, "still the deleted account's, so no other account adopts it silently")
+        assertNull(state.lastError)
+        assertTrue(database.syncCursorQueries.selectAll().executeAsList().none { !it.tableName.startsWith("_") })
         assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the erasure threw, so the library stays")
+
+        // The next account to sign in is asked, instead of having the library pushed to it.
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+        val pushesBefore = backend.pushes.size
+        val next = failingEngine.syncNow()
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = FAKE_SESSION.userId, currentAccountId = "someone-else"), next)
+        assertEquals(pushesBefore, backend.pushes.size, "nothing is uploaded to the new account")
     }
 
     @Test
