@@ -21,6 +21,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -53,7 +54,7 @@ class SqlDelightCollectionRepository(
     // fixed at write time; the Flow re-runs on every table this query reads, so a tick or a setting change refreshes it.
     // The aired day is the day an episode counts as aired for the specials counts (#938). Each query re-runs when the
     // local day changes (#951), so a special that airs at midnight is counted without waiting for a write.
-    override fun observeAll(): Flow<List<CollectionEntry>> = localDays().flatMapLatest { today ->
+    override fun observeAll(): Flow<List<CollectionEntry>> = localDays().distinctUntilChanged().flatMapLatest { today ->
         queries.selectAllWithSeen(today, ::entryOf)
             .asFlow()
             .mapToList(dispatchers.io)
@@ -67,8 +68,15 @@ class SqlDelightCollectionRepository(
     }
 
     /**
-     * The local epoch day now, then again at each local midnight. Re-emits only when the day changes, so a subscriber
-     * pays one extra query per day rather than one per second.
+     * The local epoch day now, then again after each timer wake. The timer is scheduled for the next local midnight, but
+     * a wake can arrive without the day having moved, so this flow emits repeated days. It does not filter them itself.
+     *
+     * `observeAll()` applies `distinctUntilChanged` to this stream before its `flatMapLatest`. A repeated same-day
+     * emission therefore does not start a new query subscription. Table changes still re-run the active query any number
+     * of times per day. Without the filter, a restart on every same-day emission would keep the first list from ever
+     * arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
+     *
+     * `observeEntry()` has no such filter. Every emission, including a same-day wake, starts a new query subscription.
      */
     private fun localDays(): Flow<Long> = flow {
         while (true) {
