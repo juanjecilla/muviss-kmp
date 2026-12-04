@@ -219,6 +219,13 @@ Deno.test("no failure path logs the key or the Customer Info", async () => {
       [revenueCatClient(KEY, recordingFetch(200, JSON.stringify(leaky)).f), fakeStore().store],
       [revenueCatClient(KEY, stalled, 5), fakeStore().store],
       [
+        revenueCatClient(
+          KEY,
+          recordingFetch(200, JSON.stringify(customerInfo({ subscriptions: { sync_monthly: { is_sandbox: true, note: SENTINEL } } }))).f,
+        ),
+        fakeStore().store,
+      ],
+      [
         revenueCatClient(KEY, recordingFetch(200, JSON.stringify(customerInfo())).f),
         postgrestStore("http://local", "service-key", recordingFetch(400, `{"code":"22P02","message":"${SENTINEL}"}`).f),
       ],
@@ -234,7 +241,8 @@ Deno.test("no failure path logs the key or the Customer Info", async () => {
   } finally {
     Object.assign(console, saved);
   }
-  assert(logged.length >= 5, logged.join("\n"));
+  assert(logged.length >= 6, logged.join("\n"));
+  assert(logged.some((l) => l.startsWith("skipped a user for RENEWAL:evt-1")), logged.join("\n"));
   for (const line of logged) assert(!line.includes(KEY) && !line.includes(SENTINEL), line);
 });
 

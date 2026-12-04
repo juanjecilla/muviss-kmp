@@ -166,12 +166,36 @@ Deno.test("a sandbox grant is skipped unless sandbox is accepted", () => {
     nonSubscriptions: { sync_lifetime: [{ id: "p1", is_sandbox: false }] },
   });
   assertEquals(row(lifetime).active, true);
+  // Google Play: the entitlement names the subscription and its base plan.
+  const play = (subscriptions: Record<string, unknown>) =>
+    customerInfo({ sync: { expires_date: iso(EXP), product_identifier: "sync", product_plan_identifier: "monthly" }, subscriptions });
+  assertEquals(row(play({ "sync:monthly": { is_sandbox: false } })).active, true);
+  assertEquals(row(play({ sync: { is_sandbox: false } })).active, true);
+  assertEquals(rowFromCustomerInfo(U1, play({ "sync:monthly": { is_sandbox: true } }), "RENEWAL:evt-1", false).kind, "skip");
+  const unplanned = customerInfo({
+    sync: { expires_date: iso(EXP), product_identifier: "sync" },
+    subscriptions: { "sync:yearly": { is_sandbox: false } },
+  });
+  assertEquals(row(unplanned).active, true);
   const mixed = customerInfo({
     sync: { expires_date: null, product_identifier: "sync_lifetime" },
     subscriptions: {},
     nonSubscriptions: { sync_lifetime: [{ id: "p1", is_sandbox: false }, { id: "p2", is_sandbox: true }] },
   });
   assertEquals(rowFromCustomerInfo(U1, mixed, "RENEWAL:evt-1", false).kind, "skip");
+});
+
+Deno.test("a missing field is malformed, never a grant or a revocation", () => {
+  // No `expires_date` key at all must not read as "no end date".
+  assertThrows(
+    () => rowFromCustomerInfo(U1, customerInfo({ sync: { product_identifier: "sync_monthly" } }), "RENEWAL:evt-1", true),
+    CustomerInfoError,
+  );
+  // No `entitlements` object must not read as "no sync entitlement".
+  assertThrows(
+    () => rowFromCustomerInfo(U1, { request_date_ms: READ, subscriber: { subscriptions: {} } }, "RENEWAL:evt-1", true),
+    CustomerInfoError,
+  );
 });
 
 Deno.test("malformed Customer Info throws, with no payload in the message", () => {

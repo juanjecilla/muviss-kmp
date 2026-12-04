@@ -207,10 +207,23 @@ function dateMs(v: unknown, field: string): number | null {
  * Whether the purchase behind [productId] was made in the sandbox: true,
  * false, or null when Customer Info does not say.
  */
-function sandboxPurchase(subscriber: Record<string, unknown>, productId: unknown): boolean | null {
+function sandboxPurchase(subscriber: Record<string, unknown>, productId: unknown, planId: unknown): boolean | null {
   if (typeof productId !== "string") return null;
-  const sub = obj(obj(subscriber.subscriptions)?.[productId]);
-  if (sub && typeof sub.is_sandbox === "boolean") return sub.is_sandbox;
+  const subs = obj(subscriber.subscriptions) ?? {};
+  // Google Play products are `<subscription_id>:<base_plan_id>` in RevenueCat
+  // (since 2023) while the entitlement names the subscription id and, in
+  // `product_plan_identifier`, the base plan; accept either keying.
+  const keys = [productId];
+  if (typeof planId === "string") keys.push(`${productId}:${planId}`);
+  for (const key of keys) {
+    const sub = obj(subs[key]);
+    if (sub && typeof sub.is_sandbox === "boolean") return sub.is_sandbox;
+  }
+  const plans = Object.keys(subs).filter((k) => k.startsWith(`${productId}:`)).map((k) => obj(subs[k])?.is_sandbox);
+  if (plans.length > 0) {
+    if (plans.some((f) => f === true)) return true;
+    if (plans.every((f) => f === false)) return false;
+  }
   const non = obj(subscriber.non_subscriptions)?.[productId];
   if (Array.isArray(non) && non.length > 0) {
     const flags = non.map((p) => obj(p)?.is_sandbox);
@@ -245,7 +258,8 @@ export function rowFromCustomerInfo(
   if (typeof readAt !== "number" || !Number.isFinite(readAt)) throw new CustomerInfoError("request_date_ms");
   const subscriber = obj(root.subscriber);
   if (subscriber === null) throw new CustomerInfoError("subscriber");
-  const entitlements = subscriber.entitlements === undefined ? {} : obj(subscriber.entitlements);
+  // Absent is malformed, not "no entitlement": a partial body must not revoke.
+  const entitlements = obj(subscriber.entitlements);
   if (entitlements === null) throw new CustomerInfoError("entitlements");
   const readAtIso = new Date(readAt).toISOString();
 
@@ -259,10 +273,12 @@ export function rowFromCustomerInfo(
   const ent = obj(raw);
   if (ent === null) throw new CustomerInfoError(`entitlements.${SYNC_ENTITLEMENT_ID}`);
 
-  if (!allowSandbox && sandboxPurchase(subscriber, ent.product_identifier) !== false) {
+  if (!allowSandbox && sandboxPurchase(subscriber, ent.product_identifier, ent.product_plan_identifier) !== false) {
     return { kind: "skip", reason: "the sync entitlement is not from a production purchase" };
   }
 
+  // Only an explicit null is "no end date"; a missing key must not grant forever.
+  if (!("expires_date" in ent)) throw new CustomerInfoError("expires_date");
   const expires = dateMs(ent.expires_date, "expires_date");
   const grace = dateMs(ent.grace_period_expires_date, "grace_period_expires_date");
   let active: boolean;

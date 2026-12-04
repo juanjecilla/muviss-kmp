@@ -73,7 +73,11 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
       p.userIds.forEach((u, i) => {
         const s = rowFromCustomerInfo(u, infos[i], p.sourceEvent, envs.has("SANDBOX"));
         if (s.kind === "row") rows.push(s.row);
-        else skipped.push(s.reason);
+        else {
+          // Fixed text and the event id only, so a systematic skip shows up.
+          console.warn(`skipped a user for ${p.sourceEvent}: ${s.reason}`);
+          skipped.push(s.reason);
+        }
       });
       if (rows.length === 0) return json(200, { ignored: skipped[0] ?? "nothing to write" });
       const applied = await upsertEach(deps.store, rows);
