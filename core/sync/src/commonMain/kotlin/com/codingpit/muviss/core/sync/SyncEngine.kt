@@ -107,6 +107,7 @@ class SyncEngine(
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
+    private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -224,6 +225,8 @@ class SyncEngine(
 
     /** Gates, then runs [block] with the signed-in account's id, one cycle at a time. */
     private suspend fun serialised(trigger: SyncTrigger, block: suspend (userId: String) -> SyncOutcome): SyncOutcome = withContext(dispatchers.io) {
+        // The remote switch outranks every trigger, [SyncTrigger.Manual] included (#1158).
+        if (!syncSwitch.isOn()) return@withContext SyncOutcome.Disabled
         val session = backend.session.first()
         val available = availability.isBackgroundAvailable()
         val switchOn = trigger.isAutomatic && available && syncAutomatically.first()
@@ -248,7 +251,7 @@ class SyncEngine(
                 // Asked again after the wait: an automatic run queued behind a
                 // long manual sync must not go ahead if the switch was turned
                 // off meanwhile.
-                if (trigger.isAutomatic && !syncAutomatically.first()) {
+                if (!syncSwitch.isOn() || (trigger.isAutomatic && !syncAutomatically.first())) {
                     SyncOutcome.Disabled
                 } else {
                     // The session read above is stale if the wait was for Delete all data, which
@@ -294,6 +297,9 @@ class SyncEngine(
         database.appSettingsQueries.ensureRow()
 
         val pushed = changeLog.pushDirty { backend.push(it) }
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
+        // What was pushed stays pushed; nothing more is read or applied.
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
 
         var cursors = changeLog.loadCursors()
         val now = clock.nowEpochMs()
@@ -502,6 +508,7 @@ fun SyncStatusSnapshot.belongsToAnotherAccountThan(session: SyncSession?): Boole
 class AutomaticSyncSettings(
     val availability: SyncAvailability = SyncAvailability { false },
     val switch: Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false),
+    val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) {
     /**
      * Whether automatic sync is on as far as this device can tell: the build
@@ -510,5 +517,5 @@ class AutomaticSyncSettings(
      * and entitlement are deliberately not part of it: they are the engine's to
      * check on every run, and a sign-in must not need a re-schedule.
      */
-    val enabled: Flow<Boolean> = switch.map { it && availability.isBackgroundAvailable() }.distinctUntilChanged()
+    val enabled: Flow<Boolean> = combine(switch, syncSwitch.enabled) { on, remote -> on && remote && availability.isBackgroundAvailable() }.distinctUntilChanged()
 }
