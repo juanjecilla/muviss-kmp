@@ -20,6 +20,7 @@ import java.util.Locale
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -64,6 +65,16 @@ class TriageTopBarSpanishTest {
             .fetchSemanticsNode()
         val layouts = mutableListOf<TextLayoutResult>()
         assertTrue(title.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts) == true)
-        assertFalse(layouts.single().hasVisualOverflow, "the Spanish deck title is truncated beside the bar's actions (#984)")
+        val layout = layouts.single()
+        // Not `hasVisualOverflow`: on this Compose version it reports true for a title that fits whole on one line
+        // (measured: line end 19 of 19 characters, width 193 inside a 252 constraint). Truncation is what matters, so
+        // compare what the layout shows with what it was given: an ellipsised title stops short of its last character.
+        val text = layout.layoutInput.text.text
+        assertFalse(layout.didOverflowHeight, "the Spanish deck title needs more lines than the bar allows (#984)")
+        assertEquals(
+            text.length,
+            layout.getLineEnd(layout.lineCount - 1),
+            "the Spanish deck title is truncated beside the bar's actions (#984)",
+        )
     }
 }
