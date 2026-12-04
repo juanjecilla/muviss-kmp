@@ -20,7 +20,10 @@ gated three times (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0
    store wired up (every build today) `:core:billing` binds
    `NoEntitlementProvider`, which reports Inactive — set
    `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` to grant it to your own
-   build.
+   build. Since EPIC 32 the **server** enforces it too, through a `sync_until`
+   claim the token hook stamps from `public.entitlement` — so against a project
+   with those migrations the override alone is not enough, see
+   [Entitlement](#entitlement-the-servers-half-of-the-paid-gate-epic-32-adr-0019).
 
 An unavailable build renders no sync UI at all; an unentitled one renders the
 row and a paywall. Those are deliberately opposite, see ADR 0018.
@@ -561,6 +564,129 @@ whole flow against `FakeSupabaseServer`. These need a device or a project:
 - **Desktop.** Package (`packageDistributionForCurrentOS`), sign in, switch on, leave the app open 20 minutes, check the status line advanced. Close it and confirm nothing runs.
 - **Web.** Two tabs on the same origin: change tabs and back, toggle the network offline and online, watch the requests. Expect nothing until web sign-in exists (#46).
 - **Live project.** The end-to-end flow against a real Supabase project, with `SYNC_ENTITLEMENT_OVERRIDE=true`, is still unverified (#88, #100).
+
+## Entitlement: the server's half of the paid gate (EPIC 32, ADR 0019)
+
+The `EntitlementGate` inside `SyncEngine` keeps an honest client honest. The
+server enforces the same rule on its own, because the anon key ships in every
+binary and a patched client skips any check it likes.
+
+**Pieces** (all under `supabase/`):
+
+| Piece | What it does |
+|---|---|
+| `public.entitlement(user_id, active, expires_at, updated_at, source_event, source_event_at)` | The mirror of RevenueCat's answer. RLS on; a client may **select its own row** and nothing else; there is no insert/update/delete policy, so only the service role writes. A trigger refuses an update older than the one already applied (`source_event_at`, which holds the instant of the RevenueCat read the row came from, not the event's timestamp), because webhooks arrive at least once and in any order and two reads can finish in either order. |
+| `public.custom_access_token_hook(event jsonb)` | Supabase Auth's custom access token hook, enabled in `config.toml` (`[auth.hook.custom_access_token]`). Runs on every token GoTrue mints (sign-in and every refresh) and stamps `sync_until` — the grant's end as `YYYY-MM-DDTHH:MM:SSZ`, or `9999-12-31T23:59:59Z` for an active grant with no end. Inactive, expired or absent → the claim is **omitted** (and stripped if it came in). |
+| Every synced table's policy | `auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now()` in both `using` and `with check` (co-watch: `(auth.uid() = user_id or auth.uid() = recipient_id) and …` / `auth.uid() = user_id and …`). Still flat — ADR 0022's invariant 4. A missing claim casts to null and fails closed. |
+| `functions/revenuecat-webhook` | RevenueCat → `entitlement`, as the service role. Checks `Authorization` against `REVENUECAT_WEBHOOK_SECRET` (constant time), only acts on entitlement id `sync`, requires `app_user_id` to be a Supabase uid, answers 200 for event types that do not change access. Reads each named user's Customer Info from RevenueCat's REST API with `REVENUECAT_SECRET_API_KEY` (a secret key, server-side only; without it every event is answered 500 and nothing is written). `REVENUECAT_ALLOWED_ENVIRONMENTS` (default `PRODUCTION`) decides whether `SANDBOX` purchases count. JWT verification is off for this function only. |
+| `functions/delete-account` | `POST` with the caller's own access token. Resolves the user through GoTrue (`/auth/v1/user`) and hard-deletes exactly that user with the admin API; every table cascades from `auth.users`. Never takes a user id from the request. |
+
+**Event mapping** (`revenuecat-webhook/logic.ts`, #1232): an event only says
+*who* to look at. For `INITIAL_PURCHASE`, `RENEWAL`, `UNCANCELLATION`,
+`NON_RENEWING_PURCHASE`, `PRODUCT_CHANGE`, `SUBSCRIPTION_EXTENDED`,
+`TEMPORARY_ENTITLEMENT_GRANT`, `REFUND_REVERSED`, `CANCELLATION` (how a
+refund arrives), `REFUND`, `BILLING_ISSUE` and `EXPIRATION` that concern
+`sync`, the user is
+`app_user_id`; for `TRANSFER` it is every Supabase uid on both sides, unless
+its `entitlement_ids` list other entitlements and not `sync`. An event whose
+`environment` is not accepted is ignored; `TRANSFER` and
+`TEMPORARY_ENTITLEMENT_GRANT` may omit it (and the grant may name no
+entitlement), and are read anyway, since the read refuses sandbox grants on
+its own. Everything else, including unknown types, is a 200 no-op. Each user's row is then whatever
+`GET /v1/subscribers/{app_user_id}` says at that moment: no `sync`
+entitlement → inactive; `expires_date` null → active with no end; otherwise
+the end is the later of `expires_date` and `grace_period_expires_date`. Since
+RevenueCat folds every purchase that grants `sync` into one entitlement, two
+overlapping purchases, events delivered out of order or with equal
+timestamps, and a transfer racing a renewal all land on RevenueCat's current
+answer. The row's `source_event_at` is that read's `request_date_ms`, so the
+trigger also discards a slower, older read that finishes after a newer one
+(two reads in the same millisecond are taken as the same instant).
+
+All reads happen before any write: a failed, timed-out (10 s) or malformed
+read answers 500, RevenueCat retries, and nothing is written. The read
+**creates** a RevenueCat customer it does not know, which is why only uids an
+event named are ever read. While `SANDBOX` is not accepted, a user whose
+`sync` entitlement comes from a sandbox purchase (or from a purchase Customer
+Info cannot place) is skipped, so a sandbox purchase neither grants sync nor
+lowers a stored production grant. A row for a deleted account is skipped, not
+the whole event. Logs carry status codes only, never the key or a payload.
+Every outbound request from both functions has a 10 s deadline.
+
+**What a client sees** (observed against the local stack):
+
+| Situation | Result |
+|---|---|
+| Push (insert or `merge-duplicates` upsert over an existing row) without a valid `sync_until` | **HTTP 403**, PostgREST code **`42501`**, `new row violates row-level security policy for table "…"` |
+| Pull without a valid `sync_until` | **HTTP 200 `[]`** — indistinguishable from "nothing new", so it must not be read as success when the engine already knows it is not entitled |
+| Token minted before the purchase landed | still no claim: wait for the `entitlement` row to turn active, *then* refresh the session |
+| Client writes `entitlement` | HTTP 403, `42501` `permission denied for table entitlement` |
+| anon (no token) on any synced table or `entitlement` | HTTP 401, `42501` `permission denied for table …` (anon holds no privilege since `20261126000100`) |
+| Push with a still-valid token after `delete-account` | HTTP 409, `23503` (the user row is gone) |
+
+A lapse takes effect when the current token expires (`jwt_expiry`, one hour)
+or `sync_until` passes, whichever is first. Server rows are kept, read-locked,
+and readable again after a renewal.
+
+**Developing against a project with these migrations**: `SYNC_ENTITLEMENT_OVERRIDE=true`
+only opens the *client* gate. The server now also needs an `entitlement` row
+for your user, written as `postgres` (SQL editor, or `psql` on the local stack):
+
+```sql
+insert into public.entitlement (user_id, active, expires_at, source_event)
+values ('<your auth uid>', true, null, 'MANUAL:dev')
+on conflict (user_id) do update set active = true, expires_at = null;
+```
+
+then sign out and in again (or wait for a refresh) so the token carries the
+claim.
+
+### Running the server tests locally
+
+Local stack only — Docker, no project, nothing deployed. CI's `supabase` lane
+runs both on every PR that touches `supabase/` (#280):
+
+```bash
+supabase start                      # once; applies config.toml (the hook included)
+supabase db reset                   # every migration from empty
+supabase test db                    # pgTAP: sync_server_seq + sync_entitlement
+supabase stop
+```
+
+The Edge Functions' logic is tested with Deno, either installed or in a
+container:
+
+```bash
+docker run --rm -v "$PWD/supabase/functions:/fn" -w /fn denoland/deno:2.1.4 \
+  sh -c 'deno fmt --check && deno lint && deno check */index.ts && deno test --allow-net=jsr.io'
+```
+
+To exercise the functions against the local stack, put
+`REVENUECAT_WEBHOOK_SECRET=…`, `REVENUECAT_SECRET_API_KEY=…` (the webhook
+reads RevenueCat's real API with it; without it every event is a 500) and
+`REVENUECAT_ALLOWED_ENVIRONMENTS=SANDBOX,PRODUCTION`
+in an env file outside the repo and run `supabase functions serve --env-file <it>`;
+they answer on `http://127.0.0.1:54321/functions/v1/<name>`. A local user with
+a password (admin API, `email_confirm: true`) signs in with
+`/auth/v1/token?grant_type=password`, which is how the hook's claim can be
+seen end to end.
+
+### Applying it to a hosted project (not done; owner step, #282)
+
+Nothing above has been deployed. Applying it is one change, in this order,
+because the policies refuse every sync the moment they land:
+
+1. `supabase db push` (the three `20261126…` entitlement migrations).
+2. Enable the hook on the project (Authentication → Hooks, or
+   `supabase config push`) — without it no token carries `sync_until` and
+   nobody can sync.
+3. `supabase secrets set REVENUECAT_WEBHOOK_SECRET=… REVENUECAT_SECRET_API_KEY=…`
+   (the webhook answers 500 to every event without either) and
+   `supabase functions deploy revenuecat-webhook delete-account`.
+4. In RevenueCat: webhook URL `https://<ref>.supabase.co/functions/v1/revenuecat-webhook`,
+   Authorization header value = the same secret, entitlement identifier `sync`.
+5. Insert an `entitlement` row for every account that should keep syncing
+   (see above), then re-run `scripts/sync/verify-rls.sh`.
 
 ## Auth endpoints used
 

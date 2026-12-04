@@ -3,6 +3,8 @@ package com.codingpit.muviss.feature.triage.domain
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
@@ -31,39 +33,8 @@ internal class FakeTriageDecisionRepository : TriageDecisionRepository {
 
     override fun observeDecision(mediaId: MediaId): Flow<TriageDecision?> = decisions.map { it[mediaId] }
 
-    /** Thrown by the next write of a claim (a decision with [TriageDecision.createdEntry]), once. Simulates #1071's failed claim write. */
-    var failClaimWrite: Throwable? = null
-
-    /**
-     * Thrown by the claim write of an attempt whose add found the entry already there (a write with `createdEntry`
-     * false), once. The verdict's own first write is also `createdEntry` false, so this hook skips that one and fails
-     * the second write. Simulates a claim write that fails when the title was already in the library (#1071).
-     */
-    var failUnclaimedClaimWrite: Throwable? = null
-    private var writes = 0
-
-    /** Runs before a claim write, so a test can suspend the write and cancel the verdict while it is in flight (#1079). */
-    var beforeClaimWrite: (suspend () -> Unit)? = null
-
-    /** Runs after a claim write has committed, so a test can cancel the verdict in the window before record returns (#1076). */
-    var afterClaimWrite: (suspend () -> Unit)? = null
-
     override suspend fun record(decision: TriageDecision) {
-        writes++
-        if (decision.createdEntry) {
-            beforeClaimWrite?.invoke()
-            failClaimWrite?.let {
-                failClaimWrite = null
-                throw it
-            }
-        } else if (writes == 2) {
-            failUnclaimedClaimWrite?.let {
-                failUnclaimedClaimWrite = null
-                throw it
-            }
-        }
         decisions.value = decisions.value + (decision.mediaId to decision)
-        if (decision.createdEntry) afterClaimWrite?.invoke()
     }
 
     override suspend fun markResolved(mediaId: MediaId, resolved: Boolean) {
@@ -92,6 +63,11 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
 
     override fun observeSummaries(): Flow<List<CollectionSummary>> = summaries
 
+    override suspend fun presence(mediaId: MediaId): LibraryPresence {
+        summaries.value.firstOrNull { it.mediaId == mediaId }?.let { return LibraryPresence(LibraryState.SAVED, it.addedAtEpochMs) }
+        return LibraryPresence(if (mediaId in removed) LibraryState.REMOVED else LibraryState.ABSENT, null)
+    }
+
     /**
      * A re-add of a title that is not in the library gets a new stamp; adding a present title only refreshes it.
      * That mirrors `SqlDelightCollectionRepository`, where a removed title's re-add is stamped anew (#902).
@@ -112,11 +88,7 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
     /** Thrown by [remove] before it records anything, to simulate a failed cleanup. */
     var failRemove: Throwable? = null
 
-    /** Runs before [remove] records anything, so a test can hold a rollback open and cancel the caller inside it (#1079). */
-    var beforeRemove: (suspend () -> Unit)? = null
-
     override suspend fun remove(mediaId: MediaId) {
-        beforeRemove?.invoke()
         failRemove?.let { throw it }
         removed += mediaId
         summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
@@ -138,6 +110,14 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
 }
 
 internal class FakeProgressApi : ProgressApi {
+    /** How many transactions the verdict opened; the fake has no database, so it only counts them (#1076). */
+    var transactions = 0
+
+    override suspend fun <T> inTransaction(block: suspend () -> T): T {
+        transactions++
+        return block()
+    }
+
     val ticked = mutableListOf<EpisodeId>()
     val markedAllAired = mutableListOf<Pair<List<Season>, Long>>()
     val moviesWatched = mutableListOf<MediaId>()

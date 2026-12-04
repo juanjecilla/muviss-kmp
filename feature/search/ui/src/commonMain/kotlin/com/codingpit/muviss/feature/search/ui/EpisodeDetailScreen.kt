@@ -60,12 +60,14 @@ import com.codingpit.muviss.core.designsystem.text.dateText
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.action_cancel
+import com.codingpit.muviss.feature.search.ui.generated.resources.action_retry
 import com.codingpit.muviss.feature.search.ui.generated.resources.clear
 import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history
 import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history_question
 import com.codingpit.muviss.feature.search.ui.generated.resources.crew
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_code
+import com.codingpit.muviss.feature.search.ui.generated.resources.episode_log_details_unavailable
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_mark_watched
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_not_watched
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_watched_again
@@ -126,6 +128,7 @@ fun EpisodeDetailScreen(
                     onWatchedAgain = viewModel::recordRewatch,
                     onUndoLatest = viewModel::undoLatestPlay,
                     onClearHistory = { confirmClear = true },
+                    onRetryLibrary = viewModel::retryLibrary,
                     onOpenImage = onOpenImage,
                     onOpenPerson = onOpenPerson,
                 )
@@ -160,6 +163,7 @@ internal fun EpisodeBody(
     onWatchedAgain: () -> Unit,
     onUndoLatest: () -> Unit,
     onClearHistory: () -> Unit,
+    onRetryLibrary: () -> Unit,
     onOpenImage: (ImageKind, String) -> Unit,
     onOpenPerson: ((PersonId) -> Unit)?,
     // The still follows the Image Viewer into the side bands of a landscape cutout (#1089). A parameter because Skiko
@@ -196,7 +200,7 @@ internal fun EpisodeBody(
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            WatchHistorySection(state, onWatchedAgain, onUndoLatest, onClearHistory)
+            WatchHistorySection(state, onWatchedAgain, onUndoLatest, onClearHistory, onRetryLibrary)
 
             CreditRow(stringResource(Res.string.guest_stars), details.guestStars, onOpenPerson) { it.character }
             CreditRow(stringResource(Res.string.crew), details.crew, onOpenPerson) { it.job }
@@ -258,6 +262,7 @@ private fun WatchHistorySection(
     onWatchedAgain: () -> Unit,
     onUndoLatest: () -> Unit,
     onClearHistory: () -> Unit,
+    onRetryLibrary: () -> Unit,
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -280,11 +285,25 @@ private fun WatchHistorySection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onWatchedAgain, shape = CircleShape) {
-                    Text(stringResource(if (state.seen) Res.string.episode_watched_again else Res.string.episode_mark_watched))
+            if (state.aired) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = onWatchedAgain, enabled = state.canLog == true, shape = CircleShape) {
+                        Text(stringResource(if (state.seen) Res.string.episode_watched_again else Res.string.episode_mark_watched))
+                    }
+                    if (state.seen) {
+                        OutlinedButton(onClick = onUndoLatest, shape = CircleShape) { Text(stringResource(Res.string.undo_last)) }
+                    }
                 }
-                if (state.seen) {
+                if (state.canLog == false) {
+                    Text(
+                        stringResource(Res.string.episode_log_details_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = onRetryLibrary, shape = CircleShape) { Text(stringResource(Res.string.action_retry)) }
+                }
+            } else if (state.seen) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
                     OutlinedButton(onClick = onUndoLatest, shape = CircleShape) { Text(stringResource(Res.string.undo_last)) }
                 }
             }

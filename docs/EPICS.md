@@ -502,6 +502,7 @@ runs standing in where they could. What that did and did not buy:
 - **The train day is judged from the scheduled time** — #714, fixed: `scripts/release/train_day.rb` counts a Monday 23:00 run that starts at 02:24 on Tuesday as Monday. Audited `release-promote.yml`'s Sunday cron: no change needed (`beta_done_day`).
 - **Verify #711–#714 live** — #716: the self-resolve push and the App's ruleset bypass for a push, the nightly job's first scheduled run, the train day on a real cron. Not run against the live repository here.
 - **Ship release's manual merge still conflicts on CHANGELOG.md** — #717: `ship-release.yml` uses `gh pr merge`, so 1.4.0 merged by hand needs a hand resolution.
+- **A late train run after a manual dispatch reports a false hold** — #1169, fixed: the cut step and the missed-cut check find the slot's cut (`release-issue.sh cut-in-slot`, a release issue whose `cut_on` is on or after the slot's date) and exit 0 with one summary line, so no "Release train blocked" issue opens. Last week's version still in internal is still a hold.
 - **A hand edit to `docs/changelog/X.Y.Z.md` conflicts when forwarded** — #718: the forward-fix rule covers release notes only (#529), not the changelog file.
 ### 2026-11-09
 - **Detail primary action** (#721, ADR 0037, `docs/proposals/detail-primary-action.md`): the filled button follows library state (Add / Mark seen / Caught up), remove moves to a bookmark with an Undo that un-deletes, and a user tick adds the title. Not built.
