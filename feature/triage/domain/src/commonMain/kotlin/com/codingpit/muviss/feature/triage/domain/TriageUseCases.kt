@@ -333,7 +333,17 @@ class LoadDeckUseCase(
         val pending = snoozes.observeSnoozedIds().first() - returning.map { it.mediaId }.toSet()
 
         val excludedNow = settled + pending
-        val dueReturning = returning.map { it.toSummary() }
+
+        // A due Snooze shows its card as it is now, not as it was when it was snoozed (#1137). The stored card is
+        // kept for any title whose lookup failed or was still pending at the budget, and a changed card is written
+        // back without stamping the row (not a user edit).
+        val fresh = loader.currentCards(returning)
+        val dueReturning = returning.map { snooze ->
+            val card = fresh[snooze.mediaId] ?: return@map snooze.toSummary()
+            val refreshed = snooze.withCard(card)
+            if (refreshed != snooze) snoozes.refreshCard(refreshed)
+            refreshed.toSummary()
+        }
         return DeckSession { filter, cursor, alreadyShown, wanted ->
             loader.load(
                 filter = filter,

@@ -192,6 +192,11 @@ internal class FakeTriageSnoozeRepository : TriageSnoozeRepository {
         snoozes.value = snoozes.value + (snooze.mediaId to snooze)
     }
 
+    override suspend fun refreshCard(snooze: TriageSnooze) {
+        val standing = snoozes.value[snooze.mediaId] ?: return
+        snoozes.value = snoozes.value + (snooze.mediaId to standing.withCard(snooze.toSummary()))
+    }
+
     override suspend fun unsnooze(mediaId: MediaId) {
         snoozes.value = snoozes.value - mediaId
     }
@@ -389,6 +394,8 @@ internal class FakeDeckSource(
     }
 
     override suspend fun genres(type: MediaType): Result<List<Genre>> = Result.success(genres)
+
+    override suspend fun summary(id: MediaId): Result<MediaSummary> = Result.failure(MetadataError.Offline())
 }
 
 /** Muting as Settings would report it, with the session chip kept in the fake the way the real api keeps it. */
