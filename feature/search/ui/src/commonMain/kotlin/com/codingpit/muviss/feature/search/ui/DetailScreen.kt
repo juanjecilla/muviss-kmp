@@ -563,6 +563,7 @@ internal const val DETAIL_LIST_TAG = "detailList"
 
 /** Test tag of the icon row under the poster (library, notifications, lists, favorite), for layout checks. */
 internal const val DETAIL_ACTIONS_TAG = "detailActions"
+internal const val ADD_TO_LIST_TAG = "detailAddToList"
 
 /** The bulk-mark undo snackbar's host, so a test can find where it sits over the list. */
 internal const val DETAIL_SNACKBAR_TAG = "detailSnackbar"
@@ -794,13 +795,16 @@ private fun ActionRow(
                     )
                 }
             }
-            // Lists (EPIC 17) are orthogonal to library membership — always available.
-            OutlinedIconButton(onClick = callbacks.onAddToList) {
-                Icon(
-                    MuvissIcons.AddToList,
-                    contentDescription = stringResource(Res.string.add_to_list),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            // Lists (EPIC 17) are orthogonal to library membership, so they stay available for a saved title. A removed
+            // title shown read-only (#1256) offers none until Add restores it (#1275).
+            if (!state.readOnly) {
+                OutlinedIconButton(onClick = callbacks.onAddToList, modifier = Modifier.testTag(ADD_TO_LIST_TAG)) {
+                    Icon(
+                        MuvissIcons.AddToList,
+                        contentDescription = stringResource(Res.string.add_to_list),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             // Library membership (#721): the bookmark removes a saved title (Undo brings it back) and adds an unsaved one.
             OutlinedIconButton(onClick = if (state.saved) viewModel::removeFromLibrary else viewModel::addToLibrary) {
