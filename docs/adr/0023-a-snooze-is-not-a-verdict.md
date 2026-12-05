@@ -28,6 +28,11 @@ The card is stored so a Snooze renders offline, and so a failed refresh has some
 
 The refreshed card is written with `refreshCard`, which is a snapshot write: it neither stamps `updatedAtEpochMs` nor sets `isDirty`. A refreshed card is not a decision the person made, so it must not beat another device's newer copy in last-write-wins.
 
+Two limits are accepted (#1278, owner decision 2026-12-05), not open problems:
+
+- **The deck open may wait up to two seconds** for the refresh. The refresh runs inside `open()` rather than in the background, so a slow network delays the first batch by at most the budget. A background refresh was judged not worth the extra plumbing for a bounded, rare wait.
+- **Only `MAX_SNOOZES_PER_BATCH` due Snoozes are refreshed per refill.** Under `FIRST` or `LAST` placement a batch can show more due cards than that, and the extra ones keep their stored card until they reach the head of the due list.
+
 The consequence: `overview` is frozen in the language active when the title was snoozed only until it comes due. When it returns and TMDB answers, the card is in the active language. Until then, and whenever the lookup fails, the stored copy is what the deck shows.
 
 ### Why due snoozes are a second source, interleaved
