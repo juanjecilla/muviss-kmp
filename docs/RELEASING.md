@@ -464,7 +464,8 @@ the schedule, the gates and where a fix goes.
 When a `release/X.Y.Z` PR cannot merge into main (`ship` and `merge` say
 `conflicts with main`, and the Sunday step holds on a conflict outside
 `CHANGELOG.md`), a person merges main into the branch by hand. Nothing else
-does it.
+does it. The same runbook clears a drift hold (main carries a change the
+candidate was not built from; see the section after this one).
 
 1. In a worktree of the release branch: `git fetch origin && git switch release/X.Y.Z && git merge origin/main`.
 2. Resolve each conflict. For `CHANGELOG.md`, keep one `## X.Y.Z — date` section
@@ -546,6 +547,55 @@ checks the beta track before it waits, so the missed promotion fails early.
   refused (the step then holds, with that reason). A self-resolved merge (#712)
   is a direct push to `main` rather than a merge, so that bypass has to cover
   pushes as well. Not verified against the live ruleset yet (#716).
+
+### main carries what the release candidate lacks (#1332)
+
+The Sunday step and `ship-release.yml` hold a merge into main that would ship a
+change the release candidate was not built from. The check compares the tree of
+the merge result with the newest candidate's commit
+(`ReleaseMerge::Repo#drift`, `release_merge.rb drift BRANCH SHA`; the Sunday step
+runs the same method, and `rehearse` prints the verdict). Anything that differs
+holds, with the paths named, and points at the runbook above. Two kinds are exempt,
+and only these:
+
+- `CHANGELOG.md`, which the union resolves.
+- Another version's release metadata, matched exactly: `docs/changelog/<V>.md`
+  and `fastlane/release-notes/v<V>/<file>` (one level, a canonical `X.Y.Z`), with
+  `V` not the version being shipped. No prefix matching (`1.0.01`, `1.0.0x`), no
+  nested paths.
+
+Why the exemption is needed: ADR 0030 cuts the next release while the previous one
+is in beta, so its branch starts without the previous version's notes and changelog
+section (`start-release.sh` writes them on the branch start commit, and forwards do
+not carry them). The back-merge that brings them to develop lands after that cut.
+Without the exemption every staggered release would hold. A simulation (real git,
+throwaway repos) confirms it: a normal staggered 1.1.0 passes; a hotfix merged to
+main that the branch lacks holds with `app/hotfix.txt` named. A fix that was
+forwarded to the branch has equal content, so it does not hold.
+
+**The fix is the runbook above** (merge main into the branch by hand, approve the new
+head, a new RC is built). A hold on the metadata paths of an earlier version is the
+same fix; it is not a sign that the release is wrong.
+
+**Limits and gaps (for later):**
+
+- **A manual merge in the GitHub UI is not gated.** Only `ship-release.yml` and the
+  Sunday step judge before merging. A PR merged by hand goes through `release.yml`,
+  whose tag job only *warns* when the branch moved after the newest RC
+  (`rc-is-branch-head.sh`), after the merge, and promotes the newest RC regardless.
+  Nothing holds it.
+- The Sunday step and ship hold on a branch head that is not the newest RC
+  (`head_is_rc`, `release_merge.rb rc`); `release.yml` only warns. The two checks
+  agree, so the hold covers the same cases the warning does.
+- The check runs when the merge is judged. A commit that lands on main after that is
+  not re-judged; the Sunday push is refused only if main moved (expected-sha push),
+  and `ship-release.yml` merges the PR without re-reading main.
+- Exemptions are by path, not content. A stray edit to another version's notes on
+  main passes silently, and a file under those directories with another name holds.
+- `rehearse` compares against the branch head, not the newest RC. They are equal
+  whenever the head gate holds, and the rehearsal says nothing about a moved branch.
+- Tested with throwaway repos and the CLI; the live Sunday run and a live `ship`
+  have not been exercised against GitHub for this change.
 
 ### iOS in the train
 
