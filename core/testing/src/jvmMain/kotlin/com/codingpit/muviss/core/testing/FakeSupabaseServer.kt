@@ -479,6 +479,10 @@ class FakeSupabaseServer(
                 // ON CONFLICT DO UPDATE SET c = EXCLUDED.c, for the union's non-key columns only.
                 val candidate = existing.toMutableMap()
                 for (name in union) if (name !in schema.key) candidate[name] = proposed.getValue(name)
+                // BEFORE UPDATE trigger `collection_entry_genre_ids_keep` (runs before the last-write-wins one, by name):
+                // an empty `genre_ids` does not replace a stored non-empty one.
+                val storedIds = existing[GENRE_IDS]
+                if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
                 // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
                 clamp(candidate)
@@ -601,6 +605,8 @@ class FakeSupabaseServer(
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
         private const val SERVER_SEQ = "server_seq"
+        private const val GENRE_IDS = "genre_ids"
+        private const val COLLECTION_ENTRY = "collection_entry"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
 
         private val text = Column(Type.TEXT)
@@ -639,6 +645,8 @@ class FakeSupabaseServer(
                     // it is one of the columns the push must send explicitly.
                     "revisit_willingness" to nullableBoolean,
                     "cowatch_pinned" to booleanDefault(false),
+                    // #565 (20261205000000). An empty value never replaces a stored one: see `keep_stored_genre_ids`.
+                    "genre_ids" to textDefault(""),
                 ),
             ),
             TableSchema(

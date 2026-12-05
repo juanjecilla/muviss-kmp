@@ -170,6 +170,7 @@ internal class TestDevice(
             airedEpisodes = airedEpisodes.toLong(),
             favorite = favorite,
             genres = "",
+            genreIds = "",
             runtimeMinutes = runtimeMinutes?.toLong(),
             addedAtEpochMs = 500L,
             updatedAtEpochMs = updatedAt,

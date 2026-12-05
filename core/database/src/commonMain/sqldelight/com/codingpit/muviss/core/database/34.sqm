@@ -1,0 +1,11 @@
+-- TMDB genre ids on each library entry (#565, owner decision 2026-12-05). The filename is the version this migrates
+-- FROM: 34.sqm takes a v34 database to v35 (fixture 35.db).
+--
+-- NUMBERING: claimed on the feat/565-genre-ids branch, which sits on the sync stack (#1160). 33.sqm (#938) is the last
+-- migration on that base. PR #1350 (feat/82-update-notice) also has a 34.sqm and is not part of the stack: whichever of
+-- the two merges second renumbers. `verifyMigrations` cannot see a collision, so re-check this number before merging.
+--
+-- A column on a synced table (ADR 0009/0020): the sync change set, the data export and the Supabase `collection_entry`
+-- table carry it too. `''` is the default, which is what every existing row and every older backup holds. A missing id
+-- is not an error: the mapping falls back to the stored genre names for that row (`LibraryGenreIds`).
+ALTER TABLE collectionEntry ADD COLUMN genreIds TEXT NOT NULL DEFAULT '';

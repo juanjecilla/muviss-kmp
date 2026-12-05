@@ -48,6 +48,11 @@ data class SyncChangeSet(
  * (`SupabasePostgrestClient`, ADR 0020): a key left out of a merge-duplicates
  * upsert is not written, so clearing an answer would never reach the server.
  *
+ * [genreIds] (#565) is the comma-joined TMDB genre ids, like [genres]. It is written on add and carried by every push of the
+ * row, but a pull never overwrites the ids of a row this device already holds (only user fields move on a remote win), and
+ * the server keeps a non-empty value against an empty write (`collection_entry_genre_ids_keep`). An empty value means
+ * "not known", and readers fall back to the names.
+ *
  * They carry defaults only so a pulled row from a server that predates the
  * column decodes; a locally built change always passes them.
  */
@@ -71,6 +76,7 @@ data class CollectionEntryChange(
     val note: String?,
     @SerialName("revisit_willingness") val revisitWillingness: Boolean? = null,
     @SerialName("cowatch_pinned") val coWatchPinned: Boolean = false,
+    @SerialName("genre_ids") val genreIds: String = "",
 )
 
 /**

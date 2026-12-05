@@ -198,6 +198,7 @@ class SqlDelightSettingsRepositoryTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
         database.episodeProgressQueries.upsert(
             episodeId = "tmdb:tv:1399:s1:e1",
@@ -244,6 +245,7 @@ class SqlDelightSettingsRepositoryTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
 
         // #1074: a removal travels as a tombstone, so a device still holding the title removes it on restore.
@@ -298,6 +300,7 @@ class SqlDelightSettingsRepositoryTest {
             note = "Skip season 8",
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
         database.mediaListQueries.upsertList(id = "list-1", name = "Rainy day", createdAtEpochMs = 1_000L, updatedAtEpochMs = 1_000L, isDirty = false, deleted = false)
         database.mediaListQueries.upsertEntry(listId = "list-1", mediaId = "tmdb:tv:1399", addedAtEpochMs = 1_500L, isDirty = false, deleted = false, updatedAtEpochMs = 1_500L)

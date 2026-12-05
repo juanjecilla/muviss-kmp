@@ -104,6 +104,7 @@ class SqlDelightCollectionRepository(
             airedEpisodes = maxOf(details.airedEpisodeCount(clock.todayEpochDay()).toLong(), ticked),
             favorite = existing?.favorite ?: false,
             genres = details.genres.joinToString(","),
+            genreIds = details.summary.genreIds.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
             // A re-add of a removed title is a new add, so it gets a new stamp. Triage's undo compares this
             // stamp to decide whether the entry is still the one a verdict created (#902), so keeping the old
@@ -144,6 +145,7 @@ class SqlDelightCollectionRepository(
             totalEpisodes = details.totalEpisodeCount().toLong(),
             airedEpisodes = details.airedEpisodeCount(clock.todayEpochDay()).toLong(),
             genres = details.genres.joinToString(","),
+            genreIds = details.summary.genreIds.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
             mediaId = id,
         )
@@ -214,6 +216,7 @@ class SqlDelightCollectionRepository(
         note: String?,
         revisitWillingness: Boolean?,
         coWatchPinned: Boolean,
+        genreIds: String,
         seenCount: Long,
         specialsSeen: Long,
         specialsAired: Long,
@@ -225,7 +228,7 @@ class SqlDelightCollectionRepository(
             entryOf(
                 mediaId, mediaType, title, posterUrl, releaseYear, productionStatus, totalEpisodes, airedEpisodes,
                 favorite, genres, runtimeMinutes, addedAtEpochMs, updatedAtEpochMs, isDirty, deleted,
-                notificationsMuted, rating, note, revisitWillingness, coWatchPinned, seenCount,
+                notificationsMuted, rating, note, revisitWillingness, coWatchPinned, genreIds, seenCount,
                 specialsSeen, specialsAired, countSpecials,
             )
         },
@@ -253,6 +256,7 @@ class SqlDelightCollectionRepository(
         note: String?,
         revisitWillingness: Boolean?,
         coWatchPinned: Boolean,
+        genreIds: String,
         seenCount: Long,
         specialsSeen: Long,
         specialsAired: Long,
@@ -275,6 +279,7 @@ class SqlDelightCollectionRepository(
         specialsAired = specialsAired.toInt(),
         countSpecials = countSpecials != 0L,
         genres = genres.toGenreList(),
+        genreIds = genreIds.toGenreList(),
         runtimeMinutes = runtimeMinutes?.toInt(),
         notificationsMuted = notificationsMuted,
         rating = rating?.toInt(),
@@ -284,6 +289,7 @@ class SqlDelightCollectionRepository(
     )
 }
 
+/** Both the names and the ids are stored comma-joined; neither can contain a comma. */
 private fun String.toGenreList(): List<String> = if (isBlank()) emptyList() else split(",")
 
 /**

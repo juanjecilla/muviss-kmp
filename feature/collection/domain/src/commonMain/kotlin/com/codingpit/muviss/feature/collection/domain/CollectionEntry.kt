@@ -47,6 +47,8 @@ data class CollectionEntry(
     val addedAtEpochMs: Long,
     val seenEpisodes: Int = 0,
     val genres: List<String> = emptyList(),
+    /** TMDB genre ids (#565), empty when the row predates them. Language-independent, unlike [genres]. */
+    val genreIds: List<String> = emptyList(),
     val runtimeMinutes: Int? = null,
     val notificationsMuted: Boolean = false,
     val rating: Int? = null,
