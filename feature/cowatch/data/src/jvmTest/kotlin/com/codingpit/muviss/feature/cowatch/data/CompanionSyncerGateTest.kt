@@ -63,7 +63,7 @@ private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant:
     override suspend fun push(changes: SyncChangeSet): Result<Unit> = error("not used by the syncer")
     override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = error("not used by the syncer")
     override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = error("not used by the syncer")
-    override suspend fun deleteAccount(): Result<Unit> = error("not used by the syncer")
+    override suspend fun deleteAccount(accountId: String): Result<Unit> = error("not used by the syncer")
 }
 
 /** The co-watch transport, scripted: [onPush] and [onPull] run first, so a test can make the grant lapse at that moment. */
