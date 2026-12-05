@@ -91,6 +91,33 @@ module ReleaseMerge
     end
   end
 
+  # Release metadata a version writes on its own branch (start-release.sh and release-rc.yml, #1332): one changelog
+  # note and one set of Play notes per version. A release cut while an earlier version was still in beta never had
+  # that earlier version's files, so main carries them and the branch does not. The drift check exempts them, and
+  # only a path naming exactly another version: never the version being shipped, never a longer or prefixed name
+  # (1.0.0 vs 1.0.01), never a nested path.
+  module ReleaseMetadata
+    # A canonical version only: no leading zeros, so 1.0.01 names no version and is never exempt.
+    VERSION = '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)'
+    CHANGELOG_NOTE = %r{\Adocs/changelog/(#{VERSION})\.md\z}.freeze
+    PLAY_NOTES = %r{\Afastlane/release-notes/v(#{VERSION})/[^/]+\z}.freeze
+
+    module_function
+
+    def other_version?(path, version)
+      match = CHANGELOG_NOTE.match(path) || PLAY_NOTES.match(path)
+      !match.nil? && match[1] != version
+    end
+  end
+
+  # The one sentence a held merge says about drift (Sunday step, ship, rehearse). Names the paths, capped like rehearse.
+  def self.drift_reason(paths, branch)
+    shown = paths.first(25)
+    "main has #{paths.size} change#{paths.size == 1 ? '' : 's'} that #{branch} was not built from (#1332): " \
+      "#{shown.join(', ')}#{paths.size > shown.size ? ', ...' : ''}. Merge main into #{branch} by hand " \
+      "(docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, and the next run builds a new candidate"
+  end
+
   # The union of main and head as a commit that may be pushed to main (#712, #854), built and read back the same way
   # for the Sunday step and the manual path (#717). Pushes nothing. Returns {status:, conflicts:, commit:, reason:}:
   # :ok with the verified commit; :clean when git merges it without a union (GitHub's refusal is then not explained);
@@ -203,6 +230,17 @@ module ReleaseMerge
         raise "unreadable tree entry in #{rev}" if path.nil? || sha.nil?
 
         entries[path] = "#{mode} #{sha}"
+      end
+    end
+
+    # The paths where the merge of main into main's branch would differ from `built_from`, the commit the release
+    # candidate was built from (#1332): what a merge into main would ship that the RC binary does not contain.
+    # CHANGELOG.md and other versions' release metadata are not binary content, so they are exempt. [] when none.
+    # Reads objects only.
+    def drift(main, built_from, version)
+      merged = merge_tree(main, built_from)
+      changed_paths(built_from, merged[:tree]).reject do |path|
+        path == ChangelogUnion::PATH || ReleaseMetadata.other_version?(path, version)
       end
     end
 
@@ -474,6 +512,9 @@ module ReleaseMerge
   #                                               exit 2 naming the ones that are not; 1 when they cannot be read
   #   release_merge.rb rc VERSION SHA             exit 0 when the newest vVERSION-rcN tag is built from SHA; 2 when it
   #                                               is another commit (named) or there is none; 1 when unreadable
+  #   release_merge.rb drift BRANCH SHA           exit 0 when main carries nothing the candidate SHA was not built from
+  #                                               (CHANGELOG.md and other versions' release metadata excepted, #1332);
+  #                                               2 naming the paths; 1 when unreadable
   #   release_merge.rb union BRANCH HEAD [--check]  build the union of main and HEAD (only CHANGELOG.md may conflict),
   #                                               read it back (verify_union) and push it to main as the caller's
   #                                               credentials, expecting main where it was read; --check verifies and
@@ -487,9 +528,9 @@ module ReleaseMerge
     HELD = 2
     # `union` only: git merges the two cleanly, so there is no union to push and GitHub's DIRTY is not explained yet.
     CLEAN = 3
-    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | union BRANCH SHA [--check] | rehearse VERSION [--push]".freeze
+    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | drift BRANCH SHA | union BRANCH SHA [--check] | rehearse VERSION [--push]".freeze
+    BRANCH_NAME = %r{\A(?:release|hotfix)/(\d+\.\d+\.\d+)\z}
     VERSION_NAME = /\A\d+\.\d+\.\d+\z/
-    BRANCH_NAME = %r{\A(?:release|hotfix)/\d+\.\d+\.\d+\z}
 
     module_function
 
@@ -508,6 +549,11 @@ module ReleaseMerge
         sha = args.fetch(1) { return usage(err) }
         return usage(err) unless ReleaseCandidate::VERSION.match?(version) && RequiredChecks::SHA.match?(sha)
         candidate(version, sha, slug, gh, out, err)
+      when "drift"
+        branch = args.fetch(0) { return usage(err) }
+        sha = args.fetch(1) { return usage(err) }
+        return usage(err) unless BRANCH_NAME.match?(branch) && RequiredChecks::SHA.match?(sha)
+        drifted(branch, sha, repo, out, err)
       when "union"
         branch = args.fetch(0) { return usage(err) }
         sha = args.fetch(1) { return usage(err) }
@@ -559,12 +605,27 @@ module ReleaseMerge
       HELD
     end
 
+    # 0 when main carries nothing `sha` was not built from; HELD (2) naming the paths otherwise (#1332).
+    def drifted(branch, sha, repo, out, err)
+      version = BRANCH_NAME.match(branch)[1]
+      paths = repo.drift(repo.main_sha, sha, version)
+      return 0 if paths.empty?
+
+      paths.each { |path| out.puts path }
+      err.puts "held: #{ReleaseMerge.drift_reason(paths, branch)}"
+      HELD
+    end
+
     # The manual path's union (#717, #854, #882). The head is the one the approval and the RC were read on: a branch
     # that moved since is held, not merged. Only CHANGELOG.md may conflict; main is re-read and pinned by push_main.
     def union(branch, head, check, repo, out, err)
       main = repo.main_sha
       fetched = repo.fetch_branch(branch)
       return held(err, "#{branch} is at #{fetched}, not #{head} (approved and built), so nothing was pushed") unless fetched == head
+      # main carries a change the candidate was not built from (#1332): a union would ship it in a binary without it.
+      # Judged here, before anything is pushed, so the manual path holds it too (the Sunday step judges it in gather).
+      drift = repo.drift(main, head, BRANCH_NAME.match(branch)[1])
+      return held(err, ReleaseMerge.drift_reason(drift, branch)) unless drift.empty?
 
       built = ReleaseMerge.verified_union(repo, main: main, head: head, message: union_message(branch))
       case built[:status]
@@ -618,6 +679,11 @@ module ReleaseMerge
           out.puts "verdict: held, the union is not main's side plus CHANGELOG.md: #{reason}"
           return HELD
         end
+      end
+      drift = repo.drift(main, head, version)
+      unless drift.empty?
+        out.puts "verdict: held, #{ReleaseMerge.drift_reason(drift, branch)}"
+        return HELD
       end
       out.puts(built[:conflicts].empty? ? "verdict: clean, git merges it; no union needed" : "verdict: union of both sides for #{built[:conflicts].join(', ')}, verified as main's side plus CHANGELOG.md")
       out.puts "merge commit #{commit}"
