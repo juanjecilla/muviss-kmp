@@ -195,4 +195,7 @@
     <string name="taste_company_alone">Alone</string>
     <string name="taste_company_partner">Partner</string>
     <string name="taste_company_family">Family</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_check_body">At most once a day, asks GitHub whether a newer version is out. No identifier is sent. Off by default.</string>
+    <string name="update_available">Muviss %1$s is available</string>
 </resources>
