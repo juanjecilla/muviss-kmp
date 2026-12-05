@@ -105,7 +105,11 @@ cd website && npm install && npm run dev            # landing (muvissapp.com, As
 scripts/release/start-release.sh 1.0.0         # cut release/1.0.0 from develop (the Monday train does this)
 scripts/release/owner-setup.sh                 # owner-only setup: App, rulesets, keystore, Play
 scripts/release/test/release-scripts-test.sh   # release tooling tests
+scripts/build-all.sh                           # everything a full build covers, as CI's lanes (iOS only on macOS)
+scripts/build-all.sh --dry-run jvm-tests       # resolve a lane's tasks (Gradle --dry-run) without running them
 ```
+
+Don't run `./gradlew build` to check everything: it holds every task's heap in one daemon, and on a full build the iOS framework links, R8, lint and the wasm test compile ran out of memory (#689). `scripts/build-all.sh` runs the same work as one Gradle invocation per CI step, stopping the daemon around the heavy ones. Lanes: `static jvm-tests android web shared release desktop ios`.
 
 iOS: open `app/iosApp` in Xcode. Enable the pre-commit hook once per clone: `git config core.hooksPath .githooks`.
 
