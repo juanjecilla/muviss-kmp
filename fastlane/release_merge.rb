@@ -12,8 +12,9 @@
 # resolved here, and the caller holds with the path named.
 #
 # The Sunday rehearsal (release-promote.yml, #732) and the Sunday step use the same plumbing through the command
-# line at the bottom of this file. The manual path (ship-release.yml) no longer pushes anything to a release
-# branch (#882): a conflict with main is resolved by a person, by hand, on the branch.
+# line at the bottom of this file. The manual path (ship-release.yml) resolves the same CHANGELOG.md-only conflict
+# with the same verified union (`union`, #717), once the head is approved and the newest RC is built from it. It
+# pushes that union to main, never to the release branch (#882). Any other conflict is resolved by a person, by hand.
 require "json"
 require "open3"
 require "tmpdir"
@@ -112,6 +113,22 @@ module ReleaseMerge
     "main has #{paths.size} change#{paths.size == 1 ? '' : 's'} that #{branch} was not built from (#1332): " \
       "#{shown.join(', ')}#{paths.size > shown.size ? ', ...' : ''}. Merge main into #{branch} by hand " \
       "(docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, and the next run builds a new candidate"
+  end
+
+  # The union of main and head as a commit that may be pushed to main (#712, #854), built and read back the same way
+  # for the Sunday step and the manual path (#717). Pushes nothing. Returns {status:, conflicts:, commit:, reason:}:
+  # :ok with the verified commit; :clean when git merges it without a union (GitHub's refusal is then not explained);
+  # :blocked when a conflict is not allow-listed (commit nil); :unverified with the reason the union does not verify.
+  def self.verified_union(git, main:, head:, message:)
+    built = git.merge_commit(main, head, message: message)
+    conflicts = built[:conflicts]
+    return { status: :clean, conflicts: conflicts } if conflicts.empty?
+    return { status: :blocked, conflicts: conflicts } unless built[:commit]
+
+    reason = git.verify_union(built[:commit], main: main, head: head)
+    return { status: :unverified, conflicts: conflicts, reason: reason } if reason
+
+    { status: :ok, conflicts: conflicts, commit: built[:commit] }
   end
 
   # Git plumbing for one repository. `dir` is the repository; nil is the working
@@ -486,12 +503,17 @@ module ReleaseMerge
   #   release_merge.rb drift BRANCH SHA           exit 0 when main carries nothing the candidate SHA was not built from
   #                                               (CHANGELOG.md and other versions' release metadata excepted, #1332);
   #                                               2 naming the paths; 1 when unreadable
+  #   release_merge.rb union BRANCH HEAD [--check]  build the union of main and HEAD (only CHANGELOG.md may conflict),
+  #                                               read it back (verify_union) and push it to main as the caller's
+  #                                               credentials, expecting main where it was read; --check verifies and
+  #                                               pushes nothing. Prints the commit. 0 when pushed (or verified); 2 when
+  #                                               held, naming why (a moved branch, another path, a moved main); 1 when unreadable
   #   release_merge.rb rehearse VERSION [--push]  judge and print the Sunday merge of release/VERSION
   #                                               without moving main; --push also puts the merge
   #                                               commit on rehearsal/VERSION as the App, then deletes it
   module Cli
     HELD = 2
-    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | drift BRANCH SHA | rehearse VERSION [--push]".freeze
+    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | drift BRANCH SHA | union BRANCH SHA [--check] | rehearse VERSION [--push]".freeze
     BRANCH_NAME = %r{\A(?:release|hotfix)/(\d+\.\d+\.\d+)\z}
     VERSION_NAME = /\A\d+\.\d+\.\d+\z/
 
@@ -517,6 +539,13 @@ module ReleaseMerge
         sha = args.fetch(1) { return usage(err) }
         return usage(err) unless BRANCH_NAME.match?(branch) && RequiredChecks::SHA.match?(sha)
         drifted(branch, sha, repo, out, err)
+      when "union"
+        branch = args.fetch(0) { return usage(err) }
+        sha = args.fetch(1) { return usage(err) }
+        check = args.fetch(2, nil)
+        return usage(err) unless %w[--check].include?(check) || check.nil?
+        return usage(err) unless BRANCH_NAME.match?(branch) && RequiredChecks::SHA.match?(sha)
+        union(branch, sha, check == "--check", repo, out, err)
       when "rehearse"
         version = args.fetch(0) { return usage(err) }
         return usage(err) unless VERSION_NAME.match?(version)
@@ -569,6 +598,47 @@ module ReleaseMerge
 
       paths.each { |path| out.puts path }
       err.puts "held: #{ReleaseMerge.drift_reason(paths, branch)}"
+      HELD
+    end
+
+    # The manual path's union (#717, #854, #882). The head is the one the approval and the RC were read on: a branch
+    # that moved since is held, not merged. Only CHANGELOG.md may conflict; main is re-read and pinned by push_main.
+    def union(branch, head, check, repo, out, err)
+      main = repo.main_sha
+      fetched = repo.fetch_branch(branch)
+      return held(err, "#{branch} is at #{fetched}, not #{head} (approved and built), so nothing was pushed") unless fetched == head
+      # main carries a change the candidate was not built from (#1332): a union would ship it in a binary without it.
+      # Judged here, before anything is pushed, so the manual path holds it too (the Sunday step judges it in gather).
+      drift = repo.drift(main, head, BRANCH_NAME.match(branch)[1])
+      return held(err, ReleaseMerge.drift_reason(drift, branch)) unless drift.empty?
+
+      built = ReleaseMerge.verified_union(repo, main: main, head: head, message: union_message(branch))
+      case built[:status]
+      when :clean
+        return held(err, "git merges main and #{branch} cleanly, so there is no union to push; run again")
+      when :blocked
+        return held(err, "#{branch} conflicts with main in #{built[:conflicts].join(', ')}, and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved here")
+      when :unverified
+        return held(err, "the union of #{branch} is not main's side plus CHANGELOG.md (#854): #{built[:reason]}; nothing was pushed")
+      end
+
+      out.puts built[:commit]
+      return 0 if check
+
+      begin
+        repo.push_main(built[:commit], expected: main)
+      rescue MainMoved
+        return held(err, "main moved while #{branch} was being merged; nothing was pushed. Run ship again")
+      end
+      0
+    end
+
+    def union_message(branch)
+      "Merge #{branch} into main\n\nCHANGELOG.md is the union of both sides' version sections (#712)."
+    end
+
+    def held(err, reason)
+      err.puts "held: #{reason}"
       HELD
     end
 

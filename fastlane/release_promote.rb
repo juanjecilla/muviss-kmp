@@ -463,17 +463,15 @@ class ReleasePromotion
 
     built = nil
     problem = act("build the merge commit for release/#{version}") do
-      built = @git.merge_commit(main, facts[:head], message: merge_message(version, pr))
+      # The union is pushed only when it is exactly main's side plus CHANGELOG.md (#854): read back from the commit, not
+      # trusted from the merge that built it. The manual path builds it the same way (ReleaseMerge.verified_union).
+      built = ReleaseMerge.verified_union(@git, main: main, head: facts[:head], message: merge_message(version, pr))
     end
     return problem if problem
     # git sees a clean merge: GitHub's refusal is then not explained, and stays the reason.
-    return refused if built[:conflicts].empty?
-    return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" unless built[:commit]
-
-    # The union is pushed only when it is exactly main's side plus CHANGELOG.md (#854): read back from the commit, not
-    # trusted from the merge that built it. Nothing is pushed on a reason.
-    reason = @git.verify_union(built[:commit], main: main, head: facts[:head])
-    return "#{refused}; the union of release/#{version} is not main's side plus CHANGELOG.md (#854): #{reason}; nothing was pushed" if reason
+    return refused if built[:status] == :clean
+    return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" if built[:status] == :blocked
+    return "#{refused}; the union of release/#{version} is not main's side plus CHANGELOG.md (#854): #{built[:reason]}; nothing was pushed" if built[:status] == :unverified
 
     @git.push_main(built[:commit], expected: main)
     nil

@@ -436,13 +436,16 @@ the schedule, the gates and where a fix goes.
   Scheduled runs read their workflow files and scripts from the default branch,
   which is `develop`, so a change to them takes effect on the first scheduled run
   after it merges there.
-- **Ship release never pushes to a release branch (#882).** A release PR that
-  conflicts with main gets no checks (GitHub runs none on a PR it cannot merge),
-  so its required contexts cannot turn green and the run holds at once, naming
-  the branch. The fix is a person's, by hand: see **A release branch conflicts
-  with main** below. Ship only waits, approves nothing, and merges with GitHub's
-  own merge pinned to the approved head. `release_merge.rb sync` and the App
-  push it made are gone.
+- **Ship release never pushes to a release branch (#882), and resolves a
+  CHANGELOG.md-only conflict the Sunday way (#717, #854).** A release PR that
+  conflicts with main gets no PR-only checks (GitHub runs none on a PR it cannot
+  merge). For `ship`, when the only conflict is `CHANGELOG.md`, the run waits for
+  the head's approval, a `pass` on its checks and the newest RC built from it,
+  then pushes the verified union (`release_merge.rb union`, the same
+  `verify_union` check as the Sunday step) to main as the release App. Any other
+  conflict holds at once with its paths, and nothing is pushed. `merge` never
+  resolves a conflict. `release_merge.rb sync` and its push to the release branch
+  stay gone. See **A release branch conflicts with main** below.
 - **The Sunday union is checked before it is pushed (#854).** When the only
   conflict is `CHANGELOG.md`, the Sunday step builds the union merge and reads it
   back before pushing it to main as the release App (`ReleaseMerge::Repo#verify_union`,
@@ -461,11 +464,29 @@ the schedule, the gates and where a fix goes.
 
 ### A release branch conflicts with main
 
-When a `release/X.Y.Z` PR cannot merge into main (`ship` and `merge` say
-`conflicts with main`, and the Sunday step holds on a conflict outside
-`CHANGELOG.md`), a person merges main into the branch by hand. Nothing else
-does it. The same runbook clears a drift hold (main carries a change the
-candidate was not built from; see the section after this one).
+**Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
+`action=ship`, a conflict whose only path is `CHANGELOG.md` is resolved without a
+hand edit, once the head is approved, its checks read `pass`, and the newest RC
+is built from it. The run builds the union of both sides (the same
+`ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
+(parents `[main, head]`, every other path the clean three-way result, the
+changelog recomputed), and pushes it to **main** as the release App with a plain
+push that holds if main moved. It never pushes to the release branch. GitHub then
+marks the PR merged, and `release.yml` should tag the merge commit (not yet run
+live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
+run's summary asks for the tag to be checked). The checks are read
+on the head the PR had before the conflict, not on the union: the PR-only
+contexts never ran on it (#882), so, as on the Sunday step (#854), the union
+commit itself gets no checks. A drift hold (main carries a change the candidate
+was not built from, #1332) holds the union too, before anything is pushed. Any
+other conflict holds at once, with its paths. `action=merge` never resolves a
+conflict.
+
+When a `release/X.Y.Z` PR cannot merge into main by that route (ship holds on a
+path outside `CHANGELOG.md`, or `merge` says `conflicts with main`), a person
+merges main into the branch by hand. Nothing else does it. The same runbook
+clears a drift hold (main carries a change the candidate was not built from; see
+the section after this one).
 
 1. In a worktree of the release branch: `git fetch origin && git switch release/X.Y.Z && git merge origin/main`.
 2. Resolve each conflict. For `CHANGELOG.md`, keep one `## X.Y.Z — date` section
@@ -488,9 +509,9 @@ candidate was not built from; see the section after this one).
    `ship-release.yml` (`action=ship`). Nothing from before the push carries over:
    an approval of the old head does not count.
 
-**Limits of the manual merge (#882).** This is a human merge with no bot in the
-loop, so: the merge commit is not checked by the union guard (only the Sunday
-bot merge is); nothing enforces that the hand resolution is the union; the new
+**Limits of the manual merge (#882, #717).** A hand merge has no bot in the loop,
+so: its merge commit is not checked by the union guard (the `ship` union is, the
+Sunday one is too); nothing enforces that the hand resolution is the union; the new
 head is not compared with what was approved before, so a bad resolution is
 caught only by tests and review; a missed beta promotion is caught only by the
 Sunday hold on `beta_has_rc`, not by the manual run; and it depends on one
