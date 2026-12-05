@@ -90,12 +90,12 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | `main-source-guard`, `release-notes-guard` | Seen: [https://github.com/juanjecilla/muviss-kmp/actions/runs/37538708054](https://github.com/juanjecilla/muviss-kmp/actions/runs/37538708054) |
 | `changes` (lane filter fails open) | Tested: `scripts/ci/test/decide-lanes-test.sh` |
 | `verifyReleaseExceptionClasses`, `verifyReleaseBundleComposeResources`, `verifyDebugApkComposeResources` | Tested: `build-logic/src/test/kotlin/ArtifactChecksTest.kt` (#516) |
-| `licenseeAndroidRelease` allow-list | Tested (run locally, not in CI, #1299): `scripts/ci/test/licensee-allow-list-red-test.sh`. The fixture proves the plugin refuses a disallowed licence, not the list in the `muviss.licensee` convention |
+| `licenseeAndroidRelease` allow-list | Tested: `scripts/ci/test/licensee-allow-list-red-test.sh` in `red-fixtures.yml` (#1299). The fixture splices in the real `muviss.licensee` convention, so a GPL licence fails and a dropped Apache-2.0 or MIT fails a control |
 | `verifyJlinkModules` | Tested: `build-logic/src/test/kotlin/JlinkVerdictTest.kt` (#518) |
-| `verifyMigrations` / `verifySqlDelightMigration` | Tested (run locally, not in CI, #1299): `scripts/ci/test/verify-migrations-red-test.sh`. A `.sq` change with no `.sqm` fails; the `*MigrationTest`s prove data survives, not this |
-| Detekt custom rules (`ForbiddenViewModelScopeLaunch`, `HardcodedUiCopy`) | Tested (run locally, not in CI, #1299): `scripts/ci/test/detekt-custom-rules-red-test.sh`, through the shipped `config/detekt/detekt.yml` |
+| `verifyMigrations` / `verifySqlDelightMigration` | Tested: `scripts/ci/test/verify-migrations-red-test.sh` in `red-fixtures.yml` (#1299). A `.sq` change with no `.sqm` fails; the `*MigrationTest`s prove data survives, not this |
+| Detekt custom rules (`ForbiddenViewModelScopeLaunch`, `HardcodedUiCopy`) | Tested: `scripts/ci/test/detekt-custom-rules-red-test.sh` in `red-fixtures.yml` (#1299), through the shipped `config/detekt/detekt.yml` |
 | Detekt (stock rules) | Neither. The fixture above shows the Detekt task fails on a finding, not that any stock rule is active (#1301) |
-| Android Lint, a11y = error | Tested (run locally, not in CI, #1299): `scripts/ci/test/android-lint-a11y-red-test.sh`. `ContentDescription` as error fails an unlabelled `ImageView`; the real `lint-baseline.xml` is not loaded |
+| Android Lint, a11y = error | Tested: `scripts/ci/test/android-lint-a11y-red-test.sh` in `red-fixtures.yml` (#1299). `ContentDescription` as error fails an unlabelled `ImageView`, with the app's error set and `lint-baseline.xml` loaded |
 | `supabase` lane (pgTAP, Deno) | Neither (#1300) |
 | Build-logic tests, metadata klibs, web compile | Neither |
 | `web-tests` | Not blocking: switched off (`if: false`), see EPICS.md "Web is deferred" |

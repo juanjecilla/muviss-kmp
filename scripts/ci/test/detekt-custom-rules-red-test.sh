@@ -7,12 +7,24 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$here/../../.."
 gradlew="$repo/gradlew"
+# Versions the fixture must share with the build come from the catalogue, never a copy here (#1299).
+catalog="$repo/gradle/libs.versions.toml"
+catalog_version() { # <key>: the value of a [versions] key, or nothing
+  sed -n "s/^$1 = \"\([^\"]*\)\"\$/\1/p" "$catalog" | head -1
+}
+kotlin_version="$(catalog_version kotlin)"
+detekt_version="$(catalog_version detekt)"
+detekt_compose_version="$(catalog_version detektCompose)"
+[ -n "$kotlin_version" ] && [ -n "$detekt_version" ] && [ -n "$detekt_compose_version" ] || { echo "FAIL fixture: no kotlin or detekt version in $catalog"; exit 1; }
 fail=0
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 "$gradlew" -p "$repo" :detekt-rules:jar --max-workers=2 -q >"$tmp/jar.log" 2>&1 \
   || { echo "FAIL fixture: could not build :detekt-rules:jar"; tail -20 "$tmp/jar.log"; exit 1; }
-jar="$(ls "$repo"/detekt-rules/build/libs/*.jar | grep -v sources | head -1)"
+jars=("$repo"/detekt-rules/build/libs/*.jar)
+jar=""
+for j in "${jars[@]}"; do case "$j" in *sources*) ;; *) jar="$j"; break ;; esac; done
+[ -n "$jar" ] || { echo "FAIL fixture: no :detekt-rules jar built"; exit 1; }
 
 proj="$tmp/project"
 mkdir -p "$proj/src/main/kotlin/commonMain"
@@ -27,8 +39,8 @@ rootProject.name = "detekt-fixture"
 KTS
 cat > "$proj/build.gradle.kts" <<KTS
 plugins {
-    kotlin("jvm") version "2.4.21"
-    id("io.gitlab.arturbosch.detekt") version "1.23.8"
+    kotlin("jvm") version "$kotlin_version"
+    id("io.gitlab.arturbosch.detekt") version "$detekt_version"
 }
 repositories { mavenCentral() }
 detekt {
@@ -37,7 +49,7 @@ detekt {
     source.setFrom(files("src/main/kotlin"))
 }
 dependencies {
-    detektPlugins("io.nlopez.compose.rules:detekt:0.6.8")
+    detektPlugins("io.nlopez.compose.rules:detekt:$detekt_compose_version")
     detektPlugins(files("$jar"))
 }
 KTS
