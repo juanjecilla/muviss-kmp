@@ -15,11 +15,15 @@ name: Ship release
 #   back-merge  after the release: merge release.yml's `back-merge/vX.Y.Z → develop`
 #               PR (merge commit) once approved and green, waiting like ship
 #
-# A conflict with main that is only CHANGELOG.md is resolved by merging main into the
-# release branch (fastlane/release_merge.rb sync, #717): the merge is pushed as the App
-# before the wait, so the PR gets its checks on the new head, and the approval has to
-# be given on that head. Nothing is merged into main except by GitHub's own merge,
-# pinned to the approved head. Any other conflict holds, with its path, pushing nothing.
+# A conflict with main (#882): nothing is ever pushed to the release branch. A PR that conflicts
+# with main gets no checks, so for ship:
+#   - a conflict only in CHANGELOG.md is resolved as the Sunday step resolves it (#717): once the
+#     head is approved, its checks are green and the newest RC is built from it, the verified
+#     union (release_merge.rb union, #854) is pushed to main as the release App, and GitHub marks
+#     the PR merged. Nothing else is merged into main by this workflow.
+#   - any other conflict holds at once, with its paths, and says what to do: a person merges main
+#     into the release branch by hand (docs/RELEASING.md, "A release branch conflicts with main").
+# A clean PR is merged with GitHub's own merge, pinned to the approved head.
 #
 # Test the RC from Play's internal or beta track before running this.
 on:
@@ -151,44 +155,6 @@ jobs:
           fi
           echo "number=$N" >> "$GITHUB_OUTPUT"
 
-      # Once per run, before the wait, and only for ship: when main and the branch conflict only in CHANGELOG.md, main
-      # is merged into the branch and the merge pushed, so the PR gets its checks on that new head. A push ENDS the
-      # run (exit 3 -> exit 1 below): the pushed merge is an untested release candidate, so this run waits for
-      # nothing and merges nothing. The next ship run's wait reads that head. Do not make the run continue to the
-      # wait. No conflict: nothing is pushed. A conflict elsewhere: nothing is pushed. action=merge never pushes a
-      # branch: a conflicting PR holds there, and ship does the merge of main.
-      - name: Merge main into the release branch when they conflict
-        if: inputs.action == 'ship'
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPO: ${{ github.repository }}
-          BRANCH: ${{ steps.branch.outputs.name }}
-          SLUG: ${{ steps.app.outputs.app-slug }}
-        run: |
-          # This run's own copy of the CLI, as the wait step uses.
-          RM="$RUNNER_TEMP/release_merge.rb"
-          gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/fastlane/release_merge.rb?ref=$GITHUB_SHA" > "$RM" \
-            || { echo "::error::this run's commit has no readable fastlane/release_merge.rb"; exit 1; }
-          # The merge is a commit of the App's, so it carries the App's identity as release-promote.yml's does.
-          USER_ID="$(gh api "/users/${SLUG}[bot]" --jq .id)"
-          git config user.name "${SLUG}[bot]"
-          git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
-          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          echo "::add-mask::$AUTH"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH"
-          RC=0
-          ruby "$RM" sync "$BRANCH" || RC=$?
-          case "$RC" in
-            0) ;;
-            # A pushed merge is a new release candidate (release-rc.yml builds every push to the branch). It has not
-            # been tested, so this run stops here: nothing is approved on it and nothing is merged.
-            3) MSG="pushed a merge of main into $BRANCH: that is a new release candidate. Test it on the internal track, then run ship again. Nothing was merged."
-               echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
-            2) echo "::error::$BRANCH conflicts with main outside CHANGELOG.md; resolve it by hand. Nothing was pushed."; exit 1 ;;
-            *) echo "::error::merging main into $BRANCH failed; nothing was merged into main"; exit 1 ;;
-          esac
-
       - name: Wait for the approval and green checks
         id: wait
         if: inputs.action != 'open'
@@ -199,6 +165,7 @@ jobs:
           ACTION: ${{ inputs.action }}
           WAIT: ${{ inputs.wait_minutes }}
           VERSION: ${{ steps.branch.outputs.version }}
+          BRANCH: ${{ steps.branch.outputs.name }}
         run: |
           # A whole number of minutes, checked before it is used in arithmetic (bash evaluates an array subscript in
           # an arithmetic expression as a command substitution, so the input must not reach it unchecked).
@@ -218,13 +185,57 @@ jobs:
             HEAD="${VIEW##* }"
             # Every check counted, not just the required ones: pass or skipped only.
             CHECKS="$(gh pr checks "$N" -R "$REPO" --json bucket --jq '[.[].bucket]|if length == 0 then "none" elif any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end' || true)"
-            # A back-merge has no checkout to merge main into, so a conflict with its base stops it at once. For a
-            # release, this run does not settle a conflict: the sync step above is skipped for action=merge, and for
-            # ship a sync push would have ended its run before this wait. A DIRTY PR here is not green below and waits or holds.
+            # A conflict with the base stops the run at once (a back-merge, or a release that needs a hand merge, #882).
             if [[ "$STATE" == *DIRTY* && "$ACTION" = back-merge ]]; then echo "::error::#$N conflicts with its base"; exit 1; fi
             if [ "$CHECKS" = fail ]; then echo "::error::a check is failing on #$N"; exit 1; fi
-            # Every context the rules of main require must be green on this head (#793), CLEAN and DIRTY
-            # alike: a check that has not reported, or is still running, is not green. Exit 1 means the
+            # A conflicting PR gets no PR-only checks (#882). Only ship resolves a CHANGELOG.md-only conflict (#717), and
+            # only by pushing the verified union to main (#854); merge holds, as before.
+            if [[ "$STATE" == *DIRTY* && "$ACTION" != ship ]]; then
+              MSG="#$N conflicts with main, so no checks run on it and nothing was merged. Merge main into $BRANCH by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), let its checks run on the new head, approve that head, then run ship again."
+              echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1
+            fi
+            if [[ "$STATE" == *DIRTY* ]]; then
+              # Judged before anything is waited for: a path outside CHANGELOG.md does not change while waiting. --check
+              # reads and verifies the union and pushes nothing; the push is the next step, under a fresh App token.
+              RC=0
+              ruby "$RM" union "$BRANCH" "$HEAD" --check >/dev/null 2>"$RUNNER_TEMP/union.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) MSG="#$N cannot be resolved by ship: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err") Merge main into $BRANCH by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, then run ship again."
+                   echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+                *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N with main could not be checked; nothing was pushed"; exit 1 ;;
+              esac
+              # Then the same gates as a clean merge, read on this head, except the PR-only checks that cannot run on it (#882).
+              NOT_READY=""
+              [ "$CHECKS" = pass ] || NOT_READY="checks are $CHECKS"
+              RC=0
+              GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" approved "$N" "$HEAD" 2>"$RUNNER_TEMP/approved.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) NOT_READY="${NOT_READY:+$NOT_READY; }no approving review on $HEAD" ;;
+                *) cat "$RUNNER_TEMP/approved.err"; echo "::error::the approvals of #$N could not be read; nothing was pushed"; exit 1 ;;
+              esac
+              RC=0
+              GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" rc "$VERSION" "$HEAD" 2>"$RUNNER_TEMP/rc.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) NOT_READY="${NOT_READY:+$NOT_READY; }the newest release candidate is not built from $HEAD" ;;
+                *) cat "$RUNNER_TEMP/rc.err"; echo "::error::the release candidates of #$N could not be read; nothing was pushed"; exit 1 ;;
+              esac
+              echo "#$N: $STATE, checks $CHECKS, union verified, ${NOT_READY:-ready to push the union}, head $HEAD"
+              if [ -z "$NOT_READY" ]; then
+                echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+                echo "dirty=true" >> "$GITHUB_OUTPUT"
+                break
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "::error::#$N conflicts with main and is not ready for its union yet ($NOT_READY). Run ship again once it is."
+                exit 1
+              fi
+              sleep 60
+              continue
+            fi
+            # Every context the rules of main require must be green on this head (#793): a check that has not reported, or is still running, is not green. Exit 1 means the
             # rules or the checks could not be read, so nothing is judged; exit 2 names what is missing.
             RC=0
             UNMET="$(GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" unmet "$HEAD" 2>"$RUNNER_TEMP/unmet.err")" || RC=$?
@@ -253,9 +264,8 @@ jobs:
               esac
             fi
             echo "#$N: $STATE, checks $CHECKS, required $REQUIRED, head $HEAD"
-            # UNSTABLE means a non-passing status, so only CLEAN (or HAS_HOOKS) is green. DIRTY is not: a conflict
-            # with main is what the sync step would settle, and a push there would end its run before this wait. A PR
-            # still DIRTY here waits or holds.
+            # UNSTABLE means a non-passing status, so only CLEAN (or HAS_HOOKS) is green. DIRTY never reaches this
+            # point: it holds above (#882).
             case "$STATE $CHECKS" in
               "APPROVED CLEAN pass"|"APPROVED HAS_HOOKS pass")
                 if [ "$REQUIRED" = green ]; then
@@ -264,26 +274,62 @@ jobs:
                 fi ;;
             esac
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              if [[ "$STATE" == *DIRTY* && "$ACTION" = merge ]]; then
-                echo "::error::#$N conflicts with main. action=merge does not change the branch: run action=ship to merge main into it."; exit 1
-              fi
               echo "::error::#$N is not mergeable yet ($STATE, checks $CHECKS). Run again with action=merge once it is approved and green."
               exit 1
             fi
             sleep 60
           done
 
+      # The union (ship, CHANGELOG.md-only conflict, #717): a fresh App token, then the verified union is pushed to main.
+      # Nothing is pushed to the release branch. It replaces the merge below, which a conflicting PR cannot take.
+      - name: Mint a release App token for the union
+        id: app-union
+        if: inputs.action == 'ship' && steps.wait.outputs.dirty == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Push the verified union to main (CHANGELOG.md only)
+        id: union
+        if: inputs.action == 'ship' && steps.wait.outputs.dirty == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-union.outputs.token }}
+          SLUG: ${{ steps.app-union.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+          N: ${{ steps.target.outputs.number }}
+          # The head the approval, the checks and the RC were read on. The CLI refuses when the branch has moved since.
+          HEAD: ${{ steps.wait.outputs.head }}
+        run: |
+          RM="$RUNNER_TEMP/release_merge.rb"
+          # The commit carries the App's identity, as release-promote.yml's does.
+          USER_ID="$(gh api "/users/${SLUG}[bot]" --jq .id)"
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$AUTH"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH"
+          RC=0
+          COMMIT="$(ruby "$RM" union "$BRANCH" "$HEAD" 2>"$RUNNER_TEMP/union.err")" || RC=$?
+          case "$RC" in
+            0) echo "Pushed the verified union of $BRANCH to main ($COMMIT). #$N is merged by GitHub when its head is in main; release.yml then tags the merge commit. Check the tag names the union commit." >> "$GITHUB_STEP_SUMMARY" ;;
+            2) MSG="#$N was not pushed: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err")"; echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N could not be pushed; nothing was merged"; exit 1 ;;
+          esac
+
       # A fresh token: the first one may have expired during the wait.
       - name: Mint a release App token for the merge
         id: app-merge
-        if: inputs.action != 'open'
+        if: inputs.action != 'open' && steps.wait.outputs.dirty != 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Merge
-        if: inputs.action != 'open'
+        if: inputs.action != 'open' && steps.wait.outputs.dirty != 'true'
         env:
           GH_TOKEN: ${{ steps.app-merge.outputs.token }}
           REPO: ${{ github.repository }}

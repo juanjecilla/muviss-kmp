@@ -351,7 +351,7 @@ class ReleasePromotion
     blocked = facts[:conflicts] - ReleaseMerge::ALLOWED_CONFLICTS
     return [] if blocked.empty?
 
-    ["merging into main conflicts in #{blocked.join(', ')}; only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved by the promotion, so resolve it on the release branch"]
+    ["merging into main conflicts in #{blocked.join(', ')}; only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved by the promotion. Merge main into the release branch by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, and the next Sunday retries"]
   end
 
   def retry_facts(state)
@@ -447,12 +447,15 @@ class ReleasePromotion
 
     built = nil
     problem = act("build the merge commit for release/#{version}") do
-      built = @git.merge_commit(main, facts[:head], message: merge_message(version, pr))
+      # The union is pushed only when it is exactly main's side plus CHANGELOG.md (#854): read back from the commit, not
+      # trusted from the merge that built it. The manual path builds it the same way (ReleaseMerge.verified_union).
+      built = ReleaseMerge.verified_union(@git, main: main, head: facts[:head], message: merge_message(version, pr))
     end
     return problem if problem
     # git sees a clean merge: GitHub's refusal is then not explained, and stays the reason.
-    return refused if built[:conflicts].empty?
-    return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" unless built[:commit]
+    return refused if built[:status] == :clean
+    return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" if built[:status] == :blocked
+    return "#{refused}; the union of release/#{version} is not main's side plus CHANGELOG.md (#854): #{built[:reason]}; nothing was pushed" if built[:status] == :unverified
 
     @git.push_main(built[:commit], expected: main)
     nil
@@ -672,6 +675,10 @@ module ReleasePromotionAdapters
 
     def push_main(sha, expected:)
       ReleaseMerge::Repo.new.push_main(sha, expected: expected)
+    end
+
+    def verify_union(commit, main:, head:)
+      ReleaseMerge::Repo.new.verify_union(commit, main: main, head: head)
     end
   end
 
