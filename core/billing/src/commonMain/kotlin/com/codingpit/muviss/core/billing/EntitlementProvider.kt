@@ -3,6 +3,8 @@ package com.codingpit.muviss.core.billing
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The source of truth for whether the user has paid, and the only thing the
@@ -26,7 +28,32 @@ interface EntitlementProvider {
 
     /** Re-checks with the store. Called when the user opens the paywall or returns from a purchase; a no-op for implementations with nothing to ask. */
     suspend fun refresh()
+
+    /**
+     * Called once a store reports a completed purchase: waits, for a bounded
+     * time, until the purchase has reached everything the entitlement depends on, and
+     * returns whether it has. [Entitlement.Active] means it has; [Entitlement.Unknown]
+     * means it has not been confirmed yet, which a paywall shows as "processing"
+     * rather than as a failure; [Entitlement.Inactive], that there is nothing
+     * to wait for. An implementation may be stricter than
+     * [entitlement]: [SupabaseEntitlementProvider] returns Unknown until the
+     * renewed credentials carry the grant, even when [entitlement] already reads
+     * Active from the server's row.
+     *
+     * The default suits an implementation whose only source is the store
+     * itself: it re-checks and takes the next answer, or Unknown if none comes
+     * within [PURCHASE_CONFIRMATION_TIMEOUT_MS]. [SupabaseEntitlementProvider]
+     * overrides it, because there a purchase lands on the server *after* the
+     * store says it is done (ADR 0019).
+     */
+    suspend fun refreshAfterPurchase(): Entitlement = withTimeoutOrNull(PURCHASE_CONFIRMATION_TIMEOUT_MS) {
+        refresh()
+        entitlement.first()
+    } ?: Entitlement.Unknown
 }
+
+/** How long the default [EntitlementProvider.refreshAfterPurchase] waits for an answer before it says Unknown. */
+const val PURCHASE_CONFIRMATION_TIMEOUT_MS: Long = 40_000L
 
 /**
  * The default binding: nobody is entitled, ever.

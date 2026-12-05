@@ -16,11 +16,13 @@ gated three times (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0
    sets none of them, which is what keeps sync out of production.
 2. **Entitlement gate** — sync is a paid feature. `SyncEngine.syncNow()`
    consults an `EntitlementGate` and returns `NotEntitled` if the user has not
-   paid, so no caller (the foreground hook included) can walk around it. With no
-   store wired up (every build today) `:core:billing` binds
-   `NoEntitlementProvider`, which reports Inactive — set
-   `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` to grant it to your own
-   build. Since EPIC 32 the **server** enforces it too, through a `sync_until`
+   paid, so no caller (the foreground hook included) can walk around it. There is
+   no store wired up yet; the app graph binds an `EntitlementSource`, so
+   `:core:billing` uses `SupabaseEntitlementProvider`, which reads the server's
+   own record and grants sync to a signed-in account with a live grant. A graph
+   without that source binds `NoEntitlementProvider`, which reports Inactive.
+   Setting `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` makes your own
+   build's client gate pass regardless. Since EPIC 32 the **server** enforces it too, through a `sync_until`
    claim the token hook stamps from `public.entitlement` — so against a project
    with those migrations the override alone is not enough, see
    [Entitlement](#entitlement-the-servers-half-of-the-paid-gate-epic-32-adr-0019).
@@ -627,6 +629,107 @@ Every outbound request from both functions has a 10 s deadline.
 A lapse takes effect when the current token expires (`jwt_expiry`, one hour)
 or `sync_until` passes, whichever is first. Server rows are kept, read-locked,
 and readable again after a renewal.
+
+### What the client does with it (#279)
+
+The client half lives in `:core:sync` and `:core:billing`, joined in
+`app/shared/.../di/BillingSyncBridge.kt` (`:core:sync` still never depends on
+`:core:billing`).
+
+- **The claim is read, not verified.** `SupabaseSyncBackend.syncGrantedUntil()`
+  decodes `sync_until` from the access token's payload (`SupabaseClaims.kt`);
+  anything malformed reads as no grant. That is enough: the server verifies the
+  same token and compares the same claim on every request, so a forged claim
+  buys a patched client a 403 and nothing else.
+- **No grant, no cycle.** Before anything else — before adopting the account,
+  before resolving an account change with Discard or Merge, before a push —
+  `SyncEngine` checks the claim against the device clock. A token that has
+  expired grants nothing whatever its claim says (the server refuses it). If
+  the claim is missing or past, the engine renews the session **once** (the
+  token may predate a purchase, made on this device or another) and checks
+  again; still nothing is `SyncOutcome.NotEntitled`, with no table request
+  sent, nothing recorded as a failure, and `lastSyncedAt` untouched. A token
+  within a minute of expiry is renewed first even when it grants, because the
+  cycle's first request would renew it anyway and a renewal without the claim
+  must show up here, before the library is touched. This is what keeps the
+  silent `200 []` from ever reading as a successful sync. The renewal only
+  happens once the client gate (`EntitlementGate`) has already said yes, so a
+  user who never paid costs no refresh — except under `SYNC_ENTITLEMENT_OVERRIDE`
+  against a server with no `entitlement` row, which renews once per cycle.
+- **One account per cycle.** A cycle stops, before an owner check, a discard,
+  a merge or a push, if a renewal hands it another account's session (a
+  sign-in landed meanwhile). `resolveAccountChange` and `deleteAccount` are
+  bound to the account signed in when they are called: if another one signs in
+  before they run, they apply nothing and answer `AccountChanged`.
+- **A refused push.** The backend turns a push answered 403 + `42501` into
+  `SyncWriteRefusedException`. The engine reads it as `NotEntitled` only if the
+  credentials *now* carry no live claim (it ran out mid-cycle, or a 401 renewal
+  minted a token without one); with a live claim it stays
+  `Failed(Unauthorised)` — co-watch forgeries get the same 403/`42501`. After the
+  pull the claim is checked once more, without renewing (a renewal could grant
+  again and hide that pages were read without one), so a grant that lapsed
+  mid-pull does not advance "last synced" either.
+- **`SupabaseEntitlementProvider`** (`:core:billing`, every platform) is bound by
+  `billingModule` whenever `SYNC_ENTITLEMENT_OVERRIDE` is not set, over the
+  `EntitlementSource` the bridge builds on the sync backend (the backend's own
+  session and refresh lock: GoTrue rotates refresh tokens, so a second refresher
+  would break the first). A live claim is `Active` with no request; otherwise
+  `GET /rest/v1/entitlement?select=active,expires_at` decides (`active` and
+  `expires_at` null or future → `Active`, else `Inactive`); a failed read is
+  `Unknown`, which is not a grant. Signed out is `Inactive`.
+- **After a purchase**, `EntitlementProvider.refreshAfterPurchase()` polls that
+  row with backoff (8 reads, about 40 s; `PurchasePolling`) until it is active,
+  **then** renews the session, and returns `Active` once the new token carries
+  the claim. It answers `Unknown` ("processing", not a failure) if the webhook
+  has not landed within the budget, if the renewal fails or brings no claim, or
+  if another account signs in while it polls or renews (the wait is bound to
+  the buyer's account id, so the same account renewing its token is fine); and
+  `Inactive` when there is no account at all. The paywall (a later PR) calls it
+  when the store reports the purchase done.
+- **Delete account**: `SyncEngine.deleteAccount()` reads the signed-in account
+  before anything else → `SyncBackend.deleteAccount(accountId)` → `POST
+  /functions/v1/delete-account` with that account's token; if another account
+  has signed in by then, nothing is sent. On 200 the session is cleared
+  **locally** if it is still that account's (no `/logout`: the user is gone), and then this
+  device's library is **erased** through `AccountLocalDataEraser` — the same
+  erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
+  `accountDeletionBridgeModule` in `:app:shared`, the same join as
+  `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the
+  library, the sync cursors and the `syncState` row, so the next sign-in is a
+  first sync with nothing to ask about. The person must be told before this
+  runs: the confirmation copy is the calling UI's (none exists yet).
+  Before the request goes out, a library that never synced is adopted by the
+  account that asked (owner recorded, every row marked for upload: what its
+  first sync would do), so the library has an owner on disk whatever happens
+  next, a killed process included. A failed server call leaves the library's
+  data untouched; adopted or not, the same account's next sync does what it
+  would have done anyway. It can still sign the device out: a 401 renews the
+  session, and a rejected refresh token clears it, as any renewal does. If the
+  server confirmed and the erase then throws, the account is gone regardless:
+  the engine drops the cursors and the last failure, and reports
+  `DeletedLocalDataNotErased(reason)`, not `Failed`. The erase is one
+  transaction, so whether it throws, is cancelled or the process dies, the
+  library keeps its owner: any other account that signs in next gets
+  `AccountChanged` and chooses; it never adopts and uploads the leftover
+  library unasked. The outcome is `AccountDeletionOutcome`: `Deleted`,
+  `DeletedLocalDataNotErased(reason)`, `NotSignedIn`, `AccountChanged` (another
+  account signed in before the deletion could start; nothing was deleted, so
+  ask again for the account now signed in) or `Failed(reason)`. None carries
+  text to show.
+  Signing out (as opposed to deleting) still keeps the library; ADR 0019.
+
+**Against a project without the `20261126…` migrations** no token ever
+carries `sync_until`, so this client reports `NotEntitled` on every cycle even
+with the override. Run against the local stack, or apply the migrations first
+(#282).
+
+`FakeSupabaseServer` models all of it: JWT-shaped tokens
+(`FakeSupabaseServer.accessToken(userId, syncUntil)`), the claim gate on every
+synced table, `entitlement` (own row readable, writes refused), tokens minted
+with the claim the hook would stamp at that moment (`grantEntitlement` /
+`revokeEntitlement` reach only tokens minted afterwards), and `delete-account`
+(the still-valid token then gets 409 / `23503`). `signUp` defaults to an
+entitled user; pass `entitled = false` for one who never paid.
 
 **Developing against a project with these migrations**: `SYNC_ENTITLEMENT_OVERRIDE=true`
 only opens the *client* gate. The server now also needs an `entitlement` row
