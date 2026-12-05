@@ -16,11 +16,13 @@ gated three times (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0
    sets none of them, which is what keeps sync out of production.
 2. **Entitlement gate** — sync is a paid feature. `SyncEngine.syncNow()`
    consults an `EntitlementGate` and returns `NotEntitled` if the user has not
-   paid, so no caller (the foreground hook included) can walk around it. With no
-   store wired up (every build today) `:core:billing` binds
-   `NoEntitlementProvider`, which reports Inactive — set
-   `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` to grant it to your own
-   build. Since EPIC 32 the **server** enforces it too, through a `sync_until`
+   paid, so no caller (the foreground hook included) can walk around it. There is
+   no store wired up yet; the app graph binds an `EntitlementSource`, so
+   `:core:billing` uses `SupabaseEntitlementProvider`, which reads the server's
+   own record and grants sync to a signed-in account with a live grant. A graph
+   without that source binds `NoEntitlementProvider`, which reports Inactive.
+   Setting `SYNC_ENTITLEMENT_OVERRIDE=true` in `local.properties` makes your own
+   build's client gate pass regardless. Since EPIC 32 the **server** enforces it too, through a `sync_until`
    claim the token hook stamps from `public.entitlement` — so against a project
    with those migrations the override alone is not enough, see
    [Entitlement](#entitlement-the-servers-half-of-the-paid-gate-epic-32-adr-0019).
