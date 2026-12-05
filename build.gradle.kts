@@ -337,6 +337,7 @@ val yarnSecurityPins = mapOf(
     "cross-spawn" to "7.1.0",
     "terser" to "5.51.3",
     "http-proxy-middleware" to "4.2.2",
+    "serialize-javascript" to "7.1.5",
 )
 rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
     rootProject.extensions.configure<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension> {
