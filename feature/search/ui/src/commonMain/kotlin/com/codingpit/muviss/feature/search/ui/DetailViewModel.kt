@@ -196,6 +196,16 @@ class DetailViewModel(
     /** A reconnection came while nothing was failing yet; see the init block. */
     private var reconnectedBeforeFailure = false
 
+    /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
+    private var membershipObservation: Job? = null
+
+    /** The seen episodes of this title. Replaces any earlier collector; [DetailUiState.progressLoaded] stays false until one emits. */
+    private var progressObservation: Job? = null
+
+    // Declared above init on purpose: init runs load(), which starts both collectors synchronously when the
+    // reads are immediate, and a property initializer declared after init would run afterwards and reset the
+    // Job it just stored, leaving that collector uncancellable (#1296).
+
     /** "Today" for aired-vs-unaired decisions in the season list. */
     val todayEpochDay: Long get() = clock.todayEpochDay()
 
@@ -280,9 +290,6 @@ class DetailViewModel(
         loadMoreLikeThisRow()
     }
 
-    /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
-    private var membershipObservation: Job? = null
-
     private fun observeMembership() {
         membershipObservation?.cancel()
         membershipObservation = collectionApi.observeMembership(mediaId)
@@ -308,9 +315,6 @@ class DetailViewModel(
             }
             .launchInReporting(viewModelScope)
     }
-
-    /** The seen episodes of this title. Replaces any earlier collector; [DetailUiState.progressLoaded] stays false until one emits. */
-    private var progressObservation: Job? = null
 
     private fun observeProgress() {
         progressObservation?.cancel()
