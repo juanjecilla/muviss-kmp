@@ -88,7 +88,7 @@ jobs:
           # The migration-order check compares with the PR base or the pre-push tip (#727, #1281).
           fetch-depth: 0
 
-      # A migration this change adds must sort after develop's newest (#727). The
+      # A migration this change adds must sort after its base's newest (#727). The
       # test proves the check itself, so the check is not trusted on its own.
       # A PR is judged against its base; a push (develop, main, release/*, hotfix/*) against the
       # branch's tip before the push (#1281). Judging a push against itself passed vacuously.
