@@ -199,15 +199,17 @@ internal class SupabaseSyncBackend(
     }
 
     /**
-     * Deletes the account, then forgets the session **locally only**. No
-     * `/logout`: the user and its sessions are already gone server-side, and the
-     * access token (valid for up to an hour longer) now addresses rows that no
-     * longer exist — a push with it would be a 409 on the missing user.
+     * Deletes [accountId], then forgets the session **locally only**, and only
+     * if it is still that account's. No `/logout`: the user and its sessions are
+     * already gone server-side, and the access token (valid for up to an hour
+     * longer) now addresses rows that no longer exist — a push with it would be
+     * a 409 on the missing user.
      *
      * The clear waits for the refresh lock, as [signOut] does (#645): a renewal
      * already in flight would otherwise land after it and save the deleted
-     * account's credentials again. Only the clear: the call itself may need to
-     * renew through [withAccessToken], which takes the same lock.
+     * account's credentials again. Only the clear: a 401 on the call renews the
+     * session once through [renewSession], which takes the same lock (and, if
+     * the refresh token is rejected, clears the session and fails).
      */
     override suspend fun deleteAccount(accountId: String): Result<Unit> = runCatching {
         // Not withAccessToken: its 401 retry takes whatever session is stored by then, and a sign-in

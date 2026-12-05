@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The source of truth for whether the user has paid, and the only thing the
@@ -29,8 +30,8 @@ interface EntitlementProvider {
     suspend fun refresh()
 
     /**
-     * Called once a store reports a completed purchase: waits — bounded — until
-     * the purchase has reached everything the entitlement depends on, and
+     * Called once a store reports a completed purchase: waits, for a bounded
+     * time, until the purchase has reached everything the entitlement depends on, and
      * returns whether it has. [Entitlement.Active] means it has; [Entitlement.Unknown]
      * means it has not been confirmed yet, which a paywall shows as "processing"
      * rather than as a failure; [Entitlement.Inactive], that there is nothing
@@ -40,14 +41,19 @@ interface EntitlementProvider {
      * Active from the server's row.
      *
      * The default suits an implementation whose only source is the store
-     * itself. [SupabaseEntitlementProvider] overrides it, because there a
-     * purchase lands on the server *after* the store says it is done (ADR 0019).
+     * itself: it re-checks and takes the next answer, or Unknown if none comes
+     * within [PURCHASE_CONFIRMATION_TIMEOUT_MS]. [SupabaseEntitlementProvider]
+     * overrides it, because there a purchase lands on the server *after* the
+     * store says it is done (ADR 0019).
      */
-    suspend fun refreshAfterPurchase(): Entitlement {
+    suspend fun refreshAfterPurchase(): Entitlement = withTimeoutOrNull(PURCHASE_CONFIRMATION_TIMEOUT_MS) {
         refresh()
-        return entitlement.first()
-    }
+        entitlement.first()
+    } ?: Entitlement.Unknown
 }
+
+/** How long the default [EntitlementProvider.refreshAfterPurchase] waits for an answer before it says Unknown. */
+const val PURCHASE_CONFIRMATION_TIMEOUT_MS: Long = 40_000L
 
 /**
  * The default binding: nobody is entitled, ever.

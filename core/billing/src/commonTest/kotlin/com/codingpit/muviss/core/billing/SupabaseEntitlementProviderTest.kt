@@ -5,6 +5,7 @@ import com.codingpit.muviss.core.common.AppClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.currentTime
@@ -23,6 +24,8 @@ class SupabaseEntitlementProviderTest {
     /** What the sync backend would answer, scripted. [log] records the order of the calls that cost something. */
     private class FakeSource : EntitlementSource {
         override val credentials = MutableStateFlow<String?>("user-1:token-1")
+        override val account = credentials.map { it?.substringBefore(':') }
+        var onRefresh: () -> Unit = {}
         var grantUntil: Long? = null
         var grantAfterRefresh: Long? = null
         val records = ArrayDeque<Result<EntitlementRecord?>>()
@@ -51,6 +54,7 @@ class SupabaseEntitlementProviderTest {
             }
             grantAfterRefresh?.let { grantUntil = it }
             credentials.value = "user-1:token-${log.size}"
+            onRefresh()
             return Result.success(Unit)
         }
     }
@@ -201,6 +205,24 @@ class SupabaseEntitlementProviderTest {
 
         assertEquals(Entitlement.Unknown, provider.refreshAfterPurchase(), "the purchase was not made by this account")
         assertTrue("refresh" !in source.log, "the other account's credentials were not renewed on its behalf")
+    }
+
+    @Test
+    fun another_account_signing_in_during_the_renewal_never_confirms_the_purchase() = runTest {
+        source.records += Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
+        source.grantUntil = Long.MAX_VALUE
+        // The renewal hands back whatever session is stored: here, another account's, which holds a grant of its own.
+        source.onRefresh = { source.credentials.value = "user-2:token-9" }
+
+        assertEquals(Entitlement.Unknown, provider.refreshAfterPurchase(), "the other account's grant is not this purchase")
+    }
+
+    @Test
+    fun the_buyer_renewing_its_own_token_still_confirms_the_purchase() = runTest {
+        source.records += Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
+        source.grantAfterRefresh = Long.MAX_VALUE
+
+        assertEquals(Entitlement.Active, provider.refreshAfterPurchase(), "a new token for the same account is still the buyer")
     }
 
     @Test

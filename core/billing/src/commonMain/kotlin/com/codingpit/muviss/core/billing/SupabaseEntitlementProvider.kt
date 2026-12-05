@@ -30,7 +30,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * in the future. A row that says yes while the credentials say no is a grant
  * the credentials predate (a purchase, or a renewal on another device); that
  * still reads [Entitlement.Active], and the sync engine renews the credentials
- * before it pushes. A read that fails is [Entitlement.Unknown]: not a grant
+ * before a cycle touches anything. A read that fails is [Entitlement.Unknown]: not a grant
  * (fail closed), and not a "no" either.
  *
  * Signed out is [Entitlement.Inactive]: there is no account to hold a grant.
@@ -65,15 +65,15 @@ class SupabaseEntitlementProvider(
      * [Entitlement.Unknown] if the row never turned active within
      * [PurchasePolling]'s budget, or the renewal did not produce a claim — the
      * purchase is real and will arrive, it just has not yet — or when another
-     * account's credentials replaced the buyer's while it waited; and
+     * account signed in while it polled or renewed; and
      * [Entitlement.Inactive] only when there is no account to wait for.
      */
     override suspend fun refreshAfterPurchase(): Entitlement {
         // Signed out, every read fails for want of a session and would look like a row not there yet.
-        // The account that bought: if another signs in while this polls, its row and its renewal say
-        // nothing about this purchase. Credentials also change when the same account renews, which
-        // only costs a "processing" answer that the entitlement flow then corrects.
-        val buyer = source.credentials.first() ?: return Entitlement.Inactive
+        // The account that bought: if another signs in while this polls or renews, its row and its grant
+        // say nothing about this purchase. Bound by account id, not credentials, so the same account
+        // renewing its token is still the buyer.
+        val buyer = source.account.first() ?: return Entitlement.Inactive
         var wait = purchasePolling.initialDelayMs
         repeat(purchasePolling.maxAttempts) { attempt ->
             if (attempt > 0) {
@@ -88,25 +88,29 @@ class SupabaseEntitlementProvider(
                 null
             }
             stillTheBuyer(buyer)?.let { return it }
-            if (record?.isActiveAt(clock.nowEpochMs()) == true) return renewAndRead()
+            if (record?.isActiveAt(clock.nowEpochMs()) == true) return renewAndRead(buyer)
         }
-        return if (source.credentials.first() == null) Entitlement.Inactive else Entitlement.Unknown
+        return if (source.account.first() == null) Entitlement.Inactive else Entitlement.Unknown
     }
 
-    /** Null while [buyer]'s credentials are still the current ones; otherwise what to answer instead. */
-    private suspend fun stillTheBuyer(buyer: String): Entitlement? = when (source.credentials.first()) {
+    /** Null while [buyer] is still the signed-in account; otherwise what to answer instead. */
+    private suspend fun stillTheBuyer(buyer: String): Entitlement? = when (source.account.first()) {
         buyer -> null
         null -> Entitlement.Inactive
         else -> Entitlement.Unknown
     }
 
-    private suspend fun renewAndRead(): Entitlement {
+    private suspend fun renewAndRead(buyer: String): Entitlement {
         val renewed = source.refreshCredentials()
         renewed.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         refresh()
         // A rejected refresh token signs the account out; with no account left, there is nothing to wait for.
-        if (source.credentials.first() == null) return Entitlement.Inactive
-        return if (renewed.isSuccess && grantIsLive()) Entitlement.Active else Entitlement.Unknown
+        // A renewal returns whatever session is stored, so another account signing in during it would
+        // otherwise lend this purchase its own grant: the buyer is checked on both sides of the read.
+        stillTheBuyer(buyer)?.let { return it }
+        val granted = renewed.isSuccess && grantIsLive()
+        stillTheBuyer(buyer)?.let { return it }
+        return if (granted) Entitlement.Active else Entitlement.Unknown
     }
 
     private suspend fun evaluate(): Entitlement {

@@ -24,6 +24,13 @@ interface EntitlementSource {
     val credentials: Flow<String?>
 
     /**
+     * The id of the account the current credentials belong to, or null when
+     * signed out. Unlike [credentials] it stays the same when the same account
+     * renews, which is what binds a purchase to the account that made it.
+     */
+    val account: Flow<String?>
+
+    /**
      * Until when the current credentials grant the entitlement, as the server
      * will judge them (epoch ms), or null for no grant. Local and cheap: the
      * fast path that answers without a request.

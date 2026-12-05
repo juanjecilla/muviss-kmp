@@ -112,7 +112,8 @@ library belongs to nobody who can sync it, and keeping a copy of data the
 person asked to delete would make the deletion a sign-out with extra steps.
 The erase is Settings' "Delete all data", reached through the same use case,
 so the two cannot diverge, and it runs only after the server confirms: a
-failed call touches nothing locally. The confirmation says so before the
+failed call leaves the library alone (it can still sign the device out, if
+renewing the session finds the refresh token rejected). The confirmation says so before the
 call. If the server confirmed and the erase then fails, the account is still
 gone, so the outcome says that (`DeletedLocalDataNotErased`) rather than
 reporting a failure the person would retry against an account that no longer

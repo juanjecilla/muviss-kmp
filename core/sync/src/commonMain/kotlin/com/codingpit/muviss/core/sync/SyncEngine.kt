@@ -204,6 +204,12 @@ class SyncEngine(
      * Answers a [SyncOutcome.AccountChanged] and then syncs. A no-op resolution
      * if the owner is not actually different by now (another caller resolved it
      * first), so it is safe to call twice.
+     *
+     * Bound to the account signed in when this is called: if another one signs
+     * in before it runs, the choice is not applied and the answer is
+     * [SyncOutcome.AccountChanged] again. Like a cycle, it checks the grant
+     * (renewing credentials close to expiry) before Discard or Merge touches
+     * the library.
      */
     suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual, boundToCaller = true) { userId ->
         guarded {
@@ -437,13 +443,20 @@ class SyncEngine(
      * injected [AccountLocalDataEraser], which is Settings' "Delete all data",
      * so the two cannot drift apart.
      *
-     * It runs only after the server confirms, and a failed server call touches
-     * nothing locally. If the server confirmed but the local erasure throws,
+     * The deletion is bound to the account signed in when this is called: if
+     * another one has signed in by the time it runs, nothing is deleted and the
+     * answer is [AccountDeletionOutcome.AccountChanged].
+     *
+     * The erasure runs only after the server confirms, and a failed server call
+     * leaves the library untouched. It can still sign the device out: a 401
+     * renews the session, and a refresh token the server rejects clears it, as
+     * any renewal does. If the server confirmed but the local erasure throws,
      * the account is still gone, so the engine drops its cursors and last
      * failure and reports [AccountDeletionOutcome.DeletedLocalDataNotErased]
-     * rather than a success. The owner stays the deleted account: the next
-     * account to sign in then gets [SyncOutcome.AccountChanged] and chooses,
-     * instead of adopting the leftover library and uploading it unasked.
+     * rather than a success. The library keeps the owner it had, or takes the
+     * deleted account's id when it never synced, so it always has one: any
+     * other account that signs in next gets [SyncOutcome.AccountChanged] and
+     * chooses, instead of adopting the leftover library and uploading it unasked.
      */
     suspend fun deleteAccount(): AccountDeletionOutcome {
         // Bound on the caller's side, before the dispatch and the wait: the person confirmed deleting
@@ -575,7 +588,7 @@ sealed interface AccountDeletionOutcome {
     /** Another account signed in before the deletion could start. Nothing was deleted; ask again. */
     data object AccountChanged : AccountDeletionOutcome
 
-    /** Nothing was deleted (or the server cannot say it was); the session and the library are untouched unless the session was dead. */
+    /** Nothing was deleted (or the server cannot say it was). The library is untouched; the session too, unless its refresh token was rejected, which signs the device out. */
     data class Failed(val reason: SyncFailureReason) : AccountDeletionOutcome
 }
 

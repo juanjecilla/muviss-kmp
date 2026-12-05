@@ -47,6 +47,8 @@ internal class SyncBackendEntitlementSource(private val backend: SyncBackend) : 
     /** The user and a hash of the token: enough to change on every replacement without the token itself leaving `:core:sync`'s hands. */
     override val credentials: Flow<String?> = backend.session.map { session -> session?.let { "${it.userId}:${it.accessToken.hashCode()}" } }
 
+    override val account: Flow<String?> = backend.session.map { it?.userId }
+
     override suspend fun credentialsGrantUntil(): Long? = backend.syncGrantedUntil()
 
     override suspend fun fetchRecord(): Result<EntitlementRecord?> = backend.fetchEntitlement().map { record -> record?.let { EntitlementRecord(it.active, it.expiresAtEpochMs) } }

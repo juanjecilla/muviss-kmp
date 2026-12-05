@@ -132,8 +132,9 @@ interface SyncBackend {
 
     /**
      * Deletes the signed-in **account** and everything the server holds for it,
-     * then signs this device out. Irreversible. The device's own library is not
-     * touched here; what happens to it is [SyncEngine.deleteAccount]'s call.
+     * then signs this device out if that account is still the one signed in.
+     * Irreversible. The device's own library is not touched here; what happens
+     * to it is [SyncEngine.deleteAccount]'s call.
      *
      * [accountId] is the account the person asked to delete. If another one is
      * signed in by the time a request would go out, nothing is sent and this fails.
