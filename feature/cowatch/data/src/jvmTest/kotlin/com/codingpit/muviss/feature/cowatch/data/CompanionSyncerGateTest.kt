@@ -39,12 +39,16 @@ private class GateDispatchers(d: CoroutineDispatcher) : AppDispatchers {
     override val io = d
 }
 
-/** A signed-in session whose grant is [grantedUntil] (null: no `sync_until` claim); a renewal grants [renewedGrant]. */
+/**
+ * A signed-in session whose grant is [grantedUntil] (null: no `sync_until` claim); a renewal grants
+ * [renewedGrant], and runs [onRefresh] first so a test can sign another account in during it.
+ */
 private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant: Long? = null) : SyncBackend {
     val current = MutableStateFlow<SyncSession?>(
         SyncSession(SyncBackendId.SUPABASE, "me", null, "access", null, null),
     )
     var refreshes = 0
+    var onRefresh: () -> Unit = {}
     override val id = SyncBackendId.SUPABASE
     override val session: Flow<SyncSession?> = current
 
@@ -52,6 +56,7 @@ private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant:
 
     override suspend fun refreshSession(): Result<SyncSession> {
         refreshes++
+        onRefresh()
         grantedUntil = renewedGrant
         return Result.success(current.value!!)
     }
@@ -248,5 +253,22 @@ class CompanionSyncerGateTest {
 
         assertTrue(result.isFailure, "a cycle for an account that is no longer signed in is not a success")
         assertTrue(database.syncCursorQueries.selectAll().awaitAsList().none { it.seq == 42L })
+    }
+
+    @Test
+    fun `a renewal that hands back another account's session stops the cycle before the push`() = runTest {
+        // The renewal returns whatever session is stored, so a sign-in during it hands the cycle
+        // another account's credentials: rows stamped for "me" must not go out under them.
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = lapsed, renewedGrant = live)
+        backend.onRefresh = { backend.current.value = backend.current.value!!.copy(userId = "someone-else") }
+        val companion = ScriptedCompanionBackend()
+
+        val result = syncer(backend, companion).syncNow()
+
+        assertIs<CompanionAccountChangedException>(result.exceptionOrNull())
+        assertEquals(0, companion.pushes)
+        assertEquals(0, companion.pulls)
+        assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size, "the row stays waiting for its own account")
     }
 }

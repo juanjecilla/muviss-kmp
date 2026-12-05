@@ -83,6 +83,9 @@ internal class CompanionSyncer(
 
     private suspend fun cycle(me: String): CompanionSyncResult {
         if (!serverWillAcceptSync()) return CompanionSyncResult.NotEntitled
+        // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
+        // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
+        if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
         push(me).exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
