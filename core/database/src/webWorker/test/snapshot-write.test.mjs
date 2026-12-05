@@ -474,6 +474,33 @@ test("a WITH statement is a read unless it writes, on whole words only", () => {
   assert.equal(mutates("WITH c AS (SELECT 1) UPDATE t SET x = 1"), true);
 });
 
+// stripSqlComments must strip what the regex it replaced stripped, and must stay
+// linear on an unclosed `/*` followed by many more (the regex took quadratic time).
+test("comment stripping matches the regex it replaced, and is linear", () => {
+  const { run } = loadWorker();
+  const strip = (sql) => run(`stripSqlComments(${JSON.stringify(sql)})`);
+  const regex = (sql) => sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "");
+  const cases = [
+    "SELECT 1 -- trailing\nFROM t",
+    "/* block */ SELECT 1",
+    "SELECT /* a */ 1 /* b */ FROM t",
+    "/*/ still open */ SELECT 1",
+    "/* unclosed -- and a dash comment\nSELECT 1",
+    "-- only a comment",
+    "/* first */ /* second",
+    "SELECT '--not a comment?' FROM t",
+    "a /*/ b */ c",
+    "--\n/**/",
+    "/*a*/-- x\n/*b",
+  ];
+  for (const sql of cases) assert.equal(strip(sql), regex(sql), JSON.stringify(sql));
+
+  const pathological = "/*a".repeat(100_000);
+  const started = Date.now();
+  assert.equal(strip(pathological), pathological);
+  assert.ok(Date.now() - started < 1000, "stripping an unclosed /* run is linear");
+});
+
 // An INSERT OR IGNORE that ignored its row, or an UPDATE that matched none, changes
 // nothing the stored snapshot lacks, so it is not saved. DDL is always saved: its
 // change is invisible to total_changes(), and a migration must survive a reload.
