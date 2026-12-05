@@ -41,14 +41,15 @@ class WatchProviderCatalogTest {
     }
 
     @Test
-    fun each_media_type_is_cut_to_the_limit_before_merging() = runTest {
-        val movies = (1..5).map { provider(it, "Movie service $it") }
-        val series = (6..10).map { provider(it, "Series service $it") }
+    fun the_whole_catalogue_is_kept_and_nothing_is_cut_per_media_type() = runTest {
+        // #1286: "More services" shows TMDB's full list, storefronts included, so nothing is cut here.
+        val movies = (1..45).map { provider(it, "Movie service $it") }
+        val series = (46..50).map { provider(it, "Series service $it") }
         val catalog = FakeWatchProviderCatalog(mapOf("US:movie" to movies, "US:tv" to series))
 
-        val items = LoadServiceCatalogUseCase(catalog, perType = 2)("US").getOrThrow()
+        val items = LoadServiceCatalogUseCase(catalog)("US").getOrThrow()
 
-        assertEquals(listOf("1", "2", "6", "7"), items.map { it.value })
+        assertEquals((1..50).map { it.toString() }, items.map { it.value })
     }
 
     @Test

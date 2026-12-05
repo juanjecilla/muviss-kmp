@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.designsystem.component.TmdbKeyProblem
 import com.codingpit.muviss.core.testing.FakeFeatureFlags
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.TasteChoices
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -61,6 +63,17 @@ class OnboardingViewModelTest {
         val pages = pagesFor(canNotify = true, byokOffered = true, canBackUp = true)
         assertEquals(OnboardingPage.MUTED_GENRES, pages[pages.indexOf(OnboardingPage.TASTE) - 1])
         assertEquals(OnboardingPage.DONE, pages.last())
+    }
+
+    @Test
+    fun more_services_offers_TMDB_s_catalogue_minus_what_the_page_already_shows() {
+        val vm = viewModel()
+        taste.catalogue = listOf(TasteChoices.services.first(), TasteItem(TasteKind.SERVICE, "2", "Apple TV Store"))
+
+        vm.onMoreServices()
+
+        assertTrue(vm.state.value.moreServicesOpen)
+        assertEquals(listOf("2"), vm.state.value.moreServices.map { it.value })
     }
 
     @Test

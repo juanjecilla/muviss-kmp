@@ -123,6 +123,36 @@ class TasteProfileViewModelTest {
     }
 
     @Test
+    fun the_curated_services_come_first_and_TMDB_storefronts_only_behind_more_services() = runTest {
+        // A recorded-shape US list: two curated services (Netflix 8, Hulu 15), a storefront (Apple TV Store 2) and a channel (2100).
+        val listed = listOf(service("8", "Netflix"), service("2", "Apple TV Store"), service("15", "Hulu"), service("2100", "Some Channel"))
+        val (vm, _) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), FakeServices(mapOf("US" to listed)), region = "US")
+
+        val state = vm.state.first { it.moreServices.isNotEmpty() }
+
+        assertEquals(TasteCatalog.servicesFor("US").map { it.id }, state.services.map { it.item.id })
+        assertEquals(listOf("2", "2100"), state.moreServices.map { it.item.value })
+        assertFalse(state.moreServicesOpen)
+
+        vm.onMoreServices()
+
+        assertTrue(vm.state.value.moreServicesOpen)
+    }
+
+    @Test
+    fun a_saved_storefront_stays_in_the_main_list_and_is_not_repeated_under_more_services() = runTest {
+        val storefront = TasteItem(TasteKind.SERVICE, "2", "Apple TV Store")
+        val api = FakeTasteApi().apply { liked.value = listOf(storefront) }
+        val listed = listOf(service("8", "Netflix"), service("2", "Apple TV Store"), service("2100", "Some Channel"))
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), FakeServices(mapOf("US" to listed)), region = "US")
+
+        val state = vm.state.first { it.moreServices.isNotEmpty() }
+
+        assertTrue(state.services.single { it.item.id == storefront.id }.liked)
+        assertEquals(listOf("2100"), state.moreServices.map { it.item.value })
+    }
+
+    @Test
     fun a_genre_muted_after_load_is_disabled_without_a_reload() = runTest {
         val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog())
         assertFalse(vm.state.first { !it.loading }.tvGenres.single { it.item.value == "tv:10767" }.muted)
@@ -168,15 +198,16 @@ class TasteProfileViewModelTest {
     }
 
     @Test
-    fun the_editor_lists_the_services_tmdb_offers_in_the_region() = runTest {
-        val services = FakeServices(mapOf("ES" to listOf(service("119", "Amazon Prime Video"), service("8", "Netflix"))))
+    fun the_curated_list_for_the_region_comes_first_and_TMDB_s_other_services_wait_behind_more() = runTest {
+        val services = FakeServices(mapOf("ES" to listOf(service("119", "Amazon Prime Video"), service("8", "Netflix"), service("2241", "Movistar Plus+"))))
         val (vm, _) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "ES")
 
-        val state = vm.state.first { !it.loading }
+        val state = vm.state.first { it.moreServices.isNotEmpty() }
 
-        assertEquals(listOf("119", "8"), state.services.map { it.item.value }, "TMDB order is kept")
+        assertEquals(TasteCatalog.servicesFor("ES").map { it.id }, state.services.map { it.item.id })
         assertFalse(state.services.any { it.item.value == "15" }, "Hulu is not offered in Spain, so it is not listed")
         assertEquals("Amazon Prime Video", state.services.single { it.item.value == "119" }.item.label)
+        assertEquals(listOf("2241"), state.moreServices.map { it.item.value }, "only what the curated list does not already show")
     }
 
     @Test
@@ -190,7 +221,7 @@ class TasteProfileViewModelTest {
 
         val saved = state.services.single { it.item.value == "15" }
         assertTrue(saved.liked)
-        assertEquals(listOf("8", "15"), state.services.map { it.item.value })
+        assertEquals(TasteCatalog.servicesFor("ES").map { it.value } + "15", state.services.map { it.item.value })
     }
 
     @Test
@@ -224,11 +255,12 @@ class TasteProfileViewModelTest {
     fun changing_region_reloads_the_services_for_the_new_region() = runTest {
         val services = FakeServices(mapOf("US" to listOf(service("15", "Hulu")), "ES" to listOf(service("2241", "Movistar Plus+"))))
         val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "US")
-        assertEquals(listOf("15"), vm.state.first { !it.loading }.services.map { it.item.value })
+        assertEquals(TasteCatalog.servicesFor("US").map { it.id }, vm.state.first { !it.loading }.services.map { it.item.id })
 
         repository.settings.value = repository.settings.value.copy(region = "ES")
 
-        assertEquals(listOf("2241"), vm.state.value.services.map { it.item.value })
+        assertEquals(TasteCatalog.servicesFor("ES").map { it.id }, vm.state.value.services.map { it.item.id })
+        assertEquals(listOf("2241"), vm.state.value.moreServices.map { it.item.value })
         assertEquals(listOf("US", "US", "ES", "ES"), services.asked)
     }
 }

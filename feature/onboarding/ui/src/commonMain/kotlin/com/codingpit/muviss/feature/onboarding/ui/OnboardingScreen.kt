@@ -85,6 +85,7 @@ import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_notifications_title
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_skip
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_start
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_all_services
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_company
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_company_alone
@@ -95,6 +96,7 @@ import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_format_series
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_formats
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_more
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_more_services
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_10749
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_10751
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_taste_movie_genre_16
@@ -134,6 +136,7 @@ import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import org.jetbrains.compose.resources.stringResource
 
 const val ONBOARDING_SKIP_TAG = "onboardingSkip"
+const val ONBOARDING_TASTE_MORE_SERVICES_TAG = "onboardingTasteMoreServices"
 const val ONBOARDING_NEXT_TAG = "onboardingNext"
 const val ONBOARDING_BACK_TAG = "onboardingBack"
 const val ONBOARDING_START_TAG = "onboardingStart"
@@ -165,6 +168,7 @@ fun OnboardingScreen(
         onDismissKeyProblem = viewModel::dismissKeyProblem,
         onGenreMutedToggled = viewModel::onGenreMutedToggled,
         onTasteToggled = viewModel::onTasteToggled,
+        onMoreServices = viewModel::onMoreServices,
     )
 }
 
@@ -187,6 +191,7 @@ internal fun OnboardingContent(
     onDismissKeyProblem: () -> Unit,
     onGenreMutedToggled: (MutedGenreChoice, Boolean) -> Unit = { _, _ -> },
     onTasteToggled: (TasteItem, Boolean) -> Unit = { _, _ -> },
+    onMoreServices: () -> Unit = {},
 ) {
     val page = state.page ?: return
     Column(
@@ -217,6 +222,7 @@ internal fun OnboardingContent(
                 onDismissKeyProblem = onDismissKeyProblem,
                 onGenreMutedToggled = onGenreMutedToggled,
                 onTasteToggled = onTasteToggled,
+                onMoreServices = onMoreServices,
             )
         }
         Dots(count = state.pages.size, current = state.index)
@@ -249,6 +255,7 @@ private fun PageContent(
     onDismissKeyProblem: () -> Unit,
     onGenreMutedToggled: (MutedGenreChoice, Boolean) -> Unit,
     onTasteToggled: (TasteItem, Boolean) -> Unit,
+    onMoreServices: () -> Unit,
 ) {
     when (page) {
         OnboardingPage.WELCOME -> Plain(MuvissIcons.Library, Res.string.onboarding_welcome_title, Res.string.onboarding_welcome_body)
@@ -345,6 +352,14 @@ private fun PageContent(
             TasteGroup(Res.string.onboarding_taste_movie_genres, TasteChoices.movieGenres, state, onTasteToggled) { movieGenres.getValue(it) }
             TasteGroup(Res.string.onboarding_taste_tv_genres, TasteChoices.tvGenres, state, onTasteToggled) { tvGenres.getValue(it) }
             TasteGroup(Res.string.onboarding_taste_services, state.services, state, onTasteToggled) { it.label }
+            // TMDB's full catalogue, storefronts included, only when the person asks for it (#1286).
+            if (state.moreServicesOpen) {
+                TasteGroup(Res.string.onboarding_taste_all_services, state.moreServices, state, onTasteToggled) { it.label }
+            } else {
+                TextButton(onClick = onMoreServices, modifier = Modifier.testTag(ONBOARDING_TASTE_MORE_SERVICES_TAG)) {
+                    Text(stringResource(Res.string.onboarding_taste_more_services))
+                }
+            }
             TasteGroup(Res.string.onboarding_taste_company, companies.keys.toList(), state, onTasteToggled) { companies.getValue(it) }
             Spacer(Modifier.height(MuvissSpacing.s))
             PageText(stringResource(Res.string.onboarding_taste_more))

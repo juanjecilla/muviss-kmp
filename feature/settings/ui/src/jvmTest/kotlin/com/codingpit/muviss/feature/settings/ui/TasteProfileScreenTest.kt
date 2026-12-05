@@ -82,6 +82,21 @@ class TasteProfileScreenTest {
     }
 
     @Test
+    fun more_services_is_offered_only_when_the_live_catalogue_has_more_and_reports_the_tap() = runComposeUiTest {
+        var opened = false
+        val storefront = TasteOption(TasteItem(TasteKind.SERVICE, "2", "Apple TV Store"), liked = false, muted = false)
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                TasteProfileContent(state().copy(moreServices = listOf(storefront)), onToggle = {}, onMoreServices = { opened = true })
+            }
+        }
+
+        onNodeWithTag(TASTE_MORE_SERVICES_TAG).performClick()
+
+        assertTrue(opened)
+    }
+
+    @Test
     fun a_failed_genre_load_offers_a_retry() = runComposeUiTest {
         var retried = false
         setContent {
