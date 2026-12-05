@@ -83,8 +83,11 @@ class TickAddingToLibraryUseCase(
             // committed, to the stored copy and the in-memory one. Only a TV title has episodes to publish.
             if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) catalog.publish(mediaId, details.seasons)
         }
-        // A title that is not saved has no stored status, so detection judges it as incomplete when the tick has work to do.
-        val adding = before != LibraryState.SAVED
+        // Detection judges the title as incomplete before the tick: a title this write may add or restore has no
+        // stored status, or none that counts. It cannot be decided from [before]: the write reads presence again, and a
+        // removal can land between the two reads, so the restore would go unreported (#1314). Only a saved title with a
+        // complete status is judged complete, and that never depends on presence.
+        val adding = true
         when (tick) {
             is LibraryTick.Single -> detector.around(mediaId, true, { writes.toggle.leavesBehind(tick.episodeId, shown) }, adding, write)
             LibraryTick.Movie -> detector.around(mediaId, true, { writes.toggle.leavesBehind(EpisodeId.forMovie(mediaId)) }, adding, write)
