@@ -344,9 +344,16 @@ internal class SupabaseSyncBackend(
     }
 
     private suspend fun persist(session: SyncSession) {
-        sessionState.value = session
-        sessionStore.save(session)
-        restored = true
+        // Saved before it is published: a collector that restarts on new credentials (the entitlement
+        // flow's mapLatest) may be the very caller renewing, and publishing first would cancel this
+        // save, leaving the store with a refresh token the rotation already spent. Published even if
+        // the save fails, so the running process keeps the live session.
+        try {
+            sessionStore.save(session)
+        } finally {
+            sessionState.value = session
+            restored = true
+        }
     }
 
     private fun GoTrueSessionDto.toSession(): SyncSession = SyncSession(

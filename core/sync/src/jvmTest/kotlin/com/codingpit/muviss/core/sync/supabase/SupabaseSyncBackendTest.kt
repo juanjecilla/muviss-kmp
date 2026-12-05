@@ -424,6 +424,34 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_renewal_cancelled_by_its_own_new_credentials_still_saves_the_rotated_refresh_token() = runTest {
+        // The entitlement flow restarts its read on every new credentials value (mapLatest), and
+        // that read may be the one renewing: publishing first cancelled the save it was still in.
+        val saved = mutableListOf<SyncSession>()
+        val store = object : SyncSessionStore {
+            override suspend fun load(): SyncSession? = sessionExpiringAt(null)
+            override suspend fun save(session: SyncSession) {
+                delay(10)
+                saved += session
+            }
+
+            override suspend fun clear() = Unit
+        }
+        val (backend, _) = backend(store, FakeClock(1_000L)) { jsonOk(sessionBody) }
+        backend.session.first()
+        val renewal = launch { backend.refreshSession() }
+        val watcher = launch {
+            backend.session.first { it?.accessToken == "fresh-token" }
+            renewal.cancel()
+        }
+
+        renewal.join()
+        watcher.cancel()
+
+        assertEquals(listOf("refresh-2"), saved.map { it.refreshToken }, "the rotated token reached the store")
+    }
+
+    @Test
     fun a_failed_deletion_keeps_the_session() = runTest {
         val store = InMemorySessionStore(sessionExpiringAt(null))
         val (backend, _) = backend(store, FakeClock(1_000L)) { respond("""{"error":"delete failed"}""", HttpStatusCode.InternalServerError) }

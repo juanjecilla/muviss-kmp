@@ -30,12 +30,14 @@ class SupabaseEntitlementProviderTest {
         var refreshFailure: Throwable? = null
         var signOutOnRefreshFailure = false
         var fetchGate: CompletableDeferred<Unit>? = null
+        var onFetch: () -> Unit = {}
         val log = mutableListOf<String>()
 
         override suspend fun credentialsGrantUntil(): Long? = grantUntil
 
         override suspend fun fetchRecord(): Result<EntitlementRecord?> {
             log += "fetch"
+            onFetch()
             fetchGate?.await()
             return records.removeFirstOrNull()?.also { lastRecord = it } ?: lastRecord
         }
@@ -180,6 +182,15 @@ class SupabaseEntitlementProviderTest {
         assertEquals(PurchasePolling().maxAttempts, source.log.count { it == "fetch" })
         assertTrue("refresh" !in source.log)
         assertEquals(1_000L + 2_000L + 4_000L + 8_000L * 4, currentTime, "bounded: about forty seconds")
+    }
+
+    @Test
+    fun a_sign_out_while_polling_is_inactive_not_unknown() = runTest {
+        source.records += Result.success(null)
+        source.onFetch = { if (source.log.size == 1) source.credentials.value = null }
+
+        assertEquals(Entitlement.Inactive, provider.refreshAfterPurchase(), "no account is left to wait for")
+        assertEquals(1, source.log.count { it == "fetch" }, "no more reads once signed out")
     }
 
     @Test

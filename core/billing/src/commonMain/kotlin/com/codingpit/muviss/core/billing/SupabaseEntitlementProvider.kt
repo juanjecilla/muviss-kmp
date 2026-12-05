@@ -76,13 +76,16 @@ class SupabaseEntitlementProvider(
                 delay(wait)
                 wait = minOf(wait * 2, purchasePolling.maxDelayMs)
             }
+            // Signed out meanwhile, every later read fails for want of a session and would look like
+            // a row not there yet.
+            if (source.credentials.first() == null) return Entitlement.Inactive
             val record = source.fetchRecord().getOrElse { failure ->
                 if (failure is CancellationException) throw failure
                 null
             }
             if (record?.isActiveAt(clock.nowEpochMs()) == true) return renewAndRead()
         }
-        return Entitlement.Unknown
+        return if (source.credentials.first() == null) Entitlement.Inactive else Entitlement.Unknown
     }
 
     private suspend fun renewAndRead(): Entitlement {
