@@ -811,14 +811,59 @@ class ReleaseMergeCliTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
   end
 
-  # #882: the manual path pushes nothing to a release branch, so the commands that did are gone (usage errors).
-  def test_the_sync_and_union_commands_are_gone_and_are_usage_errors
-    %w[sync union].each do |command|
-      code, _out, err = cli(command, "release/1.4.0")
-      assert_equal 64, code, command
-      assert_includes err, "usage"
-    end
+  # #882: the manual path never pushes to a release branch, so `sync` is gone (a usage error). `union` is the
+  # manual path's verified union into main (#717, #854): it needs a branch and the head it was approved on.
+  def test_sync_is_gone_and_union_needs_a_branch_and_a_head
+    code, _out, err = cli("sync", "release/1.4.0")
+    assert_equal 64, code
+    assert_includes err, "usage"
+    code, _out, err = cli("union", "release/1.4.0")
+    assert_equal 64, code, err
+    code, _out, err = cli("union", "feature/x", @branch)
+    assert_equal 64, code, err
     assert_equal @branch, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "origin's branch is untouched"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
+  end
+
+  # #717 behaviour on the manual path: a CHANGELOG.md-only conflict is resolved with the Sunday union, verified
+  # before it is pushed to main, and nothing is pushed to the release branch.
+  def test_union_pushes_the_verified_union_to_main_and_not_the_branch
+    code, out, err = cli("union", "release/1.4.0", @branch)
+    assert_equal 0, code, err
+    commit = out.strip
+    assert_equal commit, git_in(@origin, "rev-parse", "refs/heads/main"), "main moved to the union"
+    assert_equal @branch, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "the release branch is untouched"
+    assert_equal [commit, @main, @branch].join(" "), git_in(@origin, "rev-list", "--parents", "-n", "1", commit)
+    changelog = git_in(@origin, "show", "#{commit}:CHANGELOG.md")
+    assert_includes changelog, "## 1.4.0"
+    assert_includes changelog, "## 1.3.0"
+    assert_equal "from the branch\n", git_in(@origin, "show", "#{commit}:feature.txt") + "\n"
+  end
+
+  def test_union_check_verifies_and_pushes_nothing
+    code, out, err = cli("union", "release/1.4.0", @branch, "--check")
+    assert_equal 0, code, err
+    refute_empty out.strip
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
+  end
+
+  def test_union_holds_a_conflict_outside_the_changelog_and_pushes_nothing
+    git("switch", "-q", "release/1.4.0")
+    write("app.txt", "from the branch\n")
+    git("commit", "-q", "-am", "branch: app.txt")
+    git("push", "-q", "origin", "release/1.4.0")
+    branch = git("rev-parse", "HEAD")
+    write_and_push_main_edit("app.txt", "from main\n")
+    code, _out, err = cli("union", "release/1.4.0", branch)
+    assert_equal 2, code
+    assert_includes err, "app.txt"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
+  end
+
+  def test_union_holds_a_branch_that_moved_since_it_was_read_and_pushes_nothing
+    code, _out, err = cli("union", "release/1.4.0", @base)
+    assert_equal 2, code
+    assert_includes err, "nothing was pushed"
     assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
   end
 
