@@ -9,6 +9,8 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -106,6 +108,7 @@ class SyncEngine(
     private val widgetRefresher: WidgetRefresher = AppWidgets,
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
+    private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -128,6 +131,15 @@ class SyncEngine(
      */
     private val syncMutex = Mutex()
 
+    /**
+     * Marks the coroutine that holds [syncMutex] for [deleteAccount]. Its erasure
+     * is Settings' "Delete all data", which takes [runIdle] itself (#645); a
+     * [Mutex] is not reentrant, so without this the erasure waited on its own
+     * caller for good. One instance per engine, compared by identity: another
+     * engine's marker, or a coroutine outside the deletion, still waits.
+     */
+    private val deletionHoldsLock = HeldSyncLock()
+
     /** The last time [syncNow] completed a full cycle, or null if it never has. Backs the profile screen's "last synced" label. */
     fun observeLastSyncedAt(): Flow<Long?> = database.appSettingsQueries.selectSettings()
         .asFlow()
@@ -139,7 +151,10 @@ class SyncEngine(
     override val lastFinishedAtEpochMs: Long? get() = lastFinished.value
 
     /** Waits for the cycle in flight, then holds [syncMutex] so no cycle starts until [block] returns. */
-    override suspend fun runIdle(block: suspend () -> Unit) = syncMutex.withLock { block() }
+    override suspend fun runIdle(block: suspend () -> Unit) {
+        if (currentCoroutineContext()[HeldSyncLock] === deletionHoldsLock) return block()
+        syncMutex.withLock { block() }
+    }
 
     /** A manual sync: what the "Sync now" button and the end of sign-in ask for. */
     suspend fun syncNow(): SyncOutcome = syncNow(SyncTrigger.Manual)
@@ -189,9 +204,19 @@ class SyncEngine(
      * Answers a [SyncOutcome.AccountChanged] and then syncs. A no-op resolution
      * if the owner is not actually different by now (another caller resolved it
      * first), so it is safe to call twice.
+     *
+     * Bound to the account signed in when this is called: if another one signs
+     * in before it runs, the choice is not applied and the answer is
+     * [SyncOutcome.AccountChanged] again. Like a cycle, it checks the grant
+     * (renewing credentials close to expiry) before Discard or Merge touches
+     * the library.
      */
-    suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual) { userId ->
+    suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual, boundToCaller = true) { userId ->
         guarded {
+            // Before either choice touches the library: Discard erases it and Merge marks it all for
+            // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
+            if (!serverWillAcceptSync()) return@guarded SyncOutcome.NotEntitled
+            sessionMovedFrom(userId)?.let { return@guarded it }
             val owner = currentOwner()
             if (owner != null && owner != userId) {
                 when (resolution) {
@@ -222,8 +247,23 @@ class SyncEngine(
     }
 
     /** Gates, then runs [block] with the signed-in account's id, one cycle at a time. */
-    private suspend fun serialised(trigger: SyncTrigger, block: suspend (userId: String) -> SyncOutcome): SyncOutcome = withContext(dispatchers.io) {
+    private suspend fun serialised(
+        trigger: SyncTrigger,
+        boundToCaller: Boolean = false,
+        block: suspend (userId: String) -> SyncOutcome,
+    ): SyncOutcome {
+        // Read on the caller's side, before the dispatch: a resolution is bound to the account that
+        // asked, and another one can sign in while the body waits to run.
         val session = backend.session.first()
+        return withContext(dispatchers.io) { gateAndRun(trigger, session, boundToCaller, block) }
+    }
+
+    private suspend fun gateAndRun(
+        trigger: SyncTrigger,
+        session: SyncSession?,
+        boundToCaller: Boolean,
+        block: suspend (userId: String) -> SyncOutcome,
+    ): SyncOutcome {
         val available = availability.isBackgroundAvailable()
         val switchOn = trigger.isAutomatic && available && syncAutomatically.first()
         // The entitlement gate can be a store lookup, so it is only asked once
@@ -236,7 +276,7 @@ class SyncEngine(
             signedIn = session != null,
             entitled = mayAsk && session != null && entitlementGate.isEntitled(),
         )
-        when (decision) {
+        return when (decision) {
             SyncDecision.Disabled -> SyncOutcome.Disabled
 
             SyncDecision.NotSignedIn -> SyncOutcome.NotSignedIn
@@ -253,6 +293,11 @@ class SyncEngine(
                     // The session read above is stale if the wait was for Delete all data, which
                     // signs out under this lock (#678). Read it again now the lock is held.
                     val current = backend.session.first() ?: return@withLock SyncOutcome.NotSignedIn
+                    // A choice the person made for one account (resolving an account change) must not
+                    // be applied to another that signed in while it waited for the lock.
+                    if (boundToCaller && current.userId != session?.userId) {
+                        return@withLock SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: current.userId, currentAccountId = current.userId)
+                    }
                     block(current.userId).also { lastFinished.value = clock.nowEpochMs() }
                 }
             }
@@ -267,6 +312,11 @@ class SyncEngine(
      */
     private suspend fun guarded(block: suspend () -> SyncOutcome): SyncOutcome = runCatching { block() }.getOrElse { failure ->
         if (failure is CancellationException) throw failure
+        // A refused push is the paywall only when the credentials that made it
+        // carry no live grant (ADR 0019). The same refusal answers a write the
+        // policy forbids for any other reason — a forged co-watch row is the
+        // known one — and that stays a failure.
+        if (failure.isWriteRefusal() && !credentialsGrantSync()) return@getOrElse SyncOutcome.NotEntitled
         val reason = SyncFailureReason.classify(failure)
         val detail = failure.message ?: failure::class.simpleName ?: "Sync failed"
         recordFailure(reason, detail)
@@ -274,6 +324,11 @@ class SyncEngine(
     }
 
     private suspend fun syncCycle(userId: String, beforePush: suspend () -> Unit = {}): SyncOutcome {
+        // Before anything, including adopting the account: a server that will
+        // refuse every push and answer every pull with nothing must not be
+        // talked to as though it were syncing (ADR 0019).
+        if (!serverWillAcceptSync()) return SyncOutcome.NotEntitled
+        sessionMovedFrom(userId)?.let { return it }
         database.syncStateQueries.ensureRow()
         val owner = currentOwner()
         when {
@@ -313,12 +368,160 @@ class SyncEngine(
         if (pulled > 0) refreshWidgets()
         if (touched.isNotEmpty()) refreshTitles(touched)
 
+        // The grant can lapse mid-cycle — a 401 renewal mid-pull mints a token
+        // without the claim — and an unentitled pull is `200 []`, which looks
+        // exactly like "nothing new". Whatever pages did arrive were real and
+        // stay applied; what must not happen is "last synced" advancing over
+        // a pull that could not see anything. Not renewed first: a renewal now
+        // could grant again and hide that the pages above were read without one.
+        if (!credentialsGrantSync()) return SyncOutcome.NotEntitled
+
         // "Last synced" answers "when did this device last complete a cycle",
         // and must advance even when the pull came back empty.
         val finishedAt = clock.nowEpochMs()
         database.appSettingsQueries.updateLastSyncedAt(finishedAt)
         database.syncStateQueries.recordSuccess(finishedAt)
         return SyncOutcome.Success(pushedCount = pushed, pulledCount = pulled, syncedAtEpochMs = finishedAt)
+    }
+
+    /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
+    private suspend fun credentialsExpireSoon(): Boolean = backend.session.first()?.expiresAtEpochMs?.let { clock.nowEpochMs() >= it - RENEW_BEFORE_EXPIRY_MS } ?: false
+
+    private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
+
+    /**
+     * Null while the session still belongs to [userId], the account this cycle started for. A renewal
+     * returns whatever session is stored, so a sign-in during it hands the cycle another account's
+     * credentials: the cycle stops there, before an owner check, a discard, a merge or a push.
+     */
+    private suspend fun sessionMovedFrom(userId: String): SyncOutcome? {
+        val current = backend.session.first()?.userId ?: return SyncOutcome.NotSignedIn
+        if (current == userId) return null
+        return SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: userId, currentAccountId = current)
+    }
+
+    /**
+     * Whether the server will accept this cycle at all. Credentials are minted
+     * with the grant they had at the time, so a purchase — on this device or on
+     * another — reaches the server's gate only through new ones. The engine
+     * only gets here once [EntitlementGate] has said yes, so credentials that
+     * say no are the stale ones: renew them once and ask again. A renewal that
+     * fails propagates (offline, or a dead session) and is reported as such.
+     *
+     * Credentials about to expire are renewed first even when they grant: the
+     * cycle's first request would renew them anyway, and a renewal without the
+     * claim must be found here, before a discard or merge touches the library.
+     */
+    private suspend fun serverWillAcceptSync(): Boolean {
+        // Expiry first, grant last: a renewal landing between the two reads would otherwise pair the
+        // old token's grant with the new token's expiry. Read last, the grant is the current token's.
+        if (!credentialsExpireSoon() && credentialsGrantSync()) return true
+        backend.refreshSession().getOrThrow()
+        return credentialsGrantSync()
+    }
+
+    private fun Throwable.isWriteRefusal(): Boolean {
+        var current: Throwable? = this
+        var depth = 0
+        while (current != null && depth < MAX_CAUSE_DEPTH) {
+            if (current is SyncWriteRefusedException) return true
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * Deletes the signed-in account and everything the server holds for it
+     * (ADR 0019), then erases this device's library, one cycle's lock held so no
+     * push can race it into a 409 on the vanished user.
+     *
+     * The device's library is **erased**, and the person is told so before this
+     * is called (the confirmation copy belongs to the UI that calls it),
+     * whoever owns it. Usually that is the deleted account, and keeping it would
+     * leave a copy of data the person asked to delete; it can also be another
+     * account's library not yet resolved after a sign-in over it, whose
+     * uploaded data stays on the server for that account. The erasure is the
+     * injected [AccountLocalDataEraser], which is Settings' "Delete all data",
+     * so the two cannot drift apart.
+     *
+     * The deletion is bound to the account signed in when this is called: if
+     * another one has signed in by the time it runs, nothing is deleted and the
+     * answer is [AccountDeletionOutcome.AccountChanged].
+     *
+     * Before the request goes out, a library that never synced is adopted by
+     * the account that asked, as its first sync would adopt it, so the library
+     * has an owner on disk whatever happens next, a killed process included.
+     *
+     * The erasure runs only after the server confirms, and a failed server call
+     * leaves the library's data untouched. It can still sign the device out: a
+     * 401 renews the session, and a refresh token the server rejects clears it,
+     * as any renewal does. If the server confirmed but the local erasure throws,
+     * the account is still gone, so the engine drops its cursors and last
+     * failure and reports [AccountDeletionOutcome.DeletedLocalDataNotErased]
+     * rather than a success. The erasure is one transaction, so the library
+     * keeps its owner unless it is erased: any other account that signs in next
+     * gets [SyncOutcome.AccountChanged] and chooses, instead of adopting the
+     * leftover library and uploading it unasked.
+     */
+    suspend fun deleteAccount(): AccountDeletionOutcome {
+        // Bound on the caller's side, before the dispatch and the wait: the person confirmed deleting
+        // *this* account, and another one can sign in while the body waits to run or a sync holds the lock.
+        val requestedBy = backend.session.first()?.userId ?: return AccountDeletionOutcome.NotSignedIn
+        return withContext(dispatchers.io) {
+            syncMutex.withLock {
+                withContext(deletionHoldsLock) { deleteAccountLocked(requestedBy) }
+            }
+        }
+    }
+
+    private suspend fun deleteAccountLocked(requestedBy: String): AccountDeletionOutcome {
+        val session = backend.session.first() ?: return AccountDeletionOutcome.NotSignedIn
+        if (session.userId != requestedBy) return AccountDeletionOutcome.AccountChanged
+        // On disk before the request goes out: a process killed once the server confirms runs nothing
+        // after it, and a library with no owner would be adopted and uploaded by the next account to
+        // sign in. Adopting is what this account's own first sync would do, so a failed deletion leaves
+        // nothing that sync would not have done anyway.
+        database.syncStateQueries.ensureRow()
+        if (currentOwner() == null) adoptAccount(requestedBy)
+        return backend.deleteAccount(requestedBy).fold(
+            onSuccess = { eraseAfterAccountDeleted() },
+            onFailure = { failure ->
+                if (failure is CancellationException) throw failure
+                AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
+            },
+        )
+    }
+
+    /**
+     * Runs once the server has confirmed the deletion. The library already has an owner on disk
+     * ([deleteAccountLocked] made sure of it before the request), and the erasure is one transaction,
+     * so neither a cancellation nor a process killed at any point here leaves a library the next
+     * sign-in would adopt. If the erasure does not complete, the deleted account's cursors and last
+     * failure are dropped, non-cancellably: the account is gone whatever the caller does.
+     */
+    private suspend fun eraseAfterAccountDeleted(): AccountDeletionOutcome {
+        val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull()
+        if (erasure == null) {
+            refreshWidgets()
+            return AccountDeletionOutcome.Deleted
+        }
+        withContext(NonCancellable) { forgetDeletedAccountsSyncState() }
+        if (erasure is CancellationException) throw erasure
+        refreshWidgets()
+        return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
+    }
+
+    /**
+     * The cursors and the last failure belonged to an account that no longer exists. The owner is
+     * left as it is on purpose: with none, the next sign-in would adopt this library and push it.
+     */
+    private suspend fun forgetDeletedAccountsSyncState() {
+        database.syncStateQueries.ensureRow()
+        database.transaction {
+            database.syncStateQueries.clearFailure()
+            changeLog.resetCursors()
+        }
     }
 
     private suspend fun currentOwner(): String? = database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId
@@ -365,6 +568,33 @@ class SyncEngine(
 }
 
 private const val OUTCOME_FAILED = "FAILED"
+private const val MAX_CAUSE_DEPTH = 8
+
+/** How close to expiry credentials are renewed before a cycle acts; the backend's own request leeway (SupabaseSyncBackend). */
+private const val RENEW_BEFORE_EXPIRY_MS = 60_000L
+
+/** The outcome of [SyncEngine.deleteAccount]. Copy keys off [Failed.reason]; there is no text to show. */
+sealed interface AccountDeletionOutcome {
+    /** The server deleted the account and its data, and this device is signed out and its library erased. */
+    data object Deleted : AccountDeletionOutcome
+
+    /**
+     * The server deleted the account and this device is signed out, but the
+     * local library could not be erased. The account is gone either way, so this
+     * is not [Failed]: the UI should say the account was deleted and offer
+     * "Delete all data" for the rest. [reason] says what went wrong, with no text.
+     */
+    data class DeletedLocalDataNotErased(val reason: SyncFailureReason) : AccountDeletionOutcome
+
+    /** There was no account to delete. */
+    data object NotSignedIn : AccountDeletionOutcome
+
+    /** Another account signed in before the deletion could start. Nothing was deleted; ask again. */
+    data object AccountChanged : AccountDeletionOutcome
+
+    /** Nothing was deleted (or the server cannot say it was). The library's data is untouched (one that never synced is now owned by the account, as its first sync would make it); the session too, unless its refresh token was rejected, which signs the device out. */
+    data class Failed(val reason: SyncFailureReason) : AccountDeletionOutcome
+}
 
 /** What [SyncEngine.observeStatus] reports; everything the Profile status line needs, and no copy. */
 data class SyncStatusSnapshot(
