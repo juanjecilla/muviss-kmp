@@ -37,13 +37,20 @@ import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+private const val TIMEOUT_MS = 5_000L
 
 private class TickImmediate(d: CoroutineDispatcher) : AppDispatchers {
     override val default = d
@@ -51,11 +58,16 @@ private class TickImmediate(d: CoroutineDispatcher) : AppDispatchers {
 }
 
 /** A library that holds one state for the title and records what the tick did to it. */
-private class StubLibrary(var state: LibraryState) : CollectionApi {
+private class StubLibrary(var state: LibraryState, private val removedJustAfterRead: Boolean = false) : CollectionApi {
     val added = mutableListOf<MediaId>()
     var restores = 0
 
-    override suspend fun presence(mediaId: MediaId): LibraryPresence = LibraryPresence(state, null)
+    /** Answers the state it held when asked; with [removedJustAfterRead], a removal lands right after this answer (#1314). */
+    override suspend fun presence(mediaId: MediaId): LibraryPresence {
+        val answer = state
+        if (removedJustAfterRead && state == LibraryState.SAVED) state = LibraryState.REMOVED
+        return LibraryPresence(answer, null)
+    }
 
     override suspend fun add(details: MediaDetails) {
         added += details.summary.id
@@ -93,7 +105,7 @@ class TickAddingToLibraryCatalogTest {
     private fun season(count: Int) = Season(1, "S1", (1..count).map(::episode))
     private fun details(seasons: List<Season>) = MediaDetails(MediaSummary(show, "Show"), seasons = seasons)
 
-    private class Rig(clock: FakeClock, library: StubLibrary, source: EpisodeCatalogSource) {
+    private class Rig(clock: FakeClock, library: StubLibrary, source: EpisodeCatalogSource, status: ((MediaId) -> WatchStatus?)? = null) {
         val database = inMemoryDatabase()
         val repository = SqlDelightProgressRepository(
             database.episodeProgressQueries,
@@ -104,6 +116,7 @@ class TickAddingToLibraryCatalogTest {
         )
         val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, TickImmediate(UnconfinedTestDispatcher()), clock)
         val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), store, DataEraseFence())
+        val detector = CompletionDetector(TitleStatusSource { id -> status?.invoke(id) })
         val tick = TickAddingToLibraryUseCase(
             repository,
             { library },
@@ -121,7 +134,7 @@ class TickAddingToLibraryCatalogTest {
                 recordPlay = RecordPlayUseCase(repository),
                 clock = clock,
             ),
-            CompletionDetector(TitleStatusSource { null }),
+            detector,
             cache,
         )
     }
@@ -157,6 +170,36 @@ class TickAddingToLibraryCatalogTest {
         assertNull(result)
         assertTrue(library.added.isEmpty())
         assertEquals(0, library.restores)
+    }
+
+    /**
+     * #1314: the library answers SAVED to the tick's first read, and the removal lands right after it. The status
+     * read then sees a removed title (no status), and the transaction restores it. The restore completes the show,
+     * so the tick must report it, not judge the title as complete-before because the first read said saved.
+     */
+    @Test
+    fun a_tick_that_restores_a_title_removed_mid_tick_still_reports_completion() = runTest {
+        val library = StubLibrary(LibraryState.SAVED, removedJustAfterRead = true)
+        val one = Season(1, "S1", listOf(episode(1)))
+        // Watched as soon as the one aired episode is seen, through the same status derivation the library uses.
+        // A removed title has no status; once the tick has restored and written, the one episode is seen.
+        val status = { _: MediaId ->
+            if (library.state == LibraryState.REMOVED) {
+                null
+            } else if (library.restores > 0) {
+                WatchStatus.FINISHED
+            } else {
+                WatchStatus.WATCHING
+            }
+        }
+        val rig = Rig(clock, library, NoNetwork, status)
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { rig.detector.completions.first() }
+
+        rig.tick(show, details(listOf(one)), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(1, library.restores)
+        // Bounded: a Completion that never comes fails here, not after the runner's own minute.
+        assertEquals(show, withTimeout(TIMEOUT_MS) { completion.await() }.mediaId)
     }
 
     @Test
