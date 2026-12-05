@@ -1,0 +1,14 @@
+-- The desktop "new version available" notice (#82, ADR 0041). The filename is the version this migrates FROM:
+-- 34.sqm takes a v34 database to v35 (fixture 35.db).
+--
+-- NUMBERING: re-checked against develop and the open PRs when this was written: 33 is the last migration on develop
+-- and no open PR claims 34. `verifyMigrations` cannot see a collision, so re-check it again before merging.
+--
+-- Three per-device columns on the singleton row, all NOT synced and NOT exported: whether this device asks GitHub for
+-- the latest release (off by default, so no install makes the request until the person turns it on), when it last
+-- asked (the once-a-day bound, stamped before the request so a failure is not retried until tomorrow), and the last
+-- stable version GitHub answered with (kept across a failed check so the notice does not blink off offline).
+-- `ADD COLUMN` with a DEFAULT fills existing rows with the same values a fresh install gets, so no UPDATE is needed.
+ALTER TABLE appSettings ADD COLUMN updateCheckEnabled INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;
+ALTER TABLE appSettings ADD COLUMN updateCheckedAtEpochMs INTEGER;
+ALTER TABLE appSettings ADD COLUMN updateLatestVersion TEXT;

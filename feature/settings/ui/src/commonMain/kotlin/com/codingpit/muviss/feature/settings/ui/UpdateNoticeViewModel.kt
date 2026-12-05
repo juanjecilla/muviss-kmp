@@ -1,0 +1,43 @@
+package com.codingpit.muviss.feature.settings.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.codingpit.muviss.core.common.crash.launchInReporting
+import com.codingpit.muviss.core.common.crash.launchReporting
+import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
+import com.codingpit.muviss.feature.settings.domain.ObserveUpdateNoticeUseCase
+import com.codingpit.muviss.feature.settings.domain.SetUpdateCheckEnabledUseCase
+import com.codingpit.muviss.feature.settings.domain.UpdateNotice
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+
+/** The desktop update notice's row in Settings > About (#82, ADR 0041). Only composed where the platform offers it. */
+class UpdateNoticeViewModel(
+    observe: ObserveUpdateNoticeUseCase,
+    private val setEnabled: SetUpdateCheckEnabledUseCase,
+    private val check: CheckForUpdatesUseCase,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(UpdateNotice())
+    val state: StateFlow<UpdateNotice> = _state.asStateFlow()
+
+    init {
+        observe()
+            .onEach { notice -> _state.update { notice } }
+            .launchInReporting(viewModelScope)
+        // Opening Settings is the only moment a check can run (ADR 0041). The use case decides whether it is due,
+        // so a visit inside the day, or with the switch off, touches nothing.
+        viewModelScope.launchReporting { check() }
+    }
+
+    /** Turning the switch on checks straight away when a check is due; turning it off makes no request. */
+    fun onToggled(enabled: Boolean) {
+        viewModelScope.launchReporting {
+            setEnabled(enabled)
+            if (enabled) check()
+        }
+    }
+}
