@@ -85,15 +85,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The migration-order check compares with origin/develop (#727).
+          # The migration-order check compares with the PR base or the pre-push tip (#727, #1281).
           fetch-depth: 0
 
       # A migration this change adds must sort after develop's newest (#727). The
       # test proves the check itself, so the check is not trusted on its own.
-      - name: Migrations sort after develop's
+      # A PR is judged against its base; a push (develop, main, release/*, hotfix/*) against the
+      # branch's tip before the push (#1281). Judging a push against itself passed vacuously.
+      - name: Migrations sort after their base's
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           scripts/ci/test/migration-order-test.sh
-          scripts/ci/check-migration-order.sh origin/develop
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            scripts/ci/check-migration-order.sh "origin/$BASE_REF"
+          else
+            scripts/ci/check-migration-order.sh --push "$BEFORE_SHA"
+          fi
 
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
