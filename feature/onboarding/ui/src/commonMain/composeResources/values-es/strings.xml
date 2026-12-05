@@ -84,6 +84,8 @@
     <string name="onboarding_taste_tv_genre_37">Western</string>
     <string name="onboarding_taste_tv_genre_10768">Guerra y política</string>
     <string name="onboarding_taste_services">Servicios que usas</string>
+    <string name="onboarding_taste_more_services">Más servicios</string>
+    <string name="onboarding_taste_all_services">Todos los servicios</string>
     <string name="onboarding_taste_company">Normalmente viendo con</string>
     <string name="onboarding_taste_company_alone">Solo</string>
     <string name="onboarding_taste_company_partner">Pareja</string>

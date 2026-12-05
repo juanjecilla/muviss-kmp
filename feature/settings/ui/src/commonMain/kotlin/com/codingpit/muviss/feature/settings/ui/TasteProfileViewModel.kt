@@ -35,8 +35,12 @@ data class TasteProfileUiState(
     /** TMDB's genre lists could not be fetched (offline). The fixed options still work; genres appear once a connection does. */
     val genresFailed: Boolean = false,
     val formats: List<TasteOption> = emptyList(),
-    /** The region's services from TMDB (#585), or the fixed list when TMDB could not supply one. */
+    /** The region's curated services (the fixed per-region list, #1285), plus any service the person saved that it does not list. */
     val services: List<TasteOption> = emptyList(),
+    /** TMDB's full live catalogue minus what [services] already offers: storefronts and channels included (#1286). Behind "More services". */
+    val moreServices: List<TasteOption> = emptyList(),
+    /** Whether the person opened [moreServices]. */
+    val moreServicesOpen: Boolean = false,
     val languages: List<TasteOption> = emptyList(),
     val companies: List<TasteOption> = emptyList(),
 )
@@ -64,8 +68,9 @@ class TasteProfileViewModel(
     private var genresFailed = false
     private var loaded = false
 
-    /** The region's services, or null while unknown or unavailable (then the fixed list is offered). */
+    /** TMDB's live catalogue for the region, or null while unknown or unavailable. Offered only behind "More services" (#1286). */
     private var serviceCatalog: List<TasteItem>? = null
+    private var moreServicesOpen = false
 
     /** The region the editor is for; picks the fixed list offered when TMDB could not supply one (#1285). */
     private var region: String = SupportedLocales.DEFAULT_REGION
@@ -102,6 +107,12 @@ class TasteProfileViewModel(
         viewModelScope.launchReporting { api.setLiked(option.item, liked = !option.liked) }
     }
 
+    /** Shows TMDB's full catalogue, storefronts and channels included, behind the "More services" action (#1286). */
+    fun onMoreServices() {
+        moreServicesOpen = true
+        publish()
+    }
+
     /** Asks TMDB for the genres again, after a failed load: the offline line promises they appear once online. */
     fun retryGenres() {
         viewModelScope.launchReporting { loadCatalog() }
@@ -132,6 +143,8 @@ class TasteProfileViewModel(
                 genresFailed = genresFailed,
                 formats = fixedOptions(TasteCatalog.formats),
                 services = serviceOptions(),
+                moreServices = moreServiceOptions(),
+                moreServicesOpen = moreServicesOpen,
                 languages = fixedOptions(TasteCatalog.languages),
                 companies = fixedOptions(TasteCatalog.companies),
             )
@@ -152,15 +165,24 @@ class TasteProfileViewModel(
     private fun fixedOptions(items: List<TasteItem>): List<TasteOption> = items.map { option(it) }
 
     /**
-     * The region's services, plus any liked service it did not list. A service the person saved
-     * (for example one TMDB lists for another region, or one from the fixed list) must still show,
-     * so it can be unliked; dropping it would silently lose a choice.
+     * The curated list for the region (#1285), offered first, plus any liked service it does not list. A service the
+     * person saved (for example one from another region's list) must still show, so it can be unliked; dropping it
+     * would silently lose a choice. The live catalogue is never mixed in here (#1286).
      */
     private fun serviceOptions(): List<TasteOption> {
-        val offered = serviceCatalog ?: TasteCatalog.servicesFor(region)
-        val offeredIds = offered.mapTo(hashSetOf()) { it.id }
-        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in offeredIds }
-        return (offered + savedOnly).map { option(it) }
+        val curated = TasteCatalog.servicesFor(region)
+        val curatedIds = curated.mapTo(hashSetOf()) { it.id }
+        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in curatedIds }
+        return (curated + savedOnly).map { option(it) }
+    }
+
+    /**
+     * TMDB's live catalogue minus what [serviceOptions] already shows, so a service appears once. Empty until the
+     * catalogue loads, and empty offline, when the action has nothing to open.
+     */
+    private fun moreServiceOptions(): List<TasteOption> {
+        val shown = serviceOptions().mapTo(hashSetOf()) { it.item.id }
+        return serviceCatalog.orEmpty().filter { it.id !in shown }.map { option(it) }
     }
 
     private fun option(item: TasteItem): TasteOption {

@@ -110,7 +110,7 @@ val settingsDataModule: Module = module {
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
     factory { SetTasteItemUseCase(get(), mutedGenreKeys(get())) }
-    single<TasteProfileApi> { DefaultTasteProfileApi(get(), get()) }
+    single<TasteProfileApi> { DefaultTasteProfileApi(get(), get(), get()) }
     factory { DeleteAllDataUseCase(get()) }
     single<FeatureFlags> { AppSettingsFeatureFlags(get(), get(), get(), get()) }
     single<NextPickPreferences> { AppSettingsNextPickPreferences(get(), get(), get()) }
