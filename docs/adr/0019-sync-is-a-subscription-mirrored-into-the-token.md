@@ -124,10 +124,9 @@ owner for the next sign-in to take. The confirmation says so before the
 call. If the server confirmed and the erase then fails, the account is still
 gone, so the outcome says that (`DeletedLocalDataNotErased`) rather than
 reporting a failure the person would retry against an account that no longer
-exists. If the caller is cancelled during the erase, there is no outcome: the
-cancellation propagates as usual, and the device is left as after a failed
-erase (signed out, the library kept with its owner, the deleted account's
-cursors dropped), so a later "Delete all data" finishes the job.
+exists. Cancelling the caller once the server has confirmed does not stop the
+erase, which runs non-cancellable like "Delete all data"; the caller gets the
+cancellation rather than an outcome.
 
 ## When the account changes
 
