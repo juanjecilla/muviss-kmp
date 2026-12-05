@@ -904,6 +904,13 @@ retry_run 9 "Compilation error. See log for more details"
 expect_eq "any other failure is not retried" "$(grep -c run "$calls")" "1"
 rm -f "$fake" "$calls"
 
+echo "release-forward.yml runs the script from the base revision (ci hardening)"
+fwd="$REPO_ROOT/.github/workflows/release-forward.yml"
+expect_eq "the checkout is the base revision" "$(grep -c 'ref: ${{ github.event.pull_request.base.sha }}' "$fwd")" "1"
+expect_eq "no checkout is the merged commit" "$(grep -c 'ref: .*merge_commit_sha' "$fwd")" "0"
+expect_eq "the checkout persists no credential" "$(grep -c 'persist-credentials: false' "$fwd")" "1"
+expect_eq "the checkout takes no token" "$(grep -c '^ *token: ' "$fwd")" "0"
+
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
