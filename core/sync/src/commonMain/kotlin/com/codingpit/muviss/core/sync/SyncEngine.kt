@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -435,7 +436,12 @@ class SyncEngine(
     private suspend fun eraseAfterAccountDeleted(deletedAccountId: String): AccountDeletionOutcome {
         val owner = currentOwner()
         val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull()
-        if (erasure is CancellationException) throw erasure
+        if (erasure is CancellationException) {
+            // The account is gone either way; whatever is left of the library must still not be
+            // adopted by the next sign-in, so the owner is recorded before the cancellation goes on.
+            withContext(NonCancellable) { forgetDeletedAccountsSyncState(owner = owner ?: deletedAccountId) }
+            throw erasure
+        }
         if (erasure == null) {
             refreshWidgets()
             return AccountDeletionOutcome.Deleted

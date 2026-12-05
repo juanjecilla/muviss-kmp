@@ -6,6 +6,7 @@ import app.cash.sqldelight.async.coroutines.synchronous
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -14,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -255,6 +257,22 @@ class SyncEngineEntitlementTest {
         val next = failingEngine.syncNow()
         assertEquals(SyncOutcome.AccountChanged(previousAccountId = FAKE_SESSION.userId, currentAccountId = "someone-else"), next)
         assertTrue(backend.pushes.isEmpty(), "nothing is uploaded to the new account")
+    }
+
+    @Test
+    fun a_library_that_never_synced_is_owned_by_the_deleted_account_when_the_erasure_is_cancelled() = runTest {
+        seedDirtyEntry()
+        val cancelledEngine = SyncEngine(
+            backend,
+            database,
+            ImmediateDispatchers(UnconfinedTestDispatcher()),
+            clock,
+            localDataEraser = AccountLocalDataEraser { throw CancellationException("left the screen") },
+        )
+
+        assertFailsWith<CancellationException> { cancelledEngine.deleteAccount() }
+
+        assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId, "the next sign-in is asked, not handed the library")
     }
 
     @Test
