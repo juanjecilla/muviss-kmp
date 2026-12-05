@@ -62,16 +62,18 @@ jobs:
             echo "::warning::Empty diff against origin/${BASE_REF}; running every red fixture."
             decide_all
           fi
-          # Changes that can move any fixture: the Gradle wrapper, the version catalogue
-          # (AGP, Kotlin, Detekt, SQLDelight, licensee), the build-logic convention, and this file.
-          SHARED='^(gradle/|gradlew|build-logic/|\.github/workflows/red-fixtures\.yml$)'
+          # Every fixture reads its tool versions from the catalogue, so a bump there is a real trigger.
+          # The wrapper is the build's Gradle, and this file is the gate itself. Other gradle/ churn
+          # (verification metadata, on nearly every dependency PR) does not move any fixture.
+          SHARED='^(gradle/libs\.versions\.toml$|gradle/wrapper/|gradlew$|\.github/workflows/red-fixtures\.yml$)'
           decide() { # name, the fixture's own paths
             if grep -E "$SHARED|$2" <<< "$changed" > /dev/null; then echo "$1=true" >> "$GITHUB_OUTPUT"; else echo "$1=false" >> "$GITHUB_OUTPUT"; fi
           }
-          decide licensee '^(scripts/ci/test/licensee-allow-list-red-test\.sh|app/(androidApp|desktopApp|webApp|shared)/build\.gradle\.kts$)'
+          decide licensee '^(scripts/ci/test/licensee-allow-list-red-test\.sh|build-logic/src/main/kotlin/muviss\.licensee\.gradle\.kts$)'
           decide lint '^(scripts/ci/test/android-lint-a11y-red-test\.sh|app/androidApp/(build\.gradle\.kts|lint-baseline\.xml)$)'
           decide migrations '^(scripts/ci/test/verify-migrations-red-test\.sh|core/database/)'
-          decide detekt '^(scripts/ci/test/detekt-custom-rules-red-test\.sh|config/detekt/|detekt-rules/)'
+          # build-logic is here, not in the others: the :detekt-rules jar is built by the root build.
+          decide detekt '^(scripts/ci/test/detekt-custom-rules-red-test\.sh|config/detekt/|detekt-rules/|build-logic/)'
           echo "Changed files:"
           while IFS= read -r f; do echo "  $f"; done <<< "$changed"
 
