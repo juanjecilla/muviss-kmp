@@ -11,11 +11,12 @@
 # phased-release bookkeeping (fastlane/ios_train.rb decides on them).
 #
 #   ruby fastlane/release_stages.rb schedule YYYY-MM-DD        cut date -> dates, JSON
-#   ruby fastlane/release_stages.rb render VERSION YYYY-MM-DD  the issue body for a fresh cut
+#   ruby fastlane/release_stages.rb render VERSION YYYY-MM-DD [SLOT [adopted]]  the issue body for a fresh cut
 #   ruby fastlane/release_stages.rb plan FILE.json             the train's stagger decision
 #   ruby fastlane/release_stages.rb cut-in-slot FILE.json SLOT the version SLOT already cut, if any (#1169)
 #
 # plan's FILE.json: {"open": ["1.1.0"], "issues": [{"title": "...", "body": "..."}]}
+# cut-in-slot's FILE.json adds "branches": {"1.1.0": "2026-10-12"}, the slot each release branch records (#1250).
 require "date"
 require "json"
 
@@ -68,8 +69,10 @@ module ReleaseStages
     "#{TITLE_PREFIX}#{version}"
   end
 
-  def new_state(version, cut_on)
-    schedule(cut_on).merge(
+  # `slot` is the train slot the version was cut for (#1249): written only when given, so a marker without it
+  # keeps the cut_on rule. `adopted` marks an issue made for a branch the train did not cut (#1178).
+  def new_state(version, cut_on, slot: nil, adopted: false)
+    state = schedule(cut_on).merge(
       "version" => version,
       "stage" => INTERNAL,
       "rc_tag" => nil,
@@ -79,6 +82,9 @@ module ReleaseStages
       "holds" => [],
       IOS_KEY => new_ios_state,
     )
+    state["slot"] = iso(to_date(slot)) if slot
+    state["adopted"] = true if adopted
+    state
   end
 
   # iOS's own track. `beta_done_on` is the Sunday the RC was submitted to Beta
@@ -218,6 +224,8 @@ module ReleaseStages
     lines << ""
     lines << "Stage: **#{state['stage']}**. Milestone: `#{state['version']}`. Release branch: `release/#{state['version']}`."
     lines << ""
+    lines << slot_line(state) if state.key?("slot") || state["adopted"]
+    lines << "" if state.key?("slot") || state["adopted"]
     lines << "| Step | Date (UTC) | Status |"
     lines << "|---|---|---|"
     lines << "| #{STEP_NAMES[INTERNAL]} (cut) | #{state['cut_on']} | #{status_of(state, INTERNAL)} |"
@@ -231,6 +239,12 @@ module ReleaseStages
     lines.concat(ios_render_lines(state))
     lines << "Gates, the schedule and the rules: docs/RELEASING.md (staged releases). Edit the marker only to move a date."
     lines.join("\n") + "\n"
+  end
+
+  def slot_line(state)
+    return "Adopted: the release branch was not cut by the train for a slot, so it is no slot's cut." if state["adopted"]
+
+    "Cut for the #{state['slot']} train slot."
   end
 
   # The iOS section of the issue. A marker with no iOS track says so, rather
@@ -324,11 +338,12 @@ module ReleaseStages
     { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable }
   end
 
-  # #1169: the version this slot already cut, or nil. A release issue whose `cut_on` is on or after the
-  # slot's scheduled date was cut for this slot: a late scheduled run, or a manual dispatch, that starts
-  # after it must not read the version it just cut as a stagger hold. Last week's version still in
-  # internal has an earlier `cut_on`, so it stays a hold. A newer cut wins when there are several.
-  def cut_in_slot(issues:, slot:)
+  # #1169: the version this slot already cut, or nil. A release issue that records this slot, exactly, and was
+  # not adopted, is the slot's cut (#1249). An adopted issue never is (#1178). An issue written before the slot
+  # field keeps the rule it was written under: its cut_on on or after the slot's scheduled date. A release
+  # branch whose first commit records this slot is the slot's cut too, even when its issue never landed: a
+  # retry after a failed issue creation finds its own branch (#1250). A newer cut wins when there are several.
+  def cut_in_slot(issues:, slot:, branch_slots: {})
     slot_date = to_date(slot)
     cuts = issues.filter_map do |issue|
       state = begin
@@ -336,12 +351,26 @@ module ReleaseStages
       rescue JSON::ParserError
         nil
       end
-      next unless state.is_a?(Hash) && state["cut_on"] && state["version"]
+      next unless state.is_a?(Hash) && state["version"] && issue_cut_in_slot?(state, slot_date)
 
-      cut = marker_date(state["cut_on"])
-      [cut, state["version"]] if cut && cut >= slot_date
+      [marker_date(state["cut_on"]) || slot_date, state["version"]]
     end
-    cuts.max_by(&:first)&.last
+    return cuts.max_by(&:first)&.last if cuts.any?
+
+    branch_cut_in_slot(branch_slots, slot_date)
+  end
+
+  def issue_cut_in_slot?(state, slot_date)
+    return marker_date(state["slot"]) == slot_date && state["adopted"] != true if state.key?("slot")
+    return false if state["adopted"] == true
+
+    cut = marker_date(state["cut_on"])
+    !cut.nil? && cut >= slot_date
+  end
+
+  def branch_cut_in_slot(branch_slots, slot_date)
+    versions = Hash(branch_slots).filter_map { |version, recorded| version if marker_date(recorded) == slot_date }
+    versions.max_by { |version| version.to_s.split(".").map(&:to_i) }
   end
 
   # The shared reader for a date a marker holds. A marker is hand-editable, and an impossible date
@@ -423,17 +452,19 @@ if __FILE__ == $PROGRAM_NAME
   when "schedule"
     puts JSON.pretty_generate(ReleaseStages.schedule(args.fetch(0)))
   when "render"
-    version, cut_on = args
-    puts ReleaseStages.render(ReleaseStages.new_state(version, cut_on))
+    version, cut_on, slot, adopted = args
+    slot = nil if slot.to_s.empty?
+    puts ReleaseStages.render(ReleaseStages.new_state(version, cut_on, slot: slot, adopted: adopted == "adopted"))
   when "plan"
     input = JSON.parse(File.read(args.fetch(0)))
     puts JSON.generate(ReleaseStages.plan(open: input.fetch("open"), issues: input.fetch("issues")))
   when "cut-in-slot"
     input = JSON.parse(File.read(args.fetch(0)))
-    version = ReleaseStages.cut_in_slot(issues: input.fetch("issues"), slot: args.fetch(1))
+    version = ReleaseStages.cut_in_slot(issues: input.fetch("issues"), slot: args.fetch(1),
+                                        branch_slots: input.fetch("branches", {}))
     puts version if version
   else
-    warn "usage: release_stages.rb schedule DATE | render VERSION DATE | plan FILE.json | cut-in-slot FILE.json SLOT"
+    warn "usage: release_stages.rb schedule DATE | render VERSION DATE [SLOT [adopted]] | plan FILE.json | cut-in-slot FILE.json SLOT"
     exit 2
   end
 end
