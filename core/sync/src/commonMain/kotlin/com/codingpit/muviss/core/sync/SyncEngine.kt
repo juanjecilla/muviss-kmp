@@ -437,9 +437,11 @@ class SyncEngine(
      * push can race it into a 409 on the vanished user.
      *
      * The device's library is **erased**, and the person is told so before this
-     * is called (the confirmation copy belongs to the UI that calls it). A
-     * deleted account's library cannot be synced to anyone, and keeping it would
-     * leave a copy of data the person asked to delete. The erasure is the
+     * is called (the confirmation copy belongs to the UI that calls it),
+     * whoever owns it. Usually that is the deleted account, and keeping it would
+     * leave a copy of data the person asked to delete; it can also be another
+     * account's library not yet resolved after a sign-in over it, whose
+     * uploaded data stays on the server for that account. The erasure is the
      * injected [AccountLocalDataEraser], which is Settings' "Delete all data",
      * so the two cannot drift apart.
      *

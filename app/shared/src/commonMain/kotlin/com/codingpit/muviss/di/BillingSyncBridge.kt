@@ -6,7 +6,9 @@ import com.codingpit.muviss.core.billing.EntitlementSource
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.SyncBackend
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -44,8 +46,16 @@ val billingSyncBridgeModule: Module = module {
  * server's row and a session refresh, all through the backend's single session.
  */
 internal class SyncBackendEntitlementSource(private val backend: SyncBackend) : EntitlementSource {
-    /** The user and a hash of the token: enough to change on every replacement without the token itself leaving `:core:sync`'s hands. */
-    override val credentials: Flow<String?> = backend.session.map { session -> session?.let { "${it.userId}:${it.accessToken.hashCode()}" } }
+    /**
+     * The user and a generation that counts every distinct session this collection has seen. A
+     * replacement is a new generation by construction (sessions are compared whole, token included),
+     * where a hash of the token could collide; and the token itself never leaves `:core:sync`'s hands.
+     * Generations are per collection, which is all an opaque marker compared within one stream needs.
+     */
+    override val credentials: Flow<String?> = flow {
+        var generation = 0L
+        backend.session.distinctUntilChanged().collect { session -> emit(session?.let { "${it.userId}:${++generation}" }) }
+    }
 
     override val account: Flow<String?> = backend.session.map { it?.userId }
 

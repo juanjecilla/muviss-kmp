@@ -691,7 +691,9 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   /functions/v1/delete-account` with that account's token; if another account
   has signed in by then, nothing is sent. On 200 the session is cleared
   **locally** if it is still that account's (no `/logout`: the user is gone), and then this
-  device's library is **erased** through `AccountLocalDataEraser` — the same
+  device's library is **erased**, whoever owns it (it can be another account's,
+  signed in over and not yet resolved; what that account uploaded stays on the
+  server for it), through `AccountLocalDataEraser` — the same
   erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
   `accountDeletionBridgeModule` in `:app:shared`, the same join as
   `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the

@@ -17,7 +17,8 @@ import kotlinx.coroutines.flow.Flow
 interface EntitlementSource {
     /**
      * An opaque marker of the current credentials: null when signed out, and a
-     * new value whenever they are replaced (sign-in, sign-out, a refresh). The
+     * new value whenever they are replaced (sign-in, sign-out, a refresh), within
+     * one collection; markers from different collections need not compare. The
      * provider re-reads the entitlement on every change, because new
      * credentials can carry a new grant.
      */

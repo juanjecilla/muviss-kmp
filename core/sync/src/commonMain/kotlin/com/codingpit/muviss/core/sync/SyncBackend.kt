@@ -97,9 +97,11 @@ interface SyncBackend {
     suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit>
 
     /**
-     * Until when the current session's credentials let it sync, **as the
-     * server will judge them**, in epoch milliseconds — or null when they grant
-     * nothing, or there is no session. Credentials past their own expiry grant
+     * Until when the grant carried by the current session's credentials runs,
+     * **as the server will judge it**, in epoch milliseconds — or null when they
+     * grant nothing, or there is no session. It is the grant's deadline, not the
+     * credentials' own: those expire sooner and are renewed, and a renewal
+     * carries whatever grant the server holds then. Credentials past their own expiry grant
      * nothing whatever they claim: the server refuses them, and
      * their renewal may carry no grant. Reads only what the device holds; never
      * touches the network.

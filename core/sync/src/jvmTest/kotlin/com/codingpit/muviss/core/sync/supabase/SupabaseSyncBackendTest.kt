@@ -31,7 +31,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -213,11 +212,14 @@ class SupabaseSyncBackendTest {
             }
         }
 
+        val atClear = CompletableDeferred<Unit>()
+        backend.onClearWaitingForRefresh = { atClear.complete(Unit) }
         val push = launch { backend.push(oneDirtyEntry) }
         refreshing.await()
-        // On a real thread, given time to reach the refresh lock (or, without it, to finish).
         val signOut = launch(Dispatchers.Default) { backend.signOut() }
-        withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
+        // Checkpoint, not elapsed time: the sign-out is waiting for the renewal's lock (without the lock it
+        // never fires and this test hangs until it fails, instead of passing by luck).
+        atClear.await()
         answer.complete(Unit)
         push.join()
         signOut.join()
@@ -395,7 +397,7 @@ class SupabaseSyncBackendTest {
         val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
         val refreshing = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()
-        val deleted = CompletableDeferred<Unit>()
+        val atClear = CompletableDeferred<Unit>()
         val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
             when {
                 request.url.encodedPath.endsWith("/auth/v1/token") -> {
@@ -404,17 +406,17 @@ class SupabaseSyncBackendTest {
                     jsonOk(sessionBody)
                 }
 
-                else -> jsonOk("""{"deleted":"user-1"}""").also { deleted.complete(Unit) }
+                else -> jsonOk("""{"deleted":"user-1"}""")
             }
         }
 
+        backend.onClearWaitingForRefresh = { atClear.complete(Unit) }
         val refresh = launch { backend.refreshSession() }
         refreshing.await()
         val deletion = async(Dispatchers.Default) { backend.deleteAccount("user-1") }
-        // Checkpoint: the server has answered the deletion, so it is at its session clear. Without the
-        // lock that clear would run now and the renewal would then save the deleted account again.
-        deleted.await()
-        withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
+        // Checkpoint, not elapsed time: the server confirmed and the clear is waiting for the renewal's lock.
+        // Without the lock it never fires: the clear would run now and the renewal would save the account again.
+        atClear.await()
         assertTrue(deletion.isActive, "the clear waits for the renewal in flight")
         answer.complete(Unit)
         refresh.join()
@@ -431,7 +433,7 @@ class SupabaseSyncBackendTest {
         val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
         val refreshing = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()
-        val deleted = CompletableDeferred<Unit>()
+        val atClear = CompletableDeferred<Unit>()
         val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
             when {
                 request.url.encodedPath.endsWith("/auth/v1/token") -> {
@@ -440,16 +442,17 @@ class SupabaseSyncBackendTest {
                     jsonOk(sessionBody)
                 }
 
-                else -> jsonOk("""{"deleted":"user-1"}""").also { deleted.complete(Unit) }
+                else -> jsonOk("""{"deleted":"user-1"}""")
             }
         }
 
+        backend.onClearWaitingForRefresh = { atClear.complete(Unit) }
         val refresh = launch { backend.refreshSession() }
         refreshing.await()
         val reported = CompletableDeferred<Result<Unit>>()
         val deletion = launch(Dispatchers.Default) { reported.complete(backend.deleteAccount("user-1")) }
-        deleted.await()
-        withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
+        // Cancelled while the clear waits for the renewal's lock, after the server confirmed: not during the request.
+        atClear.await()
         deletion.cancel()
         answer.complete(Unit)
         refresh.join()
@@ -662,7 +665,6 @@ class SupabaseSyncBackendTest {
 
     private companion object {
         const val BASE_URL = "https://project.supabase.co"
-        const val SIGN_OUT_HEAD_START_MS = 300L
         const val REDIRECT = "muviss://auth-callback"
     }
 }

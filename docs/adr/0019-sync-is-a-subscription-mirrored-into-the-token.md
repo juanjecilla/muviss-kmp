@@ -107,9 +107,13 @@ outside the app; that is a page on the website that explains the in-app
 path and offers an email request, not a second implementation.
 
 **Deleting the account erases the device's library.** Signing out keeps it
-(below); deleting does not. Once the server has deleted the account, the
-library belongs to nobody who can sync it, and keeping a copy of data the
-person asked to delete would make the deletion a sign-out with extra steps.
+(below); deleting does not. The erase takes the whole local library, whoever
+owns it: usually that is the deleted account, whose data the person asked to
+remove, and keeping a copy would make the deletion a sign-out with extra steps.
+It can also be another account's, when the person signed in over it and has
+not chosen yet what to do with it (see "When the account changes"); that
+account can still sync, so what it had uploaded stays on the server for it,
+and only what it never uploaded goes with the device's copy.
 The erase is Settings' "Delete all data", reached through the same use case,
 so the two cannot diverge, and it runs only after the server confirms: a
 failed call leaves the library's data alone (it can still sign the device out,

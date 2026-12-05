@@ -78,6 +78,9 @@ internal class SupabaseSyncBackend(
     private val sessionState = MutableStateFlow<SyncSession?>(null)
     private val restoreMutex = Mutex()
     private val refreshMutex = Mutex()
+
+    /** Test checkpoint: runs when a sign-out or a confirmed deletion finds a renewal holding [refreshMutex] and waits for it. */
+    internal var onClearWaitingForRefresh: () -> Unit = {}
     private var restored = false
 
     /** The PKCE verifier for the OAuth attempt currently in flight, if any. See [beginOAuth]. */
@@ -115,11 +118,24 @@ internal class SupabaseSyncBackend(
 
     // Under the refresh lock: a refresh already in flight would otherwise finish after this and
     // persist() its new session, signing the device back in after the person chose to leave (#645).
-    override suspend fun signOut() = refreshMutex.withLock {
+    override suspend fun signOut() = withRefreshLockToClear {
         ensureRestored()
         sessionState.value?.let { current -> runCatching { auth.signOut(current.accessToken) } }
         sessionState.value = null
         sessionStore.clear()
+    }
+
+    /** [refreshMutex] for a session clear, telling [onClearWaitingForRefresh] when a renewal holds it. */
+    private suspend fun withRefreshLockToClear(block: suspend () -> Unit) {
+        if (!refreshMutex.tryLock()) {
+            onClearWaitingForRefresh()
+            refreshMutex.lock()
+        }
+        try {
+            block()
+        } finally {
+            refreshMutex.unlock()
+        }
     }
 
     /**
@@ -230,7 +246,7 @@ internal class SupabaseSyncBackend(
         }
         // The server has deleted the account: a cancellation from here on must not turn that into a
         // failure, or the engine skips erasing the library and recording its owner.
-        withContext(NonCancellable) { refreshMutex.withLock { if (sessionState.value?.userId == account) clearSession() } }
+        withContext(NonCancellable) { withRefreshLockToClear { if (sessionState.value?.userId == account) clearSession() } }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */
