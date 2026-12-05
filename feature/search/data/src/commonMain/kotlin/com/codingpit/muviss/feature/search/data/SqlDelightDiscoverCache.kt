@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.search.domain.DiscoverCache
 import com.codingpit.muviss.feature.search.domain.ForYouAnswer
 import com.codingpit.muviss.feature.search.domain.Saved
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
@@ -67,6 +68,14 @@ class SqlDelightDiscoverCache(
 
     override suspend fun savePopular(type: MediaType, page: Int, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) {
         write(popularKey(type, page), json.encodeToString(pageSerializer, result), fetchedAtEpochMs, language)
+    }
+
+    override suspend fun tasteGenre(genre: GenreKey, language: String): Saved<PagedResult<MediaSummary>>? = read(tasteKey(genre), language) { raw, at ->
+        Saved(json.decodeFromString(pageSerializer, raw), at)
+    }
+
+    override suspend fun saveTasteGenre(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) {
+        write(tasteKey(genre), json.encodeToString(pageSerializer, result), fetchedAtEpochMs, language)
     }
 
     override suspend fun forYou(seeds: List<MediaId>, language: String): List<ForYouAnswer>? = withContext(dispatchers.io) {
@@ -149,6 +158,9 @@ class SqlDelightDiscoverCache(
     private fun genresKey(type: MediaType) = "genres:${type.wireName}"
 
     private fun popularKey(type: MediaType, page: Int) = "popular:${type.wireName}:$page"
+
+    /** A liked genre's taste page (#406). Its own section, so it never evicts a Discover shelf or the "For you" copy. */
+    private fun tasteKey(genre: GenreKey) = "taste:${genre.type.wireName}:${genre.id}"
 
     /** The language is the one the run was made in, never the current one, so a copy is filed under what produced it. */
     private fun cacheKey(section: String, language: String) = "$section|$language"

@@ -22,7 +22,7 @@ import org.koin.dsl.module
 
 val searchUiModule: Module = module {
     // The motion switch is a flow, which the constructor-reflecting DSL cannot supply on its own.
-    viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get<FeatureFlags>().animationsEnabled) }
+    viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get<FeatureFlags>().animationsEnabled, taste = get()) }
     viewModelOf(::DiscoverIntroViewModel)
     viewModel { (id: MediaId) -> DetailViewModel(id, get(), DetailPeers(get(), get(), get(), get()), get(), get(), get(), get(), get<FeatureFlags>().tickAnimationsActive, get<FeatureFlags>().countSpecialsTowardProgress) }
     viewModel { (id: MediaId) -> AddToListViewModel(id, get()) }
