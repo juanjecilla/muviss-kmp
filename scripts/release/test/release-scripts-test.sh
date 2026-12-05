@@ -186,12 +186,31 @@ git -C "$ov" switch -q -c main "$ov_init"
 git -C "$ov" merge -q --no-ff --no-edit release/1.0.0 >/dev/null 2>&1; expect_eq "merges release/1.0.0 into main" "$?" "0"
 git -C "$ov" merge -q --no-ff --no-edit release/1.1.0 >/dev/null 2>&1; expect_eq "then release/1.1.0 merges into main with no conflict" "$?" "0"
 
+echo "start-release.sh --slot (#1250)"
+sl_origin="$(mktemp -d)"; git -C "$sl_origin" init -q --bare -b develop
+sl="$(new_repo)"; mkdir -p "$sl/scripts/release" "$sl/scripts/store" "$sl/fastlane/metadata/android/en-US" "$sl/fastlane/metadata/android/es-ES"
+cp "$SCRIPTS/start-release.sh" "$SCRIPTS/release-notes.sh" "$SCRIPTS/previous-release.sh" "$sl/scripts/release/"; cp "$REPO_ROOT/scripts/store/check-listing.sh" "$sl/scripts/store/"
+for l in en-US es-ES; do echo T >"$sl/fastlane/metadata/android/$l/title.txt"; echo S >"$sl/fastlane/metadata/android/$l/short_description.txt"; echo F >"$sl/fastlane/metadata/android/$l/full_description.txt"; done
+git -C "$sl" add -A; commit "$sl" "chore: init"; git -C "$sl" remote add origin "$sl_origin"; git -C "$sl" push -q origin develop
+commit "$sl" "feat(triage): snooze a card"; git -C "$sl" push -q origin develop
+(cd "$sl" && scripts/release/start-release.sh 1.2.0 --stagger-checked --slot 2026-12-07 >/dev/null 2>&1); expect_eq "--slot cuts the release" "$?" "0"
+expect_eq "the branch's first commit records its slot as a trailer" "$(git -C "$sl" log -1 --format='%(trailers:key=Muviss-Release-Slot,valueonly)' release/1.2.0)" "2026-12-07"
+git -C "$sl" switch -q develop; commit "$sl" "fix(search): after"; git -C "$sl" push -q origin develop
+(cd "$sl" && scripts/release/start-release.sh 1.3.0 --stagger-checked --slot 2026-13-01 >/dev/null 2>&1); expect_eq "an impossible --slot date is refused" "$?" "1"
+(cd "$sl" && scripts/release/start-release.sh 1.3.0 --stagger-checked --slot >/dev/null 2>&1); expect_eq "--slot without a date is refused" "$?" "1"
+(cd "$sl" && scripts/release/start-release.sh 1.3.0 --stagger-checked >/dev/null 2>&1); expect_eq "a cut without --slot still cuts (a hand cut)" "$?" "0"
+expect_eq "and records no slot trailer" "$(git -C "$sl" log -1 --format='%(trailers:key=Muviss-Release-Slot,valueonly)' release/1.3.0)" ""
+
 echo "release-issue.sh (ADR 0030)"
 # A fake gh: records every call, answers the reads the script makes.
 fakebin="$(mktemp -d)"
 cat >"$fakebin/gh" <<'FAKEGH'
 #!/bin/bash
 echo "gh $*" >>"$FAKE_GH_LOG"
+# A created issue's body is copied out before the script deletes it, when a test asks for it (FAKE_BODY_OUT).
+if [ "$1 $2" = "issue create" ] && [ -n "${FAKE_BODY_OUT:-}" ]; then
+  while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cp "$2" "$FAKE_BODY_OUT"; shift; done
+fi
 case "$*" in
   "issue list"*"title,body"*) printf '%s' "${FAKE_ISSUES_JSON:-[]}" ;;
   "issue list"*) printf '%s' "${FAKE_TITLES:-}" ;;
@@ -249,6 +268,39 @@ expect_eq "an impossible cut_on alone is not a cut and does not fail the lookup"
 : >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 >/dev/null)
 expect_eq "cut-in-slot reads the release issues with their bodies" "$(grep -c -- 'issue list --label release --state all' "$FAKE_GH_LOG")" "1"
 PATH="$fakebin:$PATH" "$SCRIPTS/release-issue.sh" bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
+# #1249 and #1178: an issue that records another slot, or was adopted, is not this slot's cut. One that records this
+# slot is, whatever its cut_on says.
+new_slot_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\",\"slot\":\"2026-11-23\"} -->"}]'
+expect_eq "#1249 a later-cut issue that records an earlier slot is not this slot's cut" "$(slot_cut "$new_slot_json" 2026-11-30)" ""
+adopted_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-30\",\"adopted\":true} -->"}]'
+expect_eq "#1178 an adopted issue dated on the slot's day is not the slot's cut" "$(slot_cut "$adopted_json" 2026-11-30)" ""
+own_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\",\"slot\":\"2026-11-30\"} -->"}]'
+expect_eq "#1249 an issue that records this slot is its cut, whatever its cut_on" "$(slot_cut "$own_json" 2026-11-30)" "1.8.0"
+# ensure records the slot it was cut for; adopt records the adoption (no slot: it was not cut for one).
+body_out="$(mktemp)"
+: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_TITLES="" FAKE_BODY_OUT="$body_out" PATH="$fakebin:$PATH" "$RI" ensure 1.9.0 2026-12-07 2026-12-07 >/dev/null)
+expect_eq "#1249 a new issue records the slot it was cut for" "$(grep -c -- '"slot":"2026-12-07"' "$body_out")" "1"
+expect_eq "and is not marked adopted" "$(grep -c -- '"adopted"' "$body_out")" "0"
+: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_TITLES="" FAKE_BODY_OUT="$body_out" PATH="$fakebin:$PATH" "$RI" adopt 1.1.0 >/dev/null)
+expect_eq "#1178 an adopted issue is marked adopted" "$(grep -c -- '"adopted":true' "$body_out")" "1"
+expect_eq "and records no slot" "$(grep -c -- '"slot"' "$body_out")" "0"
+expect_eq "and is dated from its branch's first commit" "$(grep -c -- '"cut_on":"2026-10-05"' "$body_out")" "1"
+# #1250: a release branch that records its slot is that slot's cut when its issue never landed (the create failed
+# after the push). A retry must find it, not adopt it and report a hold for the slot's own cut.
+r9="$(new_repo)"; mkdir -p "$r9/scripts/release" "$r9/fastlane"
+cp "$SCRIPTS/release-issue.sh" "$r9/scripts/release/"; cp "$REPO_ROOT/fastlane/release_stages.rb" "$r9/fastlane/"
+commit "$r9" "chore: init"; o9="$(mktemp -d)"; git -C "$o9" init -q --bare -b develop
+git -C "$r9" remote add origin "$o9"; git -C "$r9" push -q origin develop
+git -C "$r9" switch -q -c release/1.9.0; git -C "$r9" commit -q --allow-empty -m "chore(release): start 1.9.0" -m "Muviss-Release-Slot: 2026-12-07"
+git -C "$r9" push -q origin release/1.9.0; git -C "$r9" switch -q develop
+R9="$r9/scripts/release/release-issue.sh"
+slot_cut9() { (cd "$r9" && FAKE_ISSUES_JSON='[]' PATH="$fakebin:$PATH" "$R9" cut-in-slot "$1" 2>&1); }
+expect_eq "#1250 a branch that records this slot is its cut when no issue exists" "$(slot_cut9 2026-12-07)" "1.9.0"
+expect_eq "#1250 a branch that records another slot is not this slot's cut" "$(slot_cut9 2026-12-14)" ""
+body9="$(mktemp)"; cut9="$(cd "$r9" && PATH="$fakebin:$PATH" "$R9" cut-date 1.9.0)"
+(cd "$r9" && FAKE_TITLES="" FAKE_BODY_OUT="$body9" PATH="$fakebin:$PATH" "$R9" ensure 1.9.0 "$cut9" 2026-12-07 >/dev/null)
+expect_eq "#1250 the retry creates the missing issue with its slot" "$(grep -c -- '"slot":"2026-12-07"' "$body9")" "1"
+
 
 echo "version-code.sh (ADR 0030)"
 expect_eq "1.1.0-rc4 is 1010004" "$("$SCRIPTS/version-code.sh" v1.1.0-rc4)" "1010004"

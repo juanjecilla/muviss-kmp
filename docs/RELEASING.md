@@ -434,6 +434,22 @@ the schedule, the gates and where a fix goes.
   Scheduled runs read their workflow files and scripts from the default branch,
   which is `develop`, so a change to them takes effect on the first scheduled run
   after it merges there.
+- **A slot's cut is recorded, not inferred (#1249, #1178, #1250).** The train
+  cuts for a slot (its scheduled date) and records that slot in two places: the
+  release issue's marker (`"slot"`) and a `Muviss-Release-Slot:` trailer on the
+  branch's first commit (`start-release.sh --slot`). An issue is the slot's cut
+  only when its `slot` is that date and it is not marked `"adopted": true`. A
+  branch that records the slot is the slot's cut even with no issue, which is
+  what a retry after a failed issue creation finds: the retry creates the
+  missing issue and exits, instead of adopting its own branch and reporting a
+  stagger hold. An adopted issue (a hand-made branch, or one the train found
+  without its issue, `release-issue.sh adopt`) is never a slot's cut, so its
+  hold is reported again on the next run. A `cut_on` no longer decides the slot
+  for a new issue. Limits: an issue written before the `slot` field (and a branch
+  cut before the trailer) keeps the old `cut_on`-on-or-after rule, and nothing
+  backfills it, so an adopted issue of that age can still read as a cut; a
+  `slot` that is not a real date reads as no match and is not named by the
+  unreadable-date hold; a branch with no trailer is adopted as before.
 - **Ship release settles a `CHANGELOG.md`-only conflict by merging main into the
   release branch (#717, #882).** Before it waits, `ship-release.yml` runs
   `fastlane/release_merge.rb sync BRANCH` in the branch's checkout. When main and

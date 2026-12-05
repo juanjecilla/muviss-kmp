@@ -476,4 +476,90 @@ class ReleaseStagesTest < Minitest::Test
     assert_includes reason, "beta_on"
     assert_includes reason, "fix it so the train knows when this version is due"
   end
+
+  # #1249, #1178, #1250 (the slot record). A new release issue records the slot it was cut for, and an adopted
+  # one (a branch made by hand, or one the train found without its issue) records that it was adopted. Only an
+  # issue that records this exact slot, and was not adopted, is that slot's cut. An issue without a slot
+  # field (written before this) keeps the cut_on rule. A release branch whose first commit records its slot
+  # (Muviss-Release-Slot) is that slot's cut even when its issue was never created (a retry, #1250).
+  def slot_issue(version, cut_on, slot, adopted: false)
+    state = ReleaseStages.new_state(version, cut_on, slot: slot, adopted: adopted)
+    { "title" => ReleaseStages.title(version), "body" => ReleaseStages.render(state) }
+  end
+
+  def test_a_new_state_records_its_slot_and_an_adoption
+    state = ReleaseStages.new_state("1.9.0", "2026-12-07", slot: "2026-12-07")
+    assert_equal "2026-12-07", state["slot"]
+    refute state.key?("adopted")
+    adopted = ReleaseStages.new_state("1.8.0", "2026-12-01", adopted: true)
+    assert_equal true, adopted["adopted"]
+    refute adopted.key?("slot")
+    assert_equal adopted, ReleaseStages.parse(ReleaseStages.render(adopted))
+    assert_equal state, ReleaseStages.parse(ReleaseStages.render(state))
+  end
+
+  def test_1249_an_issue_cut_later_for_another_slot_is_not_this_slots_cut
+    # Cut for the 11-23 slot; a manual cut on 12-01 gives it a cut_on after 11-30. Its slot says it is not 11-30's.
+    issues = [slot_issue("1.7.0", "2026-12-01", "2026-11-23")]
+    assert_nil ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+    assert_includes ReleaseStages.plan(open: ["1.7.0"], issues: issues)["hold"], "1.7.0 still in internal"
+  end
+
+  def test_1249_an_issue_that_records_this_slot_is_its_cut_whatever_its_cut_on
+    issues = [slot_issue("1.8.0", "2026-12-01", "2026-11-30")]
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_1178_an_adopted_issue_is_not_a_cut_so_its_hold_is_reported_again
+    # A branch made by hand on the slot's day is adopted with that day as cut_on. Its first run reports the hold;
+    # a later run for the same slot must not read the adopted issue as the slot's cut and exit quietly.
+    issues = [slot_issue("1.8.0", "2026-11-30", nil, adopted: true)]
+    assert_nil ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+    assert_includes ReleaseStages.plan(open: ["1.8.0"], issues: issues)["hold"], "1.8.0 still in internal"
+    assert_nil ReleaseStages.cut_in_slot(issues: [slot_issue("1.8.0", "2026-11-30", "2026-11-30", adopted: true)],
+                                         slot: "2026-11-30")
+  end
+
+  def test_1250_a_branch_that_records_this_slot_is_its_cut_when_its_issue_never_landed
+    assert_equal "1.9.0", ReleaseStages.cut_in_slot(issues: [], slot: "2026-12-07", branch_slots: { "1.9.0" => "2026-12-07" })
+  end
+
+  def test_1250_a_branch_that_records_another_slot_is_not_this_slots_cut
+    assert_nil ReleaseStages.cut_in_slot(issues: [], slot: "2026-12-07", branch_slots: { "1.9.0" => "2026-11-30" })
+  end
+
+  def test_1250_the_cli_reads_the_branch_slots_from_the_input_file
+    path = File.join(Dir.tmpdir, "cut-in-slot-branches-#{Process.pid}.json")
+    File.write(path, JSON.generate("issues" => [], "branches" => { "1.9.0" => "2026-12-07" }))
+    script = File.expand_path("../release_stages.rb", __dir__)
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-12-07")
+    assert status.success?, err
+    assert_equal "1.9.0\n", out
+  ensure
+    File.delete(path) if path && File.exist?(path)
+  end
+
+  # The readers and writers of a marker that carries the new fields keep them: the iOS track, the promote
+  # rewrite and the merge of two writers all go through the same hash, so an unknown key must survive each.
+  def test_the_slot_and_adopted_fields_survive_a_rewrite_by_another_writer
+    marker = base_state.merge("slot" => "2026-10-12", "adopted" => true)
+    issue = MarkerIssue.new(ReleaseStages.render(marker))
+    record = { "number" => 7, "body" => issue.body }
+    state = ReleaseStages.parse(issue.body).merge("stage" => "beta", "beta_done_on" => "2026-10-18")
+    ReleaseStages.save(issue, record, state)
+
+    written = ReleaseStages.parse(issue.body)
+    assert_equal "2026-10-12", written["slot"]
+    assert_equal true, written["adopted"]
+    assert_equal "beta", written["stage"]
+    assert_equal "2026-10-12", state["slot"]
+    assert_equal true, state["adopted"]
+    assert_empty ReleaseStages.unreadable_dates(written)
+  end
+
+  def test_the_iOS_track_reads_a_marker_with_the_new_fields
+    marker = base_state.merge("slot" => "2026-10-12", "adopted" => true)
+    assert_equal "internal", ReleaseStages.ios_of(marker)["stage"]
+    assert_equal "internal", ReleaseStages.stage_of(ReleaseStages.render(marker))
+  end
 end
