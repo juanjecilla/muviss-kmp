@@ -313,6 +313,18 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun an_expired_token_grants_nothing_whatever_its_claim_says() = runTest {
+        // The server rejects the token before it reads the claim, and its renewal may carry none:
+        // counting it as a grant let a discard or merge run before the first request renewed it.
+        val expired = sessionExpiringAt(expiresAtEpochMs = 1_000L)
+            .copy(accessToken = FakeSupabaseServer.accessToken("user-1", syncUntil = "2026-11-09T00:16:15Z"))
+        val (backend, requests) = backend(InMemorySessionStore(expired), FakeClock(2_000L)) { respond("", HttpStatusCode.Created) }
+
+        assertNull(backend.syncGrantedUntil())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
     fun a_token_without_the_claim_grants_nothing_and_signed_out_neither() = runTest {
         val (backend, _) = backend(InMemorySessionStore(sessionExpiringAt(null)), FakeClock(1_000L)) { respond("", HttpStatusCode.Created) }
         assertNull(backend.syncGrantedUntil(), "expired-token is not even a JWT")

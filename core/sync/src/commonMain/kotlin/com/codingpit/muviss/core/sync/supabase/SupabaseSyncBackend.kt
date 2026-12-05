@@ -174,7 +174,13 @@ internal class SupabaseSyncBackend(
     /** The token's `sync_until` claim (ADR 0019); see [syncUntilClaimEpochMs] for why reading it unverified is enough. */
     override suspend fun syncGrantedUntil(): Long? {
         ensureRestored()
-        return sessionState.value?.accessToken?.let(::syncUntilClaimEpochMs)
+        val current = sessionState.value ?: return null
+        // A token past its expiry grants nothing, whatever its claim: the server rejects it before
+        // reading the claim, and its renewal may carry none. Reporting no grant makes the engine renew
+        // before it acts (a discard or merge included), instead of finding out on the first request.
+        val expiresAt = current.expiresAtEpochMs
+        if (expiresAt != null && clock.nowEpochMs() >= expiresAt - REFRESH_LEEWAY_MS) return null
+        return syncUntilClaimEpochMs(current.accessToken)
     }
 
     override suspend fun refreshSession(): Result<SyncSession> = runCatching {

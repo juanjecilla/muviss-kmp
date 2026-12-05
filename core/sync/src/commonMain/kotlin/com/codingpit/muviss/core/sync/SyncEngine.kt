@@ -205,7 +205,7 @@ class SyncEngine(
      * if the owner is not actually different by now (another caller resolved it
      * first), so it is safe to call twice.
      */
-    suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual) { userId ->
+    suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual, boundToCaller = true) { userId ->
         guarded {
             // Before either choice touches the library: Discard erases it and Merge marks it all for
             // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
@@ -241,7 +241,11 @@ class SyncEngine(
     }
 
     /** Gates, then runs [block] with the signed-in account's id, one cycle at a time. */
-    private suspend fun serialised(trigger: SyncTrigger, block: suspend (userId: String) -> SyncOutcome): SyncOutcome = withContext(dispatchers.io) {
+    private suspend fun serialised(
+        trigger: SyncTrigger,
+        boundToCaller: Boolean = false,
+        block: suspend (userId: String) -> SyncOutcome,
+    ): SyncOutcome = withContext(dispatchers.io) {
         val session = backend.session.first()
         val available = availability.isBackgroundAvailable()
         val switchOn = trigger.isAutomatic && available && syncAutomatically.first()
@@ -272,6 +276,11 @@ class SyncEngine(
                     // The session read above is stale if the wait was for Delete all data, which
                     // signs out under this lock (#678). Read it again now the lock is held.
                     val current = backend.session.first() ?: return@withLock SyncOutcome.NotSignedIn
+                    // A choice the person made for one account (resolving an account change) must not
+                    // be applied to another that signed in while it waited for the lock.
+                    if (boundToCaller && current.userId != session?.userId) {
+                        return@withLock SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: current.userId, currentAccountId = current.userId)
+                    }
                     block(current.userId).also { lastFinished.value = clock.nowEpochMs() }
                 }
             }
@@ -346,7 +355,8 @@ class SyncEngine(
         // without the claim — and an unentitled pull is `200 []`, which looks
         // exactly like "nothing new". Whatever pages did arrive were real and
         // stay applied; what must not happen is "last synced" advancing over
-        // a pull that could not see anything.
+        // a pull that could not see anything. Not renewed first: a renewal now
+        // could grant again and hide that the pages above were read without one.
         if (!credentialsGrantSync()) return SyncOutcome.NotEntitled
 
         // "Last synced" answers "when did this device last complete a cycle",
@@ -417,13 +427,17 @@ class SyncEngine(
      * instead of adopting the leftover library and uploading it unasked.
      */
     suspend fun deleteAccount(): AccountDeletionOutcome = withContext(dispatchers.io) {
+        // Bound before the wait: the person confirmed deleting *this* account, and another one can
+        // sign in while a sync holds the lock.
+        val requestedBy = backend.session.first()?.userId ?: return@withContext AccountDeletionOutcome.NotSignedIn
         syncMutex.withLock {
-            withContext(deletionHoldsLock) { deleteAccountLocked() }
+            withContext(deletionHoldsLock) { deleteAccountLocked(requestedBy) }
         }
     }
 
-    private suspend fun deleteAccountLocked(): AccountDeletionOutcome {
+    private suspend fun deleteAccountLocked(requestedBy: String): AccountDeletionOutcome {
         val session = backend.session.first() ?: return AccountDeletionOutcome.NotSignedIn
+        if (session.userId != requestedBy) return AccountDeletionOutcome.AccountChanged
         return backend.deleteAccount().fold(
             onSuccess = { eraseAfterAccountDeleted(deletedAccountId = session.userId) },
             onFailure = { failure ->
@@ -526,6 +540,9 @@ sealed interface AccountDeletionOutcome {
 
     /** There was no account to delete. */
     data object NotSignedIn : AccountDeletionOutcome
+
+    /** Another account signed in before the deletion could start. Nothing was deleted; ask again. */
+    data object AccountChanged : AccountDeletionOutcome
 
     /** Nothing was deleted (or the server cannot say it was); the session and the library are untouched unless the session was dead. */
     data class Failed(val reason: SyncFailureReason) : AccountDeletionOutcome

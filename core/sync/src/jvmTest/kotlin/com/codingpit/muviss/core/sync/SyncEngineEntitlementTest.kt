@@ -8,8 +8,10 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
@@ -273,6 +275,41 @@ class SyncEngineEntitlementTest {
         assertFailsWith<CancellationException> { cancelledEngine.deleteAccount() }
 
         assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId, "the next sign-in is asked, not handed the library")
+    }
+
+    @Test
+    fun a_deletion_waiting_for_a_sync_never_deletes_an_account_that_signed_in_meanwhile() = runTest {
+        val held = CompletableDeferred<Unit>()
+        val holder = launch { engine.runIdle { held.await() } }
+        val deletion = async { engine.deleteAccount() }
+        runCurrent()
+
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+        held.complete(Unit)
+        holder.join()
+
+        assertEquals(AccountDeletionOutcome.AccountChanged, deletion.await())
+        assertEquals(0, backend.deletions, "the deletion was asked for by another account")
+        assertEquals(0, erasures)
+    }
+
+    @Test
+    fun a_resolution_waiting_for_a_sync_is_not_applied_to_an_account_that_signed_in_meanwhile() = runTest {
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("previous")
+        val held = CompletableDeferred<Unit>()
+        val holder = launch { engine.runIdle { held.await() } }
+        val resolution = async { engine.resolveAccountChange(AccountChangeResolution.DiscardLocalData) }
+        runCurrent()
+
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+        held.complete(Unit)
+        holder.join()
+
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = "previous", currentAccountId = "someone-else"), resolution.await())
+        assertEquals("previous", database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the choice was made for another account")
     }
 
     @Test
