@@ -368,6 +368,8 @@ class SyncEngine(
     }
 
     /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
+    private suspend fun credentialsExpireSoon(): Boolean = backend.session.first()?.expiresAtEpochMs?.let { clock.nowEpochMs() >= it - RENEW_BEFORE_EXPIRY_MS } ?: false
+
     private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
 
     /**
@@ -388,9 +390,13 @@ class SyncEngine(
      * only gets here once [EntitlementGate] has said yes, so credentials that
      * say no are the stale ones: renew them once and ask again. A renewal that
      * fails propagates (offline, or a dead session) and is reported as such.
+     *
+     * Credentials about to expire are renewed first even when they grant: the
+     * cycle's first request would renew them anyway, and a renewal without the
+     * claim must be found here, before a discard or merge touches the library.
      */
     private suspend fun serverWillAcceptSync(): Boolean {
-        if (credentialsGrantSync()) return true
+        if (credentialsGrantSync() && !credentialsExpireSoon()) return true
         backend.refreshSession().getOrThrow()
         return credentialsGrantSync()
     }
@@ -524,6 +530,9 @@ class SyncEngine(
 
 private const val OUTCOME_FAILED = "FAILED"
 private const val MAX_CAUSE_DEPTH = 8
+
+/** How close to expiry credentials are renewed before a cycle acts; the backend's own request leeway (SupabaseSyncBackend). */
+private const val RENEW_BEFORE_EXPIRY_MS = 60_000L
 
 /** The outcome of [SyncEngine.deleteAccount]. Copy keys off [Failed.reason]; there is no text to show. */
 sealed interface AccountDeletionOutcome {

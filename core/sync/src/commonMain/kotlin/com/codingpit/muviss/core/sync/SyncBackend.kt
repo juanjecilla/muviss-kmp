@@ -99,8 +99,8 @@ interface SyncBackend {
     /**
      * Until when the current session's credentials let it sync, **as the
      * server will judge them**, in epoch milliseconds — or null when they grant
-     * nothing, or there is no session. Credentials past (or about to pass) their
-     * own expiry grant nothing whatever they claim: the server refuses them, and
+     * nothing, or there is no session. Credentials past their own expiry grant
+     * nothing whatever they claim: the server refuses them, and
      * their renewal may carry no grant. Reads only what the device holds; never
      * touches the network.
      *

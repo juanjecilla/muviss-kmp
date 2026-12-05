@@ -325,6 +325,18 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_token_inside_its_renewal_leeway_still_grants_what_its_claim_says() = runTest {
+        // Renewing early is for requests; a token that has not expired is still one the server honours,
+        // so the check after a pull must not read the leeway as a lost grant.
+        val closeToExpiry = sessionExpiringAt(expiresAtEpochMs = 120_000L)
+            .copy(accessToken = FakeSupabaseServer.accessToken("user-1", syncUntil = "2026-11-09T00:16:15Z"))
+        val (backend, requests) = backend(InMemorySessionStore(closeToExpiry), FakeClock(61_000L)) { respond("", HttpStatusCode.Created) }
+
+        assertEquals(1_794_183_375_000L, backend.syncGrantedUntil())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
     fun a_token_without_the_claim_grants_nothing_and_signed_out_neither() = runTest {
         val (backend, _) = backend(InMemorySessionStore(sessionExpiringAt(null)), FakeClock(1_000L)) { respond("", HttpStatusCode.Created) }
         assertNull(backend.syncGrantedUntil(), "expired-token is not even a JWT")

@@ -313,6 +313,27 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun a_resolution_with_a_token_about_to_expire_renews_before_it_changes_anything() = runTest {
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("previous")
+        backend.setSession(FAKE_SESSION.copy(expiresAtEpochMs = clock.nowEpochMs() + 30_000L))
+        val renewalWithoutClaim = object : SyncBackend by backend {
+            override suspend fun refreshSession(): Result<SyncSession> {
+                backend.grantedUntil = null
+                return Result.success(FAKE_SESSION)
+            }
+        }
+        val renewingEngine = SyncEngine(renewalWithoutClaim, database, ImmediateDispatchers(UnconfinedTestDispatcher()), clock)
+
+        val outcome = renewingEngine.resolveAccountChange(AccountChangeResolution.DiscardLocalData)
+
+        assertEquals(SyncOutcome.NotEntitled, outcome)
+        assertEquals("previous", database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the first request would have renewed it anyway")
+    }
+
+    @Test
     fun resolving_an_account_change_without_a_grant_changes_nothing_locally() = runTest {
         seedDirtyEntry()
         database.syncStateQueries.ensureRow()

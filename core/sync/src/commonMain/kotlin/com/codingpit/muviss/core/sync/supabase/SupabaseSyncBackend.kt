@@ -176,10 +176,11 @@ internal class SupabaseSyncBackend(
         ensureRestored()
         val current = sessionState.value ?: return null
         // A token past its expiry grants nothing, whatever its claim: the server rejects it before
-        // reading the claim, and its renewal may carry none. Reporting no grant makes the engine renew
-        // before it acts (a discard or merge included), instead of finding out on the first request.
+        // reading the claim, and its renewal may carry none. Only actual expiry counts here, not the
+        // renewal leeway: a token close to expiry is still honoured (the check after a pull relies on
+        // that), and renewing early before a discard or merge is the engine's job.
         val expiresAt = current.expiresAtEpochMs
-        if (expiresAt != null && clock.nowEpochMs() >= expiresAt - REFRESH_LEEWAY_MS) return null
+        if (expiresAt != null && clock.nowEpochMs() >= expiresAt) return null
         return syncUntilClaimEpochMs(current.accessToken)
     }
 
