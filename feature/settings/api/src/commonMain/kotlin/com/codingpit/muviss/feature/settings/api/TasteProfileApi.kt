@@ -45,9 +45,10 @@ object TasteChoices {
      * Each id is one TMDB lists for that region on `/watch/providers/{movie,tv}?watch_region=`, checked on
      * 2026-12-05 for all eight supported regions. The ids differ by region: Amazon Prime Video is 9 in US, GB,
      * DE and JP but 119 in ES, FR, IT and BR; Paramount+ is 531 in GB, FR, DE, IT and BR, 2303 (Paramount Plus
-     * Premium) in US, and is not listed in ES or JP. A service a region does not list is left out rather than
-     * offered under an id TMDB does not use there (Hulu is only in US and JP). Stored choices are never rewritten:
-     * a saved service keeps its id and label and still shows in the editor whatever the region.
+     * Premium) in US, GB, FR and BR (the last three also list 531), and is not listed in ES or JP. A service a region
+     * does not list is left out rather than offered under an id TMDB does not use there (Hulu is only in US and JP).
+     * Stored choices are never rewritten: a saved service keeps its id and label and still shows in the editor whatever
+     * the region.
      */
     private val servicesByRegion: Map<String, List<TasteItem>> = mapOf(
         "US" to serviceItems("8" to "Netflix", "9" to "Amazon Prime Video", "337" to "Disney+", "1899" to "Max", "350" to "Apple TV+", "15" to "Hulu", "2303" to "Paramount+"),
@@ -65,6 +66,20 @@ object TasteChoices {
 
     /** The offline service choices for [region]; an unknown region gets [FALLBACK_REGION]'s list. */
     fun servicesFor(region: String): List<TasteItem> = servicesByRegion[region] ?: servicesByRegion.getValue(FALLBACK_REGION)
+
+    /**
+     * Groups of TMDB provider ids that are one service in different regions (#1297), so a saved id matches the id a
+     * region lists for it. Checked on 2026-12-05 against `/watch/providers/{movie,tv}?watch_region=` for all eight
+     * regions. Netflix (8), Disney+ (337), Apple TV+ (350), Max (1899) and Hulu (15) keep one id everywhere and need no
+     * group. Paramount+ 2616 (Essential, an ad tier) is left out: no region's fixed list offers it.
+     */
+    private val sameServiceGroups: List<Set<Int>> = listOf(setOf(9, 119), setOf(531, 2303))
+
+    /**
+     * Every provider id that is the same service as [id], including [id] itself. An id with no group is its own only
+     * answer. Next Pick reads a saved service through this, so a saved Amazon `9` finds `119` in Spain (#1297).
+     */
+    fun sameService(id: Int): Set<Int> = sameServiceGroups.firstOrNull { id in it } ?: setOf(id)
 
     /** The [FALLBACK_REGION] list, kept for callers that have no region (the first-run introduction). */
     val services: List<TasteItem> get() = servicesFor(FALLBACK_REGION)

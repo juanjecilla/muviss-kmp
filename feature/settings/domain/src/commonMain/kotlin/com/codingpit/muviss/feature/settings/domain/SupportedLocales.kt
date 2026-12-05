@@ -57,6 +57,16 @@ object SupportedLocales {
         return byPrimary?.code ?: DEFAULT_LANGUAGE
     }
 
+    /**
+     * The region a BCP-47 tag names, upper-cased: `es-ES` gives `ES`, `zh-Hant-TW` gives `TW`. Null when the tag has
+     * no two-letter region subtag (`es`, `en-419`) or is missing, so a caller decides the fallback itself (#1298).
+     */
+    fun regionOf(languageTag: String?): String? = languageTag
+        ?.split('-', '_')
+        ?.drop(1)
+        ?.firstOrNull { it.length == 2 && it.all(Char::isLetter) }
+        ?.uppercase()
+
     val regions: List<SupportedRegion> = listOf(
         SupportedRegion("US", "United States"),
         SupportedRegion("ES", "Spain"),

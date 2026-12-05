@@ -344,7 +344,7 @@ private fun PageContent(
             val tvGenres = TasteChoices.tvGenres.associateWith { genreName(it) }
             TasteGroup(Res.string.onboarding_taste_movie_genres, TasteChoices.movieGenres, state, onTasteToggled) { movieGenres.getValue(it) }
             TasteGroup(Res.string.onboarding_taste_tv_genres, TasteChoices.tvGenres, state, onTasteToggled) { tvGenres.getValue(it) }
-            TasteGroup(Res.string.onboarding_taste_services, TasteChoices.services, state, onTasteToggled) { it.label }
+            TasteGroup(Res.string.onboarding_taste_services, state.services, state, onTasteToggled) { it.label }
             TasteGroup(Res.string.onboarding_taste_company, companies.keys.toList(), state, onTasteToggled) { companies.getValue(it) }
             Spacer(Modifier.height(MuvissSpacing.s))
             PageText(stringResource(Res.string.onboarding_taste_more))
