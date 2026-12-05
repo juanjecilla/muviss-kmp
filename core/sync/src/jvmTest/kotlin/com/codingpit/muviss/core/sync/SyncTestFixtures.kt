@@ -212,7 +212,7 @@ internal class FakeSyncBackend(
 
     override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = entitlementRecord
 
-    override suspend fun deleteAccount(): Result<Unit> {
+    override suspend fun deleteAccount(accountId: String): Result<Unit> {
         deletions++
         deleteFailure?.let { return Result.failure(it) }
         sessionState.value = null

@@ -377,7 +377,7 @@ class SupabaseSyncBackendTest {
         val store = InMemorySessionStore(sessionExpiringAt(null))
         val (backend, requests) = backend(store, FakeClock(1_000L)) { jsonOk("""{"deleted":"user-1"}""") }
 
-        assertTrue(backend.deleteAccount().isSuccess)
+        assertTrue(backend.deleteAccount("user-1").isSuccess)
 
         val request = requests.single()
         assertEquals("/functions/v1/delete-account", request.url.encodedPath)
@@ -409,7 +409,7 @@ class SupabaseSyncBackendTest {
 
         val refresh = launch { backend.refreshSession() }
         refreshing.await()
-        val deletion = async(Dispatchers.Default) { backend.deleteAccount() }
+        val deletion = async(Dispatchers.Default) { backend.deleteAccount("user-1") }
         withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
         answer.complete(Unit)
         refresh.join()
@@ -417,6 +417,19 @@ class SupabaseSyncBackendTest {
         assertTrue(deletion.await().isSuccess)
         assertNull(backend.session.first(), "the renewal landed first, and the deletion then ended the session")
         assertNull(store.load(), "nothing was saved after the deletion cleared the store")
+    }
+
+    @Test
+    fun a_deletion_never_sends_the_token_of_an_account_that_signed_in_after_it_was_asked_for() = runTest {
+        // The engine checks the account before it calls in; a sign-in can still land in between,
+        // and the first request would carry that other account's token.
+        val other = sessionExpiringAt(null).copy(userId = "user-2", accessToken = "other-token")
+        val (backend, requests) = backend(InMemorySessionStore(other), FakeClock(1_000L)) { respond("", HttpStatusCode.OK) }
+
+        assertTrue(backend.deleteAccount("user-1").isFailure)
+
+        assertTrue(requests.none { it.url.encodedPath == "/functions/v1/delete-account" }, "nothing was sent for the other account")
+        assertEquals("user-2", backend.session.first()?.userId, "the account that signed in stays signed in")
     }
 
     @Test
@@ -440,7 +453,7 @@ class SupabaseSyncBackendTest {
         }
         backend = created
 
-        assertTrue(backend.deleteAccount().isFailure)
+        assertTrue(backend.deleteAccount("user-1").isFailure)
 
         val deletions = requests.filter { it.url.encodedPath == "/functions/v1/delete-account" }
         assertEquals(listOf("Bearer expired-token"), deletions.map { it.headers[HttpHeaders.Authorization] })
@@ -480,7 +493,7 @@ class SupabaseSyncBackendTest {
         val store = InMemorySessionStore(sessionExpiringAt(null))
         val (backend, _) = backend(store, FakeClock(1_000L)) { respond("""{"error":"delete failed"}""", HttpStatusCode.InternalServerError) }
 
-        assertTrue(backend.deleteAccount().isFailure)
+        assertTrue(backend.deleteAccount("user-1").isFailure)
         assertNotNull(backend.session.first())
     }
 

@@ -444,7 +444,7 @@ class SyncEngine(
     private suspend fun deleteAccountLocked(requestedBy: String): AccountDeletionOutcome {
         val session = backend.session.first() ?: return AccountDeletionOutcome.NotSignedIn
         if (session.userId != requestedBy) return AccountDeletionOutcome.AccountChanged
-        return backend.deleteAccount().fold(
+        return backend.deleteAccount(requestedBy).fold(
             onSuccess = { eraseAfterAccountDeleted(deletedAccountId = session.userId) },
             onFailure = { failure ->
                 if (failure is CancellationException) throw failure

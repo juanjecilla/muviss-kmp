@@ -371,6 +371,7 @@ class FakeSupabaseServer(
         entitlements.remove(userId)
         stores.values.forEach { table -> table.keys.removeAll { it.startsWith("$userId|") } }
         refreshTokens.values.removeAll { it == userId }
+        oauthCodes.values.removeAll { it == userId }
         return json("""{"deleted":"$userId"}""")
     }
 

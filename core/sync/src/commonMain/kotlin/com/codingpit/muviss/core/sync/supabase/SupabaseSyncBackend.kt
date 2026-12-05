@@ -207,13 +207,15 @@ internal class SupabaseSyncBackend(
      * account's credentials again. Only the clear: the call itself may need to
      * renew through [withAccessToken], which takes the same lock.
      */
-    override suspend fun deleteAccount(): Result<Unit> = runCatching {
+    override suspend fun deleteAccount(accountId: String): Result<Unit> = runCatching {
         // Not withAccessToken: its 401 retry takes whatever session is stored by then, and a sign-in
         // while the first request was out would make the retry delete that other account. Every
         // request here carries the account that asked, and the session is cleared only if it is
         // still that account's.
         val token = requireAccessToken()
         val account = sessionState.value?.takeIf { it.accessToken == token }?.userId ?: error(ACCOUNT_CHANGED_DURING_DELETION)
+        // The engine checked the account before calling in, but a sign-in can land in between.
+        check(account == accountId) { ACCOUNT_CHANGED_DURING_DELETION }
         try {
             functions.deleteAccount(token)
         } catch (e: SupabaseHttpException) {

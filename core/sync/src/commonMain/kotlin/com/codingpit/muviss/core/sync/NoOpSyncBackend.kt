@@ -40,7 +40,7 @@ class NoOpSyncBackend : SyncBackend {
 
     override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = Result.success(null)
 
-    override suspend fun deleteAccount(): Result<Unit> = Result.failure(notConfigured())
+    override suspend fun deleteAccount(accountId: String): Result<Unit> = Result.failure(notConfigured())
 
     private fun notConfigured(): IllegalStateException = IllegalStateException(
         "Sync is not configured: SYNC_ENABLED and SUPABASE_URL/SUPABASE_ANON_KEY must all be set in local.properties (see docs/SYNC.md).",

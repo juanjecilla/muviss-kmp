@@ -305,6 +305,6 @@ class LocalDataEraserTest {
         override suspend fun syncGrantedUntil(): Long? = null
         override suspend fun refreshSession(): Result<SyncSession> = Result.failure(UnsupportedOperationException())
         override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = Result.failure(UnsupportedOperationException())
-        override suspend fun deleteAccount(): Result<Unit> = Result.failure(UnsupportedOperationException())
+        override suspend fun deleteAccount(accountId: String): Result<Unit> = Result.failure(UnsupportedOperationException())
     }
 }

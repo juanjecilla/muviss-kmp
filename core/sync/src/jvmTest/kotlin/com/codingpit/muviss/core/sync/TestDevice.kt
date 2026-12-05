@@ -101,6 +101,8 @@ internal class TestDevice(
         eraseFailure?.let { throw it }
         database.transaction {
             database.collectionEntryQueries.deleteAll()
+            database.episodeProgressQueries.deleteAll()
+            database.episodePlayQueries.deleteAll()
             database.syncCursorQueries.deleteAll()
             database.syncStateQueries.deleteRow()
         }

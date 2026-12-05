@@ -63,7 +63,7 @@ class CoreSyncRepositoryGatingTest {
         override suspend fun syncGrantedUntil(): Long? = Long.MAX_VALUE
         override suspend fun refreshSession() = error("not used")
         override suspend fun fetchEntitlement() = error("not used")
-        override suspend fun deleteAccount() = error("not used")
+        override suspend fun deleteAccount(accountId: String) = error("not used")
     }
 
     private class StubEntitlements(entitlement: Entitlement) : EntitlementProvider {
