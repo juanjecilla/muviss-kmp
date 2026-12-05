@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
@@ -104,7 +105,14 @@ class TasteProfileViewModel(
 
     /** Liking or unliking one chip. A muted genre is disabled in the UI, so the refusal is only ever a race, and it is ignored. */
     fun onToggle(option: TasteOption) {
-        viewModelScope.launchReporting { api.setLiked(option.item, liked = !option.liked) }
+        viewModelScope.launchReporting {
+            if (option.liked && option.item.kind == TasteKind.SERVICE) {
+                // Unliking a service unlikes the saved row it stands for too, so the chip really goes off (#1305).
+                likedEquivalents(option.item).forEach { api.setLiked(it, liked = false) }
+            } else {
+                api.setLiked(option.item, liked = !option.liked)
+            }
+        }
     }
 
     /** Shows TMDB's full catalogue, storefronts and channels included, behind the "More services" action (#1286). */
@@ -171,9 +179,21 @@ class TasteProfileViewModel(
      */
     private fun serviceOptions(): List<TasteOption> {
         val curated = TasteCatalog.servicesFor(region)
-        val curatedIds = curated.mapTo(hashSetOf()) { it.id }
-        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in curatedIds }
+        val curatedValues = curated.mapTo(hashSetOf()) { it.value }
+        // A saved service the curated list already shows under another id (Amazon 9 for 119 in Spain) is not a second row (#1305).
+        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && equivalentServices(it).none { value -> value in curatedValues } }
         return (curated + savedOnly).map { option(it) }
+    }
+
+    /** The provider ids that are the same service as [item], as TMDB lists it across regions (#1297). */
+    private fun equivalentServices(item: TasteItem): Set<String> = item.value.toIntOrNull()
+        ?.let { id -> TasteChoices.sameService(id).mapTo(hashSetOf()) { it.toString() } }
+        ?: setOf(item.value)
+
+    /** The liked service rows that stand for [item]: the item itself and any saved equivalent (#1305). */
+    private fun likedEquivalents(item: TasteItem): List<TasteItem> {
+        val wanted = equivalentServices(item)
+        return likedItems.filter { it.kind == TasteKind.SERVICE && it.value in wanted }
     }
 
     /**
@@ -187,6 +207,8 @@ class TasteProfileViewModel(
 
     private fun option(item: TasteItem): TasteOption {
         val isMuted = item.kind == TasteKind.GENRE && TasteRules.genreKeyOf(item)?.let { it in muted } == true
-        return TasteOption(item = item, liked = item.id in liked, muted = isMuted)
+        // A service is liked when it, or the saved equivalent it stands for, is liked (#1305).
+        val isLiked = item.id in liked || (item.kind == TasteKind.SERVICE && likedEquivalents(item).isNotEmpty())
+        return TasteOption(item = item, liked = isLiked, muted = isMuted)
     }
 }

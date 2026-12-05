@@ -10,6 +10,7 @@ import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncIdleLock
 import com.codingpit.muviss.feature.settings.domain.LocalDataEraser
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -40,6 +41,8 @@ class SqlDelightLocalDataEraser(
     private val syncIdle: SyncIdleLock = SyncIdleLock.None,
     // Fences the erase against the writers of fetched local data (For you, Discover) that may still be in flight (#965).
     private val erasures: DataEraseFence,
+    /** The region the re-seeded settings row starts on, as on a fresh install (#1304). */
+    private val newRowRegion: () -> String = { SupportedLocales.DEFAULT_REGION },
 ) : LocalDataEraser {
 
     // Signs out first, so once the erase starts nothing can pull the library back (#645), and does
@@ -96,6 +99,8 @@ class SqlDelightLocalDataEraser(
             database.mutedGenreChoiceQueries.deleteAll()
             database.profileQueries.deleteRow()
             database.appSettingsQueries.deleteRow()
+            // Delete all data leaves a fresh install behind, so the row comes back seeded as one is (#1304).
+            database.appSettingsQueries.ensureRowForRegion(newRowRegion())
             // Co-watch's local copies (EPIC 41).
             database.companionLinkQueries.deleteAll()
             database.companionPoolQueries.deleteAllOut()

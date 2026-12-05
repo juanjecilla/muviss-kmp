@@ -153,6 +153,24 @@ class TasteProfileViewModelTest {
     }
 
     @Test
+    fun a_saved_equivalent_id_shows_as_the_curated_chip_once_and_is_liked_through_it() = runTest {
+        // Amazon saved as 9 (the US id) is the Spanish curated row 119 (#1305): one row, liked, not a second Amazon row.
+        val amazon9 = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
+        val api = FakeTasteApi().apply { liked.value = listOf(amazon9) }
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), FakeServices(emptyMap()), region = "ES")
+
+        val state = vm.state.first { !it.loading }
+
+        assertEquals(1, state.services.count { it.item.label == "Amazon Prime Video" })
+        val amazon = state.services.single { it.item.value == "119" }
+        assertTrue(amazon.liked)
+
+        vm.onToggle(amazon)
+
+        assertEquals(listOf(amazon9 to false), api.calls, "unliking the chip unlikes the saved row it stands for")
+    }
+
+    @Test
     fun a_genre_muted_after_load_is_disabled_without_a_reload() = runTest {
         val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog())
         assertFalse(vm.state.first { !it.loading }.tvGenres.single { it.item.value == "tv:10767" }.muted)
@@ -245,10 +263,11 @@ class TasteProfileViewModelTest {
 
         val state = vm.state.first { !it.loading }
 
+        // Amazon saved as 9 is the Spanish row 119 (#1305), so it is not a second row; Paramount+ is not curated in Spain.
         val spanish = TasteCatalog.servicesFor("ES").map { it.id }
-        assertEquals(spanish + listOf(paramount.id, amazon.id), state.services.map { it.item.id })
+        assertEquals(spanish + listOf(paramount.id), state.services.map { it.item.id })
         assertTrue(state.services.single { it.item.id == paramount.id }.liked)
-        assertTrue(state.services.single { it.item.id == amazon.id }.liked)
+        assertTrue(state.services.single { it.item.value == "119" }.liked)
     }
 
     @Test
