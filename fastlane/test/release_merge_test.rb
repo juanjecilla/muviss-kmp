@@ -273,6 +273,21 @@ class VerifyUnionTest < Minitest::Test
     end
   end
 
+  # #882: after a person merges main into the branch by hand, main is an ancestor of the head, so the Sunday merge is
+  # clean and GitHub makes it. No union is built, so the union check does not run and nothing is held on it.
+  def test_after_a_hand_merge_of_main_the_sunday_merge_is_clean_and_needs_no_union
+    git("switch", "-q", "release")
+    _out, _err, status = Open3.capture3("git", "merge", "--no-ff", "--no-commit", @main, chdir: @dir)
+    refute status.success?, "the CHANGELOG sides conflict, as they do on the branch"
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.4.0 — z\n\nbranch 1.4.0\n\n## 1.3.0 — y\n\nmain 1.3.0\n\n## 1.2.0 — x\n\nold\n")
+    git("add", "-A")
+    git("commit", "-q", "--no-edit")
+    head = git("rev-parse", "HEAD")
+    result = repo.merge_commit(@main, head, message: "m")
+    assert_equal [], result[:conflicts], "main is already in the head, so git merges it cleanly"
+    refute_nil result[:commit], "the clean merge is GitHub's to make; no union is built"
+  end
+
   def test_the_sunday_union_is_exactly_main_plus_changelog
     assert_nil repo.verify_union(union_of, main: @main, head: @head)
   end
