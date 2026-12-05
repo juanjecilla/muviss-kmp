@@ -395,6 +395,7 @@ class SupabaseSyncBackendTest {
         val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
         val refreshing = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()
+        val deleted = CompletableDeferred<Unit>()
         val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
             when {
                 request.url.encodedPath.endsWith("/auth/v1/token") -> {
@@ -403,14 +404,18 @@ class SupabaseSyncBackendTest {
                     jsonOk(sessionBody)
                 }
 
-                else -> jsonOk("""{"deleted":"user-1"}""")
+                else -> jsonOk("""{"deleted":"user-1"}""").also { deleted.complete(Unit) }
             }
         }
 
         val refresh = launch { backend.refreshSession() }
         refreshing.await()
         val deletion = async(Dispatchers.Default) { backend.deleteAccount("user-1") }
+        // Checkpoint: the server has answered the deletion, so it is at its session clear. Without the
+        // lock that clear would run now and the renewal would then save the deleted account again.
+        deleted.await()
         withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
+        assertTrue(deletion.isActive, "the clear waits for the renewal in flight")
         answer.complete(Unit)
         refresh.join()
 
