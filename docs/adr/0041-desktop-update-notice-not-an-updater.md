@@ -16,6 +16,10 @@ It installs nothing.
 - **Desktop only.** Android, iOS and web bind a platform flag that is false, so they show no
   row and make no request. Android and iOS have their own store update paths; web is the
   latest version by definition.
+- **Checked when Settings opens, and nowhere else.** There is no launch-time or background
+  request: the check runs when the Settings screen's view model is created, and when the switch
+  is turned on. A desktop user who never opens Settings is never asked, which is the cheapest
+  way to keep the request inside what the person is looking at.
 - **Off by default, no request when off.** The switch is a per-device `appSettings` column
   (migration `34.sqm`). With it off, nothing reaches the network, not even on launch.
 - **Stable releases only.** The endpoint `releases/latest` already skips pre-releases and
@@ -49,8 +53,8 @@ the pain (a user who does not know a version exists) for the cost of one JSON re
 - The notice is the only desktop network call that is not triggered by a user action on a
   feature. It is documented in `docs/PRIVACY.md` (item 4) and the privacy statement's "no
   other network calls" line now reads "apart from the optional calls listed above".
-- The notice lives in Settings. It is not a global banner: a banner needs its own dismissal
-  and placement decisions, and that is left to #1337 or a follow-up.
+- The notice lives in Settings > About. It is not a global banner: a banner needs its own
+  dismissal and placement decisions, and that is left to a follow-up issue.
 - Pre-releases are never offered, so a release candidate is only reachable by downloading it
   from GitHub directly, as today.
 - `releases/latest` is unauthenticated and rate-limited per IP by GitHub (60 requests an hour).
