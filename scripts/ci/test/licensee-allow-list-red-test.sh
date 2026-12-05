@@ -47,10 +47,21 @@ pluginManagement {
 }
 rootProject.name = "licensee-fixture"
 KTS
+  # The plugin comes from the artifact the build itself resolves (build-logic's libs.licensee.gradlePlugin,
+  # from Maven Central), not the Plugin Portal marker, which failed to resolve in CI's clean Gradle home
+  # (run 47461975079). A resolution failure is never read as a licence result (see expect).
   cat > "$dir/project/build.gradle.kts" <<KTS
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("app.cash.licensee:licensee-gradle-plugin:$licensee_version")
+    }
+}
 plugins {
     java
-    id("app.cash.licensee") version "$licensee_version"
 }
 repositories {
     maven { url = uri("file://$dir/repo") }
