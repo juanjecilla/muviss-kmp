@@ -3,7 +3,7 @@ package com.codingpit.muviss.core.billing
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -58,7 +58,7 @@ interface EntitlementProvider {
      */
     suspend fun refreshAfterPurchase(): Entitlement = withTimeoutOrNull(PURCHASE_CONFIRMATION_TIMEOUT_MS) {
         refresh()
-        entitlement.first()
+        entitlement.firstOrNull()
     } ?: Entitlement.Unknown
 }
 
