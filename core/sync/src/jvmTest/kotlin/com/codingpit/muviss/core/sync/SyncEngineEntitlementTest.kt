@@ -8,8 +8,13 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -331,6 +336,68 @@ class SyncEngineEntitlementTest {
         assertEquals(SyncOutcome.NotEntitled, outcome)
         assertEquals("previous", database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
         assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the first request would have renewed it anyway")
+    }
+
+    @Test
+    fun a_resolution_is_bound_to_the_account_that_asked_before_it_is_dispatched() = runTest {
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("previous")
+        val queued = SyncEngine(backend, database, ImmediateDispatchers(StandardTestDispatcher(testScheduler)), clock)
+
+        val resolution = async(start = CoroutineStart.UNDISPATCHED) { queued.resolveAccountChange(AccountChangeResolution.DiscardLocalData) }
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = "previous", currentAccountId = "someone-else"), resolution.await())
+        assertEquals("previous", database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the choice was made for another account")
+    }
+
+    @Test
+    fun a_deletion_is_bound_to_the_account_that_asked_before_it_is_dispatched() = runTest {
+        val queued = SyncEngine(backend, database, ImmediateDispatchers(StandardTestDispatcher(testScheduler)), clock)
+
+        val deletion = async(start = CoroutineStart.UNDISPATCHED) { queued.deleteAccount() }
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+
+        assertEquals(AccountDeletionOutcome.AccountChanged, deletion.await())
+        assertEquals(0, backend.deletions)
+    }
+
+    @Test
+    fun a_renewal_between_the_grant_read_and_the_expiry_read_cannot_pass_the_check() = runTest {
+        // A concurrent renewal stores a fresh token without the claim right after the grant was read:
+        // the expiry then looks fresh, and the check passed on a grant the current token does not have.
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("previous")
+        backend.setSession(FAKE_SESSION.copy(expiresAtEpochMs = clock.nowEpochMs() + 30_000L))
+        // Reads 1 and 2 are the session checks before and under the lock; the grant check makes the
+        // next two, and the renewal lands between them.
+        var reads = 0
+        fun read() {
+            if (++reads == 4) {
+                backend.setSession(FAKE_SESSION.copy(accessToken = "renewed", expiresAtEpochMs = clock.nowEpochMs() + 3_600_000L))
+                backend.grantedUntil = null
+            }
+        }
+        val racing = object : SyncBackend by backend {
+            override val session: Flow<SyncSession?> = flow {
+                read()
+                emitAll(backend.session)
+            }
+
+            override suspend fun syncGrantedUntil(): Long? {
+                read()
+                return backend.syncGrantedUntil()
+            }
+        }
+        val racingEngine = SyncEngine(racing, database, ImmediateDispatchers(UnconfinedTestDispatcher(testScheduler)), clock)
+
+        val outcome = racingEngine.resolveAccountChange(AccountChangeResolution.DiscardLocalData)
+
+        assertEquals(SyncOutcome.NotEntitled, outcome)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "nothing was discarded on a grant the token lacks")
     }
 
     @Test

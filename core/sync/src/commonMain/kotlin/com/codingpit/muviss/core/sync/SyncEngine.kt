@@ -245,8 +245,19 @@ class SyncEngine(
         trigger: SyncTrigger,
         boundToCaller: Boolean = false,
         block: suspend (userId: String) -> SyncOutcome,
-    ): SyncOutcome = withContext(dispatchers.io) {
+    ): SyncOutcome {
+        // Read on the caller's side, before the dispatch: a resolution is bound to the account that
+        // asked, and another one can sign in while the body waits to run.
         val session = backend.session.first()
+        return withContext(dispatchers.io) { gateAndRun(trigger, session, boundToCaller, block) }
+    }
+
+    private suspend fun gateAndRun(
+        trigger: SyncTrigger,
+        session: SyncSession?,
+        boundToCaller: Boolean,
+        block: suspend (userId: String) -> SyncOutcome,
+    ): SyncOutcome {
         val available = availability.isBackgroundAvailable()
         val switchOn = trigger.isAutomatic && available && syncAutomatically.first()
         // The entitlement gate can be a store lookup, so it is only asked once
@@ -259,7 +270,7 @@ class SyncEngine(
             signedIn = session != null,
             entitled = mayAsk && session != null && entitlementGate.isEntitled(),
         )
-        when (decision) {
+        return when (decision) {
             SyncDecision.Disabled -> SyncOutcome.Disabled
 
             SyncDecision.NotSignedIn -> SyncOutcome.NotSignedIn
@@ -396,7 +407,9 @@ class SyncEngine(
      * claim must be found here, before a discard or merge touches the library.
      */
     private suspend fun serverWillAcceptSync(): Boolean {
-        if (credentialsGrantSync() && !credentialsExpireSoon()) return true
+        // Expiry first, grant last: a renewal landing between the two reads would otherwise pair the
+        // old token's grant with the new token's expiry. Read last, the grant is the current token's.
+        if (!credentialsExpireSoon() && credentialsGrantSync()) return true
         backend.refreshSession().getOrThrow()
         return credentialsGrantSync()
     }

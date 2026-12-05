@@ -64,12 +64,16 @@ class SupabaseEntitlementProvider(
      * [Entitlement.Active] once the renewed credentials carry a live claim;
      * [Entitlement.Unknown] if the row never turned active within
      * [PurchasePolling]'s budget, or the renewal did not produce a claim — the
-     * purchase is real and will arrive, it just has not yet; and
+     * purchase is real and will arrive, it just has not yet — or when another
+     * account's credentials replaced the buyer's while it waited; and
      * [Entitlement.Inactive] only when there is no account to wait for.
      */
     override suspend fun refreshAfterPurchase(): Entitlement {
         // Signed out, every read fails for want of a session and would look like a row not there yet.
-        if (source.credentials.first() == null) return Entitlement.Inactive
+        // The account that bought: if another signs in while this polls, its row and its renewal say
+        // nothing about this purchase. Credentials also change when the same account renews, which
+        // only costs a "processing" answer that the entitlement flow then corrects.
+        val buyer = source.credentials.first() ?: return Entitlement.Inactive
         var wait = purchasePolling.initialDelayMs
         repeat(purchasePolling.maxAttempts) { attempt ->
             if (attempt > 0) {
@@ -78,14 +82,22 @@ class SupabaseEntitlementProvider(
             }
             // Signed out meanwhile, every later read fails for want of a session and would look like
             // a row not there yet.
-            if (source.credentials.first() == null) return Entitlement.Inactive
+            stillTheBuyer(buyer)?.let { return it }
             val record = source.fetchRecord().getOrElse { failure ->
                 if (failure is CancellationException) throw failure
                 null
             }
+            stillTheBuyer(buyer)?.let { return it }
             if (record?.isActiveAt(clock.nowEpochMs()) == true) return renewAndRead()
         }
         return if (source.credentials.first() == null) Entitlement.Inactive else Entitlement.Unknown
+    }
+
+    /** Null while [buyer]'s credentials are still the current ones; otherwise what to answer instead. */
+    private suspend fun stillTheBuyer(buyer: String): Entitlement? = when (source.credentials.first()) {
+        buyer -> null
+        null -> Entitlement.Inactive
+        else -> Entitlement.Unknown
     }
 
     private suspend fun renewAndRead(): Entitlement {

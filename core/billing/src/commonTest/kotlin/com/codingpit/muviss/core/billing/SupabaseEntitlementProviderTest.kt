@@ -194,6 +194,16 @@ class SupabaseEntitlementProviderTest {
     }
 
     @Test
+    fun another_account_signing_in_while_polling_is_never_renewed_or_reported_for_the_purchase() = runTest {
+        source.records += Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
+        source.grantAfterRefresh = Long.MAX_VALUE
+        source.onFetch = { source.credentials.value = "user-2:token-9" }
+
+        assertEquals(Entitlement.Unknown, provider.refreshAfterPurchase(), "the purchase was not made by this account")
+        assertTrue("refresh" !in source.log, "the other account's credentials were not renewed on its behalf")
+    }
+
+    @Test
     fun a_purchase_while_signed_out_is_inactive_at_once_without_polling() = runTest {
         source.credentials.value = null
 
