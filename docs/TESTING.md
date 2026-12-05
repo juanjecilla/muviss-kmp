@@ -49,6 +49,7 @@ before the merge, and CI's clean checkout will not.
 | Screenshot | `src/jvmTest/resources/screenshots/` per module | `assertMatchesGolden(name)` inside `GoldenSurface`. Always pass `darkTheme` explicitly. Tolerance and the macOS/Linux font drift are in CLAUDE.md. |
 | Graph | `app/shared/.../AppGraphTest` | Builds the real Koin graph and resolves every contract — the only test that catches a peer `:api` construction cycle. |
 | Shape | `SyncChangeSetShapeTest`, `ExportShapeTest` | Pin which tables sync and which fields a backup carries, so neither changes by accident. |
+| Accessibility (device) | `feature/{search,triage}/ui/src/androidDeviceTest/` | Accessibility Test Framework over Search, Detail and the Triage deck on an x86_64 emulator (`a11y-emulator.yml`, #460). Not blocking. Run locally with `./gradlew :feature:search:ui:connectedAndroidDeviceTest :feature:triage:ui:connectedAndroidDeviceTest` and a single device, `ANDROID_SERIAL` set. |
 
 ## Do the blocking checks go red?
 
@@ -97,6 +98,7 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | `supabase` lane (pgTAP, Deno) | Neither |
 | Build-logic tests, metadata klibs, web compile | Neither |
 | `web-tests` | Not blocking: switched off (`if: false`), see EPICS.md "Web is deferred" |
+| `a11y-emulator` (Accessibility Test Framework, #460) | Not blocking, and not a ruleset check. Red proof: removing the back button's `contentDescription` fails `detail_screen_passes_accessibility_checks` with `SpeakableTextPresentCheck` on that button's bounds. |
 
 ## Shared test code
 
