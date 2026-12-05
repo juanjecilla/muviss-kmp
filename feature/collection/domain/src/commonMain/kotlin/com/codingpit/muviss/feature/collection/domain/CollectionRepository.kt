@@ -54,6 +54,9 @@ interface CollectionRepository {
      */
     suspend fun presence(mediaId: MediaId): Presence = throw UnsupportedOperationException("presence")
 
+    /** The snapshot of a soft-deleted entry for [mediaId] (#1256), or null when no removed row exists. One-shot, like [presence]. */
+    suspend fun removedDetails(mediaId: MediaId): MediaDetails? = null
+
     suspend fun setFavorite(mediaId: MediaId, favorite: Boolean)
 
     /** Per-show opt-out from EPIC 5's new-episode notifications, independent of the global toggle (see [CollectionEntry.notificationsMuted]). */
