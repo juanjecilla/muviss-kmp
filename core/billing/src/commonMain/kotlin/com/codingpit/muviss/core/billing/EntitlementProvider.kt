@@ -26,7 +26,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 interface EntitlementProvider {
     val entitlement: Flow<Entitlement>
 
-    /** Re-checks with the store. Called when the user opens the paywall or returns from a purchase; a no-op for implementations with nothing to ask. */
+    /**
+     * Re-checks with the store. Called when the user opens the paywall or returns from a purchase; a no-op
+     * for implementations with nothing to ask.
+     *
+     * Contract: once it returns, the first value a collection of [entitlement] started afterwards yields
+     * is no older than this call. A cold flow that reads on collection meets it as is; a provider that
+     * caches an answer and refreshes it asynchronously waits for the new one here rather than leaving
+     * the older value in place. [refreshAfterPurchase]'s default relies on it.
+     */
     suspend fun refresh()
 
     /**
@@ -41,8 +49,10 @@ interface EntitlementProvider {
      * Active from the server's row.
      *
      * The default suits an implementation whose only source is the store
-     * itself: it re-checks and takes the next answer, or Unknown if none comes
-     * within [PURCHASE_CONFIRMATION_TIMEOUT_MS]. [SupabaseEntitlementProvider]
+     * itself: it re-checks, then takes the first answer of a new collection,
+     * which [refresh]'s contract makes no older than the re-check (so it is at
+     * once when there was nothing to ask), or Unknown if none comes within
+     * [PURCHASE_CONFIRMATION_TIMEOUT_MS]. [SupabaseEntitlementProvider]
      * overrides it, because there a purchase lands on the server *after* the
      * store says it is done (ADR 0019).
      */
