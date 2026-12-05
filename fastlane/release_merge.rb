@@ -36,6 +36,7 @@ module ReleaseMerge
   # note, #711), which is the newer text. A version whose text differs on the two
   # sides is refused: keeping one would drop the other.
   module ChangelogUnion
+    PATH = "CHANGELOG.md".freeze
     HEADING = /\A## (\d+\.\d+\.\d+)\b/
     FROZEN_NOTE = "docs/changelog".freeze
 
@@ -117,6 +118,40 @@ module ReleaseMerge
       { conflicts: conflicts, commit: commit_tree(tree, [main, branch], message) }
     end
 
+    # nil when `commit` is exactly the union of `head` (the checked release head) into `main`; otherwise the
+    # reason, naming the path or fact that differs (#854). Read back from the commit object, never trusted from
+    # the merge that built it: the parents must be [main, head] in that order, the merge base must be unique,
+    # every path other than CHANGELOG.md must equal the three-way clean result (a path only main changed takes
+    # main's version, one only the head changed keeps the head's, one both changed differently is refused), and
+    # CHANGELOG.md must be the union of both sides, recomputed here. A hand edit, a wrong resolution or a
+    # resolver bug fails one of these. Reads objects only.
+    def verify_union(commit, main:, head:)
+      parents = git("rev-list", "--parents", "-n", "1", commit).split[1..]
+      return "the merge commit's parents are not #{main} then #{head}" unless parents == [main, head]
+
+      bases = merge_bases(main, head)
+      return "main and #{head} have #{bases.size} merge bases, not one" unless bases.size == 1
+
+      base, main_tree, head_tree, tree = [bases.first, main, head, commit].map { |rev| tree_entries(rev) }
+      (base.keys | main_tree.keys | head_tree.keys | tree.keys).sort.each do |path|
+        next if path == ChangelogUnion::PATH
+
+        expected = clean_merge_entry(base[path], head_tree[path], main_tree[path])
+        return "#{path} changed on both sides of the merge, so it is not main's side alone" if expected == :conflict
+        return "#{path} is not what a clean merge of main and #{head} gives" unless tree[path] == expected
+      end
+
+      changelog = tree[ChangelogUnion::PATH]
+      return "#{ChangelogUnion::PATH} is missing or not a regular file" unless changelog&.start_with?("100644 ")
+
+      expected_text = ChangelogUnion.merge(show(main, ChangelogUnion::PATH), show(head, ChangelogUnion::PATH))
+      return "#{ChangelogUnion::PATH} is not the union of both sides" unless show(commit, ChangelogUnion::PATH) == expected_text
+
+      nil
+    rescue Unresolvable => e
+      "the changelog union cannot be recomputed: #{e.message}"
+    end
+
     # The commit a ref names, or nil when there is no such ref.
     def rev_parse(ref)
       out, _err, status = run("git", "rev-parse", "--verify", "--quiet", "#{ref}^{commit}")
@@ -132,6 +167,26 @@ module ReleaseMerge
     # The tree of a commit.
     def tree_of(commit)
       git("rev-parse", "#{commit}^{tree}")
+    end
+
+    # Every common ancestor of two commits that is not an ancestor of another (git merge-base --all).
+    def merge_bases(a, b)
+      out, _err, status = run("git", "merge-base", "--all", a, b)
+      status.success? ? out.lines.map(&:strip).reject(&:empty?) : []
+    end
+
+    # path => "MODE SHA" for every blob of a commit's tree (-r, no trees, no renames). Absent paths are absent keys.
+    def tree_entries(rev)
+      out, _err, status = run("git", "ls-tree", "-r", "-z", "--full-tree", rev)
+      raise "git ls-tree exited #{status.exitstatus}" unless status.success?
+
+      out.split("\0").each_with_object({}) do |record, entries|
+        meta, path = record.split("\t", 2)
+        mode, _type, sha = meta.to_s.split(" ")
+        raise "unreadable tree entry in #{rev}" if path.nil? || sha.nil?
+
+        entries[path] = "#{mode} #{sha}"
+      end
     end
 
     # The paths that differ between two commits (no renames).
@@ -239,6 +294,16 @@ module ReleaseMerge
       args = ["commit-tree", tree]
       parents.each { |parent| args += ["-p", parent] }
       git(*args, stdin: message)
+    end
+
+    # The three-way clean result for one path: base, head, main are entries ("MODE SHA" or nil). Both sides
+    # equal -> that value; only one side moved -> the side that moved; both moved differently -> :conflict.
+    def clean_merge_entry(base, head, main)
+      return head if head == main
+      return main if head == base
+      return head if main == base
+
+      :conflict
     end
 
     # A file at a revision, or "" when that side does not have it.
@@ -540,8 +605,15 @@ module ReleaseMerge
         out.puts "verdict: held, #{blocked.join(', ')} conflict and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved"
         return HELD
       end
-      out.puts(built[:conflicts].empty? ? "verdict: clean, git merges it; no union needed" : "verdict: union of both sides for #{built[:conflicts].join(', ')}")
       commit = built[:commit]
+      unless built[:conflicts].empty?
+        reason = repo.verify_union(commit, main: main, head: head)
+        if reason
+          out.puts "verdict: held, the union is not main's side plus CHANGELOG.md: #{reason}"
+          return HELD
+        end
+      end
+      out.puts(built[:conflicts].empty? ? "verdict: clean, git merges it; no union needed" : "verdict: union of both sides for #{built[:conflicts].join(', ')}, verified as main's side plus CHANGELOG.md")
       out.puts "merge commit #{commit}"
       out.puts "tree #{repo.tree_of(commit)}"
       changed = repo.changed_paths(main, commit)
