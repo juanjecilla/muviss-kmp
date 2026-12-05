@@ -23,10 +23,7 @@ Verified read-only on 2026-12-05 through the GitHub API and the repository's wor
 | Action pins to commit SHAs, runner pins, token permissions | Enforced in CI | `scripts/ci/check-*.rb`, `pr-guards.yml` |
 | Sourcery security scanning | Connected to this repository with security scanning on | Sourcery account (overlaps with the tools below; see section 5) |
 
-Gaps in the baseline that are not about the three candidates (owner-side, see `SECURITY.md`):
-
-- CodeQL does not cover iOS and Swift sources (`iosMain`, `app/iosApp`, the widget). `SECURITY.md` already says so.
-- Secret scanning's optional non-provider pattern set and validity checks are not enabled. Push protection is.
+Gap in the baseline that is not about the three candidates: CodeQL does not cover iOS and Swift sources (`iosMain`, `app/iosApp`, the widget). `SECURITY.md` already says so.
 
 ## 2. Candidate tools
 
