@@ -25,6 +25,12 @@
 -- change to this table since the EPIC 10 migration baseline (ADR 0008), so
 -- it ships as `2.sqm` rather than editing the `CREATE TABLE` in place.
 --
+-- `genreIds` (#565, 34.sqm) is the TMDB genre ids of the title, comma-joined like `genres`, so Muted Genres and mood
+-- matching do not depend on the language the names were stored in. It is provider data, so it is written by the
+-- snapshot paths only: `upsert` on add (the one synced write that carries it), `updateSnapshot` on refresh (a
+-- backfill for rows added before this column, which never dirties the row). An empty value means "not known" and
+-- is what every older row holds; readers fall back to matching `genres` by name.
+--
 -- `revisitWillingness` (nullable) and `coWatchPinned` were added for EPIC 41
 -- (co-watch, ADR 0022). Both are user-authored, so they sit with favorite /
 -- rating / note rather than with the snapshot, sync like them, and appear in
@@ -57,7 +63,8 @@ CREATE TABLE collectionEntry (
     rating INTEGER,
     note TEXT,
     revisitWillingness INTEGER AS kotlin.Boolean,
-    coWatchPinned INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    coWatchPinned INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    genreIds TEXT NOT NULL DEFAULT ''
 );
 
 -- Sync's selectDirty reads only these (EPIC 28, 15.sqm).
@@ -127,9 +134,9 @@ INSERT OR REPLACE INTO collectionEntry(
     mediaId, mediaType, title, posterUrl, releaseYear, productionStatus,
     totalEpisodes, airedEpisodes, favorite, genres, runtimeMinutes,
     addedAtEpochMs, updatedAtEpochMs, isDirty, deleted, notificationsMuted,
-    rating, note, revisitWillingness, coWatchPinned
+    rating, note, revisitWillingness, coWatchPinned, genreIds
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 setFavorite:
 UPDATE collectionEntry
@@ -221,7 +228,8 @@ SET title = :title,
     totalEpisodes = MAX(:totalEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0))),
     airedEpisodes = MAX(:airedEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0))),
     genres = :genres,
-    runtimeMinutes = :runtimeMinutes
+    runtimeMinutes = :runtimeMinutes,
+    genreIds = :genreIds
 -- Only a row whose provider values actually change is matched. SQLite counts a
 -- matched row as changed even when every value is the same, and the web worker
 -- reads that count as this tab's own write (#841): a Library visit that changes
@@ -234,6 +242,7 @@ WHERE mediaId = :mediaId AND deleted = 0
     OR totalEpisodes IS NOT MAX(:totalEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0)))
     OR airedEpisodes IS NOT MAX(:airedEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0)))
     OR genres IS NOT :genres
+    OR genreIds IS NOT :genreIds
     OR runtimeMinutes IS NOT :runtimeMinutes);
 
 -- A pulled row that wins last-write-wins against an existing local one takes
