@@ -209,6 +209,7 @@ class SyncEngine(
             // Before either choice touches the library: Discard erases it and Merge marks it all for
             // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
             if (!serverWillAcceptSync()) return@guarded SyncOutcome.NotEntitled
+            sessionMovedFrom(userId)?.let { return@guarded it }
             val owner = currentOwner()
             if (owner != null && owner != userId) {
                 when (resolution) {
@@ -300,6 +301,7 @@ class SyncEngine(
         // refuse every push and answer every pull with nothing must not be
         // talked to as though it were syncing (ADR 0019).
         if (!serverWillAcceptSync()) return SyncOutcome.NotEntitled
+        sessionMovedFrom(userId)?.let { return it }
         database.syncStateQueries.ensureRow()
         val owner = currentOwner()
         when {
@@ -356,6 +358,17 @@ class SyncEngine(
 
     /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
     private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
+
+    /**
+     * Null while the session still belongs to [userId], the account this cycle started for. A renewal
+     * returns whatever session is stored, so a sign-in during it hands the cycle another account's
+     * credentials: the cycle stops there, before an owner check, a discard, a merge or a push.
+     */
+    private suspend fun sessionMovedFrom(userId: String): SyncOutcome? {
+        val current = backend.session.first()?.userId ?: return SyncOutcome.NotSignedIn
+        if (current == userId) return null
+        return SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: userId, currentAccountId = current)
+    }
 
     /**
      * Whether the server will accept this cycle at all. Credentials are minted

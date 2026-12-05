@@ -128,6 +128,52 @@ class SyncEngineEntitlementTest {
         assertNull(database.syncStateQueries.selectState().executeAsOneOrNull()?.lastOutcome, "the paywall is not recorded as a failure")
     }
 
+    @Test
+    fun a_renewal_that_lands_on_another_account_stops_before_anything_is_pushed() = runTest {
+        // Another account signs in while the grant is being renewed: the renewal returns its
+        // session, and the cycle that started for the first account must not push to it.
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner(FAKE_SESSION.userId)
+        backend.grantedUntil = null
+        val other = FAKE_SESSION.copy(userId = "someone-else")
+        val switching = object : SyncBackend by backend {
+            override suspend fun refreshSession(): Result<SyncSession> {
+                backend.setSession(other)
+                backend.grantedUntil = Long.MAX_VALUE
+                return Result.success(other)
+            }
+        }
+        val switchingEngine = SyncEngine(switching, database, ImmediateDispatchers(UnconfinedTestDispatcher()), clock)
+
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = FAKE_SESSION.userId, currentAccountId = "someone-else"), switchingEngine.syncNow())
+        assertTrue(backend.pushes.isEmpty(), "nothing is uploaded to the account that signed in")
+    }
+
+    @Test
+    fun a_resolution_whose_renewal_lands_on_another_account_changes_nothing_locally() = runTest {
+        seedDirtyEntry()
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("previous")
+        backend.grantedUntil = null
+        val other = FAKE_SESSION.copy(userId = "someone-else")
+        val switching = object : SyncBackend by backend {
+            override suspend fun refreshSession(): Result<SyncSession> {
+                backend.setSession(other)
+                backend.grantedUntil = Long.MAX_VALUE
+                return Result.success(other)
+            }
+        }
+        val switchingEngine = SyncEngine(switching, database, ImmediateDispatchers(UnconfinedTestDispatcher()), clock)
+
+        val outcome = switchingEngine.resolveAccountChange(AccountChangeResolution.DiscardLocalData)
+
+        assertEquals(SyncOutcome.AccountChanged(previousAccountId = "previous", currentAccountId = "someone-else"), outcome)
+        assertEquals("previous", database.syncStateQueries.selectState().executeAsOne().ownerAccountId)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "the choice was made for another account; nothing is discarded")
+        assertTrue(backend.pushes.isEmpty())
+    }
+
     // --- Delete account ----------------------------------------------------
 
     @Test
