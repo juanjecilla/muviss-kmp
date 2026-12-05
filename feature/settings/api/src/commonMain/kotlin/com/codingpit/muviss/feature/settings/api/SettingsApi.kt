@@ -34,6 +34,14 @@ interface SettingsApi {
     suspend fun setDeviceBackupEnabled(enabled: Boolean)
 
     /**
+     * The region the first-run Taste page offers services for (#1298): the device's region when the app lists
+     * services for it, otherwise [TasteChoices.FALLBACK_REGION]. It reads the device, not the stored region, because
+     * the stored region is seeded as US and has no "not chosen yet" value, so a fresh install in Spain would be shown
+     * the US list. The default is the fallback only for fakes; the app's implementation overrides it.
+     */
+    fun deviceServiceRegion(): String = TasteChoices.FALLBACK_REGION
+
+    /**
      * What suggestion surfaces (triage deck, Discover, For you, More like this, and search when opted in)
      * leave out. Emits again whenever the setting or the session's "show muted" chip changes.
      */
