@@ -1,6 +1,7 @@
 require "minitest/autorun"
 require "date"
 require "json"
+require "open3"
 require "tmpdir"
 require_relative "../release_stages"
 
@@ -426,12 +427,18 @@ class ReleaseStagesTest < Minitest::Test
     assert_raises(Date::Error) { ReleaseStages.cut_in_slot(issues: [release_issue("1.8.0", "2026-12-01")], slot: "2026-13-01") }
   end
 
+  # The CLI's stdout and exit status together: a nonzero exit must fail the check even when it printed the expected text.
+  def cut_in_slot_cli(script, path, slot)
+    out, status = Open3.capture2e("ruby", script, "cut-in-slot", path, slot)
+    [out, status.success?]
+  end
+
   def test_the_cli_names_the_cut_of_a_slot_from_a_json_file
     path = File.join(Dir.tmpdir, "cut-in-slot-#{Process.pid}.json")
     File.write(path, JSON.generate("issues" => [release_issue("1.8.0", "2026-12-01")]))
     script = File.expand_path("../release_stages.rb", __dir__)
-    assert_equal "1.8.0\n", `ruby #{script} cut-in-slot #{path} 2026-11-30`
-    assert_equal "", `ruby #{script} cut-in-slot #{path} 2026-12-02`
+    assert_equal ["1.8.0\n", true], cut_in_slot_cli(script, path, "2026-11-30")
+    assert_equal ["", true], cut_in_slot_cli(script, path, "2026-12-02")
   ensure
     File.delete(path) if path && File.exist?(path)
   end

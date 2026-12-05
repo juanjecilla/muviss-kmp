@@ -62,7 +62,7 @@ class SqlDelightCollectionRepository(
             .mapToList(dispatchers.io)
     }
 
-    override fun observeEntry(mediaId: MediaId): Flow<CollectionEntry?> = localDays().flatMapLatest { today ->
+    override fun observeEntry(mediaId: MediaId): Flow<CollectionEntry?> = localDays().distinctUntilChanged().flatMapLatest { today ->
         queries.selectByIdWithSeen(today, mediaId.toString(), ::visibleEntryOf)
             .asFlow()
             .mapToOneOrNull(dispatchers.io)
@@ -73,12 +73,10 @@ class SqlDelightCollectionRepository(
      * The local epoch day now, then again after each timer wake. The timer is scheduled for the next local midnight, but
      * a wake can arrive without the day having moved, so this flow emits repeated days. It does not filter them itself.
      *
-     * `observeAll()` applies `distinctUntilChanged` to this stream before its `flatMapLatest`. A repeated same-day
-     * emission therefore does not start a new query subscription. Table changes still re-run the active query any number
-     * of times per day. Without the filter, a restart on every same-day emission would keep the first list from ever
-     * arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
-     *
-     * `observeEntry()` has no such filter. Every emission, including a same-day wake, starts a new query subscription.
+     * `observeAll()` and `observeEntry()` both apply `distinctUntilChanged` to this stream before their `flatMapLatest`.
+     * A repeated same-day emission therefore does not start a new query subscription. Table changes still re-run the
+     * active query any number of times per day. Without the filter, a restart on every same-day emission would keep the
+     * first result from ever arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
      */
     private fun localDays(): Flow<Long> = flow {
         while (true) {

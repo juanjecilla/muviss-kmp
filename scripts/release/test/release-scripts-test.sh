@@ -8,6 +8,15 @@ failures=0
 pass() { printf '  \033[32mok\033[0m   %s\n' "$1"; }
 fail() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; failures=$((failures + 1)); }
 expect_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: expected '$3', got '$2'"; fi; }
+# Like expect_eq, but the command's exit status is part of the check: a nonzero exit fails it even when its stdout matches.
+expect_out() {
+  local name="$1" expected="$2" out status=0
+  shift 2
+  out="$("$@")" || status=$?
+  if [ "$status" -ne 0 ]; then fail "$name: exited $status"
+  elif [ "$out" = "$expected" ]; then pass "$name"
+  else fail "$name: expected '$expected', got '$out'"; fi
+}
 
 new_repo() {
   local dir
@@ -230,11 +239,12 @@ expect_eq "a version in beta does not hold the train" "$(ruby -rjson -e 'print J
 expect_eq "labels are created idempotently (release, release-blocker)" "$(grep -c 'label create' "$FAKE_GH_LOG")" "2"
 # #1169: a late scheduled run (or a manual dispatch) after this slot was cut must find that cut, not report a hold.
 cut_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
-expect_eq "a late run finds the manual cut of its slot" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" "1.8.0"
-expect_eq "a cut before the slot is not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-12-02)" ""
+slot_cut() { (cd "$r7" && FAKE_ISSUES_JSON="$1" PATH="$fakebin:$PATH" "$RI" cut-in-slot "$2"); }
+expect_out "a late run finds the manual cut of its slot" "1.8.0" slot_cut "$cut_json" 2026-11-30
+expect_out "a cut before the slot is not this slot's cut" "" slot_cut "$cut_json" 2026-12-02
 held_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-23\"} -->"}]'
-expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$held_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" ""
-: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 >/dev/null)
+expect_out "last week's version still in internal is a genuine hold, not this slot's cut" "" slot_cut "$held_json" 2026-11-30
+: >"$FAKE_GH_LOG"; slot_cut "$cut_json" 2026-11-30 >/dev/null || fail "cut-in-slot exits successfully when it reads the issues"
 expect_eq "cut-in-slot reads the release issues with their bodies" "$(grep -c -- 'issue list --label release --state all' "$FAKE_GH_LOG")" "1"
 PATH="$fakebin:$PATH" "$SCRIPTS/release-issue.sh" bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
