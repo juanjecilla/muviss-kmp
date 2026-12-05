@@ -631,6 +631,58 @@ it approves once every comment it made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
 
+### Migration order (#727, #1281)
+
+`scripts/ci/check-migration-order.sh` fails a change that adds a migration to
+`supabase/migrations` with a timestamp at or before the newest one on its base.
+Supabase applies the files in name order, so such a migration is applied out of
+order on any database that already has the newer one.
+
+It runs in three places, each with its own base:
+
+- **A pull request** (ci.yml's `supabase` job, on the supabase lane): the base is
+  `origin/<base_ref>`, so develop, `release/*` and `hotfix/*` each compare with
+  their own tip.
+- **A pull request into main** (pr-guards.yml's `migration-order` job, always on
+  for `main`): the release PR is the last gate before production, so it is
+  checked on its own rather than only when the supabase lane happens to run.
+- **A push** to develop, main, `release/*` or `hotfix/*` (ci.yml, `--push`): the
+  base is the branch's tip before the push (`github.event.before`), so every
+  commit in a multi-commit push is judged against what the branch had. A new
+  branch (all-zero before) is judged against `origin/develop`, the branch it is
+  cut from. Comparing a push with its own tip adds nothing and passes, which is
+  what the check did on develop before #1281.
+
+Every path fails closed: a base that is not a commit in the checkout (a
+force-pushed tip that was garbage-collected, a missing fetch depth) is an error,
+never an empty comparison. `scripts/ci/test/migration-order-test.sh` proves the
+red and green cases on throwaway repositories, including the race below.
+
+Limits, so nobody reads more into it than it checks:
+
+- **It is a signal after a develop merge, not a block.** develop's ruleset does
+  not require branches to be up to date (`strict_required_status_checks_policy:
+  false`), so a PR can merge on a green run taken before a newer migration landed.
+  The push check then fails develop's CI run, and the owner renames the file in a
+  new PR. The gate that stops a bad migration reaching production is the release
+  PR into main; the develop check only makes the drift visible early. A strict
+  ruleset would prevent it, and this change does not touch rulesets.
+- **It judges file names, not contents or applied state.** It cannot tell that a
+  migration was applied by hand to a hosted database. The pgTAP job checks the
+  chain on a fresh database, not the order on a database that already ran the
+  newer one.
+- **Migrations in one push are judged against the base, not against each other.**
+  A push lands atomically on develop, so no database sees one of them without the
+  others.
+- **A force-push that rewrites develop** makes the previous tip unreachable from
+  the new push, so the check errors rather than comparing the wrong range.
+- **A release PR into main is judged against main's tip when the check runs.** If
+  main moves afterwards, the push to main is judged against its own previous tip,
+  so the gap closes at merge time, after the fact.
+- **The main job and the supabase job can both run on a PR into main** (the
+  supabase job only when its lane is on). The duplicate costs seconds and both
+  compare with `origin/main`.
+
 ### Back-merges (#890)
 
 `release.yml` opens `back-merge/vX.Y.Z → develop` as the release App. `develop`
