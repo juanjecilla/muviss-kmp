@@ -455,8 +455,15 @@ class SyncEngine(
         )
     }
 
+    /**
+     * Runs once the server has confirmed the deletion. Every step that keeps the library from being
+     * adopted by the next sign-in (reading the owner, recording it) is non-cancellable: the account
+     * is gone whatever the caller does, and on web each read is a worker round trip that a
+     * cancellation could otherwise cut short. Only the erasure itself stays cancellable, and a
+     * cancelled one still records the owner.
+     */
     private suspend fun eraseAfterAccountDeleted(deletedAccountId: String): AccountDeletionOutcome {
-        val owner = currentOwner()
+        val owner = withContext(NonCancellable) { currentOwner() }
         val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull()
         if (erasure is CancellationException) {
             // The account is gone either way; whatever is left of the library must still not be
@@ -468,7 +475,7 @@ class SyncEngine(
             refreshWidgets()
             return AccountDeletionOutcome.Deleted
         }
-        forgetDeletedAccountsSyncState(owner = owner ?: deletedAccountId)
+        withContext(NonCancellable) { forgetDeletedAccountsSyncState(owner = owner ?: deletedAccountId) }
         refreshWidgets()
         return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
     }

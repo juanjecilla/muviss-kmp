@@ -31,9 +31,13 @@ interface EntitlementProvider {
     /**
      * Called once a store reports a completed purchase: waits — bounded — until
      * the purchase has reached everything the entitlement depends on, and
-     * returns what [entitlement] reads afterwards. [Entitlement.Unknown] means
-     * it has not arrived yet, which a paywall shows as "processing" rather than
-     * as a failure.
+     * returns whether it has. [Entitlement.Active] means it has; [Entitlement.Unknown]
+     * means it has not been confirmed yet, which a paywall shows as "processing"
+     * rather than as a failure; [Entitlement.Inactive], that there is nothing
+     * to wait for. An implementation may be stricter than
+     * [entitlement]: [SupabaseEntitlementProvider] returns Unknown until the
+     * renewed credentials carry the grant, even when [entitlement] already reads
+     * Active from the server's row.
      *
      * The default suits an implementation whose only source is the store
      * itself. [SupabaseEntitlementProvider] overrides it, because there a

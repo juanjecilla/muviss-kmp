@@ -23,7 +23,10 @@ import kotlin.test.assertTrue
  */
 class SyncEntitlementIntegrationTest {
 
-    private val server = FakeSupabaseServer()
+    /** The server's clock; null is wall time. The expiry tests move it with the device's, so a claim runs out mid-cycle. */
+    private var serverNow: Long? = null
+
+    private val server = FakeSupabaseServer(serverClock = { serverNow ?: System.currentTimeMillis() })
 
     private fun tableRequests() = server.requests.filter { it.table != null && it.table != "entitlement" }
 
@@ -94,13 +97,35 @@ class SyncEntitlementIntegrationTest {
         server.signUp("bob", accessToken = token)
         device.sessionStore.save(sessionFor("bob", accessToken = token))
         device.saveEntry("tmdb:movie:603")
-        server.onRequest = { request -> if (request.isUpsert) device.clock.advanceTo(claimEndsAt + 1) }
+        serverNow = device.clock.nowEpochMs()
+        server.onRequest = { request ->
+            if (request.isUpsert) {
+                device.clock.advanceTo(claimEndsAt + 1)
+                serverNow = claimEndsAt + 1
+            }
+        }
 
         val outcome = device.sync()
 
         assertEquals(SyncOutcome.NotEntitled, outcome)
-        assertTrue(server.requestsTo("collection_entry", "POST").isNotEmpty(), "the push was attempted and refused")
+        assertTrue(server.requestsTo("collection_entry", "POST").isNotEmpty(), "the push was attempted")
+        assertTrue(server.rows("collection_entry", "bob").isEmpty(), "and refused: nothing reached the server")
+        assertEquals(true, device.entry("tmdb:movie:603")?.isDirty, "the refused row stays queued")
         assertNull(state(device)?.lastOutcome)
+    }
+
+    @Test
+    fun the_same_claim_still_live_when_the_server_sees_the_push_syncs() = runTest {
+        // Control for the test above: without the clocks moving past the claim, the push lands.
+        val token = FakeSupabaseServer.accessToken("bob", syncUntil = "1970-01-01T00:00:10Z")
+        val device = TestDevice(server, userId = "bob")
+        server.signUp("bob", accessToken = token)
+        device.sessionStore.save(sessionFor("bob", accessToken = token))
+        device.saveEntry("tmdb:movie:603")
+        serverNow = device.clock.nowEpochMs()
+
+        assertIs<SyncOutcome.Success>(device.sync())
+        assertEquals(1, server.rows("collection_entry", "bob").size)
     }
 
     @Test
@@ -130,7 +155,13 @@ class SyncEntitlementIntegrationTest {
         device.sessionStore.save(sessionFor("bob", accessToken = token))
         // Past the claim as the first page is requested: the server answers []
         // and the device's clock agrees the grant is over.
-        server.onRequest = { request -> if (request.isSelect) device.clock.advanceTo(10_001L) }
+        serverNow = device.clock.nowEpochMs()
+        server.onRequest = { request ->
+            if (request.isSelect) {
+                device.clock.advanceTo(10_001L)
+                serverNow = 10_001L
+            }
+        }
 
         val outcome = device.sync()
 
