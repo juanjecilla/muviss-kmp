@@ -15,12 +15,15 @@ name: Ship release
 #   back-merge  after the release: merge release.yml's `back-merge/vX.Y.Z → develop`
 #               PR (merge commit) once approved and green, waiting like ship
 #
-# A conflict with main is never resolved by this workflow (#882): nothing is pushed to the
-# release branch. A PR that conflicts with main gets no checks, so the run holds at once and
-# says what to do: a person merges main into the release branch by hand (docs/RELEASING.md,
-# "A release branch conflicts with main"), its checks run on the new head, it is approved,
-# and this workflow runs again. Nothing is merged into main except by GitHub's own merge,
-# pinned to the approved head.
+# A conflict with main (#882): nothing is ever pushed to the release branch. A PR that conflicts
+# with main gets no checks, so for ship:
+#   - a conflict only in CHANGELOG.md is resolved as the Sunday step resolves it (#717): once the
+#     head is approved, its checks are green and the newest RC is built from it, the verified
+#     union (release_merge.rb union, #854) is pushed to main as the release App, and GitHub marks
+#     the PR merged. Nothing else is merged into main by this workflow.
+#   - any other conflict holds at once, with its paths, and says what to do: a person merges main
+#     into the release branch by hand (docs/RELEASING.md, "A release branch conflicts with main").
+# A clean PR is merged with GitHub's own merge, pinned to the approved head.
 #
 # Test the RC from Play's internal or beta track before running this.
 on:
@@ -184,12 +187,54 @@ jobs:
             CHECKS="$(gh pr checks "$N" -R "$REPO" --json bucket --jq '[.[].bucket]|if length == 0 then "none" elif any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end' || true)"
             # A conflict with the base stops the run at once (a back-merge, or a release that needs a hand merge, #882).
             if [[ "$STATE" == *DIRTY* && "$ACTION" = back-merge ]]; then echo "::error::#$N conflicts with its base"; exit 1; fi
-            # A conflicting PR gets no checks, so waiting cannot turn its required contexts green (#882). Hold now.
-            if [[ "$STATE" == *DIRTY* ]]; then
+            if [ "$CHECKS" = fail ]; then echo "::error::a check is failing on #$N"; exit 1; fi
+            # A conflicting PR gets no PR-only checks (#882). Only ship resolves a CHANGELOG.md-only conflict (#717), and
+            # only by pushing the verified union to main (#854); merge holds, as before.
+            if [[ "$STATE" == *DIRTY* && "$ACTION" != ship ]]; then
               MSG="#$N conflicts with main, so no checks run on it and nothing was merged. Merge main into $BRANCH by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), let its checks run on the new head, approve that head, then run ship again."
               echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1
             fi
-            if [ "$CHECKS" = fail ]; then echo "::error::a check is failing on #$N"; exit 1; fi
+            if [[ "$STATE" == *DIRTY* ]]; then
+              # Judged before anything is waited for: a path outside CHANGELOG.md does not change while waiting. --check
+              # reads and verifies the union and pushes nothing; the push is the next step, under a fresh App token.
+              RC=0
+              ruby "$RM" union "$BRANCH" "$HEAD" --check >/dev/null 2>"$RUNNER_TEMP/union.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) MSG="#$N cannot be resolved by ship: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err") Merge main into $BRANCH by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, then run ship again."
+                   echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+                *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N with main could not be checked; nothing was pushed"; exit 1 ;;
+              esac
+              # Then the same gates as a clean merge, read on this head, except the PR-only checks that cannot run on it (#882).
+              NOT_READY=""
+              [ "$CHECKS" = pass ] || NOT_READY="checks are $CHECKS"
+              RC=0
+              GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" approved "$N" "$HEAD" 2>"$RUNNER_TEMP/approved.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) NOT_READY="${NOT_READY:+$NOT_READY; }no approving review on $HEAD" ;;
+                *) cat "$RUNNER_TEMP/approved.err"; echo "::error::the approvals of #$N could not be read; nothing was pushed"; exit 1 ;;
+              esac
+              RC=0
+              GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" rc "$VERSION" "$HEAD" 2>"$RUNNER_TEMP/rc.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) NOT_READY="${NOT_READY:+$NOT_READY; }the newest release candidate is not built from $HEAD" ;;
+                *) cat "$RUNNER_TEMP/rc.err"; echo "::error::the release candidates of #$N could not be read; nothing was pushed"; exit 1 ;;
+              esac
+              echo "#$N: $STATE, checks $CHECKS, union verified, ${NOT_READY:-ready to push the union}, head $HEAD"
+              if [ -z "$NOT_READY" ]; then
+                echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+                echo "dirty=true" >> "$GITHUB_OUTPUT"
+                break
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "::error::#$N conflicts with main and is not ready for its union yet ($NOT_READY). Run ship again once it is."
+                exit 1
+              fi
+              sleep 60
+              continue
+            fi
             # Every context the rules of main require must be green on this head (#793): a check that has not reported, or is still running, is not green. Exit 1 means the
             # rules or the checks could not be read, so nothing is judged; exit 2 names what is missing.
             RC=0
@@ -235,17 +280,56 @@ jobs:
             sleep 60
           done
 
+      # The union (ship, CHANGELOG.md-only conflict, #717): a fresh App token, then the verified union is pushed to main.
+      # Nothing is pushed to the release branch. It replaces the merge below, which a conflicting PR cannot take.
+      - name: Mint a release App token for the union
+        id: app-union
+        if: inputs.action == 'ship' && steps.wait.outputs.dirty == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Push the verified union to main (CHANGELOG.md only)
+        id: union
+        if: inputs.action == 'ship' && steps.wait.outputs.dirty == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-union.outputs.token }}
+          SLUG: ${{ steps.app-union.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+          N: ${{ steps.target.outputs.number }}
+          # The head the approval, the checks and the RC were read on. The CLI refuses when the branch has moved since.
+          HEAD: ${{ steps.wait.outputs.head }}
+        run: |
+          RM="$RUNNER_TEMP/release_merge.rb"
+          # The commit carries the App's identity, as release-promote.yml's does.
+          USER_ID="$(gh api "/users/${SLUG}[bot]" --jq .id)"
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$AUTH"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH"
+          RC=0
+          COMMIT="$(ruby "$RM" union "$BRANCH" "$HEAD" 2>"$RUNNER_TEMP/union.err")" || RC=$?
+          case "$RC" in
+            0) echo "Pushed the verified union of $BRANCH to main ($COMMIT). #$N is merged by GitHub when its head is in main; release.yml then tags the merge commit. Check the tag names the union commit." >> "$GITHUB_STEP_SUMMARY" ;;
+            2) MSG="#$N was not pushed: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err")"; echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N could not be pushed; nothing was merged"; exit 1 ;;
+          esac
+
       # A fresh token: the first one may have expired during the wait.
       - name: Mint a release App token for the merge
         id: app-merge
-        if: inputs.action != 'open'
+        if: inputs.action != 'open' && steps.wait.outputs.dirty != 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Merge
-        if: inputs.action != 'open'
+        if: inputs.action != 'open' && steps.wait.outputs.dirty != 'true'
         env:
           GH_TOKEN: ${{ steps.app-merge.outputs.token }}
           REPO: ${{ github.repository }}
