@@ -266,6 +266,14 @@ internal class FakeCollectionApi : CollectionApi {
         summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
     }
 
+    /** Mirrors the real conditional delete (#1213): removes the live entry only while its added-at stamp still matches. */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+        val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
+        if (current.addedAtEpochMs != addedAtEpochMs) return false
+        remove(mediaId)
+        return true
+    }
+
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
     override suspend fun setNotificationsMuted(mediaId: MediaId, muted: Boolean) = Unit
     override suspend fun setRating(mediaId: MediaId, rating: Int?) = Unit

@@ -6,14 +6,20 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.feature.collection.data.SqlDelightCollectionRepository
+import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.feature.triage.domain.RecordDecisionUseCase
 import com.codingpit.muviss.feature.triage.domain.UndoDecisionUseCase
+import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.BeforeTest
@@ -37,6 +43,8 @@ class RecordDecisionAtomicityTest {
     private lateinit var triageRepository: SqlDelightTriageDecisionRepository
     private lateinit var collectionApi: RealCollectionApi
     private lateinit var progressApi: RealProgressApi
+    private lateinit var clock: FakeClock
+    private lateinit var details: CountingDetailsSource
 
     private val ended = showDetails(id = "1396", airedCount = 3, productionStatus = com.codingpit.muviss.models.ProductionStatus.ENDED)
 
@@ -45,12 +53,12 @@ class RecordDecisionAtomicityTest {
         driver = inMemoryDriver()
         database = MuvissDatabase(driver)
         val dispatchers = ImmediateDispatchers(Dispatchers.IO)
-        val clock = FakeClock(NOW_EPOCH_MS)
+        clock = FakeClock(NOW_EPOCH_MS)
         val progressRepository = SqlDelightProgressRepository(database.episodeProgressQueries, database.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher)
         progressApi = RealProgressApi(progressRepository)
         collectionApi = RealCollectionApi(SqlDelightCollectionRepository(database.collectionEntryQueries, dispatchers, clock))
         triageRepository = SqlDelightTriageDecisionRepository(database.triageDecisionQueries, dispatchers, clock)
-        val details = CountingDetailsSource(mapOf(ended.id to ended))
+        details = CountingDetailsSource(mapOf(ended.id to ended))
         record = RecordDecisionUseCase(triageRepository, collectionApi, progressApi, details, clock)
         undo = UndoDecisionUseCase(triageRepository, collectionApi, progressApi)
     }
@@ -146,6 +154,30 @@ class RecordDecisionAtomicityTest {
 
         assertEquals(3, database.episodePlayQueries.selectAll().executeAsList().size)
         assertTrue(triageRepository.observeDecision(ended.id).first()!!.createdEntry)
+    }
+
+    /**
+     * #1184: a cancellation that lands inside the verdict's transaction, after the entry and the claim are written, rolls
+     * the whole verdict back. The suspension is a viewing write, the last write before the transaction commits.
+     */
+    @Test
+    fun a_cancellation_inside_the_transaction_rolls_back_the_entry_claim_and_viewings() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val gated = RecordDecisionUseCase(triageRepository, collectionApi, GatedProgressApi(progressApi, entered), details, clock)
+
+        val job = launch(Dispatchers.IO) { gated(ended.summary, TriageVerdict.CAUGHT_UP) }
+        withTimeout(TIMEOUT_MS) { entered.await() }
+        job.cancelAndJoin()
+
+        assertNothingWritten("a cancellation inside the transaction")
+    }
+
+    /** Parks inside [recordFirstPlays], the verdict's viewing write, until the caller is cancelled. */
+    private class GatedProgressApi(delegate: ProgressApi, private val entered: CompletableDeferred<Unit>) : ProgressApi by delegate {
+        override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
+            entered.complete(Unit)
+            awaitCancellation()
+        }
     }
 
     private companion object {

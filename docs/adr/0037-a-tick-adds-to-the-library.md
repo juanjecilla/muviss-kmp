@@ -36,6 +36,8 @@ Parts of the decision are not on `develop` yet:
 
 - "Add to library" on a removed title calls `add(details)`, not `restore`: #1181.
 - A Detail tick on a removed title whose details have not loaded is dropped without a message: #1183.
+- Accepted residual, documented (#1184): the pre-tick status the Completion detector reads is taken before `inTransaction`, so a write in that gap can misjudge one Completion once. The transaction re-reads presence for the write, so no data is wrong. Owner decision: the seam is not redesigned.
+- Undo's remove is one conditional statement on the entry's added-at stamp (#1213), so a remove and re-add between the stamp check and the remove cannot lose the new entry. Undo's "no viewing since the decision" check is still a read before that remove, so a viewing made in that few-millisecond window keeps the entry-removal decision from before it. Tracked separately.
 - Undo releases the entry on a later progress write only; a favorite, rating, note or list edit made between the tick and the Undo does not release it, and the tick does not publish the catalog Detail displayed to `EpisodeCatalogCache`, so an already-loaded What's next keeps reading the older catalog until it refreshes: #1212.
 
 ## Amendment (2026-12-03, #1182): a Triage verdict re-adds
