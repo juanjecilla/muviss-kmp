@@ -267,6 +267,33 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun a_library_that_never_synced_is_owned_before_the_deletion_request_goes_out() = runTest {
+        // A process killed once the server confirms runs nothing after the request: whatever protects the
+        // library from the next sign-in has to be on disk before it is sent.
+        seedDirtyEntry()
+        var ownerWhenSent: String? = null
+        backend.onDelete = { ownerWhenSent = database.syncStateQueries.selectState().executeAsOneOrNull()?.ownerAccountId }
+
+        engine.deleteAccount()
+
+        assertEquals(FAKE_SESSION.userId, ownerWhenSent, "with no owner on disk, the next account to sign in would adopt and upload the library")
+    }
+
+    @Test
+    fun a_failed_deletion_of_a_library_that_never_synced_leaves_it_to_sync_as_its_first_sync_would() = runTest {
+        seedDirtyEntry()
+        backend.deleteFailure = IllegalStateException("offline")
+
+        assertIs<AccountDeletionOutcome.Failed>(engine.deleteAccount())
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "nothing local is erased")
+        assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId, "adopted by the account that asked, as its first sync would")
+
+        backend.deleteFailure = null
+        assertIs<SyncOutcome.Success>(engine.syncNow())
+        assertTrue(backend.pushes.isNotEmpty(), "the same account's next sync uploads the library, as it would have")
+    }
+
+    @Test
     fun a_library_that_never_synced_is_owned_by_the_deleted_account_when_the_erasure_is_cancelled() = runTest {
         seedDirtyEntry()
         val cancelledEngine = SyncEngine(

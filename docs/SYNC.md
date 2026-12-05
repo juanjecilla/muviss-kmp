@@ -696,13 +696,18 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   library, the sync cursors and the `syncState` row, so the next sign-in is a
   first sync with nothing to ask about. The person must be told before this
   runs: the confirmation copy is the calling UI's (none exists yet).
-  A failed server call leaves the library untouched. It can still sign the
-  device out: a 401 renews the session, and a rejected refresh token clears it,
-  as any renewal does. If the server confirmed and the erase then throws, the
-  account is gone regardless: the engine drops the cursors and the last
-  failure, and reports `DeletedLocalDataNotErased(reason)`, not `Failed`.
-  Whether the erase throws or is cancelled, the library keeps the owner it had, or takes the deleted account's
-  id when it never synced, so any other account that signs in next gets
+  Before the request goes out, a library that never synced is adopted by the
+  account that asked (owner recorded, every row marked for upload: what its
+  first sync would do), so the library has an owner on disk whatever happens
+  next, a killed process included. A failed server call leaves the library's
+  data untouched; adopted or not, the same account's next sync does what it
+  would have done anyway. It can still sign the device out: a 401 renews the
+  session, and a rejected refresh token clears it, as any renewal does. If the
+  server confirmed and the erase then throws, the account is gone regardless:
+  the engine drops the cursors and the last failure, and reports
+  `DeletedLocalDataNotErased(reason)`, not `Failed`. The erase is one
+  transaction, so whether it throws, is cancelled or the process dies, the
+  library keeps its owner: any other account that signs in next gets
   `AccountChanged` and chooses; it never adopts and uploads the leftover
   library unasked. The outcome is `AccountDeletionOutcome`: `Deleted`,
   `DeletedLocalDataNotErased(reason)`, `NotSignedIn`, `AccountChanged` (another

@@ -447,16 +447,20 @@ class SyncEngine(
      * another one has signed in by the time it runs, nothing is deleted and the
      * answer is [AccountDeletionOutcome.AccountChanged].
      *
+     * Before the request goes out, a library that never synced is adopted by
+     * the account that asked, as its first sync would adopt it, so the library
+     * has an owner on disk whatever happens next, a killed process included.
+     *
      * The erasure runs only after the server confirms, and a failed server call
-     * leaves the library untouched. It can still sign the device out: a 401
-     * renews the session, and a refresh token the server rejects clears it, as
-     * any renewal does. If the server confirmed but the local erasure throws,
+     * leaves the library's data untouched. It can still sign the device out: a
+     * 401 renews the session, and a refresh token the server rejects clears it,
+     * as any renewal does. If the server confirmed but the local erasure throws,
      * the account is still gone, so the engine drops its cursors and last
      * failure and reports [AccountDeletionOutcome.DeletedLocalDataNotErased]
-     * rather than a success. The library keeps the owner it had, or takes the
-     * deleted account's id when it never synced, so it always has one: any
-     * other account that signs in next gets [SyncOutcome.AccountChanged] and
-     * chooses, instead of adopting the leftover library and uploading it unasked.
+     * rather than a success. The erasure is one transaction, so the library
+     * keeps its owner unless it is erased: any other account that signs in next
+     * gets [SyncOutcome.AccountChanged] and chooses, instead of adopting the
+     * leftover library and uploading it unasked.
      */
     suspend fun deleteAccount(): AccountDeletionOutcome {
         // Bound on the caller's side, before the dispatch and the wait: the person confirmed deleting
@@ -472,8 +476,14 @@ class SyncEngine(
     private suspend fun deleteAccountLocked(requestedBy: String): AccountDeletionOutcome {
         val session = backend.session.first() ?: return AccountDeletionOutcome.NotSignedIn
         if (session.userId != requestedBy) return AccountDeletionOutcome.AccountChanged
+        // On disk before the request goes out: a process killed once the server confirms runs nothing
+        // after it, and a library with no owner would be adopted and uploaded by the next account to
+        // sign in. Adopting is what this account's own first sync would do, so a failed deletion leaves
+        // nothing that sync would not have done anyway.
+        database.syncStateQueries.ensureRow()
+        if (currentOwner() == null) adoptAccount(requestedBy)
         return backend.deleteAccount(requestedBy).fold(
-            onSuccess = { eraseAfterAccountDeleted(deletedAccountId = session.userId) },
+            onSuccess = { eraseAfterAccountDeleted() },
             onFailure = { failure ->
                 if (failure is CancellationException) throw failure
                 AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
@@ -482,41 +492,33 @@ class SyncEngine(
     }
 
     /**
-     * Runs once the server has confirmed the deletion. Every step that keeps the library from being
-     * adopted by the next sign-in (reading the owner, recording it) is non-cancellable: the account
-     * is gone whatever the caller does, and on web each read is a worker round trip that a
-     * cancellation could otherwise cut short. Only the erasure itself stays cancellable, and a
-     * cancelled one still records the owner.
+     * Runs once the server has confirmed the deletion. The library already has an owner on disk
+     * ([deleteAccountLocked] made sure of it before the request), and the erasure is one transaction,
+     * so neither a cancellation nor a process killed at any point here leaves a library the next
+     * sign-in would adopt. If the erasure does not complete, the deleted account's cursors and last
+     * failure are dropped, non-cancellably: the account is gone whatever the caller does.
      */
-    private suspend fun eraseAfterAccountDeleted(deletedAccountId: String): AccountDeletionOutcome {
-        val owner = withContext(NonCancellable) { currentOwner() }
+    private suspend fun eraseAfterAccountDeleted(): AccountDeletionOutcome {
         val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull()
-        if (erasure is CancellationException) {
-            // The account is gone either way; whatever is left of the library must still not be
-            // adopted by the next sign-in, so the owner is recorded before the cancellation goes on.
-            withContext(NonCancellable) { forgetDeletedAccountsSyncState(owner = owner ?: deletedAccountId) }
-            throw erasure
-        }
         if (erasure == null) {
             refreshWidgets()
             return AccountDeletionOutcome.Deleted
         }
-        withContext(NonCancellable) { forgetDeletedAccountsSyncState(owner = owner ?: deletedAccountId) }
+        withContext(NonCancellable) { forgetDeletedAccountsSyncState() }
+        if (erasure is CancellationException) throw erasure
         refreshWidgets()
         return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
     }
 
     /**
-     * The cursors and the last failure belonged to an account that no longer exists. The library
-     * keeps an owner on purpose: the one it had, or the deleted account when it never synced. With
-     * none, the next sign-in would adopt this library and push it to that account.
+     * The cursors and the last failure belonged to an account that no longer exists. The owner is
+     * left as it is on purpose: with none, the next sign-in would adopt this library and push it.
      */
-    private suspend fun forgetDeletedAccountsSyncState(owner: String) {
+    private suspend fun forgetDeletedAccountsSyncState() {
         database.syncStateQueries.ensureRow()
         database.transaction {
             database.syncStateQueries.clearFailure()
             changeLog.resetCursors()
-            database.syncStateQueries.setOwner(owner)
         }
     }
 
@@ -588,7 +590,7 @@ sealed interface AccountDeletionOutcome {
     /** Another account signed in before the deletion could start. Nothing was deleted; ask again. */
     data object AccountChanged : AccountDeletionOutcome
 
-    /** Nothing was deleted (or the server cannot say it was). The library is untouched; the session too, unless its refresh token was rejected, which signs the device out. */
+    /** Nothing was deleted (or the server cannot say it was). The library's data is untouched (one that never synced is now owned by the account, as its first sync would make it); the session too, unless its refresh token was rejected, which signs the device out. */
     data class Failed(val reason: SyncFailureReason) : AccountDeletionOutcome
 }
 
