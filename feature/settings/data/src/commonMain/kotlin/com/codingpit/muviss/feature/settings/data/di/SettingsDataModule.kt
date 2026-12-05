@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.data.di
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.review.ReviewLedger
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.NewRowRegionSource
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MutableMetadataLocale
 import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
@@ -16,6 +17,7 @@ import com.codingpit.muviss.feature.settings.data.DefaultTasteProfileApi
 import com.codingpit.muviss.feature.settings.data.DeviceBackupWrites
 import com.codingpit.muviss.feature.settings.data.ExportQueries
 import com.codingpit.muviss.feature.settings.data.MutedGenresSession
+import com.codingpit.muviss.feature.settings.data.NewRowRegion
 import com.codingpit.muviss.feature.settings.data.OwnTmdbKeySettings
 import com.codingpit.muviss.feature.settings.data.RegistryImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.data.SettingsLocaleSync
@@ -93,6 +95,7 @@ val settingsDataModule: Module = module {
             get(),
             get(),
             get(),
+            { get<NewRowRegionSource>().region() },
         )
     }
     single { DeviceBackupWrites() }
@@ -105,7 +108,8 @@ val settingsDataModule: Module = module {
     factory { LoadServiceCatalogUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<NewRowRegionSource> { NewRowRegion(get()) }
+    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), { get<NewRowRegionSource>().region() }) }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }

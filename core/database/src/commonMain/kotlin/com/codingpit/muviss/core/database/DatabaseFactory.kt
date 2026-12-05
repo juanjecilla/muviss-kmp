@@ -20,4 +20,8 @@ expect class DatabaseDriverFactory {
     val persistence: PersistenceStatus
 }
 
-fun createDatabase(factory: DatabaseDriverFactory): MuvissDatabase = MuvissDatabase(factory.create())
+/**
+ * The app's database. [newRowRegion] seeds a fresh install's settings row with the device's region (#1304); without it
+ * the row starts on US, as it always did.
+ */
+fun createDatabase(factory: DatabaseDriverFactory, newRowRegion: NewRowRegionSource? = null): MuvissDatabase = MuvissDatabase(NewRowSeedingDriver(factory.create()) { newRowRegion?.region() ?: NewRowSeedingDriver.DEFAULT_REGION })

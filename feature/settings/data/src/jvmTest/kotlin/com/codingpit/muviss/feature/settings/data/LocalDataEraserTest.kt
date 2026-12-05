@@ -147,7 +147,8 @@ class LocalDataEraserTest {
         ).deleteAllData()
         advanceUntilIdle()
 
-        assertEquals(null, database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+        // The row comes back as a fresh install's (#1304): the backup's stamp is gone with the old one.
+        assertEquals(null, database.appSettingsQueries.selectSettings().awaitAsOneOrNull()?.displayPreferencesUpdatedAtEpochMs)
     }
 
     @Test
