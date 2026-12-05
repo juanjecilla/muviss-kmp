@@ -37,7 +37,13 @@ internal class DefaultCollectionApi(
 
     override suspend fun savedDetails(mediaId: MediaId): MediaDetails? = observeEntry(mediaId).first()?.let { entry ->
         MediaDetails(
-            summary = MediaSummary(id = entry.mediaId, title = entry.title, year = entry.releaseYear, posterUrl = entry.posterUrl),
+            summary = MediaSummary(
+                id = entry.mediaId,
+                title = entry.title,
+                year = entry.releaseYear,
+                posterUrl = entry.posterUrl,
+                genreIds = entry.genreIds,
+            ),
             genres = entry.genres,
             runtimeMinutes = entry.runtimeMinutes,
             productionStatus = entry.productionStatus,
@@ -53,6 +59,7 @@ internal class DefaultCollectionApi(
                     posterUrl = it.posterUrl,
                     status = it.status,
                     genres = it.genres,
+                    genreIds = it.genreIds,
                     runtimeMinutes = it.runtimeMinutes,
                     seenEpisodes = it.seenEpisodes,
                     notificationsMuted = it.notificationsMuted,

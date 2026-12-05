@@ -240,6 +240,7 @@ class TombstoneBackupTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
     }
 

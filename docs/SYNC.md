@@ -246,6 +246,7 @@ create table collection_entry (
   aired_episodes integer not null default 0,
   favorite boolean not null default false,
   genres text not null default '',
+  genre_ids text not null default '',
   runtime_minutes integer,
   added_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
