@@ -154,6 +154,15 @@ class FakeGit
 
     @pushed << [sha, expected]
   end
+
+  # #854: the read-back check of the union commit. nil passes; a string is the reason it holds.
+  attr_accessor :union_reason
+  attr_reader :verified
+
+  def verify_union(commit, main:, head:)
+    (@verified ||= []) << [commit, main, head]
+    @union_reason
+  end
 end
 
 class FakePlay
@@ -512,6 +521,31 @@ class ReleasePromotionTest < Minitest::Test
     assert state["release_pr"], "the release PR is recorded, as after a normal merge"
     comments = @github.calls.select { |c| c.first == :comment }.map(&:last)
     assert(comments.any? { |body| body.include?("CHANGELOG.md resolved as a union") }, "the merge says how it landed")
+  end
+
+  def test_a_union_that_is_not_main_plus_changelog_is_never_pushed_and_holds_with_the_reason
+    beta_1_1_0_gated
+    refuse_as_not_mergeable!
+    @git.conflict_paths = ["CHANGELOG.md"]
+    @git.union_reason = "app/build.gradle.kts is changed on both sides of the merge, so it is not main's side alone"
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "not main's side plus CHANGELOG.md"
+    assert_includes outcome.reasons.join, "app/build.gradle.kts"
+    assert_equal [], @git.pushed, "main is never moved by a union that did not verify"
+    assert_equal [["merge-sha", "main-sha", "sha-1.1.0-rc3"]], @git.verified, "the same sha is the one verified"
+    assert_equal [], @play.calls
+    assert_nil state_of("1.1.0")["merged_on"], "nothing is recorded as merged"
+  end
+
+  def test_a_verified_union_is_the_sha_pushed_to_main
+    beta_1_1_0_gated
+    refuse_as_not_mergeable!
+    @git.conflict_paths = ["CHANGELOG.md"]
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :done, outcome.status, outcome.reasons.join("; ")
+    assert_equal [["merge-sha", "sha-1.1.0-rc3"]], @git.verified.map { |c, _m, h| [c, h] }
+    assert_equal [["merge-sha", "main-sha"]], @git.pushed
   end
 
   def test_a_conflict_outside_the_allow_list_holds_before_any_pr_is_opened

@@ -351,7 +351,7 @@ class ReleasePromotion
     blocked = facts[:conflicts] - ReleaseMerge::ALLOWED_CONFLICTS
     return [] if blocked.empty?
 
-    ["merging into main conflicts in #{blocked.join(', ')}; only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved by the promotion, so resolve it on the release branch"]
+    ["merging into main conflicts in #{blocked.join(', ')}; only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved by the promotion. Merge main into the release branch by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, and the next Sunday retries"]
   end
 
   def retry_facts(state)
@@ -453,6 +453,11 @@ class ReleasePromotion
     # git sees a clean merge: GitHub's refusal is then not explained, and stays the reason.
     return refused if built[:conflicts].empty?
     return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" unless built[:commit]
+
+    # The union is pushed only when it is exactly main's side plus CHANGELOG.md (#854): read back from the commit, not
+    # trusted from the merge that built it. Nothing is pushed on a reason.
+    reason = @git.verify_union(built[:commit], main: main, head: facts[:head])
+    return "#{refused}; the union of release/#{version} is not main's side plus CHANGELOG.md (#854): #{reason}; nothing was pushed" if reason
 
     @git.push_main(built[:commit], expected: main)
     nil
@@ -672,6 +677,10 @@ module ReleasePromotionAdapters
 
     def push_main(sha, expected:)
       ReleaseMerge::Repo.new.push_main(sha, expected: expected)
+    end
+
+    def verify_union(commit, main:, head:)
+      ReleaseMerge::Repo.new.verify_union(commit, main: main, head: head)
     end
   end
 

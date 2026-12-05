@@ -215,6 +215,170 @@ class ReleaseMergeRepoTest < Minitest::Test
   end
 end
 
+# verify_union (#854): the union commit is read back and must be exactly main's side plus CHANGELOG.md. Pass cases
+# are what the Sunday merge builds; hold cases are doctored trees and parents, each made by hand so the check, not
+# git, is what refuses them.
+class VerifyUnionTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.2.0 — x\n\nold\n")
+    write("app.txt", "base\n")
+    write("shared.txt", "one\ntwo\nthree\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.3.0 — y\n\nmain 1.3.0\n\n## 1.2.0 — x\n\nold\n")
+    git("commit", "-q", "-am", "main: 1.3.0")
+    @main = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "release", @base)
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.4.0 — z\n\nbranch 1.4.0\n\n## 1.2.0 — x\n\nold\n")
+    write("feature.txt", "from the branch\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "release: 1.4.0")
+    @head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def repo = ReleaseMerge::Repo.new(dir: @dir)
+
+  def union_of(main = @main, head = @head)
+    repo.merge_commit(main, head, message: "union")[:commit]
+  end
+
+  # A commit with `parents` whose tree is `rev`'s tree with `edits` applied (path => text, or nil to delete).
+  def doctored(rev, edits, parents)
+    Dir.mktmpdir do |idx_dir|
+      env = { "GIT_INDEX_FILE" => File.join(idx_dir, "index") }
+      git_env(env, "read-tree", rev)
+      edits.each do |path, text|
+        if text.nil?
+          git_env(env, "update-index", "--force-remove", path)
+        else
+          blob = git_env(env, "hash-object", "-w", "--stdin", stdin: text)
+          git_env(env, "update-index", "--add", "--cacheinfo", "100644,#{blob},#{path}")
+        end
+      end
+      tree = git_env(env, "write-tree")
+      args = ["commit-tree", tree]
+      parents.each { |p| args += ["-p", p] }
+      git_env({}, *args, stdin: "doctored")
+    end
+  end
+
+  def test_the_sunday_union_is_exactly_main_plus_changelog
+    assert_nil repo.verify_union(union_of, main: @main, head: @head)
+  end
+
+  def test_main_clean_changes_beside_a_changelog_union_pass
+    git("switch", "-q", "main")
+    write("main.txt", "main only\n")
+    git("add", "-A"); git("commit", "-q", "-m", "main: main.txt")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    assert_nil repo.verify_union(union_of(main), main: main, head: @head), "main's own change is main's side"
+  end
+
+  def test_an_extra_edit_to_a_branch_only_path_holds_and_names_it
+    commit = doctored(union_of, { "feature.txt" => "hand edit\n" }, [@main, @head])
+    reason = repo.verify_union(commit, main: @main, head: @head)
+    assert_match(/feature\.txt/, reason)
+  end
+
+  def test_a_main_change_reverted_to_the_head_version_holds
+    git("switch", "-q", "main")
+    write("main.txt", "main only\n")
+    git("add", "-A"); git("commit", "-q", "-m", "main: main.txt")
+    main = git("rev-parse", "HEAD")
+    commit = doctored(union_of(main), { "main.txt" => nil }, [main, @head])
+    assert_match(/main\.txt/, repo.verify_union(commit, main: main, head: @head))
+  end
+
+  def test_a_changelog_that_is_not_the_union_holds
+    commit = doctored(union_of, { "CHANGELOG.md" => "# Changelog\n\nHand written.\n" }, [@main, @head])
+    assert_match(/CHANGELOG\.md is not the union/, repo.verify_union(commit, main: @main, head: @head))
+  end
+
+  def test_a_changelog_stored_as_a_symlink_holds
+    blob = git_env({}, "hash-object", "-w", "--stdin", stdin: "CHANGELOG.md")
+    Dir.mktmpdir do |idx_dir|
+      env = { "GIT_INDEX_FILE" => File.join(idx_dir, "index") }
+      git_env(env, "read-tree", union_of)
+      git_env(env, "update-index", "--add", "--cacheinfo", "120000,#{blob},CHANGELOG.md")
+      tree = git_env(env, "write-tree")
+      commit = git_env({}, "commit-tree", tree, "-p", @main, "-p", @head, stdin: "symlink")
+      assert_match(/CHANGELOG\.md is missing or not a regular file/, repo.verify_union(commit, main: @main, head: @head))
+    end
+  end
+
+  def test_parents_in_the_wrong_order_hold
+    commit = doctored(union_of, {}, [@head, @main])
+    assert_match(/parents are not/, repo.verify_union(commit, main: @main, head: @head))
+  end
+
+  def test_a_commit_with_one_parent_holds
+    commit = doctored(union_of, {}, [@main])
+    assert_match(/parents are not/, repo.verify_union(commit, main: @main, head: @head))
+  end
+
+  def test_a_path_both_sides_changed_that_git_merged_cleanly_holds
+    git("switch", "-q", "main")
+    write("shared.txt", "ONE\ntwo\nthree\n")
+    git("commit", "-q", "-am", "main: first line")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    write("shared.txt", "one\ntwo\nTHREE\n")
+    git("commit", "-q", "-am", "release: last line")
+    head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    commit = doctored(union_of(main, head), {}, [main, head])
+    reason = repo.verify_union(commit, main: main, head: head)
+    assert_match(/shared\.txt changed on both sides/, reason)
+  end
+
+  def test_two_merge_bases_hold
+    git("switch", "-q", "-c", "m1", @base)
+    write("m.txt", "m1\n"); git("add", "-A"); git("commit", "-q", "-m", "m1")
+    m1 = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "h1", @base)
+    write("h.txt", "h1\n"); git("add", "-A"); git("commit", "-q", "-m", "h1")
+    h1 = git("rev-parse", "HEAD")
+    git("switch", "-q", "m1")
+    git("merge", "-q", "--no-ff", "-m", "m2", h1)
+    m2 = git("rev-parse", "HEAD")
+    git("switch", "-q", "h1")
+    git("merge", "-q", "--no-ff", "-m", "h2", m1)
+    h2 = git("rev-parse", "HEAD")
+    assert_equal 2, repo.send(:merge_bases, m2, h2).size, "the setup is a criss-cross"
+    commit = doctored(m2, {}, [m2, h2])
+    assert_match(/2 merge bases, not one/, repo.verify_union(commit, main: m2, head: h2))
+  end
+
+  private
+
+  def write(path, text)
+    File.write(File.join(@dir, path), text)
+  end
+
+  def git(*args)
+    git_env({}, *args)
+  end
+
+  def git_env(env, *args, stdin: nil)
+    out, err, status = Open3.capture3(env, "git", *args, chdir: @dir, stdin_data: stdin.to_s)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.force_encoding(Encoding::UTF_8).strip
+  end
+end
+
 # The required contexts of main, read from its rules, judged on the head (#793 decision A): a context
 # with no passing run is not green, for CLEAN and DIRTY alike. No network: `gh` is a fake keyed by path.
 class RequiredChecksTest < Minitest::Test
