@@ -432,12 +432,14 @@ class SyncEngine(
      * account to sign in then gets [SyncOutcome.AccountChanged] and chooses,
      * instead of adopting the leftover library and uploading it unasked.
      */
-    suspend fun deleteAccount(): AccountDeletionOutcome = withContext(dispatchers.io) {
-        // Bound before the wait: the person confirmed deleting *this* account, and another one can
-        // sign in while a sync holds the lock.
-        val requestedBy = backend.session.first()?.userId ?: return@withContext AccountDeletionOutcome.NotSignedIn
-        syncMutex.withLock {
-            withContext(deletionHoldsLock) { deleteAccountLocked(requestedBy) }
+    suspend fun deleteAccount(): AccountDeletionOutcome {
+        // Bound on the caller's side, before the dispatch and the wait: the person confirmed deleting
+        // *this* account, and another one can sign in while the body waits to run or a sync holds the lock.
+        val requestedBy = backend.session.first()?.userId ?: return AccountDeletionOutcome.NotSignedIn
+        return withContext(dispatchers.io) {
+            syncMutex.withLock {
+                withContext(deletionHoldsLock) { deleteAccountLocked(requestedBy) }
+            }
         }
     }
 

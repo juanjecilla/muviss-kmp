@@ -27,12 +27,14 @@ import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.SupabaseCompanionBackend
 import com.codingpit.muviss.core.sync.newPkcePair
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 
 /**
@@ -224,7 +226,9 @@ internal class SupabaseSyncBackend(
             check(renewed.userId == account) { ACCOUNT_CHANGED_DURING_DELETION }
             functions.deleteAccount(renewed.accessToken)
         }
-        refreshMutex.withLock { if (sessionState.value?.userId == account) clearSession() }
+        // The server has deleted the account: a cancellation from here on must not turn that into a
+        // failure, or the engine skips erasing the library and recording its owner.
+        withContext(NonCancellable) { refreshMutex.withLock { if (sessionState.value?.userId == account) clearSession() } }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */

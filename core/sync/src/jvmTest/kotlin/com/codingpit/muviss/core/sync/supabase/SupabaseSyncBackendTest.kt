@@ -420,6 +420,42 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_deletion_the_server_confirmed_still_reports_it_when_cancelled_while_waiting_to_clear() = runTest {
+        // Once the server has deleted the account, the caller must hear so: the engine erases the
+        // library and records its owner only on success, and a cancellation read as a failure skipped both.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val refreshing = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val deleted = CompletableDeferred<Unit>()
+        val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/token") -> {
+                    refreshing.complete(Unit)
+                    answer.await()
+                    jsonOk(sessionBody)
+                }
+
+                else -> jsonOk("""{"deleted":"user-1"}""").also { deleted.complete(Unit) }
+            }
+        }
+
+        val refresh = launch { backend.refreshSession() }
+        refreshing.await()
+        val reported = CompletableDeferred<Result<Unit>>()
+        val deletion = launch(Dispatchers.Default) { reported.complete(backend.deleteAccount("user-1")) }
+        deleted.await()
+        withContext(Dispatchers.Default) { delay(SIGN_OUT_HEAD_START_MS) }
+        deletion.cancel()
+        answer.complete(Unit)
+        refresh.join()
+        deletion.join()
+
+        assertTrue(reported.isCompleted && reported.await().isSuccess, "the server deleted the account")
+        assertNull(backend.session.first())
+        assertNull(store.load())
+    }
+
+    @Test
     fun a_deletion_never_sends_the_token_of_an_account_that_signed_in_after_it_was_asked_for() = runTest {
         // The engine checks the account before it calls in; a sign-in can still land in between,
         // and the first request would carry that other account's token.
