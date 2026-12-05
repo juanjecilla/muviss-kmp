@@ -262,6 +262,15 @@ jobs:
                 2) [ "$REQUIRED" = green ] && REQUIRED="the newest release candidate is not built from $HEAD" ;;
                 *) cat "$RUNNER_TEMP/rc.err"; echo "::error::the release candidates of #$N could not be read; nothing was merged"; exit 1 ;;
               esac
+              # main must carry nothing the newest candidate was not built from (#1332): a hotfix on main that the branch
+              # lacks would reach production in a binary without it. CHANGELOG.md and other versions' notes are exempt.
+              RC=0
+              GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" drift "$BRANCH" "$HEAD" 2>"$RUNNER_TEMP/drift.err" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) [ "$REQUIRED" = green ] && REQUIRED="main has changes $BRANCH was not built from: $(tr '\n' ' ' <<<"$(cat "$RUNNER_TEMP/drift.err")")" ;;
+                *) cat "$RUNNER_TEMP/drift.err"; echo "::error::the tree of main could not be compared with #$N; nothing was merged"; exit 1 ;;
+              esac
             fi
             echo "#$N: $STATE, checks $CHECKS, required $REQUIRED, head $HEAD"
             # UNSTABLE means a non-passing status, so only CLEAN (or HAS_HOOKS) is green. DIRTY never reaches this
