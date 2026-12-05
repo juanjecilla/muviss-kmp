@@ -8,10 +8,12 @@ import com.codingpit.muviss.core.common.locale.SystemLocale
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.NewRowSeedingDriver
 import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import com.codingpit.muviss.core.testing.inMemoryDriver
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -40,8 +42,41 @@ class NewRowRegionTest {
         dispatchers,
         FakeClock(1L),
         AppVersion("1", 1L),
-        newRowRegion = { NewRowRegion(Locale(tag)).invoke() },
+        newRowRegion = { NewRowRegion(Locale(tag)).region() },
     )
+
+    /**
+     * The real fresh-install order (#1304): the first thing that touches the database is a bare `ensureRow` from a
+     * reader that is not Settings (Onboarding's `observeCompleted` runs before Settings reads anything). The driver
+     * seeds before that statement, so the row it creates carries the device region, not US.
+     */
+    @Test
+    fun a_bare_ensureRow_as_the_first_statement_of_a_fresh_install_gets_the_device_region() = runTest {
+        val database = MuvissDatabase(NewRowSeedingDriver(inMemoryDriver()) { NewRowRegion(Locale("es-ES")).region() })
+
+        database.appSettingsQueries.ensureRow()
+
+        assertEquals("ES", database.appSettingsQueries.selectSettings().awaitAsOne().region)
+    }
+
+    @Test
+    fun without_a_supplier_a_fresh_row_is_US_as_it_always_was() = runTest {
+        val database = MuvissDatabase(NewRowSeedingDriver(inMemoryDriver()))
+
+        database.appSettingsQueries.ensureRow()
+
+        assertEquals("US", database.appSettingsQueries.selectSettings().awaitAsOne().region)
+    }
+
+    @Test
+    fun a_later_seed_never_rewrites_a_row_that_already_exists() = runTest {
+        val driver = inMemoryDriver()
+        MuvissDatabase(NewRowSeedingDriver(driver) { "GB" }).appSettingsQueries.ensureRow()
+
+        MuvissDatabase(NewRowSeedingDriver(driver) { "ES" }).appSettingsQueries.ensureRow()
+
+        assertEquals("GB", MuvissDatabase(driver).appSettingsQueries.selectSettings().awaitAsOne().region)
+    }
 
     @Test
     fun a_new_row_takes_a_supported_device_region() = runTest {
@@ -96,7 +131,7 @@ class NewRowRegionTest {
             widgetRefresher = WidgetRefresher { },
             syncBackend = NoOpSyncBackend(),
             erasures = erasures,
-            newRowRegion = { NewRowRegion(Locale("de-DE")).invoke() },
+            newRowRegion = { NewRowRegion(Locale("de-DE")).region() },
         ).deleteAllData()
 
         val row = database.appSettingsQueries.selectSettings().awaitAsOne()
