@@ -522,6 +522,31 @@ checks the beta track before it waits, so the missed promotion fails early.
   `release-promote.yml` with `rehearse` and `version` (`rehearse_push` also puts the
   merge commit on `rehearsal/X.Y.Z` as the App, then deletes it). It prints the
   verdict, the tree and the paths the merge changes; main does not move.
+- **A production run replaced before it started (#885).** The Sunday step and the
+  daily ramp share one concurrency group, `play-promote`. GitHub keeps one pending run
+  per group, so a newer run that queues cancels an older one that has not started,
+  without running a job, and nothing else says so. Both schedules stay: the ramp runs
+  daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
+  `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
+  that were cancelled before any job began, and posts one comment per run on every open
+  "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
+  and its link. **Nothing re-dispatches it:** a person decides whether the step is still
+  due, and re-runs it with `gh workflow run` (`release-promote.yml` for the Sunday step,
+  `play-rollout-ramp.yml` for the ramp). A run that finds nothing is silent; a read or
+  write that fails is a `::warning::` and never holds a release.
+  - **What it cannot detect:** a replaced run when no production run starts afterwards
+    (the record waits for the next run, and a last run never records anything); a
+    manual cancel, which reads the same as a replacement; a replaced run older than the
+    three-day window; anything but the two production workflows. It also cannot say
+    whether the replaced step was still due, which is the person's call.
+  - **Before it can be trusted:** the `actions: read` and `issues: write` the record uses
+    come from the workflow's own token. A live run (a replaced run in a real queue) is
+    the only proof that the listing sees a cancelled-before-start run as one; the tests
+    use recorded API shapes.
+  - **Possible later improvements:** a daily watchdog job that records without waiting
+    for the next production run; removing the overlap (the ramp skips the Sunday, so
+    the two never queue together); or a record in a channel the owner reads, not only the
+    release issue.
 - **Brakes.** `gh workflow run play-promote.yml -f action=halt` stops a production
   rollout (the ramp leaves a halted release alone until `resume`). A
   `release-blocker` issue or PR in the milestone holds the next Sunday step. The

@@ -1,0 +1,179 @@
+require "minitest/autorun"
+require "stringio"
+require "time"
+require_relative "../replaced_runs"
+
+# The pure rule: which runs were replaced before they started, the comment that records one, and how a later run
+# tells it was already posted. No network: the Cli tests use a fake gh keyed by its arguments.
+class ReplacedRunsRuleTest < Minitest::Test
+  NOW = Time.utc(2026, 12, 6, 10, 0, 0)
+
+  def rr(id, conclusion: "cancelled", started: false, age: 3600, workflow: "release-promote.yml")
+    ReplacedRuns::Run.new(id: id, workflow: workflow, conclusion: conclusion, created_at: NOW - age,
+                          url: "https://github.com/o/r/actions/runs/#{id}", started: started)
+  end
+
+  def test_a_run_cancelled_before_any_job_started_is_replaced
+    assert_equal [1], ReplacedRuns.replaced([rr(1)], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_run_that_started_and_was_cancelled_is_not_replaced
+    assert_empty ReplacedRuns.replaced([rr(1, started: true)], current_id: 99, now: NOW)
+  end
+
+  def test_a_run_that_succeeded_or_failed_is_not_replaced
+    assert_empty ReplacedRuns.replaced([rr(1, conclusion: "success"), rr(2, conclusion: "failure")], current_id: 99, now: NOW)
+  end
+
+  def test_the_running_run_itself_is_never_reported
+    assert_empty ReplacedRuns.replaced([rr(7)], current_id: 7, now: NOW)
+  end
+
+  def test_a_run_older_than_the_window_is_not_reported_again
+    old = ReplacedRuns::WINDOW + 1
+    assert_empty ReplacedRuns.replaced([rr(1, age: old)], current_id: 99, now: NOW)
+  end
+
+  def test_a_run_at_the_edge_of_the_window_is_reported
+    assert_equal [1], ReplacedRuns.replaced([rr(1, age: ReplacedRuns::WINDOW)], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_run_created_after_now_is_not_reported
+    future = ReplacedRuns::Run.new(id: 1, workflow: "w", conclusion: "cancelled", created_at: NOW + 60, url: "u", started: false)
+    assert_empty ReplacedRuns.replaced([future], current_id: 99, now: NOW)
+  end
+
+  def test_the_notice_names_the_run_its_link_and_carries_the_marker_first
+    body = ReplacedRuns.notice(rr(42, workflow: "play-rollout-ramp.yml"))
+    assert body.start_with?(ReplacedRuns.marker(42)), "the marker leads, so a later run finds it"
+    assert_includes body, "play-rollout-ramp.yml run [#42](https://github.com/o/r/actions/runs/42)"
+    assert_includes body, "Nothing is dispatched automatically"
+  end
+
+  def test_a_replaced_run_already_recorded_on_the_issue_is_not_posted_again
+    posted = ReplacedRuns.notice(rr(1))
+    assert_equal [rr(2)].map(&:id), ReplacedRuns.pending([rr(1), rr(2)], [posted, "unrelated"]).map(&:id)
+  end
+
+  def test_no_bodies_means_every_replaced_run_is_pending
+    assert_equal [1, 2], ReplacedRuns.pending([rr(1), rr(2)], []).map(&:id)
+  end
+end
+
+# The Cli reads both production workflows and posts on open release issues. Every gh call is answered by a fake
+# keyed by its path, so the test shows exactly which calls were made and what was posted where.
+class ReplacedRunsCliTest < Minitest::Test
+  REPO = "owner/repo".freeze
+  NOW = Time.utc(2026, 12, 6, 10, 0, 0)
+  CURRENT = 500
+
+  # Runs as the API returns them (workflow_runs), per workflow; `jobs` maps a run id to its started jobs.
+  def fake_gh(runs: {}, started: [], issues: [], comments: {}, fail: nil, comment_code: 0)
+    posts = []
+    gh = lambda do |*args|
+      return [fail, 1] if fail && args.any? { |a| a.to_s.include?(fail) }
+
+      case args
+      in ["api", "--paginate", %r{\Arepos/owner/repo/actions/workflows/([\w.-]+)/runs}, *] then
+        wf = args[2][%r{workflows/([\w.-]+)/runs}, 1]
+        [runs.fetch(wf, []).map { |r| JSON.generate(r) }.join("\n"), 0]
+      in ["api", "--paginate", %r{\Arepos/owner/repo/actions/runs/(\d+)/jobs}, *] then
+        id = args[2][%r{runs/(\d+)/jobs}, 1].to_i
+        [started.include?(id) ? "77\n" : "", 0]
+      in ["api", "--paginate", %r{\Arepos/owner/repo/issues\?}, *] then
+        [issues.map { |i| JSON.generate(i) }.join("\n"), 0]
+      in ["api", "--paginate", %r{\Arepos/owner/repo/issues/(\d+)/comments}, *] then
+        number = args[2][%r{issues/(\d+)/comments}, 1].to_i
+        [(comments[number] || []).map { |b| JSON.generate(b) }.join("\n"), 0]
+      in ["issue", "comment", number, "-R", REPO, "--body", body] then
+        posts << [number.to_i, body]
+        ["", comment_code]
+      end
+    end
+    [gh, posts]
+  end
+
+  def run_cli(gh, current: CURRENT)
+    out = StringIO.new
+    err = StringIO.new
+    code = ReplacedRuns::Cli.run(repo: REPO, current_id: current, now: NOW, gh: gh, out: out, err: err)
+    [code, out.string, err.string]
+  end
+
+  def cancelled(id, at = NOW - 600)
+    { "id" => id, "conclusion" => "cancelled", "created_at" => at.iso8601, "html_url" => "https://x/#{id}" }
+  end
+
+  def release(number, title = "Release 1.4.0")
+    { "number" => number, "title" => title }
+  end
+
+  def test_a_replaced_run_is_posted_once_on_every_open_release_issue
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(10)] }, issues: [release(1), release(2, "Release 1.5.0")])
+    code, out, err = run_cli(gh)
+    assert_equal 0, code, err
+    assert_equal [1, 2], posts.map(&:first)
+    assert posts.all? { |_, body| body.include?(ReplacedRuns.marker(10)) }
+    assert_includes out, "recorded release-promote.yml run 10 on the release issue #1"
+  end
+
+  def test_a_run_already_recorded_on_an_issue_is_not_posted_again
+    already = ReplacedRuns.notice(ReplacedRuns::Run.new(id: 10, workflow: "w", url: "u"))
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(10)] }, issues: [release(1)], comments: { 1 => [already] })
+    code, _out, _err = run_cli(gh)
+    assert_equal 0, code
+    assert_empty posts
+  end
+
+  def test_a_run_that_started_is_not_recorded
+    gh, posts = fake_gh(runs: { "play-rollout-ramp.yml" => [cancelled(11)] }, started: [11], issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts
+  end
+
+  def test_both_production_workflows_are_read
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [], "play-rollout-ramp.yml" => [cancelled(12)] }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal [1], posts.map(&:first)
+    assert_includes posts.first.last, "play-rollout-ramp.yml run [#12]"
+  end
+
+  def test_no_open_release_issue_is_a_warning_and_exit_zero
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(10)] }, issues: [])
+    code, _out, err = run_cli(gh)
+    assert_equal 0, code, "a record never holds a release"
+    assert_includes err, "::warning::"
+    assert_empty posts
+  end
+
+  def test_an_unreadable_listing_is_a_warning_and_posts_nothing
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(10)] }, issues: [release(1)], fail: "workflows/release-promote.yml")
+    code, _out, err = run_cli(gh)
+    assert_equal 0, code
+    assert_includes err, "::warning::"
+    assert_empty posts
+  end
+
+  def test_a_failed_comment_is_a_warning_not_a_silent_pass
+    gh, _posts = fake_gh(runs: { "release-promote.yml" => [cancelled(10)] }, issues: [release(1)], comment_code: 1)
+    code, _out, err = run_cli(gh)
+    assert_equal 0, code
+    assert_includes err, "posting on the release issue #1"
+  end
+
+  def test_the_running_run_is_not_recorded_against_itself
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(CURRENT)] }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts
+  end
+
+  def test_a_malformed_repository_is_refused_before_any_call
+    called = false
+    gh = ->(*) { called = true; ["", 0] }
+    err = StringIO.new
+    code = ReplacedRuns::Cli.run(repo: "not a repo", current_id: 1, now: NOW, gh: gh, out: StringIO.new, err: err)
+    assert_equal 0, code, "a record never holds a release"
+    assert_includes err.string, "::warning::"
+    refute called
+  end
+end
