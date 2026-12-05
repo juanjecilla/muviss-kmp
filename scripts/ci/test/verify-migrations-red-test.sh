@@ -6,7 +6,16 @@
 # build of this repo does.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-gradlew="$here/../../../gradlew"
+repo="$(cd "$here/../../.." && pwd)"
+gradlew="$repo/gradlew"
+# Versions the fixture must share with the build come from the catalogue, never a copy here (#1299).
+catalog="$repo/gradle/libs.versions.toml"
+catalog_version() { # <key>: the value of a [versions] key, or nothing
+  sed -n "s/^$1 = \"\([^\"]*\)\"\$/\1/p" "$catalog" | head -1
+}
+kotlin_version="$(catalog_version kotlin)"
+sqldelight_version="$(catalog_version sqldelight)"
+[ -n "$kotlin_version" ] && [ -n "$sqldelight_version" ] || { echo "FAIL fixture: no kotlin or sqldelight version in $catalog"; exit 1; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/project"
 mkdir -p "$proj/src/main/sqldelight/x/databases"
@@ -20,10 +29,10 @@ pluginManagement {
 }
 rootProject.name = "migrations-fixture"
 KTS
-cat > "$proj/build.gradle.kts" <<'KTS'
+cat > "$proj/build.gradle.kts" <<KTS
 plugins {
-    kotlin("jvm") version "2.4.21"
-    id("app.cash.sqldelight") version "2.4.1"
+    kotlin("jvm") version "$kotlin_version"
+    id("app.cash.sqldelight") version "$sqldelight_version"
 }
 repositories {
     google()
@@ -33,7 +42,7 @@ sqldelight {
     databases {
         create("Db") {
             packageName.set("x")
-            dialect("app.cash.sqldelight:sqlite-3-38-dialect:2.4.1")
+            dialect("app.cash.sqldelight:sqlite-3-38-dialect:$sqldelight_version")
             verifyMigrations.set(true)
             schemaOutputDirectory.set(file("src/main/sqldelight/x/databases"))
         }

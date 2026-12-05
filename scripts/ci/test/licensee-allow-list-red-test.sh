@@ -12,6 +12,13 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 gradlew="$repo/gradlew"
 convention="$repo/build-logic/src/main/kotlin/muviss.licensee.gradle.kts"
+# Versions the fixture must share with the build come from the catalogue, never a copy here (#1299).
+catalog="$repo/gradle/libs.versions.toml"
+catalog_version() { # <key>: the value of a [versions] key, or nothing
+  sed -n "s/^$1 = \"\([^\"]*\)\"\$/\1/p" "$catalog" | head -1
+}
+licensee_version="$(catalog_version licensee)"
+[ -n "$licensee_version" ] || { echo "FAIL fixture: no licensee version in $catalog"; exit 1; }
 [ -f "$convention" ] || { echo "FAIL fixture: no muviss.licensee convention at $convention"; exit 1; }
 fail=0
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
@@ -43,7 +50,7 @@ KTS
   cat > "$dir/project/build.gradle.kts" <<KTS
 plugins {
     java
-    id("app.cash.licensee") version "1.14.1"
+    id("app.cash.licensee") version "$licensee_version"
 }
 repositories {
     maven { url = uri("file://$dir/repo") }

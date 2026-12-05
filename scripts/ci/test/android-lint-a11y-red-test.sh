@@ -13,6 +13,13 @@ repo="$(cd "$here/../../.." && pwd)"
 gradlew="$repo/gradlew"
 app_build="$repo/app/androidApp/build.gradle.kts"
 baseline="$repo/app/androidApp/lint-baseline.xml"
+# Versions the fixture must share with the build come from the catalogue, never a copy here (#1299).
+catalog="$repo/gradle/libs.versions.toml"
+catalog_version() { # <key>: the value of a [versions] key, or nothing
+  sed -n "s/^$1 = \"\([^\"]*\)\"\$/\1/p" "$catalog" | head -1
+}
+agp_version="$(catalog_version agp)"
+[ -n "$agp_version" ] || { echo "FAIL fixture: no agp version in $catalog"; exit 1; }
 [ -f "$baseline" ] || { echo "FAIL fixture: no lint baseline at $baseline"; exit 1; }
 # The app's `error += setOf(...)` names, quoted and comma-joined for the Kotlin below.
 lint_errors="$(sed -n '/^        error +=/,/^            )/p' "$app_build" | grep -o '"[A-Za-z]*"' | paste -sd, -)"
@@ -41,7 +48,7 @@ rootProject.name = "lint-fixture"
 KTS
 cat > "$proj/build.gradle.kts" <<KTS
 plugins {
-    id("com.android.application") version "9.2.1"
+    id("com.android.application") version "$agp_version"
 }
 android {
     namespace = "fixture.lint"
