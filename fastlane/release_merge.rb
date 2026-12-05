@@ -11,9 +11,9 @@
 # ALLOWED_CONFLICTS is the whole list. A conflict in any other path is not
 # resolved here, and the caller holds with the path named.
 #
-# The manual path (ship-release.yml, #717) and the Sunday rehearsal (release-promote.yml,
-# #732) use the same plumbing through the command line at the bottom of this file, so
-# neither has its own copy of the rule.
+# The Sunday rehearsal (release-promote.yml, #732) and the Sunday step use the same plumbing through the command
+# line at the bottom of this file. The manual path (ship-release.yml) no longer pushes anything to a release
+# branch (#882): a conflict with main is resolved by a person, by hand, on the branch.
 require "json"
 require "open3"
 require "tmpdir"
@@ -27,15 +27,13 @@ module ReleaseMerge
   # A push that did not move main. Never retried with force.
   class MainMoved < StandardError; end
 
-  # The release branch moved after the caller's approval. Nothing is merged from it.
-  class HeadMoved < StandardError; end
-
   # CHANGELOG.md: one `## X.Y.Z — date` section per version, under a header. The
   # union keeps every version once, newest first. The header comes from main,
   # unless the branch's is the one that points at docs/changelog/ (the frozen
   # note, #711), which is the newer text. A version whose text differs on the two
   # sides is refused: keeping one would drop the other.
   module ChangelogUnion
+    PATH = "CHANGELOG.md".freeze
     HEADING = /\A## (\d+\.\d+\.\d+)\b/
     FROZEN_NOTE = "docs/changelog".freeze
 
@@ -117,6 +115,40 @@ module ReleaseMerge
       { conflicts: conflicts, commit: commit_tree(tree, [main, branch], message) }
     end
 
+    # nil when `commit` is exactly the union of `head` (the checked release head) into `main`; otherwise the
+    # reason, naming the path or fact that differs (#854). Read back from the commit object, never trusted from
+    # the merge that built it: the parents must be [main, head] in that order, the merge base must be unique,
+    # every path other than CHANGELOG.md must equal the three-way clean result (a path only main changed takes
+    # main's version, one only the head changed keeps the head's, one both changed differently is refused), and
+    # CHANGELOG.md must be the union of both sides, recomputed here. A hand edit, a wrong resolution or a
+    # resolver bug fails one of these. Reads objects only.
+    def verify_union(commit, main:, head:)
+      parents = git("rev-list", "--parents", "-n", "1", commit).split[1..]
+      return "the merge commit's parents are not #{main} then #{head}" unless parents == [main, head]
+
+      bases = merge_bases(main, head)
+      return "main and #{head} have #{bases.size} merge bases, not one" unless bases.size == 1
+
+      base, main_tree, head_tree, tree = [bases.first, main, head, commit].map { |rev| tree_entries(rev) }
+      (base.keys | main_tree.keys | head_tree.keys | tree.keys).sort.each do |path|
+        next if path == ChangelogUnion::PATH
+
+        expected = clean_merge_entry(base[path], head_tree[path], main_tree[path])
+        return "#{path} changed on both sides of the merge, so it is not main's side alone" if expected == :conflict
+        return "#{path} is not what a clean merge of main and #{head} gives" unless tree[path] == expected
+      end
+
+      changelog = tree[ChangelogUnion::PATH]
+      return "#{ChangelogUnion::PATH} is missing or not a regular file" unless changelog&.start_with?("100644 ")
+
+      expected_text = ChangelogUnion.merge(show(main, ChangelogUnion::PATH), show(head, ChangelogUnion::PATH))
+      return "#{ChangelogUnion::PATH} is not the union of both sides" unless show(commit, ChangelogUnion::PATH) == expected_text
+
+      nil
+    rescue Unresolvable => e
+      "the changelog union cannot be recomputed: #{e.message}"
+    end
+
     # The commit a ref names, or nil when there is no such ref.
     def rev_parse(ref)
       out, _err, status = run("git", "rev-parse", "--verify", "--quiet", "#{ref}^{commit}")
@@ -132,6 +164,26 @@ module ReleaseMerge
     # The tree of a commit.
     def tree_of(commit)
       git("rev-parse", "#{commit}^{tree}")
+    end
+
+    # Every common ancestor of two commits that is not an ancestor of another (git merge-base --all).
+    def merge_bases(a, b)
+      out, _err, status = run("git", "merge-base", "--all", a, b)
+      status.success? ? out.lines.map(&:strip).reject(&:empty?) : []
+    end
+
+    # path => "MODE SHA" for every blob of a commit's tree (-r, no trees, no renames). Absent paths are absent keys.
+    def tree_entries(rev)
+      out, _err, status = run("git", "ls-tree", "-r", "-z", "--full-tree", rev)
+      raise "git ls-tree exited #{status.exitstatus}" unless status.success?
+
+      out.split("\0").each_with_object({}) do |record, entries|
+        meta, path = record.split("\t", 2)
+        mode, _type, sha = meta.to_s.split(" ")
+        raise "unreadable tree entry in #{rev}" if path.nil? || sha.nil?
+
+        entries[path] = "#{mode} #{sha}"
+      end
     end
 
     # The paths that differ between two commits (no renames).
@@ -169,42 +221,6 @@ module ReleaseMerge
       git("push", "--quiet", "origin", "#{sha}:refs/heads/main")
     end
 
-    # Merges origin's main into the branch checked out here (HEAD must be the branch), commits the merge and
-    # returns its sha. Only the allow-listed conflicts are resolved (by their union); any other path, or a
-    # failed resolution, aborts the merge, so the checkout is left as it was. Nothing is pushed.
-    def merge_main_into_checkout(main, message:)
-      status = run("git", "merge", "--no-ff", "--no-commit", main)[2]
-      begin
-        unless status.success?
-          paths = git("diff", "--name-only", "--diff-filter=U").lines.map(&:strip).reject(&:empty?)
-          blocked = paths - ALLOWED_CONFLICTS
-          raise Unresolvable, "#{blocked.join(', ')} conflict and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved" unless blocked.empty?
-
-          paths.each do |path|
-            text = RESOLVERS.fetch(path).call(show(main, path), show("HEAD", path))
-            File.write(File.join(@dir || Dir.pwd, path), text)
-            git("add", "--", path)
-          end
-        end
-        git("commit", "--no-edit", "-m", message)
-        git("rev-parse", "HEAD")
-      rescue StandardError
-        run("git", "merge", "--abort")
-        raise
-      end
-    end
-
-    # Pushes a commit to refs/heads/BRANCH only while origin has `expected` there. The lease is part of the push:
-    # git checks origin's value as it updates the ref, so a branch that moved, was deleted, or was deleted and
-    # recreated (even at an ancestor, which a plain push would accept) is refused, not overwritten. The sha is
-    # built on `expected`, so the update is a fast-forward too; nothing is forced.
-    def push_branch(sha, branch, expected:)
-      git("push", "--quiet", "--force-with-lease=refs/heads/#{branch}:#{expected}", "origin", "#{sha}:refs/heads/#{branch}")
-    rescue RuntimeError
-      # git's stderr is not kept (it can carry URLs), so this names what was checked, not why git refused.
-      raise HeadMoved, "refs/heads/#{branch} is not at #{expected} on origin, or the push failed; nothing was moved"
-    end
-
     private
 
     # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts; the
@@ -239,6 +255,16 @@ module ReleaseMerge
       args = ["commit-tree", tree]
       parents.each { |parent| args += ["-p", parent] }
       git(*args, stdin: message)
+    end
+
+    # The three-way clean result for one path: base, head, main are entries ("MODE SHA" or nil). Both sides
+    # equal -> that value; only one side moved -> the side that moved; both moved differently -> :conflict.
+    def clean_merge_entry(base, head, main)
+      return head if head == main
+      return main if head == base
+      return head if main == base
+
+      :conflict
     end
 
     # A file at a revision, or "" when that side does not have it.
@@ -410,19 +436,13 @@ module ReleaseMerge
   end
 
   # The command line the workflows call. Run it from the checkout, with origin
-  # reachable. Only `sync` and `rehearse --push` write to origin, as whoever the
+  # reachable. Only `rehearse --push` writes to origin (besides push_main, the Sunday union), as whoever the
   # checkout's git credentials are (the release App, in the workflows).
   #
   #   release_merge.rb approved PR SHA            exit 0 when an approving review of PR is on SHA; 2 when none is (a
   #                                               review of an older commit does not approve the head); 1 when unreadable
   #   release_merge.rb unmet SHA                  exit 0 when every context main's rules require is green on SHA;
   #                                               exit 2 naming the ones that are not; 1 when they cannot be read
-  #   release_merge.rb sync BRANCH                run in BRANCH's checkout (at its origin head). When main and BRANCH
-  #                                               conflict, merges main into BRANCH and pushes the merge as the App
-  #                                               (only CHANGELOG.md is resolved): 0 nothing to merge, 3 pushed (the
-  #                                               new head is a new release candidate, to be tested before it is
-  #                                               approved), 2 held (a path outside the allow-list, named; nothing
-  #                                               pushed), 1 error (nothing pushed)
   #   release_merge.rb rc VERSION SHA             exit 0 when the newest vVERSION-rcN tag is built from SHA; 2 when it
   #                                               is another commit (named) or there is none; 1 when unreadable
   #   release_merge.rb rehearse VERSION [--push]  judge and print the Sunday merge of release/VERSION
@@ -430,10 +450,7 @@ module ReleaseMerge
   #                                               commit on rehearsal/VERSION as the App, then deletes it
   module Cli
     HELD = 2
-    PUSHED = 3
-    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | sync BRANCH | rc VERSION SHA | rehearse VERSION [--push]".freeze
-    # The names the workflows pass. They become refspecs and ref names, so anything else is refused here.
-    BRANCH_NAME = %r{\A(release|hotfix)/\d+\.\d+\.\d+\z}
+    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | rehearse VERSION [--push]".freeze
     VERSION_NAME = /\A\d+\.\d+\.\d+\z/
 
     module_function
@@ -448,7 +465,6 @@ module ReleaseMerge
         pr = args.fetch(0) { return usage(err) }
         sha = args.fetch(1) { return usage(err) }
         return approved(pr, sha, slug, gh, err)
-      when "sync" then sync(repo, branch_arg(args) { return usage(err) }, out, err)
       when "rc"
         version = args.fetch(0) { return usage(err) }
         sha = args.fetch(1) { return usage(err) }
@@ -460,7 +476,7 @@ module ReleaseMerge
         rehearse(repo, version, args.include?("--push"), out, err)
       else usage(err)
       end
-    rescue Unresolvable, MainMoved, HeadMoved, RequiredChecks::Unreadable, RuntimeError => e
+    rescue Unresolvable, MainMoved, RequiredChecks::Unreadable, RuntimeError => e
       err.puts "release_merge: #{e.message}"
       1
     end
@@ -489,36 +505,6 @@ module ReleaseMerge
       HELD
     end
 
-    # The branch argument when it is a release/X.Y.Z or hotfix/X.Y.Z name; otherwise the block's value (usage).
-    def branch_arg(args)
-      branch = args.fetch(0) { return yield }
-      BRANCH_NAME.match?(branch) ? branch : yield
-    end
-
-    # Run in BRANCH's checkout. A branch that merges cleanly is GitHub's to merge, so nothing is done for it.
-    # A conflict outside the allow-list holds, named. Otherwise main is merged in and the merge is pushed; the
-    # checkout must be at the branch's origin head, so the push is of what was judged.
-    def sync(repo, branch, out, err)
-      main = repo.main_sha
-      head = repo.fetch_branch(branch)
-      paths = repo.conflicts(main, head)
-      if paths.empty?
-        out.puts "#{branch} merges into main without conflicts: nothing to merge"
-        return 0
-      end
-      blocked = paths - ALLOWED_CONFLICTS
-      unless blocked.empty?
-        err.puts "held: #{blocked.join(', ')} conflict and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved; resolve #{branch} by hand. Nothing pushed."
-        return HELD
-      end
-      checked_out = repo.rev_parse("HEAD")
-      raise HeadMoved, "the checkout is at #{checked_out}, not #{branch} #{head}; nothing pushed" unless checked_out == head
-      commit = repo.merge_main_into_checkout(main, message: "Merge main into #{branch}")
-      repo.push_branch(commit, branch, expected: head)
-      out.puts "pushed #{commit} to #{branch}: main merged in, #{paths.join(', ')} resolved as the union of both sides"
-      PUSHED
-    end
-
     # 0 when the newest candidate of VERSION is built from sha; HELD (2) naming the commit it is built from otherwise.
     def candidate(version, sha, slug, gh, out, err)
       newest = ReleaseCandidate.newest_commit(slug, version, gh: gh)
@@ -540,8 +526,15 @@ module ReleaseMerge
         out.puts "verdict: held, #{blocked.join(', ')} conflict and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved"
         return HELD
       end
-      out.puts(built[:conflicts].empty? ? "verdict: clean, git merges it; no union needed" : "verdict: union of both sides for #{built[:conflicts].join(', ')}")
       commit = built[:commit]
+      unless built[:conflicts].empty?
+        reason = repo.verify_union(commit, main: main, head: head)
+        if reason
+          out.puts "verdict: held, the union is not main's side plus CHANGELOG.md: #{reason}"
+          return HELD
+        end
+      end
+      out.puts(built[:conflicts].empty? ? "verdict: clean, git merges it; no union needed" : "verdict: union of both sides for #{built[:conflicts].join(', ')}, verified as main's side plus CHANGELOG.md")
       out.puts "merge commit #{commit}"
       out.puts "tree #{repo.tree_of(commit)}"
       changed = repo.changed_paths(main, commit)
