@@ -151,6 +151,47 @@ class SyncEngineAutomaticTest {
         assertTrue(backend.pullRequests.isEmpty(), "nothing is read once the switch is off")
     }
 
+    /** On until the session is renewed, off from then on: the switch turning off while a cycle waits on the renewal. */
+    private fun offOnceRenewed() = object : SyncSwitch {
+        override val enabled = MutableStateFlow(true)
+
+        override suspend fun isOn() = backend.refreshes == 0
+    }
+
+    private fun engineWith(syncSwitch: SyncSwitch) = SyncEngine(
+        backend = backend,
+        database = database,
+        dispatchers = ImmediateDispatchers(UnconfinedTestDispatcher()),
+        clock = clock,
+        entitlementGate = EntitlementGate.AlwaysEntitled,
+        syncSwitch = syncSwitch,
+    )
+
+    @Test
+    fun a_switch_that_turns_off_during_the_renewal_keeps_the_previous_accounts_library() = runTest {
+        dirtyRow()
+        database.syncStateQueries.setOwner("previous-account")
+        backend.grantedUntil = null
+        backend.grantAfterRefresh = Long.MAX_VALUE
+
+        val outcome = engineWith(offOnceRenewed()).resolveAccountChange(AccountChangeResolution.DiscardLocalData)
+
+        assertEquals(SyncOutcome.Disabled, outcome)
+        assertNotNull(database.collectionEntryQueries.selectById("tmdb:movie:603").awaitAsOneOrNull(), "a switched-off sync erases nothing")
+        assertEquals("previous-account", database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId)
+        assertBackendUntouched("switched off during the renewal")
+    }
+
+    @Test
+    fun a_switch_that_turns_off_during_the_renewal_stops_the_cycle_before_the_push() = runTest {
+        dirtyRow()
+        backend.grantedUntil = null
+        backend.grantAfterRefresh = Long.MAX_VALUE
+
+        assertEquals(SyncOutcome.Disabled, engineWith(offOnceRenewed()).syncNow(SyncTrigger.Manual))
+        assertBackendUntouched("switched off during the renewal")
+    }
+
     @Test
     fun the_remote_switch_turns_the_automatic_schedule_off() = runTest {
         switch.value = true

@@ -184,7 +184,9 @@ are off. `SYNC_FLAG_DEFAULT` and `COWATCH_FLAG_DEFAULT` turn them on for a
 developer's own build, until a fetched config says otherwise.
 
 Off means no sync or co-watch UI and no cycle, `Manual` included. It signs
-nobody out and erases nothing. It is checked inside `SyncEngine` and the
+nobody out and erases nothing. A cycle that is already pulling when the switch
+turns off finishes that pull; the switch is asked before the push and before
+the pull, not between pages (#1360). It is checked inside `SyncEngine` and the
 co-watch syncer, not only on screen, for the reason this ADR gives about the
 entitlement. `SyncEngine.deleteAccount` is not gated. There is no screen for it
 yet, and the one that is built must stay reachable by a signed-in account while

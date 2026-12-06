@@ -217,6 +217,9 @@ class SyncEngine(
             // Before either choice touches the library: Discard erases it and Merge marks it all for
             // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
             if (!serverWillAcceptSync()) return@guarded SyncOutcome.NotEntitled
+            // Asked again after the renewal, which can wait on the network: Discard erases the library and
+            // Merge marks it all for upload, and neither may follow a switch turned off meanwhile (#1158).
+            if (!syncSwitch.isOn()) return@guarded SyncOutcome.Disabled
             sessionMovedFrom(userId)?.let { return@guarded it }
             val owner = currentOwner()
             if (owner != null && owner != userId) {
@@ -331,6 +334,9 @@ class SyncEngine(
         // refuse every push and answer every pull with nothing must not be
         // talked to as though it were syncing (ADR 0019).
         if (!serverWillAcceptSync()) return SyncOutcome.NotEntitled
+        // Asked again after the renewal, which can wait on the network: nothing is adopted or pushed once
+        // the switch is off (#1158).
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
         sessionMovedFrom(userId)?.let { return it }
         database.syncStateQueries.ensureRow()
         val owner = currentOwner()
@@ -343,7 +349,8 @@ class SyncEngine(
 
         val pushed = changeLog.pushDirty { backend.push(it) }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
-        // What was pushed stays pushed; nothing more is read or applied.
+        // What was pushed stays pushed. A pull that has already started runs to its end and is applied:
+        // the switch is not asked between pages (#1360).
         if (!syncSwitch.isOn()) return SyncOutcome.Disabled
 
         var cursors = changeLog.loadCursors()

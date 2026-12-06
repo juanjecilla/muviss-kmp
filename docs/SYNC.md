@@ -35,7 +35,10 @@ entitlement (ADR 0018). **Automatic** sync is additionally gated (ADR 0021), see
    [Entitlement](#entitlement-the-servers-half-of-the-paid-gate-epic-32-adr-0019).
 
 Until a store SDK exists, the entitlement row is also the allow-list. Granting
-access by hand is one upsert, and `active = false` revokes it:
+access by hand is one upsert, and `active = false` revokes it from the next
+token the hook mints: the server reads the token's `sync_until` claim, not the
+row, so a token already issued keeps access until it expires or its claim
+passes:
 
 ```sql
 insert into public.entitlement (user_id, active, expires_at, source_event)

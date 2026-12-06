@@ -1765,8 +1765,10 @@ secret than the one in the APK — the point is rotation, not secrecy. Set it ba
 setting the secret needs no further copy change.
 
 **Sync switches** (#1158): `syncEnabled` and `coWatchEnabled`. Release builds
-read them as off until the config serves `true`; installs pick a change up on
-their next foreground, within an hour. Release builds only contain sync when the
+read them as off until the config serves `true`. An install fetches the config
+only on a foreground at least an hour after its previous attempt, so a change
+can take longer than an hour to reach a device, and longer still if a fetch
+fails; background workers use the stored copy and never fetch. Release builds only contain sync when the
 `SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets are set, and those are added only
 after `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` describe sync.
 

@@ -95,6 +95,8 @@ internal class CompanionSyncer(
         // Checked before the verdict too, since the grant just read may be the other account's.
         ensureStillSignedIn(me)
         if (!accepted) return CompanionSyncResult.NotEntitled
+        // Asked again before the push: the switch can turn off while the renewal above waits (#1158).
+        if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         push(me).exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
@@ -104,7 +106,8 @@ internal class CompanionSyncer(
             }
             throw failure
         }
-        // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158). A pull
+        // that has already started runs to its end: the switch is not asked between pages (#1360).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         pull(me).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.

@@ -349,4 +349,20 @@ class CompanionSyncerGateTest {
 
         assertIs<CompanionAccountChangedException>(result.exceptionOrNull(), "the other account's live grant says nothing about this cycle")
     }
+
+    @Test
+    fun `a switch that turns off during the renewal stops the cycle before the push`() = runTest {
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = lapsed, renewedGrant = live)
+        val companion = ScriptedCompanionBackend()
+        val offOnceRenewed = object : CoWatchSwitch {
+            override val enabled = MutableStateFlow(true)
+
+            override suspend fun isOn() = backend.refreshes == 0
+        }
+
+        assertEquals(CompanionSyncResult.Disabled, syncer(backend, companion, offOnceRenewed).syncNow().getOrThrow())
+        assertEquals(0, companion.pushes + companion.pulls)
+        assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size)
+    }
 }
