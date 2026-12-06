@@ -20,6 +20,13 @@
 # have no cowatch link or pool entry with the device user yet: the probe inserts
 # one, so a pair that already has one is refused with 409 and reported as a failed
 # write. Nothing is upserted, and cleanup deletes only this run's marker rows.
+#
+# Since EPIC 32 (migration 20261126000100) anon holds no table privilege at all,
+# so the expected anon read answer is a 401 with PostgREST code 42501
+# ("permission denied for table"). A project that has not applied that migration
+# yet still answers 200 []; both are accepted. The same migration refuses probe
+# writes from an account without a sync_until claim, so the device user needs an
+# `entitlement` row (docs/SYNC.md "Entitlement") and a token issued after it.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 # shellcheck source=scripts/sync/lib.sh
@@ -107,7 +114,21 @@ forget_pending() {
   PENDING=$keep
 }
 
-echo "=== per table: anon read (expect: []), owner read (expect: its probe row) ==="
+# An anonymous read must come back empty, or be refused for lack of privilege.
+anon_read() {
+  local t=$1 anon_body
+  if http_call "$REST/$t?select=*" -H "apikey: $ANON"; then
+    anon_body=$(printf '%s' "$HTTP_BODY" | head -c 80)
+    printf '%-18s anon HTTP %s  %s' "$t" "$HTTP_CODE" "$anon_body"
+    if [ "$anon_body" = "[]" ]; then echo "  OK"; else echo "  <-- LEAK"; fail=1; fi
+  elif [ "$HTTP_CODE" = 401 ] && printf '%s' "$HTTP_BODY" | grep -q '"42501"'; then
+    printf '%-18s anon HTTP %s  OK (no privilege)\n' "$t" "$HTTP_CODE"
+  else
+    printf '%-18s anon HTTP %s  <-- READ FAILED, so this table is not verified\n' "$t" "$HTTP_CODE"; fail=1
+  fi
+}
+
+echo "=== per table: anon read (expect: [] or no privilege), owner read (expect: its probe row) ==="
 for t in $TABLES; do
   col=$(probe_column "$t")
   filter="$col=eq.$MARK"
@@ -126,13 +147,7 @@ for t in $TABLES; do
     fail=1
   fi
 
-  if http_call "$REST/$t?select=*" -H "apikey: $ANON"; then
-    anon_body=$(printf '%s' "$HTTP_BODY" | head -c 80)
-    printf '%-18s anon HTTP %s  %s' "$t" "$HTTP_CODE" "$anon_body"
-    if [ "$anon_body" = "[]" ]; then echo "  OK"; else echo "  <-- LEAK"; fail=1; fi
-  else
-    printf '%-18s anon HTTP %s  <-- READ FAILED, so this table is not verified\n' "$t" "$HTTP_CODE"; fail=1
-  fi
+  anon_read "$t"
 
   if [ "$wrote" -eq 1 ]; then
     if http_call "$REST/$t?select=*&$filter" -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"; then
@@ -154,6 +169,9 @@ for t in $TABLES; do
     forget_pending "$t"
   fi
 done
+
+# `entitlement` (ADR 0019) has no probe row: no client may write it.
+anon_read entitlement
 
 echo
 echo "=== unauthenticated writes (expect: refused by RLS, SQLSTATE 42501) ==="
@@ -182,6 +200,10 @@ probe_write collection_entry \
   '{"media_id":"rls-probe","media_type":"MOVIE","title":"probe","production_status":"RELEASED","added_at_epoch_ms":1,"updated_at_epoch_ms":1}'
 probe_write cowatch_pool_entry \
   '{"user_id":"00000000-0000-0000-0000-000000000000","recipient_id":"00000000-0000-0000-0000-000000000000","media_id":"rls-probe","media_type":"MOVIE","title":"probe","updated_at_epoch_ms":1}'
+
+# Only the revenuecat-webhook Edge Function (service role) may write this.
+probe_write entitlement \
+  '{"user_id":"00000000-0000-0000-0000-000000000000","active":true}'
 
 echo
 [ "$fail" -eq 0 ] && echo "RLS looks correct." || echo "RLS FAILED — do not ship this."
