@@ -12,8 +12,9 @@ name: Dependabot approve
 #
 # Runs on `workflow_run` of CI and of PR guards (which carries the develop-required
 # "Release tooling tests" check, and runs for a website-only bump where CI skips
-# its build lanes). Whichever completes last sees the other green and approves;
-# a pending required check exits cleanly and the other run's completion retries.
+# its build lanes). It approves when the required checks reported on the head are
+# green; a pending required check exits cleanly and the other run's completion
+# retries. It does not wait for the other workflow to finish (#1385).
 #
 # Runs on `workflow_run`, so it runs from the default branch, can read the
 # `back-merge` environment (restricted to develop), never executes the PR's code
