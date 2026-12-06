@@ -189,6 +189,17 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun a_close_that_leaves_the_page_on_screen_reopens_it_for_writes() = runTest {
+        // Leaving may not remove this page (another screen can be on top), so the page must not stay inert.
+        val vm = viewModel()
+        vm.close {}
+        val item = TasteChoices.services.first()
+        vm.onTasteToggled(item, liked = true)
+        advanceUntilIdle()
+        assertEquals(1, taste.writes.size, "a page still showing after Close takes its taps again")
+    }
+
+    @Test
     fun a_taste_chip_ignores_taps_while_its_own_write_is_in_flight() = runTest {
         val vm = viewModel()
         val gate = CompletableDeferred<Unit>()

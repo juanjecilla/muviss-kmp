@@ -534,8 +534,8 @@ private fun MuvissScaffold(
                         // Import belongs to Settings' :ui, a peer (ADR 0004), so the shell makes the hop;
                         // finishing it pops back here with the page the user was on.
                         onOpenImport = { navController.navigate(ImportRoute) },
-                        // A replay from Settings leaves by popping back to it; finishing would be the same answer.
-                        onLeave = { navController.popBackStack() },
+                        // A replay from Settings leaves by popping back to it. Pop the introduction itself: Import may be on top (#1230).
+                        onLeave = { navController.popBackStack<OnboardingRoute>(inclusive = true) },
                     )
                     // Not a top-level destination — reached from Discover and Settings.
                     triageSection(navController, onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) })
