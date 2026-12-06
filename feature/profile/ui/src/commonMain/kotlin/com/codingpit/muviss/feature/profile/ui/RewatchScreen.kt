@@ -21,7 +21,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -34,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.ErrorState
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.component.PosterImage
 import com.codingpit.muviss.core.designsystem.component.PosterSize
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
@@ -43,7 +43,6 @@ import com.codingpit.muviss.feature.profile.domain.RewatchEntry
 import com.codingpit.muviss.feature.profile.domain.RewatchRanking
 import com.codingpit.muviss.feature.profile.domain.RewatchWindow
 import com.codingpit.muviss.feature.profile.ui.generated.resources.Res
-import com.codingpit.muviss.feature.profile.ui.generated.resources.action_back
 import com.codingpit.muviss.feature.profile.ui.generated.resources.most_rewatched
 import com.codingpit.muviss.feature.profile.ui.generated.resources.nothing_rewatched
 import com.codingpit.muviss.feature.profile.ui.generated.resources.nothing_rewatched_year
@@ -91,14 +90,7 @@ internal fun RewatchScreenContent(
 ) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(Res.string.most_rewatched)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.action_back))
-                    }
-                },
-            )
+            MuvissTopBar(title = stringResource(Res.string.most_rewatched), onBack = onBack)
         },
     ) { padding ->
         Column(

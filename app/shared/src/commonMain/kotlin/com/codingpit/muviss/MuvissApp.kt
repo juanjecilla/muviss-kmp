@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
@@ -103,6 +104,17 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.module.Module
 import org.koin.dsl.module
+
+/**
+ * Leaves a replayed introduction by popping it, but only while it is the top entry. Import can be opened over it
+ * while a Taste or genre write is still saving; popping then would also remove Import and cancel an apply still
+ * running there. In that case the introduction stays, and the page takes its taps again once the leave returns.
+ */
+internal fun NavController.leaveReplayedIntroduction() {
+    if (currentDestination?.hasRoute(OnboardingRoute::class) == true) {
+        popBackStack<OnboardingRoute>(inclusive = true)
+    }
+}
 
 /**
  * Root entry point for every platform. Starts Koin (or, on Android, reuses
@@ -534,6 +546,8 @@ private fun MuvissScaffold(
                         // Import belongs to Settings' :ui, a peer (ADR 0004), so the shell makes the hop;
                         // finishing it pops back here with the page the user was on.
                         onOpenImport = { navController.navigate(ImportRoute) },
+                        // A replay from Settings leaves by popping back to it. Pop the introduction itself: Import may be on top (#1230).
+                        onLeave = { navController.leaveReplayedIntroduction() },
                     )
                     // Not a top-level destination — reached from Discover and Settings.
                     triageSection(navController, onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) })
