@@ -341,6 +341,7 @@ the schedule, the gates and where a fix goes.
 | `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
+| `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand) |
@@ -480,9 +481,10 @@ the schedule, the gates and where a fix goes.
   target may receive it (develop, or that version's own line). Another version's
   notes never conflict: the target keeps its copy and nothing is forwarded (below).
   **CodeRabbit does not review a forward PR** (the App authored it, and it skips
-  App-authored PRs), so its approval has to come from a person: approve it, or
-  for a conflicting one resolve it and merge it by hand, as #528 did for #527
-  (#573).
+  App-authored PRs). `forward-auto.yml` approves and merges one only when it is
+  provably the fix already merged (see **Forward PRs** below). Every other forward
+  PR, a conflicting one included, stays open for a person: approve it, or resolve
+  it on its branch and merge it, as #528 did for #527. Its job summary says why.
 - **The marker is written by several workflows.** The release RC job's TestFlight
   record (`release_promote.rb record-testflight`), the Sunday step, the ramp, the
   brake and the manual merge (`record-production`) all rewrite the issue body. Each
@@ -664,8 +666,46 @@ requires the approval and the checks, and GitHub refuses the merge without them.
 - **A push after the approval does not dismiss it on develop yet (#986).** The
   merge is pinned to the approved commit, and a failed merge dismisses the
   approval; a person merging a moved head by hand is the open case.
-- **Forward PRs are not covered.** They carry a fix into other branches, which
-  is code a person should read (#573).
+- **Forward PRs are covered only when they are the same change.** See
+  **Forward PRs** below (#573).
+
+### Forward PRs (#573)
+
+`release-forward.yml` opens `forward/pr-N-to-TARGET` as the release App, the
+fix #N cherry-picked into `develop` or a newer `release/X.Y.Z`. `forward-auto.yml`
+approves and merges one as the approver App and the release App, under the same
+`back-merge` environment (`develop` only) and the same approver key as the back-merge.
+It approves a forward PR only when all of these hold
+(`scripts/release/forward-approve.sh decide`, checked against git objects, never
+the PR's title, body or commit messages):
+
+- the PR is into the base its branch names (`develop`, or `release/X.Y.Z` for
+  `release-X.Y.Z`), from this repository, opened by the release App;
+- its head is still the commit CI ran on;
+- the original #N is merged into a `release/*` or `hotfix/*` branch, was not
+  opened by a bot, and has a standing approval from the repository owner or
+  CodeRabbit (matched by exact login and bot type). A later changes-request or a
+  dismissal by that reviewer voids it. An approval from anyone else holds the PR
+  for a person;
+- the head is one commit on top of the base, committed by the release App;
+- git's cherry-pick of the original's change onto that commit's parent gives
+  exactly that commit's tree. A conflict, a person's edit or extra commit, and a
+  release-notes file the forward left out (a fix into a newer line, whose notes
+  belong to their own line) all fail this, and the PR stays open for a person.
+
+The required checks must be green on that commit. The approval is pinned to it
+(`commit_id`), and the merge is `--match-head-commit` with a merge commit, so the
+verified commit is what lands; a head a person pushed to after the approval is
+refused, and the approval is dismissed. A push after the merge is the open case
+of #986. A forward into `release/*` needs no approval (that ruleset has none), so
+the approval there only records the check.
+
+Owner decision (2026-12-03): no ruleset, secret, environment or App permission
+changed. The approver App already has Pull requests write on this repository.
+The approval rests on the original's review by the owner or CodeRabbit only. A
+`release/*` fix needs no approval to merge (that ruleset asks for checks only),
+so an original that merged without either review holds here. Until a live
+forward PR has run, nothing here is verified end to end (#573).
 
 ### The release App
 
