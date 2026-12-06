@@ -194,5 +194,9 @@ entitlement. `SyncEngine.deleteAccount` is not gated. There is no screen for it
 yet, and the one that is built must stay reachable by a signed-in account while
 sync is switched off: leaving must stay possible.
 
+Serve `syncEnabled` only to builds that include the account-deletion UI
+(step 5 of `docs/proposals/sync-launch-readiness.md`); a configured build
+without it must never receive the switch on.
+
 It is a switch, not access control. It governs what the app does; what the
 server accepts is decided by the `entitlement` row alone (ADR 0019).
