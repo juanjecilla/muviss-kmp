@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.cowatch.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
+import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -12,11 +13,33 @@ import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
 import com.codingpit.muviss.core.sync.companion.CompanionTable
+import com.codingpit.muviss.core.sync.isSyncWriteRefusal
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** What one co-watch cycle came to. [NotEntitled] is the paywall, not a failure (ADR 0019). */
+sealed interface CompanionSyncResult {
+    data object Synced : CompanionSyncResult
+
+    data object NotEntitled : CompanionSyncResult
+
+    /** No account: nothing was sent or read, so nothing is synced. */
+    data object NotSignedIn : CompanionSyncResult
+}
+
+/** The session changed accounts mid-cycle; what was read for the old one is not applied. */
+internal class CompanionAccountChangedException : IllegalStateException("The signed-in account changed during a co-watch sync")
 
 /**
  * Moves co-watch rows to and from the cloud (EPIC 41, ADR 0022).
+ *
+ * The paid gate (ADR 0019, #285) is the same one [com.codingpit.muviss.core.sync.SyncEngine] applies to
+ * the library, and it is checked here before any table is touched: no live `sync_until` claim renews the
+ * session once, and still none means [CompanionSyncResult.NotEntitled] with no push and no pull. An
+ * unpaid pull is `200 []` and would read as "nothing new"; an unpaid push is a 403 that would read as a
+ * failure. Neither is reported as such.
  *
  * The part worth reading is [applyPage]. A pull returns rows in both
  * directions — the policy grants a read to the author and to the addressee — so
@@ -40,18 +63,65 @@ internal class CompanionSyncer(
     private val backend: SyncBackend,
     private val companionBackend: CompanionBackend,
     private val dispatchers: AppDispatchers,
+    private val clock: AppClock,
 ) {
     private val links = database.companionLinkQueries
     private val pools = database.companionPoolQueries
     private val cursors = database.syncCursorQueries
 
+    // One cycle at a time, as SyncEngine does: overlapping, a later cycle could push and clear a
+    // newer edit before an earlier push of the older version lands and overwrites it on the server.
+    private val cycleMutex = Mutex()
+
     /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
-    suspend fun syncNow(): Result<Unit> = withContext(dispatchers.io) {
-        val me = backend.session.first()?.userId ?: return@withContext Result.success(Unit)
-        runCatching {
-            push(me).getOrThrow()
-            pull(me).getOrThrow()
+    suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
+        cycleMutex.withLock {
+            val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
+            runCatching { cycle(me) }
         }
+    }
+
+    private suspend fun cycle(me: String): CompanionSyncResult {
+        val accepted = serverWillAcceptSync()
+        // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
+        // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
+        // Checked before the verdict too, since the grant just read may be the other account's.
+        ensureStillSignedIn(me)
+        if (!accepted) return CompanionSyncResult.NotEntitled
+        push(me).exceptionOrNull()?.let { failure ->
+            // Refused with no live grant is the paywall. Refused under a live grant is a forged or
+            // otherwise forbidden row, and stays a failure: the same answer, a different cause.
+            if (failure.isSyncWriteRefusal()) {
+                ensureStillSignedIn(me)
+                if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+            }
+            throw failure
+        }
+        pull(me).getOrThrow()
+        // An empty pull never reaches applyPage's check, and the grant below must be this account's.
+        ensureStillSignedIn(me)
+        // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
+        // over a pull that could not see anything.
+        return if (credentialsGrantSync()) CompanionSyncResult.Synced else CompanionSyncResult.NotEntitled
+    }
+
+    /** The grant and the session are the signed-in account's; a verdict drawn from them is this cycle's only while that is still [me]. */
+    private suspend fun ensureStillSignedIn(me: String) {
+        if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
+    }
+
+    /** Whether the credentials carry a grant the server will still honour now. Local; no network. */
+    private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
+
+    /**
+     * Whether the server will accept this cycle. Credentials keep the grant they were minted with, so a
+     * purchase reaches them only through new ones: renew once, then ask again. A renewal that fails
+     * propagates and is reported as a failure, since it is not a verdict on the account.
+     */
+    private suspend fun serverWillAcceptSync(): Boolean {
+        if (credentialsGrantSync()) return true
+        backend.refreshSession().getOrThrow()
+        return credentialsGrantSync()
     }
 
     private suspend fun push(me: String): Result<Unit> {
@@ -117,6 +187,9 @@ internal class CompanionSyncer(
     }
 
     private suspend fun applyPage(page: CompanionPage, me: String) {
+        // Rows are classified against `me`, and the cursor is shared: a page read under another
+        // account's credentials would be filtered out here and then skipped for good.
+        if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
         page.changes.links.forEach { change -> applyLink(change, me) }
         page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me) }
         cursors.upsert(tableName = page.table.cursorKey, seq = page.cursor.position)
