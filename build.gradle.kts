@@ -333,8 +333,8 @@ val yarnSecurityPins = mapOf(
     "js-yaml" to "4.3.2",
     "source-map-js" to "1.2.2",
     "compression" to "1.8.2",
-    "engine.io" to "6.6.12",
-    "cross-spawn" to "7.1.0",
+    "engine.io" to "6.6.13",
+    "cross-spawn" to "7.1.1",
     "terser" to "5.51.3",
     "http-proxy-middleware" to "4.2.2",
 )
