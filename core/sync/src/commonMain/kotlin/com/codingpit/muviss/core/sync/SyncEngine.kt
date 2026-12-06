@@ -304,7 +304,9 @@ class SyncEngine(
                     if (boundToCaller && current.userId != session?.userId) {
                         return@withLock SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: current.userId, currentAccountId = current.userId)
                     }
-                    block(current.userId).also { lastFinished.value = clock.nowEpochMs() }
+                    // A cycle the remote switch stopped did not finish: stamping it would make the coordinator
+                    // skip the next foreground run if the switch comes back on within its window.
+                    block(current.userId).also { if (it != SyncOutcome.Disabled) lastFinished.value = clock.nowEpochMs() }
                 }
             }
         }
@@ -349,8 +351,10 @@ class SyncEngine(
 
         val pushed = changeLog.pushDirty { backend.push(it) }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
-        // What was pushed stays pushed. A pull that has already started runs to its end and is applied:
-        // the switch is not asked between pages (#1360).
+        // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
+        // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
+        // automatic sync turns off (ADR 0021). Its cursors are not saved, so the next completed pull
+        // re-applies those pages and reconciles them.
         if (!syncSwitch.isOn()) return SyncOutcome.Disabled
 
         var cursors = changeLog.loadCursors()

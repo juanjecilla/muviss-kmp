@@ -106,8 +106,8 @@ internal class CompanionSyncer(
             }
             throw failure
         }
-        // Asked again before the pull: the switch can turn off while the push is in flight (#1158). A pull
-        // that has already started runs to its end: the switch is not asked between pages (#1360).
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158). It is
+        // not asked between pages (#1360).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         pull(me).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.

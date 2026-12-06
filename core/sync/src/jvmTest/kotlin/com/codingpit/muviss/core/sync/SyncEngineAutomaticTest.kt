@@ -149,6 +149,7 @@ class SyncEngineAutomaticTest {
         assertEquals(SyncOutcome.Disabled, engine.syncNow(SyncTrigger.Manual))
         assertEquals(1, backend.pushes.size, "what was already in flight is sent")
         assertTrue(backend.pullRequests.isEmpty(), "nothing is read once the switch is off")
+        assertNull(engine.lastFinishedAtEpochMs, "a cycle the switch stopped is not a finished one")
     }
 
     /** On until the session is renewed, off from then on: the switch turning off while a cycle waits on the renewal. */
@@ -188,8 +189,11 @@ class SyncEngineAutomaticTest {
         backend.grantedUntil = null
         backend.grantAfterRefresh = Long.MAX_VALUE
 
-        assertEquals(SyncOutcome.Disabled, engineWith(offOnceRenewed()).syncNow(SyncTrigger.Manual))
+        val engine = engineWith(offOnceRenewed())
+
+        assertEquals(SyncOutcome.Disabled, engine.syncNow(SyncTrigger.Manual))
         assertBackendUntouched("switched off during the renewal")
+        assertNull(engine.lastFinishedAtEpochMs, "a cycle the switch stopped is not a finished one, or the next foreground skips it")
     }
 
     @Test
