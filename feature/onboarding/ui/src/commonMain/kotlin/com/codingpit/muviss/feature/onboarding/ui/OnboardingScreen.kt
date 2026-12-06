@@ -187,7 +187,7 @@ fun OnboardingScreen(
             topBar = {
                 MuvissTopBar(
                     title = stringResource(Res.string.onboarding_introduction),
-                    onBack = onLeave,
+                    onBack = { viewModel.close(onLeave) },
                     navigationIcon = MuvissIcons.Close,
                     navigationLabel = stringResource(Res.string.onboarding_close),
                 )

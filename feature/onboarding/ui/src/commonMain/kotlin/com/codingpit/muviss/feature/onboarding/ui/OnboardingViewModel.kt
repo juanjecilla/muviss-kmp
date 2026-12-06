@@ -193,7 +193,15 @@ class OnboardingViewModel(
      * closes the page to new writes and waits for the ones already accepted: leaving clears this view model
      * and cancels its scope, so a choice still being written would be lost. A second call does nothing.
      */
-    fun finish(onFinished: () -> Unit) {
+    fun finish(onFinished: () -> Unit) = settleThen(onFinished) { onboarding.markCompleted() }
+
+    /**
+     * The replay bar's Close: the same wait as [finish], but the introduction stays as it was. Leaving a replay
+     * pops this page, so a Taste or genre write still in flight has to land first (#1230 review).
+     */
+    fun close(onLeave: () -> Unit) = settleThen(onLeave) {}
+
+    private fun settleThen(onDone: () -> Unit, afterWrites: suspend () -> Unit) {
         if (finishing) return
         finishing = true
         val accepted = pendingWrites.toList()
@@ -201,13 +209,13 @@ class OnboardingViewModel(
             var completed = false
             try {
                 accepted.joinAll()
-                onboarding.markCompleted()
+                afterWrites()
                 completed = true
             } finally {
-                // A failed save reopens the page, so the person can try Start again.
+                // A failed save reopens the page, so the person can try again.
                 if (!completed) finishing = false
             }
-            onFinished()
+            onDone()
         }
     }
 
