@@ -1,5 +1,10 @@
 package com.codingpit.muviss.core.common.widget
 
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+
 /**
  * Tells the platform's home-screen widgets that what they are showing has
  * changed (EPIC 22).
@@ -16,6 +21,28 @@ package com.codingpit.muviss.core.common.widget
  */
 fun interface WidgetRefresher {
     suspend fun refresh()
+}
+
+/**
+ * Marks a coroutine that runs inside a database transaction which has not committed yet (#1375).
+ *
+ * A write made under it must not refresh the widgets: a refresh read now would see the write before the commit, and a
+ * rollback would leave the widget showing a change that never happened. The transaction's owner refreshes once, after
+ * its commit, so nothing is missed.
+ */
+class OpenTransaction : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<OpenTransaction>
+}
+
+/**
+ * Runs a write on [context], then refreshes the widgets, which is the one place a write that changes a widget gets
+ * its refresh. Inside an [OpenTransaction] the refresh is skipped; the owner of that transaction refreshes after it
+ * commits.
+ */
+suspend fun <T> WidgetRefresher.refreshingAfter(context: CoroutineContext, write: suspend () -> T): T {
+    val result = withContext(context) { write() }
+    if (coroutineContext[OpenTransaction] == null) refresh()
+    return result
 }
 
 /** The implementation on every target with no home screen to speak of — desktop and web. */

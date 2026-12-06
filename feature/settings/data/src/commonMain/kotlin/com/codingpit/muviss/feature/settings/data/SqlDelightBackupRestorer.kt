@@ -2,13 +2,15 @@ package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.widget.AppWidgets
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.BackupSummary
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
 import com.codingpit.muviss.feature.settings.domain.ImportFileException
 import com.codingpit.muviss.feature.settings.domain.RestoreResult
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /**
@@ -35,6 +37,8 @@ import kotlinx.serialization.json.Json
 class SqlDelightBackupRestorer(
     private val database: MuvissDatabase,
     private val dispatchers: AppDispatchers,
+    // A restore adds and removes Watch next titles, and nothing else refreshes the widgets for it (#1375).
+    private val widgetRefresher: WidgetRefresher = AppWidgets,
 ) : BackupRestorer {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -53,7 +57,8 @@ class SqlDelightBackupRestorer(
 
     override suspend fun restore(content: String): RestoreResult {
         val backup = decode(content)
-        return withContext(dispatchers.io) {
+        // The refresh comes after the commit: the transaction is the whole restore, so a widget never reads half of it.
+        return widgetRefresher.refreshingAfter(dispatchers.io) {
             database.transactionWithResult {
                 val tally = Tally()
                 backup.collection.forEach { tally.count(restoreCollectionEntry(it)) }
