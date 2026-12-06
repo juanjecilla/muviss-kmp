@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Proves scripts/build-all.sh's argument handling, lane selection, daemon
+# stops and failure behaviour (#689). The script runs in a throwaway repository
+# with a fake ./gradlew that logs its arguments, so nothing here builds anything.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+script="$here/../build-all.sh"
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+
+repo="$tmp/repo"
+mkdir -p "$repo/scripts"
+cp "$script" "$repo/scripts/build-all.sh"
+cat > "$repo/gradlew" <<'FAKE'
+#!/usr/bin/env bash
+# Logs every invocation; fails when FAKE_FAIL occurs in its arguments.
+echo "$*" >> "$BUILD_ALL_CALLS"
+if [ -n "${FAKE_FAIL:-}" ] && [[ "$*" == *"$FAKE_FAIL"* ]]; then exit 1; fi
+exit 0
+FAKE
+chmod +x "$repo/gradlew"
+export BUILD_ALL_CALLS="$tmp/calls"
+
+# run [args...] sets $out (combined output), $code (exit status), $calls (fake gradlew log).
+# FAKE_FAIL, when set in the caller's environment, reaches the fake gradlew.
+run() {
+  : > "$BUILD_ALL_CALLS"
+  out="$("$repo/scripts/build-all.sh" "$@" 2>&1)"; code=$?
+  calls="$(cat "$BUILD_ALL_CALLS")"
+}
+
+fail=0
+report() { # name, then 0 for pass / non-zero for fail
+  local name="$1" ok="$2"
+  if [ "$ok" -eq 0 ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name (exit $code)"
+    while IFS= read -r l; do echo "     out| $l"; done <<< "$out"
+    while IFS= read -r l; do echo "     gradlew| $l"; done <<< "$calls"
+    fail=1
+  fi
+}
+has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; } # has haystack needle
+
+is_macos=0; [ "$(uname -s)" = Darwin ] && is_macos=1
+
+run --help
+if [ "$code" -eq 0 ] && has "$out" "jvm-tests" && [ -z "$calls" ]; then r=0; else r=1; fi
+report "--help exits 0, lists the lanes, runs nothing" $r
+
+run bogus-lane
+if [ "$code" -eq 2 ] && [ -z "$calls" ]; then r=0; else r=1; fi
+report "unknown lane exits 2 without running gradle" $r
+
+run --nope
+if [ "$code" -eq 2 ] && [ -z "$calls" ]; then r=0; else r=1; fi
+report "unknown option exits 2 without running gradle" $r
+
+run --dry-run jvm-tests
+if [ "$code" -eq 0 ] && has "$calls" "jvmTest" && has "$calls" "--dry-run" && ! has "$calls" "--stop"; then r=0; else r=1; fi
+report "--dry-run passes Gradle's --dry-run and stops no daemon" $r
+
+run jvm-tests
+first_line="$(head -n 1 "$BUILD_ALL_CALLS")"
+unit_line="$(grep -n -- 'jvmTest' "$BUILD_ALL_CALLS" | head -n 1 | cut -d: -f1)"
+cov_line="$(grep -n 'koverXmlReport' "$BUILD_ALL_CALLS" | head -n 1 | cut -d: -f1)"
+if [ "$code" -eq 0 ] && [ "$first_line" = "--stop" ]; then r=0; else r=1; fi
+report "real run stops the daemon before the first heavy step" $r
+if [ "$code" -eq 0 ] && [ -n "$unit_line" ] && [ -n "$cov_line" ] && [ "$unit_line" -lt "$cov_line" ]; then r=0; else r=1; fi
+report "real run runs unit tests before coverage" $r
+
+export FAKE_FAIL=jvmTest
+run jvm-tests
+unset FAKE_FAIL
+if [ "$code" -eq 1 ] && ! has "$calls" "koverXmlReport"; then r=0; else r=1; fi
+report "a failing step stops the lane before the next step" $r
+
+run --dry-run static
+if [ "$code" -eq 0 ] && has "$out" "would run: scripts/gradle/test/verification-test.sh"; then r=0; else r=1; fi
+report "dry-run prints shell steps instead of running them" $r
+
+run --dry-run shared release
+if [ "$code" -eq 0 ] && has "$out" "==> [shared]" && has "$out" "==> [release]"; then r=0; else r=1; fi
+report "named lanes run in the order given" $r
+
+if [ "$is_macos" -eq 0 ]; then
+  run --dry-run
+  if [ "$code" -eq 0 ] && has "$out" "skipping the ios lane" && ! has "$out" "[ios]"; then r=0; else r=1; fi
+  report "no lane selection skips ios off macOS, with a notice" $r
+
+  run ios
+  if [ "$code" -eq 2 ] && [ -z "$calls" ]; then r=0; else r=1; fi
+  report "naming ios off macOS is an error that runs nothing" $r
+else
+  echo "skip ios-off-macOS checks (this is macOS)"
+fi
+
+if [ "$fail" -eq 0 ]; then echo "all build-all tests passed"; fi
+exit $fail
