@@ -10,6 +10,9 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.epochMsAtStartOfDay
 import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.todayEpochDay
+import com.codingpit.muviss.core.common.widget.AppWidgets
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.feature.collection.domain.CollectionEntry
 import com.codingpit.muviss.feature.collection.domain.CollectionRepository
@@ -50,7 +53,12 @@ class SqlDelightCollectionRepository(
     private val queries: CollectionEntryQueries,
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
+    // Membership changes (add, remove, restore) change what "Watch next" shows, so each wakes the widgets (#1375).
+    private val widgetRefresher: WidgetRefresher = AppWidgets,
 ) : CollectionRepository {
+
+    /** The membership writes go through here, so the widget refresh has one place to live (#1375). */
+    private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
 
     // The day an episode counts as aired for the specials counts (#938). Fixed per subscription, as the aired counts are
     // fixed at write time; the Flow re-runs on every table this query reads, so a tick or a setting change refreshes it.
@@ -89,14 +97,18 @@ class SqlDelightCollectionRepository(
         }
     }
 
-    override suspend fun upsertSnapshot(details: MediaDetails) = withContext(dispatchers.io) {
+    /**
+     * A re-save of a live title refreshes the widgets too: it is an idempotent add, rare on a user path, and cheaper to
+     * refresh than to split the branch around the transaction seam.
+     */
+    override suspend fun upsertSnapshot(details: MediaDetails) = mutate {
         val id = details.summary.id.toString()
         val existing = queries.selectById(id).awaitAsOneOrNull()
         // A title that is already in the library changes nothing the user said
         // by being "saved" again, so it takes the refresh path and is not synced.
         if (existing != null && !existing.deleted) {
             updateSnapshot(id, details)
-            return@withContext
+            return@mutate
         }
         val now = clock.nowEpochMs()
         // A removed title keeps its ticks, so the counts it comes back with are floored at them, as
@@ -159,7 +171,7 @@ class SqlDelightCollectionRepository(
         )
     }
 
-    override suspend fun remove(mediaId: MediaId) = withContext(dispatchers.io) {
+    override suspend fun remove(mediaId: MediaId) = mutate {
         queries.softDelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
     }
@@ -174,7 +186,7 @@ class SqlDelightCollectionRepository(
         }
     }
 
-    override suspend fun restore(mediaId: MediaId) = withContext(dispatchers.io) {
+    override suspend fun restore(mediaId: MediaId) = mutate {
         queries.undelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
     }
