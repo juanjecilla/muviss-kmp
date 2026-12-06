@@ -626,8 +626,9 @@ Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
 - **release-tags** (`refs/tags/v*`): only admins and the `muviss-release` App
   create, move or delete them.
 
-The approval is **CodeRabbit**'s (`.coderabbit.yaml`, request-changes workflow):
-it approves once every comment it made is resolved. If it is unavailable, an
+The approval is any one approving review. On ordinary PRs it is **CodeRabbit**'s
+(`.coderabbit.yaml`, request-changes workflow): it approves once every comment it
+made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
 
@@ -1274,7 +1275,7 @@ Who is in brackets: **Owner** does it by hand, **CI** does it on a tag or a sche
 7. Sentry token, org and project (O8). **Owner**, then the wizard stores three secrets.
 8. TestFlight internal and external groups, the public link, Beta App Review information (O10). **Owner**, then the wizard stores two variables.
 9. App Privacy, age rating, price and availability, EU DSA trader answer, export compliance (O12 to O16). **Owner**
-10. Replace the four review-contact placeholders, decide the support URL (O11, O17). **Owner**
+10. Fill the three review-contact placeholders still open (O11), confirm the support URL (O17). **Owner**
 11. Run `scripts/release/apple-setup.sh --verify` (9.3). **Owner**, read-only.
 12. Cut the first release candidate (O18). **Owner** cuts it, **CI** builds and uploads it.
 13. Work through the first-live-run checklist (9.6) and record each answer on the release issue. **Owner**
@@ -1358,9 +1359,9 @@ Not stored: the Developer ID `.p12` (`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEV
 - Yields: two group names and a public link.
 - Verify: open the public link in Safari on a phone that is not signed in to Apple's TestFlight. It should offer to join the group.
 
-**O11. Replace the review-contact placeholders.** Owner. Decision needed (below).
-- `fastlane/metadata/ios/review_information/{first_name,last_name,email_address,phone_number}.txt` each say `REPLACE_BEFORE_SUBMIT`. `ios release` refuses to run while any file under `fastlane/metadata/ios` still contains that string.
-- **Owner decision:** these files live in git. The repo goes public at the public flip (#81), so a personal phone number or email there would be public too. Either (a) fill them with a contact address you are happy to publish, or (b) enter the contact in App Store Connect's App Review Information box and change `IosRelease.placeholder_files` (and the Fastfile check) to skip the review-contact files. (b) is a small code change: ask the agent before the first `ios release`.
+**O11. Fill the review-contact placeholders.** Owner. Decision needed (below).
+- `fastlane/metadata/ios/review_information/email_address.txt` is `support@muvissapp.com`. `first_name.txt`, `last_name.txt` and `phone_number.txt` still say `REPLACE_BEFORE_SUBMIT`. `ios release` refuses to run while any file under `fastlane/metadata/ios` still contains that string.
+- **Owner decision:** these files live in git, and the repo is public, so a personal name or phone number there is public too. Either (a) fill them with a contact you are happy to publish, or (b) enter the contact in App Store Connect's App Review Information box and change `IosRelease.placeholder_files` (and the Fastfile check) to skip those files. (b) is a small code change: ask the agent before the first `ios release`.
 - Verify: `grep -rn REPLACE_BEFORE_SUBMIT fastlane/metadata/ios` prints nothing.
 
 **O12. App Privacy questionnaire.** Owner. verify in UI for the labels.
