@@ -92,6 +92,13 @@ class LicensesContentTest {
     }
 
     @Test
+    fun the_search_field_keeps_its_accessible_name_once_text_is_typed() = runComposeUiTest {
+        setContent { MuvissTheme(darkTheme = false) { Harness() } }
+        onNodeWithTag(LICENSES_SEARCH_TAG).performTextInput("ktor")
+        onNodeWithTag(LICENSES_SEARCH_TAG).assert(hasContentDescription("Search libraries"))
+    }
+
+    @Test
     fun the_back_button_on_the_page_calls_back() = runComposeUiTest {
         var backs = 0
         setContent {

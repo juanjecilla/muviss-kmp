@@ -96,6 +96,21 @@ class LicenseQueryTest {
     }
 
     @Test
+    fun canonical_license_choice_matches_a_raw_spelling_in_the_list() {
+        // The generated list carries slf4j's license as "MIT"; the filter offers "MIT License" (#1219 review).
+        val raw = entries + OssLicense("org.example", "raw-mit", "Raw MIT", "MIT", null)
+        val shown = raw.applyLicenseQuery(LicenseQuery(license = canonicalLicenseName("MIT")))
+        assertEquals(listOf("app.cash.sqldelight:runtime", "org.example:raw-mit", "org.slf4j:slf4j-api"), shown.artifacts().sorted())
+    }
+
+    @Test
+    fun a_raw_license_query_matches_the_canonical_entries() {
+        val canonical = entries.map { it.withCanonicalLicenses() }
+        val shown = canonical.applyLicenseQuery(LicenseQuery(license = "MIT"))
+        assertEquals(listOf("app.cash.sqldelight:runtime", "org.slf4j:slf4j-api"), shown.artifacts().sorted())
+    }
+
+    @Test
     fun a_query_with_no_matches_is_empty() {
         assertTrue(entries.applyLicenseQuery(LicenseQuery(text = "nothing-like-this")).isEmpty())
     }

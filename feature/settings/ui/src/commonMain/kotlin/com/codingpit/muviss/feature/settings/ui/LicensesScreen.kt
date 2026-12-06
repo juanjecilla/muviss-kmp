@@ -42,6 +42,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,6 +160,7 @@ fun LicensesContent(
     var filterSheetOpen by remember { mutableStateOf(false) }
     var sortSheetOpen by remember { mutableStateOf(false) }
     val allLabel = stringResource(Res.string.licenses_filter_all)
+    val searchLabel = stringResource(Res.string.licenses_search_label)
     val licenseLabel = state.query.license ?: allLabel
     val sortName = sortLabel(state.query.sort)
 
@@ -176,14 +178,15 @@ fun LicensesContent(
                 // A placeholder, not a label: a floating label wraps inside the narrow field on a phone (#1219 review).
                 placeholder = {
                     Text(
-                        stringResource(Res.string.licenses_search_label),
+                        searchLabel,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f).testTag(LICENSES_SEARCH_TAG),
+                // The placeholder vanishes once text is typed; the accessible name must outlive it (#1219 review).
+                modifier = Modifier.weight(1f).testTag(LICENSES_SEARCH_TAG).semantics { contentDescription = searchLabel },
             )
             ControlIconButton(
                 icon = MuvissIcons.Filter,

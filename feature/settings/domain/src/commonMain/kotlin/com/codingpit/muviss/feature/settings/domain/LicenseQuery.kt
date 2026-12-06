@@ -9,7 +9,7 @@ enum class LicenseSort { NAME_ASC, NAME_DESC, LICENSE_ASC, LICENSE_DESC }
  */
 data class LicenseQuery(
     val text: String = "",
-    /** An exact license name, as it appears in [OssLicense.licenseName] or [OssLicense.secondLicenseName]. Null is no filter. */
+    /** An exact license name, canonical (see [licenseNames]) or raw, matched against both records of each entry. Null is no filter. */
     val license: String? = null,
     val sort: LicenseSort = LicenseSort.NAME_ASC,
 ) {
@@ -23,8 +23,14 @@ data class LicenseQuery(
  */
 fun List<OssLicense>.applyLicenseQuery(query: LicenseQuery): List<OssLicense> {
     val words = query.text.trim().lowercase().split(WHITESPACE).filter { it.isNotEmpty() }
+    // Both sides are canonical, so a choice from licenseNames() matches a raw "MIT" record and a raw query matches too.
+    val wanted = query.license?.let(::canonicalLicenseName)
     val matching = asSequence()
-        .filter { entry -> query.license == null || entry.licenseName == query.license || entry.secondLicenseName == query.license }
+        .filter { entry ->
+            wanted == null ||
+                canonicalLicenseName(entry.licenseName) == wanted ||
+                entry.secondLicenseName?.let(::canonicalLicenseName) == wanted
+        }
         .filter { entry ->
             if (words.isEmpty()) {
                 true

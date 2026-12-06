@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.settings.domain.LicenseQuery
 import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.licenseNames
 import com.codingpit.muviss.feature.settings.domain.ossLicenses
+import com.codingpit.muviss.feature.settings.domain.withCanonicalLicenses
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -63,7 +64,8 @@ class LicensesGoldenTest {
     @Test
     fun licenses_filtered_light() = runComposeUiTest {
         val state = licensesStateFor(
-            ossLicenses,
+            // The production ViewModel canonicalizes the list first; the golden must count the same rows.
+            ossLicenses.map { it.withCanonicalLicenses() },
             LicenseQuery(license = "MIT License", sort = LicenseSort.LICENSE_ASC),
             ossLicenses.licenseNames(),
         )
