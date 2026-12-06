@@ -53,7 +53,9 @@ import com.codingpit.muviss.core.database.PersistenceState
 import com.codingpit.muviss.core.database.PersistenceStatus
 import com.codingpit.muviss.core.designsystem.component.LocalOpenTmdbKeySettings
 import com.codingpit.muviss.core.designsystem.component.PersistenceBanner
+import com.codingpit.muviss.core.designsystem.layout.LocalNavigationBarBottomInset
 import com.codingpit.muviss.core.designsystem.layout.ScreenInsets
+import com.codingpit.muviss.core.designsystem.layout.navigationBarBottomHeight
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.network.MetadataLocale
@@ -171,6 +173,8 @@ fun MuvissApp(
                 LocalSystemNotificationSettings provides koinInject<SystemNotificationSettings>(),
                 // "TMDB rejected your key" offers a way to Settings, where the key lives (#321).
                 LocalOpenTmdbKeySettings provides { controller.destinations.firstOrNull { it.route == SettingsRoute }?.let(controller::navigateTo) },
+                // Read here, where the window reports the navigation bar; modal sheets are their own windows (#1219 review).
+                LocalNavigationBarBottomInset provides navigationBarBottomHeight(),
             ) {
                 val startRoute = rememberStartRoute(hasDeepLink = deepLinkMediaId != null || openNextPick)
                 if (startRoute == null) {
