@@ -40,7 +40,7 @@ import org.jetbrains.compose.resources.stringResource
  * and add" row so the user never has to leave this dialog to start one.
  */
 @Composable
-fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit) {
+fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, onChanged: () -> Unit = {}) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var newListName by remember { mutableStateOf("") }
 
@@ -54,7 +54,10 @@ fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit) {
                         ListMembershipRow(
                             list = list,
                             checked = list.id in state.memberListIds,
-                            onToggle = { viewModel.toggle(list.id) },
+                            onToggle = {
+                                viewModel.toggle(list.id)
+                                onChanged()
+                            },
                         )
                     }
                 }
@@ -70,6 +73,7 @@ fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit) {
                     TextButton(
                         onClick = {
                             viewModel.createAndAdd(newListName)
+                            onChanged()
                             newListName = ""
                         },
                         enabled = newListName.isNotBlank(),

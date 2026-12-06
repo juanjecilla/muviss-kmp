@@ -25,6 +25,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.movie_marked_w
 import com.codingpit.muviss.feature.search.ui.generated.resources.refresh_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.removed_from_library
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_caught_up
+import com.codingpit.muviss.feature.search.ui.generated.resources.tick_needs_details
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_next_seen
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_caught_up_through
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_season_seen
@@ -110,6 +111,8 @@ data class DetailUiState(
     val animateTicks: Boolean = true,
     /** Set by the tick that leaves nothing aired unseen, so the screen can burst once; cleared by `consumeCelebration()`. */
     val celebration: Celebration? = null,
+    /** Why a write did nothing, shown once and cleared by `consumeNotice()` (#1183). */
+    val notice: UiText? = null,
 ) {
     fun isSeen(episodeId: EpisodeId): Boolean = episodeId in seenEpisodes
 
@@ -380,11 +383,26 @@ class DetailViewModel(
 
     /** Adds the loaded title to the library, or removes it if already saved. */
     fun toggleSaved() {
-        val details = _state.value.details ?: return
         viewModelScope.launchReporting {
-            if (_state.value.saved) collectionApi.remove(mediaId) else collectionApi.add(details)
+            if (_state.value.saved) collectionApi.remove(mediaId) else addIfAbsent()
         }
     }
+
+    /** Acknowledges [DetailUiState.notice] once it has been shown. */
+    fun consumeNotice() = _state.update { it.copy(notice = null) }
+
+    /**
+     * Runs [block] as a write that releases the Undo's entry afterwards (ADR 0037): a favorite, rating, note, mute,
+     * revisit answer or list edit made after a tick is one a removal Undo must not take back (#1212). Serialized with the
+     * ticks, so an edit cannot land between a tick's write and the Undo it publishes and be lost.
+     */
+    private fun launchEdit(block: suspend () -> Unit) = launchWrite {
+        block()
+        releaseEntry()
+    }
+
+    /** The person changed this title's lists while an Undo was pending: that Undo no longer owns the entry (#1212). */
+    fun listsEdited() = launchWrite { releaseEntry() }
 
     /**
      * Removes the title from the library and offers an Undo that brings the entry back exactly as it was
@@ -402,28 +420,25 @@ class DetailViewModel(
     }
 
     /**
-     * Applies [tick], adding the loaded title first when it is not saved, in one transaction (ADR 0037). Null when the
-     * details have not loaded, so there is nothing to add the title from.
+     * Applies [tick], bringing the title into the library first when it is absent, or back when it was removed, in one
+     * transaction (ADR 0037). The loaded details may be null: a saved or removed title has what the tick needs in its
+     * row, so a removed title restores offline (#1183). An absent title without details is refused, and says so.
      */
     private suspend fun tickAdding(tick: LibraryTick): LibraryTickResult? = membershipLock.withLock {
-        val details = _state.value.details ?: return@withLock null
-        progressApi.tickAddingToLibrary(details.summary.id, details, tick)
+        val result = progressApi.tickAddingToLibrary(mediaId, _state.value.details, tick)
+        if (result == null) _state.update { it.copy(notice = UiText.Resource(Res.string.tick_needs_details)) }
+        result
     }
 
     /**
      * Puts the loaded title in the library before a tick saves progress for it (ADR 0037): a tick the user
      * makes on an unsaved title must not leave progress the library cannot show. Returns true when this call
-     * created the entry, so the Undo that follows can take it back. Never adds a title already saved.
+     * created or restored the entry, so the Undo that follows can take it back. Never changes a title already saved.
      *
-     * The membership check and the add run under [membershipLock]: both suspend, so two taps in a row could
-     * otherwise both see "absent" and both claim the entry, and the second Undo would then remove it.
+     * Goes through the same add-or-restore as a tick, under [membershipLock]: the check and the write both suspend,
+     * so two taps in a row could otherwise both see "absent" and both claim the entry.
      */
-    private suspend fun addIfAbsent(): Boolean = membershipLock.withLock {
-        val details = _state.value.details ?: return@withLock false
-        if (collectionApi.observeMembership(mediaId).first() != null) return@withLock false
-        collectionApi.add(details)
-        true
-    }
+    private suspend fun addIfAbsent(): Boolean = tickAdding(LibraryTick.Add)?.addedEntry ?: false
 
     /** Adds the loaded title to the library without ever removing it: the Add button's action, safe to tap twice. */
     fun addToLibrary() {
@@ -456,28 +471,28 @@ class DetailViewModel(
     }
 
     fun toggleFavorite() {
-        viewModelScope.launchReporting { collectionApi.setFavorite(mediaId, !_state.value.favorite) }
+        launchEdit { collectionApi.setFavorite(mediaId, !_state.value.favorite) }
     }
 
     /** Mutes/un-mutes this show's new-episode notifications (EPIC 5), independent of the global Settings toggle. */
     fun toggleNotificationsMuted() {
-        viewModelScope.launchReporting { collectionApi.setNotificationsMuted(mediaId, !_state.value.notificationsMuted) }
+        launchEdit { collectionApi.setNotificationsMuted(mediaId, !_state.value.notificationsMuted) }
     }
 
     /** Sets the personal rating (1-10), or clears it (EPIC 15) if [rating] is the one already set — tapping the same star twice un-rates. */
     fun setRating(rating: Int) {
         val next = if (_state.value.rating == rating) null else rating
-        viewModelScope.launchReporting { collectionApi.setRating(mediaId, next) }
+        launchEdit { collectionApi.setRating(mediaId, next) }
     }
 
     /** Explicitly clears the personal rating (EPIC 15). */
     fun clearRating() {
-        viewModelScope.launchReporting { collectionApi.setRating(mediaId, null) }
+        launchEdit { collectionApi.setRating(mediaId, null) }
     }
 
     /** Persists the personal note (EPIC 15); collection's `:api` normalizes a blank note to null. */
     fun setNote(note: String) {
-        viewModelScope.launchReporting { collectionApi.setNote(mediaId, note) }
+        launchEdit { collectionApi.setNote(mediaId, note) }
     }
 
     /**
@@ -491,7 +506,7 @@ class DetailViewModel(
             true -> false
             false -> null
         }
-        viewModelScope.launchReporting { collectionApi.setRevisitWillingness(mediaId, next) }
+        launchEdit { collectionApi.setRevisitWillingness(mediaId, next) }
     }
 
     /** Numbers each [Celebration], so a second one with the same label still restarts the burst. */

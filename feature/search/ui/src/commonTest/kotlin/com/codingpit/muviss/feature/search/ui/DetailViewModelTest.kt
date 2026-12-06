@@ -127,8 +127,12 @@ internal class FakeCollectionApi : CollectionApi {
         membership.value = CollectionMembership(details.summary.id, favorite = false)
     }
 
+    /** The user fields each removed entry held, so a restore can bring them back as the real one does. */
+    private val removedEntries = mutableMapOf<MediaId, CollectionMembership?>()
+
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
+        removedEntries[mediaId] = membership.value
         membership.value = null
     }
 
@@ -138,10 +142,10 @@ internal class FakeCollectionApi : CollectionApi {
         else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
     }
 
-    /** Un-deletes the entry; the real one keeps favorite, rating and the stored Snapshot, which this fake does not model. */
+    /** Un-deletes the entry with the user fields it held when removed (the real one keeps them and the stored Snapshot too). */
     override suspend fun restore(mediaId: MediaId) {
         restored += mediaId
-        membership.value = CollectionMembership(mediaId, favorite = false)
+        membership.value = removedEntries[mediaId] ?: CollectionMembership(mediaId, favorite = false)
     }
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) {
@@ -282,12 +286,13 @@ internal class FakeProgressApi : ProgressApi {
 
     fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
 
-    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
-        // As the real use case: an absent title is added from [details] (and refused without them), a removed one is
-        // restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+        // As the real use case: an absent title is added from [details] (and refused, null, without them), a removed one
+        // is restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
         val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED
+        if (state == LibraryState.ABSENT && details == null) return null
         when (state) {
-            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details) { "$mediaId is absent and no details were given to add it" })
+            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details))
             LibraryState.REMOVED -> checkNotNull(library).restore(mediaId)
             LibraryState.SAVED -> Unit
         }
@@ -300,6 +305,7 @@ internal class FakeProgressApi : ProgressApi {
             is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
             is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)
             is LibraryTick.Rewatch -> listOf(tick.episodeId).also { recordPlay(tick.episodeId) }
+            LibraryTick.Add -> emptyList()
         }
         return LibraryTickResult(adding, written)
     }

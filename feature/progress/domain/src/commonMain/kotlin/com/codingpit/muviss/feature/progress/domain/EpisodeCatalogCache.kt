@@ -65,6 +65,24 @@ class EpisodeCatalogCache(
     suspend fun refresh(mediaIds: List<MediaId> = _catalogs.value.keys.toList()): List<Throwable> = fetchAndStore(mediaIds)
 
     /**
+     * The stored catalog of [mediaId], empty when nothing is stored. A tick without a catalog on screen falls back to it
+     * (#1125), so it reads the store rather than what might be cached here.
+     */
+    suspend fun stored(mediaId: MediaId): List<Season> = store.load(listOf(mediaId))[mediaId].orEmpty()
+
+    /**
+     * Publishes [seasons] as [mediaId]'s catalog, to the stored copy and to [catalogs] in one step (ADR 0037). A catalog
+     * a screen displayed reaches What's next too, so a show What's next already loaded does not keep the older one.
+     * Guarded like a fetch: a publish that lands after Delete all data is dropped.
+     */
+    suspend fun publish(mediaId: MediaId, seasons: List<Season>) {
+        erasures.guardedFetch { seasons }.write {
+            store.save(mediaId, seasons)
+            _catalogs.update { it + (mediaId to seasons) }
+        }
+    }
+
+    /**
      * Titles are fetched a few at a time (`REFRESH_CONCURRENCY`), as the library
      * refresh does, rather than one after another.
      *
