@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.di.appModules
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.progress.api.Completion
 import com.codingpit.muviss.feature.progress.api.CompletionKind
 import com.codingpit.muviss.feature.progress.api.LibraryTick
@@ -275,6 +276,17 @@ class AtomicTickTest {
 
         assertEquals(true, result.addedEntry)
         assertEquals(Completion(movie, CompletionKind.FINISHED), withTimeout(TIMEOUT_MS) { completion.await() })
+    }
+
+    @Test
+    fun `details of another title are refused and neither title is written`() = runBlocking {
+        val other = MediaId.tmdbTv("2")
+        val wrong = details(episodes = 2).copy(summary = MediaSummary(other, "Other show"))
+
+        assertFails { progress.tickAddingToLibrary(show, wrong, LibraryTick.Single(EpisodeId(show, 1, 1))) }
+
+        assertEquals(LibraryState.ABSENT, collection.presence(show).state)
+        assertEquals(LibraryState.ABSENT, collection.presence(other).state)
     }
 
     @Test
