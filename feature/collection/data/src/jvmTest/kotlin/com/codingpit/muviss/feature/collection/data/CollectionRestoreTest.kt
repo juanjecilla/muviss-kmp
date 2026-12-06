@@ -29,6 +29,7 @@ class CollectionRestoreTest {
 
     private lateinit var db: MuvissDatabase
     private lateinit var repository: SqlDelightCollectionRepository
+    private lateinit var clock: FakeClock
     private val show = MediaId.tmdbTv("1399")
     private val seasons = listOf(
         Season(1, "S1", listOf(Episode(EpisodeId(show, 1, 1), 1, 1, "Pilot", airDateEpochDay = 100L))),
@@ -37,7 +38,8 @@ class CollectionRestoreTest {
     @BeforeTest
     fun setUp() {
         db = inMemoryDatabase()
-        repository = SqlDelightCollectionRepository(db.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), FakeClock(epochMsAtStartOfDay(150)))
+        clock = FakeClock(epochMsAtStartOfDay(150))
+        repository = SqlDelightCollectionRepository(db.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), clock)
     }
 
     @Test
@@ -71,6 +73,28 @@ class CollectionRestoreTest {
         repository.restore(show)
 
         assertEquals(before, db.collectionEntryQueries.selectById(show.toString()).executeAsOne())
+    }
+
+    /**
+     * The conditional remove (#1213) deletes only the entry with the stamp the caller names. An entry removed and added
+     * again since the stamp was read has a new stamp, so it survives; a second conditional remove finds nothing live.
+     */
+    @Test
+    fun removeIfAddedAt_leaves_an_entry_re_added_since_the_stamp_was_read() = runTest {
+        repository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
+        val firstStamp = db.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
+        repository.remove(show)
+        clock.advanceTo(clock.epochMs + 1_000)
+        repository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
+        val secondStamp = db.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
+        assertTrue(secondStamp != firstStamp, "the re-add gets a new stamp")
+
+        assertFalse(repository.removeIfAddedAt(show, firstStamp), "the old stamp must not remove the re-added entry")
+        assertFalse(db.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
+
+        assertTrue(repository.removeIfAddedAt(show, secondStamp))
+        assertTrue(db.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
+        assertFalse(repository.removeIfAddedAt(show, secondStamp), "an entry already removed is not removed again")
     }
 }
 

@@ -164,6 +164,11 @@ class SqlDelightCollectionRepository(
         Unit
     }
 
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
+        val rows = queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = mediaId.toString(), addedAtEpochMs = addedAtEpochMs)
+        rows > 0L
+    }
+
     override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {
         // A one-shot read, not a Flow: it may run inside the progress or triage transaction (ADR 0010, #1076).
         val row = queries.selectById(mediaId.toString()).awaitAsOneOrNull()

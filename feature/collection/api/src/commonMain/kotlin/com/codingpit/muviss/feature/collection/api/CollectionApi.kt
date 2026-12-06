@@ -22,7 +22,11 @@ interface CollectionApi {
      */
     fun observeSummaries(): Flow<List<CollectionSummary>>
 
-    /** Saves [details] to the library, or refreshes its snapshot if already saved. */
+    /**
+     * Saves [details] to the library, or refreshes its snapshot if already saved. A removed title comes back with a new
+     * add date and a rebuilt Snapshot, but keeps its favorite, rating, note, revisit answer and co-watch pin; [restore]
+     * is the undo that brings back the row exactly as stored.
+     */
     suspend fun add(details: MediaDetails)
 
     /**
@@ -43,9 +47,17 @@ interface CollectionApi {
     suspend fun presence(mediaId: MediaId): LibraryPresence = throw UnsupportedOperationException("presence")
 
     /**
-     * Undoes a [remove] (#721): the entry comes back with its favorite, rating, note, add date and stored
-     * Snapshot, which a plain [add] would reset. A no-op for a title that is not removed. Defaulted so
-     * fakes that never undo a removal keep compiling.
+     * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement: a
+     * remove and re-add of the title since the caller read the stamp leaves the new entry alone. Returns whether
+     * it removed anything. Defaulted to fail loudly, so a fake must say what it holds.
+     */
+    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
+
+    /**
+     * Undoes a [remove] (#721): brings the soft-deleted row back as it was stored, with its favorite, rating,
+     * note, revisit answer, co-watch pin, add date and Snapshot counts. It does not rebuild the Snapshot from
+     * the details on screen, and it keeps the add date, which [add] does not. A no-op for a title that is not
+     * removed. Defaulted so fakes that never undo a removal keep compiling.
      */
     suspend fun restore(mediaId: MediaId) = Unit
 
