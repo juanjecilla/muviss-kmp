@@ -27,6 +27,7 @@ private class FakeProvider(
 ) : MetadataProvider {
     override suspend fun search(query: String, page: Int): PagedResult<MediaSummary> = PagedResult(emptyList(), 1, 1)
     override suspend fun trending(): List<MediaSummary> = emptyList()
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails {
         failWith?.let { throw it }
         return MediaDetails(MediaSummary(id, "Show"), seasons = seasons)
