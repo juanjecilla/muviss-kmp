@@ -20,6 +20,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
@@ -45,6 +47,7 @@ import com.codingpit.muviss.app.shared.generated.resources.persistence_reload_to
 import com.codingpit.muviss.app.shared.generated.resources.persistence_stale
 import com.codingpit.muviss.app.shared.generated.resources.persistence_write_failed
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
@@ -371,6 +374,16 @@ private fun MuvissScaffold(
                 currentDestination?.hierarchy?.any { it.hasRoute(dest.route::class) } == true
             }
         controller.showingOnboarding = currentDestination?.hasRoute(OnboardingRoute::class) == true
+    }
+
+    // The screen a crash report was on (#907): a navigation breadcrumb with the route's class name only. The listener
+    // is removed with the composition, so a rebuilt NavController is never left feeding a stale one.
+    DisposableEffect(navController) {
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            CrashReporter.recordNavigation(destination.route)
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
 
     LaunchedEffect(deepLinkMediaId) {

@@ -37,6 +37,10 @@ internal actual object SentryJs {
     actual fun captureException(type: String, message: String, stack: String) {
         sentryCaptureException(type, message, stack)
     }
+
+    actual fun addBreadcrumb(category: String, message: String) {
+        sentryAddBreadcrumb(category, message)
+    }
 }
 
 @Suppress("UnusedParameter")
@@ -130,5 +134,17 @@ private fun sentryCaptureException(type: String, message: String, stack: String)
         e.name = type;
         e.stack = type + ": " + message + "\n" + stack;
         window.Sentry.captureException(e);
+    })()""",
+)
+
+/**
+ * A navigation crumb on the browser SDK's own breadcrumb trail. Goes through the
+ * `beforeBreadcrumb` already installed by [sentryInit] (which scrubs it), so no
+ * second `Sentry.init` is involved.
+ */
+@Suppress("UnusedParameter")
+private fun sentryAddBreadcrumb(category: String, message: String): Unit = js(
+    """(function () {
+        window.Sentry.addBreadcrumb({ category: category, message: message, type: "navigation", level: "info" });
     })()""",
 )

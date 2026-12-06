@@ -73,6 +73,13 @@ object CrashReporter {
      * would drop, because the app never got to explain it. The consent gate still applies.
      */
     fun recordUncaught(throwable: Throwable) = core.recordUncaught(throwable)
+
+    /**
+     * Notes that the app moved to [route], so a later report can say which screen it was on. Only the route's simple
+     * class name is kept ([screenNameOf]); arguments are never passed in here by the caller, and never recorded.
+     * Gated by the same consent switch as an event, so nothing is noted while reporting is off.
+     */
+    fun recordNavigation(route: String?) = core.recordNavigation(route)
 }
 
 /**
@@ -113,6 +120,12 @@ internal class CrashReporterCore(private val backend: CrashBackend) {
         if (!started || !gate.enabled) return
         runCatching { backend.capture(throwable) }
     }
+
+    fun recordNavigation(route: String?) {
+        if (!started || !gate.enabled) return
+        val screen = screenNameOf(route)
+        runCatching { backend.addBreadcrumb(NAVIGATION_CATEGORY, screen) }
+    }
 }
 
 /**
@@ -133,6 +146,9 @@ internal interface CrashBackend {
     fun start(config: CrashReportingConfig, gate: CrashReportGate)
 
     fun capture(throwable: Throwable)
+
+    /** A breadcrumb trail entry. [message] is already a screen name from [screenNameOf]; backends must not add to it. */
+    fun addBreadcrumb(category: String, message: String)
 }
 
 internal expect fun platformCrashBackend(): CrashBackend
