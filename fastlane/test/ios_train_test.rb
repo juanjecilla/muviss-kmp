@@ -212,4 +212,39 @@ class IosTrainTest < Minitest::Test
     assert_nil resumed["paused_by"]
     assert_equal "ACTIVE", resumed["phased_state"]
   end
+
+  # #1231: hand-edited impossible dates. Each is a reader that used to raise Date::Error.
+
+  def test_an_impossible_beta_on_is_not_due_and_does_not_raise
+    state = state_with(stage: "internal")
+    state["beta_on"] = "2026-13-01"
+    assert_nil IosTrain.due_step(state, SUNDAY)
+  end
+
+  def test_an_impossible_beta_done_on_is_not_due_and_does_not_raise
+    state = state_with(stage: "beta", beta_done_on: "2026-02-30")
+    assert_nil IosTrain.due_step(state, Date.new(2026, 12, 31))
+  end
+
+  def test_a_recorded_pause_with_an_impossible_paused_on_holds_the_ramp_and_does_not_raise
+    ramp = { "phased_state" => "PAUSED", "paused_by" => "gate", "paused_on" => "2026-13-01", "paused_days" => 2 }
+    track = state_with(stage: "production", ramp: ramp)["ios"]
+    decision = IosTrain.ramp_decision(gate_hold: nil, phased: "PAUSED", track: track, today: SUNDAY)
+    assert_equal :hold, decision[:action]
+    assert_includes decision[:reason], "paused_on \"2026-13-01\""
+  end
+
+  def test_a_recorded_pause_with_an_impossible_paused_on_holds_the_brake_and_does_not_raise
+    ramp = { "phased_state" => "PAUSED", "paused_by" => "brake", "paused_on" => "2026-02-30", "paused_days" => 0 }
+    track = state_with(stage: "production", ramp: ramp)["ios"]
+    assert_equal :hold, IosTrain.brake_decision(action: "resume", phased: "PAUSED", track: track, today: SUNDAY)[:action]
+    assert_equal :hold, IosTrain.brake_decision(action: "pause", phased: "ACTIVE", track: track, today: SUNDAY)[:action]
+  end
+
+  def test_an_impossible_paused_on_with_no_recorded_pause_is_not_read
+    # paused_on only counts while paused_by is set, so a leftover bad date on a live rollout does not stop the gate.
+    ramp = { "phased_state" => "ACTIVE", "paused_by" => nil, "paused_on" => "2026-13-01", "paused_days" => 0 }
+    track = state_with(stage: "production", ramp: ramp)["ios"]
+    assert_equal :pause, IosTrain.ramp_decision(gate_hold: "3 new crash issue(s)", phased: "ACTIVE", track: track, today: SUNDAY)[:action]
+  end
 end

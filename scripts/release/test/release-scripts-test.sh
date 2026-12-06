@@ -230,10 +230,22 @@ expect_eq "a version in beta does not hold the train" "$(ruby -rjson -e 'print J
 expect_eq "labels are created idempotently (release, release-blocker)" "$(grep -c 'label create' "$FAKE_GH_LOG")" "2"
 # #1169: a late scheduled run (or a manual dispatch) after this slot was cut must find that cut, not report a hold.
 cut_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
-expect_eq "a late run finds the manual cut of its slot" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" "1.8.0"
-expect_eq "a cut before the slot is not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-12-02)" ""
+# The version cut-in-slot prints; a run that exits nonzero reports its status and output instead, so it cannot pass as
+# an empty answer (#1231).
+slot_cut() {
+  local out rc
+  out="$(cd "$r7" && FAKE_ISSUES_JSON="$1" PATH="$fakebin:$PATH" "$RI" cut-in-slot "$2" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then printf '%s' "$out"; else printf 'exit %s: %s' "$rc" "$out"; fi
+}
+expect_eq "a late run finds the manual cut of its slot" "$(slot_cut "$cut_json" 2026-11-30)" "1.8.0"
+expect_eq "a cut before the slot is not this slot's cut" "$(slot_cut "$cut_json" 2026-12-02)" ""
 held_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-23\"} -->"}]'
-expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$held_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" ""
+expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(slot_cut "$held_json" 2026-11-30)" ""
+# #1231: an impossible cut_on in a hand-edited marker is valid JSON. It skips that one issue; the valid cut beside it still counts.
+bad_cut_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-13-01\"} -->"},{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
+expect_eq "an impossible cut_on beside a valid cut does not fail the lookup" "$(slot_cut "$bad_cut_json" 2026-11-30)" "1.8.0"
+alone_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-13-01\"} -->"}]'
+expect_eq "an impossible cut_on alone is not a cut and does not fail the lookup" "$(slot_cut "$alone_json" 2026-11-30)" ""
 : >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 >/dev/null)
 expect_eq "cut-in-slot reads the release issues with their bodies" "$(grep -c -- 'issue list --label release --state all' "$FAKE_GH_LOG")" "1"
 PATH="$fakebin:$PATH" "$SCRIPTS/release-issue.sh" bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
