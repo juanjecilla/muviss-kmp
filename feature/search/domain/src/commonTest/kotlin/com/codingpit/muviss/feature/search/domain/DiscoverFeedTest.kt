@@ -216,6 +216,51 @@ class DiscoverFeedTest {
         assertEquals(emptyList(), requests.filterNot { it.third }, "no request is made without fresh = true")
     }
 
+    /** #406: a liked genre's first page is asked once, stored, and read from the copy within the TTL. */
+    @Test
+    fun taste_picks_are_stored_and_read_within_the_ttl_without_a_request() = runTest {
+        val genre = GenreKey(MediaType.MOVIE, "28")
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a1")))
+
+        assertEquals(listOf(movie("a1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).map { it.id })
+        clock.now += DiscoverFeed.TTL_MS - 1
+        assertEquals(listOf(movie("a1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).map { it.id })
+
+        assertEquals(1, repository.genreRequests.size, "the second read is the stored page")
+    }
+
+    /** #406: a stale page is asked again; when that request fails the stored page still shows, as Discover's does. */
+    @Test
+    fun taste_picks_keep_the_stored_page_when_the_refresh_fails() = runTest {
+        val genre = GenreKey(MediaType.TV, "18")
+        repository.genrePages = mapOf("18" to page(1, 1, show("s1")))
+        feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE)
+        clock.now += DiscoverFeed.TTL_MS + 1
+        repository.failEverything = true
+
+        assertEquals(listOf(show("s1").id), feed.tastePicks(feed.startRun(), listOf(genre), MutedGenres.NONE).map { it.id })
+        assertEquals(2, repository.genreRequests.size)
+    }
+
+    /** #406: with nothing stored and the request failing, the genre contributes nothing and nothing is an error. */
+    @Test
+    fun a_taste_pick_with_no_copy_and_a_failed_request_contributes_nothing() = runTest {
+        repository.failEverything = true
+
+        assertEquals(emptyList(), feed.tastePicks(feed.startRun(), listOf(GenreKey(MediaType.MOVIE, "28")), MutedGenres.NONE))
+    }
+
+    /** #406: Muted Genres still apply. The mute is sent with the request, and a muted title is filtered by the caller. */
+    @Test
+    fun taste_picks_send_the_muted_genres_with_the_request() = runTest {
+        repository.genrePages = mapOf("28" to page(1, 1, movie("a1")))
+        val muted = MutedGenres(setOf(GenreKey(MediaType.MOVIE, "99")))
+
+        feed.tastePicks(feed.startRun(), listOf(GenreKey(MediaType.MOVIE, "28")), muted)
+
+        assertEquals(setOf("99"), repository.genreRequests.single().second)
+    }
+
     private fun movie(id: String, vararg genres: String) = MediaSummary(MediaId.tmdbMovie(id), id, genreIds = genres.toList())
 
     private fun show(id: String, vararg genres: String) = MediaSummary(MediaId.tmdbTv(id), id, genreIds = genres.toList())
@@ -243,6 +288,11 @@ class DiscoverFeedTest {
         override suspend fun popular(type: MediaType, page: Int, language: String): Saved<PagedResult<MediaSummary>>? = pages[Triple(type, page, language)]
         override suspend fun savePopular(type: MediaType, page: Int, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) {
             pages[Triple(type, page, language)] = Saved(result, fetchedAtEpochMs)
+        }
+        private val tastes = mutableMapOf<Triple<MediaType, String, String>, Saved<PagedResult<MediaSummary>>>()
+        override suspend fun tasteGenre(genre: GenreKey, language: String): Saved<PagedResult<MediaSummary>>? = tastes[Triple(genre.type, genre.id, language)]
+        override suspend fun saveTasteGenre(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) {
+            tastes[Triple(genre.type, genre.id, language)] = Saved(result, fetchedAtEpochMs)
         }
     }
 
@@ -308,7 +358,16 @@ class DiscoverFeedTest {
 
         fun discoverPages(type: MediaType): List<Int> = requests.filter { it.first == type }.map { it.second }
 
+        /** The first page of a genre, for the taste picks (#406), keyed by TMDB genre id. */
+        var genrePages: Map<String, PagedResult<MediaSummary>> = emptyMap()
+        val genreRequests = mutableListOf<Pair<String, Set<String>>>()
+
         override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> {
+            if (genreId != null) {
+                genreRequests += genreId to excludedGenreIds
+                if (failEverything) return Result.failure(MetadataError.Offline())
+                return genrePages[genreId]?.let { Result.success(it) } ?: Result.failure(MetadataError.NotFound())
+            }
             requests += type to page
             freshness += Triple("discover:$page", type, fresh)
             if (failEverything) return Result.failure(MetadataError.Offline())
