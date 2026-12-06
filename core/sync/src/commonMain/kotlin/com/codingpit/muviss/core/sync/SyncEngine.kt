@@ -109,6 +109,7 @@ class SyncEngine(
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
+    private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -216,6 +217,9 @@ class SyncEngine(
             // Before either choice touches the library: Discard erases it and Merge marks it all for
             // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
             if (!serverWillAcceptSync()) return@guarded SyncOutcome.NotEntitled
+            // Asked again after the renewal, which can wait on the network: Discard erases the library and
+            // Merge marks it all for upload, and neither may follow a switch turned off meanwhile (#1158).
+            if (!syncSwitch.isOn()) return@guarded SyncOutcome.Disabled
             sessionMovedFrom(userId)?.let { return@guarded it }
             val owner = currentOwner()
             if (owner != null && owner != userId) {
@@ -264,6 +268,8 @@ class SyncEngine(
         boundToCaller: Boolean,
         block: suspend (userId: String) -> SyncOutcome,
     ): SyncOutcome {
+        // The remote switch outranks every trigger, [SyncTrigger.Manual] included (#1158).
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
         val available = availability.isBackgroundAvailable()
         val switchOn = trigger.isAutomatic && available && syncAutomatically.first()
         // The entitlement gate can be a store lookup, so it is only asked once
@@ -287,7 +293,7 @@ class SyncEngine(
                 // Asked again after the wait: an automatic run queued behind a
                 // long manual sync must not go ahead if the switch was turned
                 // off meanwhile.
-                if (trigger.isAutomatic && !syncAutomatically.first()) {
+                if (!syncSwitch.isOn() || (trigger.isAutomatic && !syncAutomatically.first())) {
                     SyncOutcome.Disabled
                 } else {
                     // The session read above is stale if the wait was for Delete all data, which
@@ -298,7 +304,9 @@ class SyncEngine(
                     if (boundToCaller && current.userId != session?.userId) {
                         return@withLock SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: current.userId, currentAccountId = current.userId)
                     }
-                    block(current.userId).also { lastFinished.value = clock.nowEpochMs() }
+                    // A cycle the remote switch stopped did not finish: stamping it would make the coordinator
+                    // skip the next foreground run if the switch comes back on within its window.
+                    block(current.userId).also { if (it != SyncOutcome.Disabled) lastFinished.value = clock.nowEpochMs() }
                 }
             }
         }
@@ -328,6 +336,9 @@ class SyncEngine(
         // refuse every push and answer every pull with nothing must not be
         // talked to as though it were syncing (ADR 0019).
         if (!serverWillAcceptSync()) return SyncOutcome.NotEntitled
+        // Asked again after the renewal, which can wait on the network: nothing is adopted or pushed once
+        // the switch is off (#1158).
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
         sessionMovedFrom(userId)?.let { return it }
         database.syncStateQueries.ensureRow()
         val owner = currentOwner()
@@ -339,6 +350,12 @@ class SyncEngine(
         database.appSettingsQueries.ensureRow()
 
         val pushed = changeLog.pushDirty { backend.push(it) }
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
+        // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
+        // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
+        // automatic sync turns off (ADR 0021). Its cursors are not saved, so the next completed pull
+        // re-applies those pages and reconciles them.
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
 
         var cursors = changeLog.loadCursors()
         val now = clock.nowEpochMs()
@@ -613,6 +630,7 @@ fun SyncStatusSnapshot.belongsToAnotherAccountThan(session: SyncSession?): Boole
 class AutomaticSyncSettings(
     val availability: SyncAvailability = SyncAvailability { false },
     val switch: Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false),
+    val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) {
     /**
      * Whether automatic sync is on as far as this device can tell: the build
@@ -621,5 +639,5 @@ class AutomaticSyncSettings(
      * and entitlement are deliberately not part of it: they are the engine's to
      * check on every run, and a sign-in must not need a re-schedule.
      */
-    val enabled: Flow<Boolean> = switch.map { it && availability.isBackgroundAvailable() }.distinctUntilChanged()
+    val enabled: Flow<Boolean> = combine(switch, syncSwitch.enabled) { on, remote -> on && remote && availability.isBackgroundAvailable() }.distinctUntilChanged()
 }

@@ -5,6 +5,7 @@ import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
@@ -24,6 +25,9 @@ sealed interface CompanionSyncResult {
     data object Synced : CompanionSyncResult
 
     data object NotEntitled : CompanionSyncResult
+
+    /** Co-watch is switched off remotely (#1158). Nothing more was read from or sent to the server. */
+    data object Disabled : CompanionSyncResult
 
     /** No account: nothing was sent or read, so nothing is synced. */
     data object NotSignedIn : CompanionSyncResult
@@ -64,6 +68,7 @@ internal class CompanionSyncer(
     private val companionBackend: CompanionBackend,
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
+    private val coWatchSwitch: CoWatchSwitch = CoWatchSwitch.AlwaysOn,
 ) {
     private val links = database.companionLinkQueries
     private val pools = database.companionPoolQueries
@@ -76,6 +81,8 @@ internal class CompanionSyncer(
     /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
     suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
         cycleMutex.withLock {
+            // Asked inside the lock, so a cycle queued behind a slow one does not start once co-watch is off.
+            if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
             val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
             runCatching { cycle(me) }
         }
@@ -88,6 +95,8 @@ internal class CompanionSyncer(
         // Checked before the verdict too, since the grant just read may be the other account's.
         ensureStillSignedIn(me)
         if (!accepted) return CompanionSyncResult.NotEntitled
+        // Asked again before the push: the switch can turn off while the renewal above waits (#1158).
+        if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         push(me).exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
@@ -97,6 +106,9 @@ internal class CompanionSyncer(
             }
             throw failure
         }
+        // Asked again before the pull: the switch can turn off while the push is in flight (#1158). It is
+        // not asked between pages (#1360).
+        if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         pull(me).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.
         ensureStillSignedIn(me)
