@@ -8,34 +8,25 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * Checks the photograph sampling rule of [sampleBadgeBand] (bucketShift 3, 2% share) against a synthetic
- * band with known backdrop tones and glyph anti-aliasing (#627). No picture is involved: the band is built
- * pixel by pixel, so every backdrop tone is known and the rule's error can be read off.
+ * Checks the photograph sampling rule of [sampleBadgeBand] (sliding window of [PHOTO_WINDOW_LEVELS] levels, 2%
+ * share, #1122) against a synthetic band with known backdrop tones and glyph anti-aliasing. The fixed-bucket rule it
+ * replaced ([sampleBadgeBandBuckets], shift 3) is printed beside it in the grid, and it fails the assertions below.
+ * No picture is involved: the band is built pixel by pixel, so every backdrop tone is known and the rule's error can
+ * be read off.
  *
- * The band stands in for a photograph under the badge: a horizontal gradient (40 to 120 levels) plus
- * per-pixel grain, with anti-aliased glyph pixels (ink mixed into the backdrop at a coverage of 0.2 to 0.8)
- * scattered over it. A "patch" is a light highlight of one tone with the same grain, covering a set fraction
- * of the band; it is what the rule has to count.
+ * The band stands in for a photograph under the badge: a horizontal gradient (40 to 120 levels) plus per-pixel grain,
+ * with anti-aliased glyph pixels (ink mixed into the backdrop at a coverage of 0.2 to 0.8) scattered over it. A
+ * "patch" is a light highlight of one tone with the same grain, covering a set fraction of the band; it is what the
+ * rule has to count.
  *
  * Two errors matter, and they point opposite ways:
- * - a glyph edge counted as backdrop makes the sampled tone lighter than the true one (the text looks worse
- *   than it is: conservative);
- * - a light patch the rule does not count makes the sampled tone darker than the true one (the text looks
- *   better than it is: not conservative, and the one that can hide a failure).
+ * - a glyph edge counted as backdrop makes the sampled tone lighter than the true one (the text looks worse than it
+ *   is: conservative);
+ * - a light patch the rule does not count makes the sampled tone darker than the true one (the text looks better than
+ *   it is: not conservative, and the one that can hide a failure).
  *
- * Tones are gray levels 0..255; a sampled tone is compared by its red channel.
- *
- * What the grid shows at the shipped rule (bucketShift 3, 2%), recorded in docs/ACCESSIBILITY.md:
- * - no patch: the sampled tone reads up to 9 levels under the true lightest, because a bucket is represented by
- *   its median pixel, not its brightest;
- * - a patch of 1% to 2% of the band is always missed, and a 3% patch is missed at grain 4 and 8: the glyph pixels
- *   inside it and the bucket boundaries (8 levels wide) split it below the 2% share. A 5% patch is found at every
- *   grain tested;
- * - no sampling error can fail the AA claim itself: behind the 70% scrim no backdrop composites lighter than
- *   #4C4C4C, which is 5.6:1 against the ink, so the true lightest ratio is never below 5.6:1. The rule can only
- *   misstate a poster's figure, not hide a failure.
- * The rule is kept. A sliding window in place of the fixed buckets can recover patches that bucket edges split;
- * it cannot recover a patch below the 2% share, and it is tracked as a follow-up.
+ * Tones are gray levels 0..255; a sampled tone is compared by its red channel. The grid's results are recorded in
+ * docs/ACCESSIBILITY.md ("Sampling rule check").
  */
 class RatingBadgeSamplingRuleTest {
 
@@ -45,65 +36,114 @@ class RatingBadgeSamplingRuleTest {
     }
 
     @Test
-    fun a_grainy_backdrop_without_a_patch_is_read_within_two_buckets_of_its_lightest_tone() {
+    fun a_grainy_backdrop_without_a_patch_is_read_within_one_window_below_its_lightest_tone() {
         for (grain in GRAIN_TABLE) {
             val band = SyntheticBand(grain = grain, patchFraction = 0.0)
-            val sampled = sampleBadgeBand(band.pixels, bucketShift = PHOTO_SHIFT, dominantShare = PHOTO_SHARE)
+            val sampled = sampleBadgeBand(band.pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE, ink = INK)
             val under = band.trueLightestLevel - level(sampled.lightest)
             assertTrue(
-                under <= MAX_UNDER_READ_LEVELS,
+                under in 0 until PHOTO_WINDOW_LEVELS,
                 "grain $grain: sampled tone ${level(sampled.lightest)} is $under levels under the true " +
-                    "lightest ${band.trueLightestLevel}, more than $MAX_UNDER_READ_LEVELS",
+                    "lightest ${band.trueLightestLevel}; the window allows 0 to ${PHOTO_WINDOW_LEVELS - 1}",
             )
         }
     }
 
     @Test
-    fun a_five_percent_patch_is_counted_at_every_grain_the_table_covers() {
-        for (grain in GRAIN_TABLE) {
-            val band = SyntheticBand(grain = grain, patchFraction = 0.05)
-            val sampled = sampleBadgeBand(band.pixels, bucketShift = PHOTO_SHIFT, dominantShare = PHOTO_SHARE)
-            assertTrue(
-                level(sampled.lightest) >= PATCH_FOUND_LEVEL,
-                "grain $grain: a 5% patch at $PATCH_TONE was not counted; sampled ${level(sampled.lightest)}",
-            )
+    fun a_glyph_edge_is_never_read_lighter_than_the_true_backdrop() {
+        for (patch in PATCH_TABLE) {
+            for (grain in GRAIN_TABLE) {
+                val band = SyntheticBand(grain = grain, patchFraction = patch)
+                val sampled = sampleBadgeBand(band.pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE, ink = INK)
+                assertTrue(
+                    level(sampled.lightest) <= band.trueLightestLevel,
+                    "grain $grain, patch ${patch * 100}%: sampled tone ${level(sampled.lightest)} is lighter than the " +
+                        "true lightest backdrop ${band.trueLightestLevel}, so a glyph edge was counted as backdrop",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun a_patch_the_truth_counts_is_found_within_one_window_at_every_grain() {
+        for (patch in listOf(0.02, 0.03, 0.05)) {
+            for (grain in GRAIN_TABLE) {
+                val band = SyntheticBand(grain = grain, patchFraction = patch)
+                val sampled = sampleBadgeBand(band.pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE, ink = INK)
+                if (band.trueLightestLevel < PATCH_FOUND_LEVEL) continue
+                assertTrue(
+                    level(sampled.lightest) >= band.trueLightestLevel - (PHOTO_WINDOW_LEVELS - 1),
+                    "grain $grain, patch ${patch * 100}%: the truth counts the $PATCH_TONE patch at " +
+                        "${band.trueLightestLevel}, but the sampler read ${level(sampled.lightest)}",
+                )
+            }
         }
     }
 
     private fun table(): String = buildString {
         appendLine("SAMPLING RULE, synthetic band (gradient 40..120 + grain, glyph AA ${GLYPH_SHARE * 100}%, patch tone $PATCH_TONE)")
-        appendLine("miss = a patch covering the area was not counted (sampled tone below $PATCH_FOUND_LEVEL)")
-        appendLine("%-6s %-7s %-6s %-7s %-10s %-10s %-6s".format("shift", "share", "grain", "patch", "sampled", "true", "note"))
-        for (shift in listOf(0, 2, 3, 4)) {
-            for (share in listOf(0.02, 0.05)) {
-                for (grain in GRAIN_TABLE) {
-                    for (patch in PATCH_TABLE) {
-                        val band = SyntheticBand(grain = grain, patchFraction = patch)
-                        val sampled = runCatching { sampleBadgeBand(band.pixels, bucketShift = shift, dominantShare = share) }
-                        val head = "%-6d %-7s %-6d %-7s ".format(shift, "%.0f%%".format(share * 100), grain, "%.0f%%".format(patch * 100))
-                        val row = sampled.fold(
-                            onSuccess = { band0 ->
-                                val sampledLevel = level(band0.lightest)
-                                val miss = patch > 0 && sampledLevel < PATCH_FOUND_LEVEL
-                                "%-10d %-10d %-6s".format(sampledLevel, band.trueLightestLevel, if (miss) "miss" else "")
+        appendLine("truth = lightest tone covered by a $TRUTH_WINDOW_LEVELS-level window holding the row's share, glyph pixels excluded")
+        appendLine("miss = truth finds the patch (>= $PATCH_FOUND_LEVEL) but the sampler does not; over = sampler reads above truth")
+        appendLine("rule    width share grain patch sampled true   note")
+        for (share in listOf(0.02, 0.05)) {
+            for (grain in GRAIN_TABLE) {
+                for (patch in PATCH_TABLE) {
+                    val band = SyntheticBand(grain = grain, patchFraction = patch)
+                    for (width in WIDTH_TABLE) {
+                        appendLine(
+                            row(head("sliding", width, share, grain, patch), band.trueLightestLevel(share)) {
+                                level(sampleBadgeBand(band.pixels, windowLevels = width, dominantShare = share, ink = INK).lightest)
                             },
-                            onFailure = { "%-10s %-10d %-6s".format("no tone", band.trueLightestLevel, "") },
                         )
-                        appendLine(head + row)
                     }
+                    appendLine(
+                        row(head("buckets", PHOTO_WINDOW_LEVELS, share, grain, patch), band.trueLightestLevel(share)) {
+                            level(sampleBadgeBandBuckets(band.pixels, bucketShift = 3, dominantShare = share).lightest)
+                        },
+                    )
                 }
             }
         }
+        val timed = SyntheticBand(grain = 8, patchFraction = 0.03).pixels
+        val slidingMs = timeMs { sampleBadgeBand(timed, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE, ink = INK) }
+        val bucketsMs = timeMs { sampleBadgeBandBuckets(timed, bucketShift = 3, dominantShare = PHOTO_SHARE) }
+        appendLine("cost per band, JVM test only (800 px, 2%, width 8): sliding $slidingMs ms, buckets $bucketsMs ms")
+    }
+
+    /** Mean wall time of [block] over warm runs. The band is built outside the timed region. */
+    private fun timeMs(block: () -> Unit): String {
+        repeat(3) { block() }
+        val runs = 20
+        val started = System.nanoTime()
+        repeat(runs) { block() }
+        return "%.2f".format((System.nanoTime() - started) / runs / 1_000_000.0)
+    }
+
+    private fun head(rule: String, width: Int, share: Double, grain: Int, patch: Double): String = "%-7s %-5d %-5s %-5d %-5s ".format(rule, width, "%.0f%%".format(share * 100), grain, "%.0f%%".format(patch * 100))
+
+    private fun row(head: String, truth: Int, sample: () -> Int): String {
+        val sampled = runCatching(sample)
+        return head + sampled.fold(
+            onSuccess = { level ->
+                val note = when {
+                    truth >= PATCH_FOUND_LEVEL && level < PATCH_FOUND_LEVEL -> "miss"
+                    level > truth -> "over"
+                    else -> ""
+                }
+                "%-7d %-6d %s".format(level, truth, note)
+            },
+            onFailure = { "%-7s %-6d".format("no tone", truth) },
+        )
     }
 
     private fun level(c: Color): Int = Math.round(c.red * 255f)
 
     /**
-     * The brightest level l such that at least [minCount] non-glyph cells lie in [l - BUCKET_LEVELS + 1, l], and l
+     * The brightest level l such that at least [minCount] non-glyph cells lie in [l - TRUTH_WINDOW_LEVELS + 1, l], and l
      * itself is an actual backdrop level (its bin is not empty). This is the tone a perfect reader of "a tone covering
      * the share" would report; a single bright outlier pixel does not count, because text does not sit on one pixel.
      * Without the non-empty requirement, the window's top edge could be a level no backdrop pixel has, which would
-     * overstate the truth by up to a bucket.
+     * overstate the truth by up to a window.
      */
     private fun lightestCovering(backdrop: IntArray, glyph: BooleanArray, minCount: Double): Int {
         val histogram = IntArray(256)
@@ -111,7 +151,7 @@ class RatingBadgeSamplingRuleTest {
         for (l in 255 downTo 0) {
             if (histogram[l] == 0) continue
             var count = 0
-            for (v in maxOf(0, l - BUCKET_LEVELS + 1)..l) count += histogram[v]
+            for (v in maxOf(0, l - TRUTH_WINDOW_LEVELS + 1)..l) count += histogram[v]
             if (count >= minCount) return l
         }
         return 0
@@ -123,19 +163,15 @@ class RatingBadgeSamplingRuleTest {
     }
 
     private companion object {
-        const val PHOTO_SHIFT = 3
         const val PHOTO_SHARE = 0.02
+
+        /** The truth's own window, pinned: the fixed-bucket width the grid was first measured with (#627). */
+        const val TRUTH_WINDOW_LEVELS = 8
         const val PATCH_TONE = 200
 
         /** A sampled tone at or above this counts the patch: it is the patch, not the gradient (max 120 + grain). */
         const val PATCH_FOUND_LEVEL = 180
-        const val BUCKET_LEVELS = 8
 
-        /**
-         * Measured worst under-read at the shipped rule (shift 3, 2%) over the no-patch grains: 9 levels,
-         * from the bucket's median pixel being used as its representative. 16 is two buckets, the bound asserted.
-         */
-        const val MAX_UNDER_READ_LEVELS = 2 * BUCKET_LEVELS
         const val GLYPH_SHARE = 0.15
         const val BAND_WIDTH = 60
         const val BAND_HEIGHT = 20
@@ -143,6 +179,7 @@ class RatingBadgeSamplingRuleTest {
         const val SEED = 627
         val GRAIN_TABLE = listOf(0, 4, 8)
         val PATCH_TABLE = listOf(0.0, 0.01, 0.02, 0.03, 0.05)
+        val WIDTH_TABLE = listOf(1, 4, 8, 16)
         val INK: Color = Color(0xFFFFCB6B)
     }
 
@@ -157,6 +194,12 @@ class RatingBadgeSamplingRuleTest {
         /** The lightest tone that covers [PHOTO_SHARE] of the band, the value the sampler should report. */
         val trueLightestLevel: Int
 
+        private val backdrop: IntArray
+        private val glyph: BooleanArray
+
+        /** The truth at another share, for the grid's 5% rows. */
+        fun trueLightestLevel(share: Double): Int = lightestCovering(backdrop, glyph, minCount = BAND_CELLS * share)
+
         init {
             val random = Random(SEED)
             val inset = BAND_HEIGHT / 2
@@ -164,6 +207,8 @@ class RatingBadgeSamplingRuleTest {
             val cells = BAND_WIDTH * BAND_HEIGHT
             val backdrop = IntArray(cells)
             val glyph = BooleanArray(cells)
+            this.backdrop = backdrop
+            this.glyph = glyph
             val coverage = DoubleArray(cells)
             // The patch is whole columns from the band's right end, so it is one contiguous area.
             val patchCells = (bandColumns * BAND_HEIGHT * patchFraction).toInt()

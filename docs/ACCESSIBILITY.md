@@ -82,15 +82,21 @@ Two backdrop figures per poster, both against the amber ink:
   against 4.5:1.
 - **Darkest** is reported only.
 
-Sampling on photographs uses a coarser rule than the synthetic tests. Each
-channel is quantised to 32 levels and a backdrop tone must cover 2% of the
-pill's band, because a photograph never repeats an exact colour. Anti-aliasing
-spreads over many buckets and rarely clears that bar, which is why this works.
-The analytic bound still holds: over a pure white poster the scrim gives
-#4D4D4D, which is 5.6:1, so no artwork can read lighter than that behind the
-70% scrim.
+Sampling on photographs uses a coarser rule than the synthetic tests. A backdrop
+is a sliding 8-level box in red, green and blue (the lightest box that holds 2%
+of the pill's band), because a photograph never repeats an exact colour. The
+ink's own box is excluded, and anti-aliased glyph edges stay out of the count
+(see "Sampling rule check" below). The analytic bound still holds: over a pure
+white poster the scrim gives #4D4D4D, which is 5.6:1, so no artwork can read
+lighter than that behind the 70% scrim.
 
 #### Measured (2026-10-28)
+
+**Stale for the sampler in use.** These figures were measured with the fixed-bucket rule
+(shift 3, 2%) that #1122 replaced. The sliding box has not been re-run on the real-poster
+set; that needs the owner's poster folder (`MUVISS_POSTER_DIR`, see "How to run it"), and
+the figures here are not re-recorded until it is. The old rule can read up to 9 levels under the
+truth (see "Sampling rule check"), which makes a reported figure more optimistic, within the 5.6:1 cap.
 
 Pool: 116 distinct posters, the first 60 titles with a poster from TMDB
 `/3/movie/popular` and the first 60 from `/3/movie/top_rated` (pages 1 to 3 of
@@ -261,32 +267,56 @@ the ceiling of 14.01:1. All twelve tie, so they are listed in full.
 
 </details>
 
-#### Sampling rule check (#627)
+#### Sampling rule check (#627, #1122)
 
-The photograph rule (bucket shift 3, 2% share) was chosen by argument. `RatingBadgeSamplingRuleTest`
-(`jvmTest`) measures it on a synthetic band: a gradient from 40 to 120 levels, grain of 0, 4 or 8 levels,
-anti-aliased glyph pixels over 15% of the band, and a light patch of 0 to 5% of the band at tone 200. The
-truth is the lightest tone that covers 2% of the band. The full grid is in the test's standard output.
+The photograph rule is a sliding window: a backdrop tone is a pixel whose 8-level box in
+red, green and blue (`p - 7 .. p` per channel) holds at least 2% of the pill's band.
+The lightest such pixel is reported. The window replaces the fixed buckets of #627, which
+represented each bucket by its median pixel and split patches at fixed edges.
+`RatingBadgeSamplingRuleTest` (`jvmTest`) measures both on a synthetic band: a gradient from
+40 to 120 levels, grain of 0, 4 or 8 levels, anti-aliased glyph pixels over 15% of the band,
+and a light patch of 0 to 5% of the band at tone 200. The truth is the lightest tone that an
+8-level grey window covers with the row's share, glyph pixels excluded. The full grid is in
+the test's standard output.
 
-| At the shipped rule (shift 3, 2%) | Result |
-|-----------------------------------|--------|
-| No patch, read against the truth  | up to **9 levels under** (grain 4); 0 flat, 4 at grain 8 |
-| 5% patch                          | found at every grain (198 to 205 against 200) |
-| 3% patch                          | missed at grain 4 and 8 |
-| 1% to 2% patch                    | missed |
+| Rule (2% share, no patch)           | Read against the truth |
+|-------------------------------------|------------------------|
+| Buckets, shift 3 (the old rule)     | up to **9 levels under** (grain 4); 0 flat, 4 at grain 8 |
+| Sliding box, 8 levels (shipped)     | **0 under, at every grain** |
+| Sliding box, 4 levels               | up to 7 under |
+| Sliding box, 16 levels              | 0 under, but reads **above** the truth in 7 rows |
 
-The under-read comes from a bucket being represented by its median pixel, not its brightest. The misses come
-from glyph pixels inside a patch and from 8-level bucket edges splitting it below the 2% share. Anti-aliasing
-did not make the rule read too light: no glyph edge was counted as backdrop in the grid.
+| Rule (2% share, patch of 2% or 3%)  | Patches the truth counts (>= 180) that the rule misses |
+|-------------------------------------|---------------------------------------------------------|
+| Buckets, shift 3                    | 1 of 2 (3% at grain 4: read 114 against 204) |
+| Sliding box, 8 levels (shipped)     | **0 of 2** |
+| Sliding box, 4 levels               | 1 of 2 |
 
-Decision: **kept**. Exact tones (shift 0) find no tone at all at grain 4, and read 55 at grain 8; shift 2 misses
-every 1-3% patch that shift 3 misses, and also the 5% patch at grain 8. None of these readings can fail the AA
-claim. The scrim caps every backdrop: behind 70% black no artwork composites lighter than #4C4C4C, which is 5.6:1
-against the ink. So the true lightest ratio is never below 5.6:1, and a sampling error can only make a poster's
-reported figure more optimistic, within that cap.
-A sliding window in place of the fixed buckets can recover the patches that bucket edges split, and is tracked as a
-follow-up for anyone who needs a tighter per-poster figure. It cannot recover a patch below the 2% share: a 1%
-patch is 8 of the band's 800 cells, and 2% needs 16.
+At 5% share the sliding box matches the truth in every no-patch row. Across the whole 5% grid the
+buckets read up to 11 levels under the truth.
+
+"Over the truth" is the glyph failure: anti-aliased ink counted as backdrop. It appears at 16
+levels (a box wide enough for a glyph's intermediate tones to fill it), and is absent at 8,
+the widest width tested with no glyph counted at 2%.
+
+What these numbers do and do not show:
+- The truth uses an 8-level grey box, the same geometry as the sampler's 3-D box on a grey
+  band. So the match is a check that the implementation is right, not an independent measure
+  of how well it does on coloured artwork. Real posters are the independent check, and they
+  are not yet re-run.
+- A 1% or 2% patch is still not counted at 2% share: once its glyph pixels are removed it holds
+  fewer than the 16 cells of 800 that 2% needs. That is the share, not the window, and it is unchanged.
+- Cost (JVM test only, 800 px, warm): sliding box 0.93 ms per band, the bucket rule 1.08 ms.
+  The rule runs in tests only; no app card samples, so there is no per-card cost in the app.
+
+Decision: the sliding 8-level box **replaces** the buckets for the photograph test. Behind
+the 70% scrim no backdrop composites lighter than #4C4C4C, which is 5.6:1 against the ink,
+so the sampler cannot make a poster look worse than it is, and a sampling error can only
+make a reported figure optimistic within that cap.
+
+A sliding window in one luminance channel was tried first and rejected: anti-aliased ink
+lies on a line in colour space, and projected onto luminance its pixels stack up and read
+184 against a true 120. Matching in three channels keeps them apart.
 
 #### How to run it
 
