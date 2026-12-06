@@ -271,4 +271,47 @@ class CompanionSyncerGateTest {
         assertEquals(0, companion.pulls)
         assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size, "the row stays waiting for its own account")
     }
+
+    @Test
+    fun `a renewal that hands back another account without a grant is an account change, not the paywall`() = runTest {
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = lapsed, renewedGrant = lapsed)
+        backend.onRefresh = { backend.current.value = backend.current.value!!.copy(userId = "someone-else") }
+        val companion = ScriptedCompanionBackend()
+
+        val result = syncer(backend, companion).syncNow()
+
+        assertIs<CompanionAccountChangedException>(result.exceptionOrNull())
+        assertEquals(0, companion.pushes + companion.pulls)
+    }
+
+    @Test
+    fun `a push refused after another account signed in is an account change, not the paywall`() = runTest {
+        dirtyLink()
+        val backend = GateSyncBackend(grantedUntil = live)
+        val companion = ScriptedCompanionBackend(
+            pushResult = Result.failure(SyncWriteRefusedException(IllegalStateException("403 42501"))),
+            onPush = {
+                backend.current.value = backend.current.value!!.copy(userId = "someone-else")
+                backend.grantedUntil = lapsed
+            },
+        )
+
+        val result = syncer(backend, companion).syncNow()
+
+        assertIs<CompanionAccountChangedException>(result.exceptionOrNull())
+        assertEquals(0, companion.pulls)
+    }
+
+    @Test
+    fun `an empty pull after another account signed in is not reported as synced`() = runTest {
+        val backend = GateSyncBackend(grantedUntil = live)
+        val companion = ScriptedCompanionBackend(
+            onPull = { backend.current.value = backend.current.value!!.copy(userId = "someone-else") },
+        )
+
+        val result = syncer(backend, companion).syncNow()
+
+        assertIs<CompanionAccountChangedException>(result.exceptionOrNull(), "the other account's live grant says nothing about this cycle")
+    }
 }

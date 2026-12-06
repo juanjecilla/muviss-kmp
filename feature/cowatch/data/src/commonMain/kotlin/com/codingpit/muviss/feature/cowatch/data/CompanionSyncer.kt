@@ -82,20 +82,32 @@ internal class CompanionSyncer(
     }
 
     private suspend fun cycle(me: String): CompanionSyncResult {
-        if (!serverWillAcceptSync()) return CompanionSyncResult.NotEntitled
+        val accepted = serverWillAcceptSync()
         // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
         // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
-        if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
+        // Checked before the verdict too, since the grant just read may be the other account's.
+        ensureStillSignedIn(me)
+        if (!accepted) return CompanionSyncResult.NotEntitled
         push(me).exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
-            if (failure.isSyncWriteRefusal() && !credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+            if (failure.isSyncWriteRefusal()) {
+                ensureStillSignedIn(me)
+                if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+            }
             throw failure
         }
         pull(me).getOrThrow()
+        // An empty pull never reaches applyPage's check, and the grant below must be this account's.
+        ensureStillSignedIn(me)
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
         // over a pull that could not see anything.
         return if (credentialsGrantSync()) CompanionSyncResult.Synced else CompanionSyncResult.NotEntitled
+    }
+
+    /** The grant and the session are the signed-in account's; a verdict drawn from them is this cycle's only while that is still [me]. */
+    private suspend fun ensureStillSignedIn(me: String) {
+        if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
     }
 
     /** Whether the credentials carry a grant the server will still honour now. Local; no network. */
