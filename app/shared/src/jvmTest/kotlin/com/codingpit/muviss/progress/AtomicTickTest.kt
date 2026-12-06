@@ -234,7 +234,7 @@ class AtomicTickTest {
         addingTicks.forEach { tick ->
             restartWithTrigger()
 
-            assertWriteFails("$tick") { progress.tickAddingToLibrary(details(episodes = 2), tick) }
+            assertWriteFails("$tick") { progress.tickAddingToLibrary(show, details(episodes = 2), tick) }
 
             assertEquals(emptyList(), withTimeout(TIMEOUT_MS) { collection.observeSummaries().first() }, "$tick left an entry")
         }
@@ -248,7 +248,7 @@ class AtomicTickTest {
                 collection.remove(show)
             })
 
-            assertWriteFails("$tick") { progress.tickAddingToLibrary(details(episodes = 2), tick) }
+            assertWriteFails("$tick") { progress.tickAddingToLibrary(show, details(episodes = 2), tick) }
 
             assertEquals(emptyList(), withTimeout(TIMEOUT_MS) { collection.observeSummaries().first() }, "$tick brought back the removed entry")
         }
@@ -258,7 +258,7 @@ class AtomicTickTest {
     fun `ticking the last episode of an unsaved title adds it and reports completion`() = runBlocking {
         val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
 
-        val result = progress.tickAddingToLibrary(details(episodes = 1), LibraryTick.Single(EpisodeId(show, 1, 1)))
+        val result = progress.tickAddingToLibrary(show, details(episodes = 1), LibraryTick.Single(EpisodeId(show, 1, 1)))
 
         assertEquals(LibraryTickResult(addedEntry = true, written = listOf(EpisodeId(show, 1, 1))), result)
         assertEquals(Completion(show, CompletionKind.CAUGHT_UP), withTimeout(TIMEOUT_MS) { completion.await() })
@@ -271,7 +271,7 @@ class AtomicTickTest {
         val film = MediaDetails(summary = MediaSummary(movie, "Film"), productionStatus = ProductionStatus.RELEASED, seasons = emptyList())
         val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
 
-        val result = progress.tickAddingToLibrary(film, LibraryTick.Movie)
+        val result = progress.tickAddingToLibrary(movie, film, LibraryTick.Movie)
 
         assertEquals(true, result.addedEntry)
         assertEquals(Completion(movie, CompletionKind.FINISHED), withTimeout(TIMEOUT_MS) { completion.await() })
@@ -281,10 +281,69 @@ class AtomicTickTest {
     fun `a tick on a saved title adds nothing`() = runBlocking {
         collection.add(details(episodes = 2))
 
-        val result = progress.tickAddingToLibrary(details(episodes = 2), LibraryTick.Single(EpisodeId(show, 1, 1)))
+        val result = progress.tickAddingToLibrary(show, details(episodes = 2), LibraryTick.Single(EpisodeId(show, 1, 1)))
 
         assertEquals(false, result.addedEntry)
         assertEquals(WatchStatus.WATCHING, entry().status)
+    }
+
+    @Test
+    fun `a tick on a removed title restores the row and keeps what the library had`() = runBlocking {
+        collection.add(details(episodes = 2))
+        collection.setFavorite(show, true)
+        collection.setRating(show, 8)
+        val before = entry()
+        collection.remove(show)
+
+        // The screen's details carry a different title, as a fresher or differently-localised catalog might.
+        val renamed = details(episodes = 2).copy(summary = MediaSummary(show, "Renamed show"))
+        val result = progress.tickAddingToLibrary(show, renamed, LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(true, result.addedEntry, "a restore is an entry the tick put back, so undo may take it again")
+        val after = entry()
+        assertEquals("Show", after.title, "the removed row was rebuilt from the details on screen")
+        assertEquals(before.addedAtEpochMs, after.addedAtEpochMs, "restoring must keep the original add stamp")
+        assertTrue(after.favorite)
+        assertEquals(8, after.rating)
+        assertEquals(1, after.seenEpisodes)
+    }
+
+    @Test
+    fun `undoing a restore removes the title again and keeps its user fields for the next restore`() = runBlocking {
+        collection.add(details(episodes = 2))
+        collection.setFavorite(show, true)
+        collection.remove(show)
+        progress.tickAddingToLibrary(show, null, LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        collection.remove(show)
+
+        assertEquals(emptyList(), withTimeout(TIMEOUT_MS) { collection.observeSummaries().first() })
+        collection.restore(show)
+        assertTrue(entry().favorite)
+    }
+
+    @Test
+    fun `restoring a removed title and ticking its last unseen episode reports completion`() = runBlocking {
+        collection.add(details(episodes = 2))
+        progress.setEpisodeSeen(EpisodeId(show, 1, 1), true)
+        collection.remove(show)
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { progress.completions.first() }
+
+        progress.tickAddingToLibrary(show, null, LibraryTick.Single(EpisodeId(show, 1, 2)))
+
+        assertEquals(Completion(show, CompletionKind.CAUGHT_UP), withTimeout(TIMEOUT_MS) { completion.await() })
+        assertEquals(WatchStatus.WATCHED, entry().status)
+    }
+
+    @Test
+    fun `a removed title with no details is restored from its row, not refused`() = runBlocking {
+        collection.add(details(episodes = 2))
+        collection.remove(show)
+
+        val result = progress.tickAddingToLibrary(show, null, LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(true, result.addedEntry)
+        assertEquals(1, entry().seenEpisodes)
     }
 
     /**

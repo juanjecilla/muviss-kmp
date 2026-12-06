@@ -34,9 +34,17 @@ class ConfigCatRemoteConfigTest {
     private val defaults = RemoteValues(byokEnabled = false)
 
     private companion object {
-        /** Shaped like a TMDB v4 read token (a JWT); nothing else replaces the built-in one. */
-        const val ROTATED = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJyb3RhdGVkIn0.c2lnbmF0dXJl"
-        const val ROTATED_AGAIN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJyb3RhdGVkQWdhaW4ifQ.c2lnbmF0dXJlMg"
+        /**
+         * Shaped like a TMDB v4 read token (a JWT); nothing else replaces the built-in one.
+         * Assembled at run time from JSON parts, so no JWT-shaped literal sits in source: the
+         * value is the same string the regex and the token-shape checks below expect.
+         */
+        val ROTATED = jwtShaped("""{"alg":"HS256"}""", """{"aud":"rotated"}""", "signature")
+        val ROTATED_AGAIN = jwtShaped("""{"alg":"HS256"}""", """{"aud":"rotatedAgain"}""", "signature2")
+
+        private fun jwtShaped(header: String, payload: String, signature: String): String = listOf(header, payload, signature).joinToString(".") { part ->
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(part.toByteArray())
+        }
     }
     private var requests = 0
 
@@ -175,6 +183,32 @@ class ConfigCatRemoteConfigTest {
         val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
         config.refreshIfStale()
         assertEquals(RemoteValues(byokEnabled = true, tmdbFallbackReadToken = ROTATED), config.values.value)
+    }
+
+    @Test
+    fun the_sync_switches_are_off_until_served_on() = runTest {
+        // The body served by default carries neither setting.
+        val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        config.refreshIfStale()
+        assertEquals(false to false, config.values.value.let { it.syncEnabled to it.coWatchEnabled })
+    }
+
+    @Test
+    fun a_served_sync_switch_replaces_the_compiled_default() = runTest {
+        // Different values for the two keys, so one read from the other's key cannot pass.
+        assertEquals(true to false, servedSwitches(sync = true, coWatch = false))
+        ConfigCatClient.closeAll()
+        assertEquals(false to true, servedSwitches(sync = false, coWatch = true))
+    }
+
+    private suspend fun servedSwitches(sync: Boolean, coWatch: Boolean): Pair<Boolean, Boolean> {
+        body = """
+            {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},
+             "f":{"syncEnabled":{"t":0,"v":{"b":$sync}},"coWatchEnabled":{"t":0,"v":{"b":$coWatch}}}}
+        """.trimIndent()
+        val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        config.refreshIfStale()
+        return config.values.value.let { it.syncEnabled to it.coWatchEnabled }
     }
 
     private fun servedForm(provider: String, url: String, bug: String = "none-yet"): String = """

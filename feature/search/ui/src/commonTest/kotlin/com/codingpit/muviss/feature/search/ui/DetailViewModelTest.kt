@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
@@ -130,6 +132,12 @@ internal class FakeCollectionApi : CollectionApi {
         membership.value = null
     }
 
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = when {
+        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = null)
+        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = null)
+        else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
+    }
+
     /** Un-deletes the entry; the real one keeps favorite, rating and the stored Snapshot, which this fake does not model. */
     override suspend fun restore(mediaId: MediaId) {
         restored += mediaId
@@ -234,7 +242,19 @@ internal class FakeProgressApi : ProgressApi {
 
     override fun observePlayCounts(mediaId: MediaId): Flow<Map<EpisodeId, Int>> = plays.map { all -> all.filterValues { it.isNotEmpty() }.mapValues { it.value.size } }
 
-    override fun observePlays(episodeId: EpisodeId): Flow<List<EpisodePlay>> = plays.map { all -> all[episodeId].orEmpty().sortedDescending().map { EpisodePlay(episodeId, it) } }
+    /**
+     * While false, a plays collection emits what is stored when it starts and then holds every later write back, as a
+     * slow observer does: the screen's long-lived copy goes stale while a fresh `first()` still reads the truth.
+     */
+    val playsLive = MutableStateFlow(true)
+
+    private fun playsOf(episodeId: EpisodeId, all: Map<EpisodeId, List<Long>>) = all[episodeId].orEmpty().sortedDescending().map { EpisodePlay(episodeId, it) }
+
+    override fun observePlays(episodeId: EpisodeId): Flow<List<EpisodePlay>> = flow {
+        emit(playsOf(episodeId, plays.value))
+        playsLive.first { it }
+        emitAll(plays.map { all -> playsOf(episodeId, all) })
+    }
 
     override fun observeRewatchCounts(sinceEpochMs: Long): Flow<Map<MediaId, Int>> = flowOf(emptyMap())
 
@@ -262,13 +282,20 @@ internal class FakeProgressApi : ProgressApi {
 
     fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
 
-    override suspend fun tickAddingToLibrary(details: MediaDetails, tick: LibraryTick): LibraryTickResult {
-        val collection = checkNotNull(library) { "call over(collectionApi) first" }
-        val adding = collection.observeMembership(details.summary.id).first() == null
-        if (adding) collection.add(details)
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
+        // As the real use case: an absent title is added from [details] (and refused without them), a removed one is
+        // restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
+        val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED
+        when (state) {
+            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details) { "$mediaId is absent and no details were given to add it" })
+            LibraryState.REMOVED -> checkNotNull(library).restore(mediaId)
+            LibraryState.SAVED -> Unit
+        }
+        val adding = state != LibraryState.SAVED
+        val seasons = details?.seasons.orEmpty()
         val written = when (tick) {
-            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, details.seasons) }
-            LibraryTick.Movie -> listOf(EpisodeId.forMovie(details.summary.id)).also { tickMovie(details.summary.id, true) }
+            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, seasons) }
+            LibraryTick.Movie -> listOf(EpisodeId.forMovie(mediaId)).also { tickMovie(mediaId, true) }
             is LibraryTick.SeasonAired -> markSeasonAiredSeen(tick.season, tick.todayEpochDay)
             is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
             is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)

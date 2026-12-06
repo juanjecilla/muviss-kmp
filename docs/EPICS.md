@@ -481,6 +481,8 @@ runs standing in where they could. What that did and did not buy:
 
 ## Cross-cutting / backlog
 
+- **Remote switches for sync and co-watch** (#1158, part of EPIC 32 #75): `syncEnabled` / `coWatchEnabled`; ships in the same release as the entitlement gate (#283, #288, #1112).
+- **RevenueCat webhook round trip** (#1159, part of EPIC 32 #75): configure the webhook and prove purchase → row → sync with a sandbox purchase.
 - **Second AI reviewer beside CodeRabbit** (#1031). Any one approving review satisfies the ruleset. For ordinary PRs, CodeRabbit is the only approver in use, and its free budget is about one review an hour per developer. The second App already approves back-merges to `develop` (`back-merge-auto.yml`). The queue log shows rate limits are 9 of about 170 stops against 94 changes-requested rounds, so the issue weighs two roles apart: a draft pre-pass (trial Gemini Code Assist, then Sourcery) and a backup approver for ordinary PRs (no free hosted tool verified to approve; Qodo's open-source program and self-hosted PR-Agent to check). One trial issue per tool: Gemini #1033, Sourcery #1034, Qodo #1035, self-hosted PR-Agent #1036, Greptile #1037. Not trialled.
 
 - **Security scanners against what already runs** (#1038). A gap analysis, not a request to add a tool: Aikido's free plan, OpenSSF Scorecard and OSV-Scanner to check against CodeQL, Dependabot, dependency review and secret scanning; Veracode, Mend AppSec and Wiz discarded as not free. Not run.
@@ -502,6 +504,7 @@ runs standing in where they could. What that did and did not buy:
 - **The train day is judged from the scheduled time** — #714, fixed: `scripts/release/train_day.rb` counts a Monday 23:00 run that starts at 02:24 on Tuesday as Monday. Audited `release-promote.yml`'s Sunday cron: no change needed (`beta_done_day`).
 - **Verify #711–#714 live** — #716: the self-resolve push and the App's ruleset bypass for a push, the nightly job's first scheduled run, the train day on a real cron. Not run against the live repository here.
 - **Ship release's manual merge still conflicts on CHANGELOG.md** — #717: `ship-release.yml` uses `gh pr merge`, so 1.4.0 merged by hand needs a hand resolution.
+- **A late train run after a manual dispatch reports a false hold** — #1169, fixed: the cut step and the missed-cut check find the slot's cut (`release-issue.sh cut-in-slot`, a release issue whose `cut_on` is on or after the slot's date) and exit 0 with one summary line, so no "Release train blocked" issue opens. Last week's version still in internal is still a hold.
 - **A hand edit to `docs/changelog/X.Y.Z.md` conflicts when forwarded** — #718: the forward-fix rule covers release notes only (#529), not the changelog file.
 ### 2026-11-09
 - **Detail primary action** (#721, ADR 0037, `docs/proposals/detail-primary-action.md`): the filled button follows library state (Add / Mark seen / Caught up), remove moves to a bookmark with an Undo that un-deletes, and a user tick adds the title. Not built.
@@ -520,7 +523,7 @@ runs standing in where they could. What that did and did not buy:
 - **Snackbar clearance helper** (#610): `SnackbarClearance` and `measureSnackbarHeight` in `:core:designsystem` replace seven copies. Device verification of the clearance is **#611**, still open.
 - **sql.js unified at 1.15.2** (#618, Dependabot #631): the worker's `package.json` is the one declaration; the Kotlin/JS build reads it (`sqlJsVersion`), so Dependabot can no longer move the worker without the build following. The worker now defers a snapshot that comes due inside a transaction (#637, in the same PR), since 1.15.2 throws from `export()` during one. #638: `dependabot-worker-locks.yml` regenerates the kotlin-js-store locks on Dependabot's worker bumps and pushes them with the release App's token, split into a secret-free job that runs the build and a token job that runs no repo code. Not yet run live; #667 verifies it on the next bump.
 - **Release marker race, residual window** (#647, follow-up to #623): the marker writes now re-read, merge and read back (`ReleaseStages.write_marker`), with stage and TestFlight monotonic. Two API calls remain unguarded, and the REST issue API has no precondition, so closing it needs a git-ref lock across every marker writer.
-- **About > Licenses coverage** (#562, stacked: #617, #616): `verifyOssLicenses` now fails both ways, on an artifact the Android release report lists with no entry and on an entry for an artifact the report no longer lists; the comparison is `build-logic`'s `OssLicensesList`, unit-tested there. Raised and not done: #615, the list is generated from the Android release graph only, so desktop, iOS and web runtime artifacts are not compared.
+- **About > Licenses coverage** (#562, stacked: #617, #616): `verifyOssLicenses` now fails both ways, on an artifact the Android release report lists with no entry and on an entry for an artifact the report no longer lists; the comparison is `build-logic`'s `OssLicensesList`, unit-tested there. #615 (this PR): the list is the union of the Android, desktop (every OS), web JS and Wasm, and iOS arm64 licensee reports, and an artifact may carry two licence records. Left open: npm and SPM/CocoaPods runtime dependencies (#825), the JNA Apache-2.0 election (#826), and a device check of the 755-entry screen (#827).
 
 ### 2026-10-27
 - **In-app review prompt** (#410): the Play / App Store review sheet after a user-made Completion, guarded by install age, ticks, a 90-day cooldown and once per version. Per-device counters on `appSettings`. Took `25.sqm` (schema v26, fixture `26.db`), renumbered from the `21.sqm` it was written against once #553, #543 and #588 had taken 22 to 24. Device verification of the dialog (Android and iOS, quota behaviour) is tracked in #559; the "not right after an error" guard sees sync failures only, #560.
@@ -685,6 +688,10 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 **Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
 
+## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
+
+Let a system agent read and update the library without opening the app (`androidx.appfunctions` 1.0.0, Android 16+). Nine functions: reads, and silent progress writes plus the user's own favorite and rating; no destructive ones. Code lives in `:app:androidApp`; no schema change. ADR **0039** is claimed here (0038 is taken by #938, merged). Follow-ups: #1114 device checks (debug and minified release, `app_metadata.xml`); #1115 the tick could pass the snapshot's aired count (ADR 0037), resolved by #1126: a progress write raises the stored count in the same transaction; #1116 (move to the current `androidx.appfunctions` release) is resolved: the library is at 1.0.0 and this PR closes the issue; #1060 landing copy, once the platform leaves private preview.
+
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
 From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. No migration number is reserved.
@@ -695,4 +702,3 @@ From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040
 - **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
 
 **Follow-ups:** "On my services" (#1136), Snooze cards through `summary(id)` (#1137), a people shelf (#1138), studio and network pages (#1139), Supabase-hosted Lineup (#1140).
-

@@ -10,20 +10,33 @@
 # gradle-verification.yml does all three in turn.
 #
 #   scripts/gradle/update-verification.sh          add what a bump needs
-#   scripts/gradle/update-verification.sh --prune  also drop entries nothing resolves any more
+#   scripts/gradle/update-verification.sh --prune  also drop the checksums Gradle wrote that
+#                                                   no lane resolves any more
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# --prune starts from nothing, so only what the lanes resolve today is trusted.
+# --prune drops the checksums Gradle wrote and keeps the hand-verified ones (cross-host
+# archives such as Binaryen's macOS x86_64, which no leg can resolve, #850). Deleting the
+# whole file dropped those too. Each host's lanes then write their own again.
 if [ "${1:-}" = "--prune" ]; then
-  rm -f gradle/verification-metadata.xml
+  python3 -I scripts/gradle/strip-generated-checksums.py gradle/verification-metadata.xml
 fi
 
 case "$(uname -s)" in
   # iosArm64 too: Xcode's build resolves the device klibs and their resource zips (#497).
-  Darwin) ios_tasks=(iosSimulatorArm64Test linkReleaseFrameworkIosSimulatorArm64
-    compileKotlinIosArm64 iosArm64ResolveResourcesFromDependencies linkDebugFrameworkIosArm64) ;;
-  *) ios_tasks=() ;;
+  Darwin)
+    ios_tasks=(iosSimulatorArm64Test linkReleaseFrameworkIosSimulatorArm64
+      compileKotlinIosArm64 iosArm64ResolveResourcesFromDependencies linkDebugFrameworkIosArm64)
+    host_args=(-Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8") ;;
+  *)
+    ios_tasks=()
+    # The Linux leg died in every attempt (#1211): the runner lost communication with the server
+    # ("starves it for CPU/Memory", run 47223991426; exit 143 in run 47169691061). This one Gradle
+    # invocation runs every lane in one daemon, so 8 GiB of Gradle heap sat on top of the 6 GiB
+    # Kotlin daemon from gradle.properties, with the default four workers all in lint and test
+    # JVMs on a ~16 GB runner. Linux keeps gradle.properties' 4 GiB heap and two workers, the
+    # budget ci.yml's Linux jobs run under. Darwin keeps the 8 GiB heap, which its leg passes with.
+    host_args=(--max-workers=2) ;;
 esac
 
 # The Wasm production lane is its Binaryen optimize task, not wasmJsBrowserDistribution: the
@@ -60,12 +73,12 @@ explained_by_tests() { # <log> -> exit 0 when there is at least one such cause a
 log="${UPDATE_VERIFICATION_CLASSIFY_ONLY:-$(mktemp)}"
 # Classify-only runs (the release-scripts tests) take the exit status from here instead of Gradle.
 status="${UPDATE_VERIFICATION_CLASSIFY_STATUS:-0}"
-if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+run_gradle() {
   set +e
-  ./gradlew \
+  "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" \
     --init-script scripts/gradle/resolve-all.init.gradle.kts \
     --write-verification-metadata sha256 \
-    -Dorg.gradle.jvmargs="-Xmx8g -Dfile.encoding=UTF-8" \
+    "${host_args[@]}" \
     --no-configuration-cache --continue --console=plain \
     resolveAllDependencies \
     spotlessCheck detekt \
@@ -76,12 +89,24 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
     "${ios_tasks[@]}" \
     :app:androidApp:assembleDebug :app:androidApp:lintDebug \
     :app:androidApp:assembleRelease :app:androidApp:bundleRelease \
-    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyReleaseExceptionClasses \
+    :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyOssLicenses :app:androidApp:verifyReleaseExceptionClasses \
     :app:desktopApp:packageDistributionForCurrentOS :app:desktopApp:verifyJlinkModules \
     verifySqlDelightMigration koverHtmlReport \
     kotlinNpmInstall kotlinWasmNpmInstall kotlinStoreYarnLock kotlinWasmStoreYarnLock 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
   set -e
+}
+
+if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+  run_gradle
+  # A repository that answers 429 is disabled for the rest of the build, so whatever resolves next
+  # fails (checkRuntime in run 47300851544, #1211). One more run after a pause; the second decides.
+  if [ "$status" -ne 0 ] && grep -q "Received status code 429 from server" "$log"; then
+    delay="${UPDATE_VERIFICATION_RETRY_DELAY:-300}"
+    echo "::warning::a repository answered 429 Too Many Requests; running Gradle once more in ${delay}s"
+    sleep "$delay"
+    run_gradle
+  fi
 fi
 
 failures="$(classify_failures "$log")"

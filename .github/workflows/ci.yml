@@ -292,6 +292,15 @@ jobs:
       - name: Compile web targets (JS + Wasm) and bundle them
         run: ./gradlew compileKotlinJs compileKotlinWasmJs :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack --stacktrace
 
+      # The production Wasm bundle (wasmJsBrowserDistribution) is not built on
+      # PRs while web is deferred (#851), but it is the build that fails when
+      # the Binaryen download is missing from gradle/verification-metadata.xml
+      # (#836). Its setup task is that download, so run only that: seconds, not
+      # the optimize pass. The Kotlin plugin picks the artifact per host, so
+      # this guards the Linux x86_64 one, the host this job runs on.
+      - name: Binaryen download passes dependency verification
+        run: ./gradlew :app:webApp:kotlinWasmBinaryenSetup --stacktrace
+
       # kotlin-js-store/ pins every npm package the JS and Wasm builds resolve.
       # Kotlin's own store task does not fail on a stale lock — it rewrites the
       # file with whatever yarn just resolved — so the check is ours: resolve,
@@ -322,9 +331,11 @@ jobs:
       # every PR (debug-signed without the keystore, which is fine here) and
       # fails if R8 wrote no mapping or reported missing classes. The licence
       # allow-list (licensee) is part of `check`, which nothing ran either.
-      # verifyOssLicenses (#562, #616) fails when About > Licenses is missing an
-      # entry for an artifact the release report lists, or keeps one for an
-      # artifact the report no longer lists.
+      # verifyOssLicenses (#562, #616, #615) fails when About > Licenses is missing an
+      # entry for an artifact a shipped target's licensee report lists (the union of
+      # the Android, desktop, web and iOS reports), or keeps one no report lists.
+      # This job runs on Linux, so it is also the check that the list does not
+      # depend on the machine that generated it.
       #
       # The bundle and its two verify tasks are the RC's own command
       # (android-release-build.yml). They are here because the 1.1.0 RC failed
@@ -643,8 +654,13 @@ jobs:
       # decides which Kotlin/Native version and which dependency set the caches
       # belong to. The restore-key prefix means a build-script edit warm-starts
       # from the previous cache rather than falling back to cold.
-      - name: Cache Kotlin/Native toolchain and compiler caches
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore on every run, but save only from push runs (#1148). The repo's
+      # 10 GB Actions cache is shared by every ref, and a pull_request run's
+      # entry (~550 MB, refs/pull/N/merge) competes with develop's for that room.
+      # A PR still restores develop's entry, which is what it needs.
+      - name: Restore Kotlin/Native toolchain and compiler caches
+        id: konan
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
@@ -736,6 +752,16 @@ jobs:
             -scheme iosApp \
             -destination "platform=iOS Simulator,id=$udid" \
             CODE_SIGNING_ALLOWED=NO
+
+      # Last step on purpose: the caches above are populated by the link and test
+      # steps, so saving earlier would store a half-built ~/.konan. Only push runs
+      # (develop, main, release/*, hotfix/*) save; pull_request runs never do (#1148).
+      - name: Save Kotlin/Native toolchain and compiler caches
+        if: github.event_name == 'push' && steps.konan.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
 
       # packageDmg used to run here, riding the macOS runner this job already
       # pays for. It was costing 2m30s — 25 billed minutes at the 10x macOS

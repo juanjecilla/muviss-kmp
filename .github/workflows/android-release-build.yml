@@ -68,14 +68,17 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           # Optional: both features degrade gracefully to no-op when their
           # secret isn't configured (see ADR 0007 / docs/RELEASING.md).
-          #
-          # SYNC_ENABLED, SYNC_ENTITLEMENT_OVERRIDE, SUPABASE_URL and
-          # SUPABASE_ANON_KEY are deliberately absent, and that absence IS the
-          # production gate (ADR 0018): without them `SyncAvailability` reports
-          # unconfigured, `NoOpSyncBackend` is bound, and the profile screen
-          # renders no sync row at all. Do not add them here until sync has
-          # been verified against a live project and the privacy/data-safety
-          # docs describe library data leaving the device.
+          # Sync (#1158). The build carries it, dark: Remote Config's `syncEnabled` and
+          # `coWatchEnabled` are what switch it on, and their compiled defaults are off
+          # because SYNC_FLAG_DEFAULT / COWATCH_FLAG_DEFAULT are never set here.
+          # SYNC_ENTITLEMENT_OVERRIDE is never set in a release build (ADR 0019).
+          # Without the two secrets the build stays unconfigured, as before. Add them
+          # only once the privacy and data-safety docs describe library data leaving
+          # the device (ADR 0018).
+          SYNC_ENABLED: 'true'
+          SYNC_BACKGROUND_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           # The v4 read token keeps the credential out of request URLs and wins
           # when set; the v3 key is the fallback (CLAUDE.md, #91, #197).
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
@@ -128,7 +131,7 @@ jobs:
       # green before the owner has created it (scripts/release/owner-setup.sh).
       - name: Set up Ruby
         if: inputs.upload_internal
-        uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           bundler-cache: true
 
