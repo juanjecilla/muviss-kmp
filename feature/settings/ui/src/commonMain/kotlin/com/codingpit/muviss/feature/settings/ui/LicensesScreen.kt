@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,7 +27,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.layout.LocalNavigationBarBottomInset
 import com.codingpit.muviss.core.designsystem.layout.MuvissModalBottomSheet
@@ -56,7 +57,6 @@ import com.codingpit.muviss.feature.settings.domain.LicenseSort
 import com.codingpit.muviss.feature.settings.domain.OssLicense
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses
-import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_back
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_clear
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_clear_all
 import com.codingpit.muviss.feature.settings.ui.generated.resources.licenses_empty
@@ -124,16 +124,9 @@ fun LicensesPage(
     onClearFilters: () -> Unit,
 ) {
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(Res.string.licenses)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.licenses_back))
-                    }
-                },
-            )
-        },
+        // ScreenInsets already pads the NavHost; see MuvissTopBar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { MuvissTopBar(title = stringResource(Res.string.licenses), onBack = onBack) },
     ) { padding ->
         LicensesContent(
             state = state,
