@@ -30,14 +30,6 @@ on:
 permissions:
   contents: read
 
-# Not cancelled mid-run: CI and PR guards finish on the same head close together,
-# and cancelling a run between its approval POST and its summary would leave the
-# step half done. Runs queue behind each other; each one decides on the head as it
-# is when it runs.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: false
-
 jobs:
   approve:
     name: Approve a green Dependabot PR
@@ -49,6 +41,15 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # On the job, not the workflow: a skipped run (a label-triggered PR guards
+    # completion fails the actor check) never claims the group, so it cannot
+    # cancel a pending eligible run. Not cancelled mid-run: CI and PR guards
+    # finish on the same head close together, and cancelling between the approval
+    # POST and its summary would leave the step half done. Runs queue behind each
+    # other; each one decides on the head as it is when it runs.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     # Holds the approver App's key; restricted to develop (owner-setup.sh).
     environment: back-merge
     permissions:
@@ -78,13 +79,24 @@ jobs:
             echo "PR #$number moved to $head since CI ran on $TESTED_SHA; the next run decides"
             exit 0
           fi
-          # Approve only a PR whose required checks all passed on that head. A
-          # pending check is a clean exit; the completion of the run that owns it
-          # (CI or PR guards) starts this again.
-          if ! gh pr checks "$number" --required >/dev/null; then
-            echo "PR #$number has a required check that is not green; not approving"
-            exit 0
-          fi
+          # Approve only a PR whose required checks all passed on that head. Pending,
+          # failing and not-yet-reported checks are a clean exit; the completion of
+          # the run that owns them (CI or PR guards) starts this again. A lookup that
+          # could not be read fails the run, because no later completion is
+          # guaranteed to come back and look again.
+          checks="$(gh pr checks "$number" --required --json bucket \
+            --jq '[.[].bucket] | if length == 0 then "none" elif any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end' \
+            2>"$RUNNER_TEMP/checks.err")" || true
+          case "$checks" in
+            pass) ;;
+            none|pending|fail)
+              echo "PR #$number has required checks that are $checks; not approving"
+              exit 0 ;;
+            *)
+              cat "$RUNNER_TEMP/checks.err" >&2
+              echo "::error::could not read the required checks of #$number; rerun this workflow"
+              exit 1 ;;
+          esac
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - name: Mint an approver App token
