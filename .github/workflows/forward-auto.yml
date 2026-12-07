@@ -110,7 +110,7 @@ jobs:
           set -euo pipefail
           # --limit: the fork filter runs after the list, so a capped list could drop the same-repo PR.
           pr="$(gh pr list --head "$BRANCH" --state open --limit 100 \
-            --json number,author,baseRefName,headRefName,headRefOid,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)] | .[0] // empty')"
+            --json number,author,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft --jq '[.[] | select((.isCrossRepository | not) and (.isDraft | not))] | .[0] // empty')"
           if [ -z "$pr" ]; then
             echo "no open forward PR for $BRANCH; nothing to do"
             { echo "### Forward PR"; echo "No open PR for \`$BRANCH\`; nothing to do."; } >> "$GITHUB_STEP_SUMMARY"
@@ -155,12 +155,19 @@ jobs:
           esac
           # The lookup reads the checks of the PR's current head. A push after the
           # verdict would make them the newer commit's, so re-read the head.
-          head_now="$(GH_REPO="$GH_REPO" gh pr view "$number" --json headRefOid --jq .headRefOid)"
+          now="$(GH_REPO="$GH_REPO" gh pr view "$number" --json headRefOid,isDraft --jq '[.headRefOid, (.isDraft | tostring)] | join(" ")')"
+          head_now="${now% *}"
+          draft_now="${now##* }"
           if [ "$head_now" != "$TESTED_SHA" ]; then
             echo "#$number moved to $head_now while its checks were read; the next run decides"
             exit 0
           fi
+          if [ "$draft_now" = true ]; then
+            echo "#$number became a draft while its checks were read; not approving"
+            exit 0
+          fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -r .baseRefName <<<"$pr")" >> "$GITHUB_OUTPUT"
 
       - name: Mint an approver App token
         id: approver
@@ -186,12 +193,14 @@ jobs:
           APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
         run: |
           set -euo pipefail
-          # An approval already on this commit, not dismissed, is enough.
-          have="$(gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
+          # An approval already on this commit, not dismissed, is enough. Its id still
+          # goes to review_id, so the dismissal step can withdraw it if the merge is refused.
+          existing="$(gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
             --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.TESTED_SHA) | .id' \
-            | wc -l)"
-          if [ "$have" -gt 0 ]; then
-            echo "#$NUMBER is already approved on $TESTED_SHA"; exit 0
+            | sed -n '1p')"
+          if [ -n "$existing" ]; then
+            echo "#$NUMBER is already approved on $TESTED_SHA"
+            echo "review_id=$existing" >> "$GITHUB_OUTPUT"; exit 0
           fi
           review="$(gh api -X POST "repos/$GH_REPO/pulls/$NUMBER/reviews" \
             -f commit_id="$TESTED_SHA" -f event=APPROVE \
@@ -207,8 +216,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NUMBER: ${{ steps.decide.outputs.number }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE_VERIFIED: ${{ steps.decide.outputs.base }}
         run: |
           set -euo pipefail
+          # The base Decide verified. A retarget since then would send the merge to
+          # another branch, and --match-head-commit does not bind the base. This
+          # narrows that window to the re-read below; it cannot close it.
+          base_now="$(gh pr view "$NUMBER" --json baseRefName --jq .baseRefName)"
+          if [ "$base_now" != "$BASE_VERIFIED" ]; then
+            echo "::error::#$NUMBER was retargeted to $base_now after it was verified for $BASE_VERIFIED; not merging"
+            exit 1
+          fi
           # A merge commit keeps the verified commit in history; a squash would
           # replace it with a commit nobody checked. --match-head-commit refuses
           # if a person pushed since the approval.
