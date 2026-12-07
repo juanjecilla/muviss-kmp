@@ -59,6 +59,17 @@ internal class ImmersiveArtwork {
     /** Whether the list has moved past its first item. The list reports it, so the status bar can yield to the band (#1221). */
     private var scrolled by mutableStateOf(false)
 
+    /**
+     * True once [ScrolledTopBar]'s band has faded in over the status bar. The status bar keeps its light icons and dark
+     * band until then, so the theme's icons never show over artwork while the band is still transparent (review of #1224).
+     */
+    var bandIsOpaque by mutableStateOf(false)
+        private set
+
+    fun reportBandOpaque(value: Boolean) {
+        if (bandIsOpaque != value) bandIsOpaque = value
+    }
+
     fun reportScrolled(value: Boolean) {
         if (scrolled != value) scrolled = value
     }
@@ -115,8 +126,7 @@ internal fun Modifier.trackImmersiveArtwork(): Modifier {
 @Composable
 internal fun ImmersiveStatusBar(artwork: ImmersiveArtwork, topInset: Dp, modifier: Modifier = Modifier) {
     val topInsetPx = with(LocalDensity.current) { topInset.toPx() }
-    val rowPx = with(LocalDensity.current) { (topInset + BackRowHeight).toPx() }
-    val covered by remember(artwork, topInsetPx, rowPx) { derivedStateOf { artwork.coversBar(topInsetPx) && !artwork.bandShows(rowPx) } }
+    val covered by remember(artwork, topInsetPx) { derivedStateOf { artwork.coversBar(topInsetPx) && !artwork.bandIsOpaque } }
     if (!covered) return
     LightStatusBarIcons()
     val total = topInset + ImmersiveBarFade

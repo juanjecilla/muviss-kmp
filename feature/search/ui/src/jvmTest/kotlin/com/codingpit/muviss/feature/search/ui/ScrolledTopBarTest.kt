@@ -188,6 +188,52 @@ class ScrolledTopBarTest {
         onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
     }
 
+    /**
+     * The status bar keeps its dark band and light icons until the band has faded in, not merely been asked to (review of
+     * #1224). The clock is stopped before the scroll that raises the band, so the fade is still in progress when we look.
+     */
+    @Test
+    fun the_status_bar_stays_covered_until_the_band_has_faded_in() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        waitForIdle()
+        mainClock.autoAdvance = false
+        var steps = 0
+        while (onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).fetchSemanticsNodes().isEmpty() && steps++ < SWEEP_STEPS) {
+            onNodeWithTag(DETAIL_LIST_TAG).performTouchInput { swipeUp(startY = 500f, endY = 460f, durationMillis = 100) }
+            waitForIdle()
+        }
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(1)
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(1)
+
+        mainClock.advanceTimeBy(2_000L)
+        waitForIdle()
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(0)
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(1)
+    }
+
+    /** A drag that starts on the band is a scroll of the list under it, not a dead touch (review of #1224). */
+    @Test
+    fun a_drag_that_starts_on_the_scrolled_band_scrolls_the_list() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        waitForIdle()
+        // Scroll from rest in small steps until the band is up, so the list is not at its end (performScrollToKey lands
+        // there, and a list at its end cannot move under a drag either way).
+        var steps = 0
+        while (onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).fetchSemanticsNodes().isEmpty() && steps++ < SWEEP_STEPS) {
+            onNodeWithTag(DETAIL_LIST_TAG).performTouchInput { swipeUp(startY = 500f, endY = 460f, durationMillis = 100) }
+            waitForIdle()
+        }
+        onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(1)
+
+        // Season 1's header is below the band and moves up as the list scrolls; its on-screen top is the measure.
+        val header = onNodeWithTag("${SEASON_HEADER_TAG_PREFIX}1")
+        val before = header.fetchSemanticsNode().boundsInRoot.top
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).performTouchInput { swipeUp(durationMillis = 100) }
+        waitForIdle()
+
+        assertTrue(header.fetchSemanticsNode().boundsInRoot.top < before, "a drag starting on the band must scroll the list beneath it")
+    }
+
     private fun androidx.compose.ui.test.ComposeUiTest.scrollPastHero() {
         onNodeWithTag(DETAIL_LIST_TAG).performScrollToKey("seasonsHeader")
         waitForIdle()

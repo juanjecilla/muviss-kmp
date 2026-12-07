@@ -1,19 +1,24 @@
 package com.codingpit.muviss.feature.search.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
@@ -46,21 +51,30 @@ internal fun BoxScope.ScrolledTopBar(
 ) {
     val rowPx = with(LocalDensity.current) { (topInset + BackRowHeight).toPx() }
     val up by remember(artwork, rowPx) { derivedStateOf { artwork.bandShows(rowPx) } }
+    val visibleState = remember { MutableTransitionState(false) }
+    visibleState.targetState = up
+    // Read here, in composition, so the fade finishing recomposes this and the status bar hears it. Opaque only once it has faded
+    // in: the status bar's icons wait for the band rather than following the scroll.
+    val opaque = visibleState.targetState && visibleState.isIdle
+    SideEffect { artwork.reportBandOpaque(opaque) }
+    DisposableEffect(artwork) { onDispose { artwork.reportBandOpaque(false) } }
     AnimatedVisibility(
-        visible = up,
+        visibleState = visibleState,
         modifier = modifier.align(Alignment.TopCenter),
         enter = fadeIn(),
         exit = fadeOut(),
     ) {
-        Surface(
-            // Material's scrolled top-app-bar container, so the band reads as the app's other top bars once content is under it.
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shadowElevation = 2.dp,
+        // A plain Box, not a Surface: Surface installs a pointer-consuming input that swallows a drag starting on the band, so
+        // the list beneath never scrolls from there (review of #1224). The Box takes no pointer input, so a drag reaches the
+        // list. Taps on the band are NOT blocked by this, so list content under the band can still be pressed (tracked in #1388).
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(topInset + BackRowHeight)
+                .shadow(2.dp)
+                // Material's scrolled top-app-bar container, so the band reads as the app's other top bars once content is under it.
+                .background(MaterialTheme.colorScheme.surfaceContainer)
                 .testTag(SCROLLED_TOP_BAR_TAG),
-            content = {},
         )
     }
 }
