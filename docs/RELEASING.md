@@ -664,8 +664,9 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   `pull-requests: write` could approve its own PR, which makes `develop`'s one
   approval self-service. Leave it off.
 - **A push after the approval does not dismiss it on develop yet (#986).** The
-  merge is pinned to the approved commit, and a failed merge dismisses the
-  approval; a person merging a moved head by hand is the open case.
+  merge is pinned to the approved commit, and a failed merge tries to dismiss
+  the approval (if that call fails, the run says so and the approval must be
+  dismissed by hand); a person merging a moved head by hand is the open case.
 - **The same App approves green Dependabot PRs** (`dependabot-approve.yml`,
   from the same environment). It runs when CI or PR guards completes, and
   approves only a PR Dependabot opened whose required checks are green on the
@@ -704,9 +705,13 @@ the PR's title, body or commit messages):
 The required checks must be green on that commit. The approval is pinned to it
 (`commit_id`), and the merge is `--match-head-commit` with a merge commit, so the
 verified commit is what lands; a head a person pushed to after the approval is
-refused, and the approval is dismissed. A push after the approval and before the
-merge is the open case of #986: develop does not dismiss the approval itself. A forward into `release/*` needs no approval (that ruleset has none), so
-the approval there only records the check.
+refused, and the workflow tries to dismiss the approval. If that dismissal call
+fails, the approval stays standing and the run's error says so; the recovery is
+to dismiss the approval by hand from the PR's Reviews before merging anything
+else. A push after the approval and before the merge is the open case of #986:
+develop does not dismiss the approval itself. A forward into `release/*` needs
+no approval (that ruleset has none), so the approval there only records the
+check.
 
 Owner decision (2026-12-03): no ruleset, secret, environment or App permission
 changed. The approver App already has Pull requests write on this repository.
