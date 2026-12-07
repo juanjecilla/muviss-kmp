@@ -126,7 +126,12 @@ internal fun Modifier.trackImmersiveArtwork(): Modifier {
 @Composable
 internal fun ImmersiveStatusBar(artwork: ImmersiveArtwork, topInset: Dp, modifier: Modifier = Modifier) {
     val topInsetPx = with(LocalDensity.current) { topInset.toPx() }
-    val covered by remember(artwork, topInsetPx) { derivedStateOf { artwork.coversBar(topInsetPx) && !artwork.bandIsOpaque } }
+    val rowPx = with(LocalDensity.current) { (topInset + BackRowHeight).toPx() }
+    // The treatment holds from the moment the band is raised until it is opaque, even once the artwork has scrolled off the bar
+    // mid-fade (review of #1224). Otherwise the icons would drop while the band is still transparent.
+    val covered by remember(artwork, topInsetPx, rowPx) {
+        derivedStateOf { (artwork.coversBar(topInsetPx) || artwork.bandShows(rowPx)) && !artwork.bandIsOpaque }
+    }
     if (!covered) return
     LightStatusBarIcons()
     val total = topInset + ImmersiveBarFade

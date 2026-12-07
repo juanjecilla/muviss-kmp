@@ -440,7 +440,7 @@ private fun DetailCompact(
     val sideInsets = immersiveSideInsets()
     DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
-            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets) }
+            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets, topInset) }
             item(key = "actions", contentType = "actions") {
                 Column(inset.padding(top = MuvissSpacing.m), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
                     ActionRow(state, viewModel, callbacks, scrollToSpecials)
@@ -480,7 +480,7 @@ private fun DetailExpanded(
         indexed(anchors) {
             item(key = "hero", contentType = "hero") {
                 Column {
-                    DetailBackdrop(details, height = 200.dp, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
+                    DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
                     Row(
                         Modifier.padding(horizontal = MuvissSpacing.xxl).offset(y = (-56).dp),
                         horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xl),
@@ -708,9 +708,14 @@ internal fun DetailBackdrop(
 
 /** Compact hero: backdrop + poster overlapping down into the content. */
 @Composable
-private fun DetailHero(details: MediaDetails, onOpenImage: (ImageKind, String) -> Unit, horizontalInsets: WindowInsets) {
+private fun DetailHero(
+    details: MediaDetails,
+    onOpenImage: (ImageKind, String) -> Unit,
+    horizontalInsets: WindowInsets,
+    topInset: Dp,
+) {
     Box(Modifier.fillMaxWidth()) {
-        DetailBackdrop(details, height = 200.dp, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
+        DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
         Row(
             Modifier
                 .align(Alignment.BottomStart)

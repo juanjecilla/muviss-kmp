@@ -170,21 +170,22 @@ class ScrolledTopBarTest {
     fun a_person_scrolled_past_the_header_gets_the_band_and_the_back_control_sits_inside_it() = runComposeUiTest {
         setContent {
             MuvissTheme(darkTheme = false) {
+                // The NavHost pads the screen by the band; the screen then extends back up into it by the same raw inset.
                 ScreenInsets(insets = TestSafeAreaInsets) {
-                    PersonUnderTest()
+                    PersonUnderTest(topInset = TOP)
                 }
             }
         }
         waitForIdle()
-        // The NavHost pads the screen by the band, so the control is 12 dp into the content below it, not 12 dp past
-        // the band a second time (the previous placement, 2 x band + 24 dp).
+        // The control is 12 dp into the band, not 12 dp past it a second time (the previous placement, 2 x band + 24 dp).
         onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
         onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
 
         onNodeWithTag(PERSON_LIST_TAG).performScrollToIndex(2)
         waitForIdle()
 
-        onNodeWithTag(SCROLLED_TOP_BAR_TAG).assertTopPositionInRootIsEqualTo(TOP).assertHeightIsEqualTo(BackRowHeight)
+        // Production geometry: the band starts at the window top and covers the status bar and the back-control row.
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).assertTopPositionInRootIsEqualTo(0.dp).assertHeightIsEqualTo(TOP + BackRowHeight)
         onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
     }
 
@@ -274,10 +275,10 @@ class ScrolledTopBarTest {
     }
 
     @Composable
-    private fun PersonUnderTest() {
+    private fun PersonUnderTest(topInset: Dp) {
         val repo = PersonRepo(person())
         val viewModel = PersonViewModel(PERSON_ID, PersonDetailUseCase(repo), FakeSearchCollectionApi(), FixedDay)
-        PersonScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {})
+        PersonScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {}, topInset = topInset)
     }
 
     private fun episode() = EpisodeDetails(

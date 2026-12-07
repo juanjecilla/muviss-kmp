@@ -86,11 +86,11 @@ fun PersonScreen(
     onOpenDetail: (MediaId) -> Unit,
     /** The app's content language (`MetadataLocale`), which the Wikipedia link opens in. Tests leave the default. */
     linkLanguage: String = DEFAULT_LINK_LANGUAGE,
+    // Raw, as Detail's is: the screen extends up into the status-bar band ScreenInsets padded, so the scrolled band can
+    // cover the bar too (#1221). A parameter because Skiko reports zero insets: tests pass a synthetic band.
+    topInset: Dp = immersiveTopPadding(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    // Raw, as Detail's is: the screen extends up into the status-bar band ScreenInsets padded, so the scrolled band can
-    // cover the bar too (#1221).
-    val topInset = immersiveTopPadding()
     Box(Modifier.fillMaxSize().extendIntoTopInset(topInset)) {
         val person = state.person
         val filmography = state.filmography
