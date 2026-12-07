@@ -87,6 +87,11 @@ jobs:
           checks="$(gh pr checks "$number" --required --json bucket \
             --jq '[.[].bucket] | if length == 0 then "none" elif any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end' \
             2>"$RUNNER_TEMP/checks.err")" || true
+          # gh exits 1 with this message and no JSON when no required check has
+          # reported yet: that is the race, not a read failure.
+          if [ -z "$checks" ] && grep -q "no required checks reported" "$RUNNER_TEMP/checks.err"; then
+            checks="none"
+          fi
           case "$checks" in
             pass) ;;
             none|pending|fail)
