@@ -102,6 +102,14 @@ jobs:
               echo "::error::could not read the required checks of #$number; rerun this workflow"
               exit 1 ;;
           esac
+          # The lookup reads the checks of the PR's current head. A push after the
+          # head guard above would make them the newer commit's, so re-read the head
+          # and stop if it moved. (A sha-pinned lookup would need actions: read; #1385.)
+          head_now="$(gh pr view "$number" --json headRefOid --jq .headRefOid)"
+          if [ "$head_now" != "$TESTED_SHA" ]; then
+            echo "PR #$number moved to $head_now while its checks were read; the next run decides"
+            exit 0
+          fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - name: Mint an approver App token
