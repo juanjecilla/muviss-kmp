@@ -212,6 +212,21 @@ class ScrolledTopBarTest {
         onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(1)
     }
 
+    /** With no status bar (desktop, inset 0) there is no bar to hold a treatment over, so a raised band never draws one. */
+    @Test
+    fun with_no_top_inset_a_raised_band_draws_no_status_bar_treatment() = runComposeUiTest {
+        val artwork = ImmersiveArtwork()
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                Box(Modifier.fillMaxSize()) { ImmersiveStatusBar(artwork, 0.dp, Modifier.align(Alignment.TopCenter)) }
+            }
+        }
+        artwork.reportScrolled(true)
+        artwork.report(Any(), top = -200f, bottom = -10f)
+        waitForIdle()
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(0)
+    }
+
     /** A drag that starts on the band is a scroll of the list under it, not a dead touch (review of #1224). */
     @Test
     fun a_drag_that_starts_on_the_scrolled_band_scrolls_the_list() = runComposeUiTest {

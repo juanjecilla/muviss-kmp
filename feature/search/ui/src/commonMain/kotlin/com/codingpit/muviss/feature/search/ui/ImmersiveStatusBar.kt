@@ -127,10 +127,14 @@ internal fun Modifier.trackImmersiveArtwork(): Modifier {
 internal fun ImmersiveStatusBar(artwork: ImmersiveArtwork, topInset: Dp, modifier: Modifier = Modifier) {
     val topInsetPx = with(LocalDensity.current) { topInset.toPx() }
     val rowPx = with(LocalDensity.current) { (topInset + BackRowHeight).toPx() }
-    // The treatment holds from the moment the band is raised until it is opaque, even once the artwork has scrolled off the bar
-    // mid-fade (review of #1224). Otherwise the icons would drop while the band is still transparent.
+    // With a status bar, the treatment holds from the moment the band is raised until it is opaque, even once the artwork has
+    // scrolled off the bar mid-fade (review of #1224). With no status bar (inset 0) there is nothing to hold over: coversBar is
+    // false and the held term is off too, so a raised band never draws the gradient (review of #1224, round 3).
     val covered by remember(artwork, topInsetPx, rowPx) {
-        derivedStateOf { (artwork.coversBar(topInsetPx) || artwork.bandShows(rowPx)) && !artwork.bandIsOpaque }
+        derivedStateOf {
+            val held = topInsetPx > 0f && artwork.bandShows(rowPx)
+            (artwork.coversBar(topInsetPx) || held) && !artwork.bandIsOpaque
+        }
     }
     if (!covered) return
     LightStatusBarIcons()
