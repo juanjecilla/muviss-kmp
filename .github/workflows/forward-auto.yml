@@ -132,14 +132,20 @@ jobs:
               exit 0 ;;
           esac
           # The required checks of the forward PR's head may still be running;
-          # their own completion starts this job again. Pending and failing are
-          # the same clean exit; a lookup that could not be read fails the run.
+          # their own completion starts this job again. Pending, failing and
+          # not-yet-reported checks are the same clean exit; a lookup that could
+          # not be read fails the run.
           checks="$(GH_REPO="$GH_REPO" gh pr checks "$number" --required --json bucket \
             --jq '[.[].bucket] | if length == 0 then "none" elif any(. == "fail" or . == "cancel") then "fail" elif any(. == "pending") then "pending" else "pass" end' \
             2>"$RUNNER_TEMP/checks.err")" || true
+          # gh exits 1 with this message and no JSON when no required check has
+          # reported yet: that is the race, not a read failure.
+          if [ -z "$checks" ] && grep -q "no required checks reported" "$RUNNER_TEMP/checks.err"; then
+            checks="none"
+          fi
           case "$checks" in
             pass) ;;
-            pending|fail)
+            none|pending|fail)
               echo "#$number has required checks that are $checks; the next run decides"
               exit 0 ;;
             *)
@@ -147,6 +153,13 @@ jobs:
               echo "::error::could not read the required checks of #$number; rerun this workflow"
               exit 1 ;;
           esac
+          # The lookup reads the checks of the PR's current head. A push after the
+          # verdict would make them the newer commit's, so re-read the head.
+          head_now="$(GH_REPO="$GH_REPO" gh pr view "$number" --json headRefOid --jq .headRefOid)"
+          if [ "$head_now" != "$TESTED_SHA" ]; then
+            echo "#$number moved to $head_now while its checks were read; the next run decides"
+            exit 0
+          fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - name: Mint an approver App token

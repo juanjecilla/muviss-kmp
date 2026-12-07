@@ -2,7 +2,11 @@
 
 package com.codingpit.muviss.feature.triage.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -28,6 +32,20 @@ class SeededDeckScreenTest {
 
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun the_deck_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        val harness = TriageHarness(movies = listOf(movie("1")))
+        setContent {
+            MuvissTheme { TriageScreen(harness.seededViewModel(emptyList()), onBack = { backs++ }, onOpenSkipped = {}, onOpenSnoozed = {}, onOpenDetail = {}) }
+        }
+        waitForIdle()
+
+        onNode(hasText("Fill your library") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
+    }
 
     @Test
     fun an_empty_seeded_deck_says_the_picks_are_done_and_never_all_caught_up() = runComposeUiTest {
