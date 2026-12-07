@@ -188,7 +188,7 @@ local_status() {
 # a missing token would otherwise read as "signed out" and exit 0.
 # Nothing is printed: the password and token stay in the process.
 local_session_db() {
-  local out=$1 api svc anon email pw tok
+  local out=$1 api svc anon email pw uid tok
   api=$(local_status API_URL) || return 1
   svc=$(local_status SERVICE_ROLE_KEY) || return 1
   anon=$(local_status ANON_KEY) || return 1
@@ -197,6 +197,13 @@ local_session_db() {
   http_call -X POST "$api/auth/v1/admin/users" \
     -H "apikey: $svc" -H "Authorization: Bearer $svc" -H "Content-Type: application/json" \
     -d "{\"email\":\"$email\",\"password\":\"$pw\",\"email_confirm\":true}" || return 1
+  uid=$(printf '%s' "$HTTP_BODY" | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])" 2>/dev/null) || return 1
+  [ -n "$uid" ] || return 1
+  # Every synced table requires the sync_until claim (ADR 0019), which the auth
+  # hook stamps from this row, so it must exist before the token is issued.
+  http_call -X POST "$api/rest/v1/entitlement" \
+    -H "apikey: $svc" -H "Authorization: Bearer $svc" -H "Content-Type: application/json" \
+    -d "{\"user_id\":\"$uid\",\"active\":true,\"source_event\":\"MANUAL:probe\"}" || return 1
   http_call -X POST "$api/auth/v1/token?grant_type=password" \
     -H "apikey: $anon" -H "Content-Type: application/json" \
     -d "{\"email\":\"$email\",\"password\":\"$pw\"}" || return 1
