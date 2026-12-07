@@ -21,6 +21,13 @@ internal fun shownImage(replacesSeed: Boolean, replacementLoaded: Boolean, tappe
 }
 
 /**
+ * True when a page has nothing to draw and nothing is coming: it draws no picture, and every load it depends on has
+ * failed. A replacing page depends on the tapped image too, because that is what it falls back to; a page that replaces
+ * nothing depends on its own picture alone. Anything else with nothing drawn is still loading.
+ */
+internal fun pageFailed(shown: ShownImage, replacesSeed: Boolean, replacementFailed: Boolean, tappedFailed: Boolean): Boolean = shown == ShownImage.Nothing && replacementFailed && (!replacesSeed || tappedFailed)
+
+/**
  * The size of the picture the page draws, which Telephoto's bounds are computed from. Null when nothing is drawn, or the
  * drawn picture has not been measured yet. [replacementSize] and [tappedSize] are the sizes of each load, known once that
  * load has succeeded.
