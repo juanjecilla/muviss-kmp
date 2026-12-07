@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -147,6 +148,15 @@ class ScrolledTopBarTest {
         onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
     }
 
+    /** The status bar is mounted by the harness, so the scrolled test below sees a bar that was there and yielded. */
+    @Test
+    fun an_episode_at_rest_shows_the_immersive_bar_over_its_still() = runComposeUiTest {
+        setContent { EpisodeUnderTest(topInset = TOP, scrolled = false) }
+        waitForIdle()
+
+        onAllNodesWithTag(IMMERSIVE_BAR_TAG).assertCountEquals(1)
+    }
+
     @Test
     fun an_episode_scrolled_past_its_still_gets_the_band_and_the_still_band_goes() = runComposeUiTest {
         setContent { EpisodeUnderTest(topInset = TOP, scrolled = true) }
@@ -186,7 +196,8 @@ class ScrolledTopBarTest {
     @Composable
     private fun EpisodeUnderTest(topInset: Dp, scrolled: Boolean) {
         MuvissTheme(darkTheme = false) {
-            CompositionLocalProvider(LocalImmersiveArtwork provides remember { ImmersiveArtwork() }) {
+            val artwork = remember { ImmersiveArtwork() }
+            CompositionLocalProvider(LocalImmersiveArtwork provides artwork) {
                 // A short viewport, so the body overflows far past the still (273 dp with the band); scrolled to its end, the
                 // still is out of the bar.
                 val scroll = rememberScrollState()
@@ -209,6 +220,8 @@ class ScrolledTopBarTest {
                         onOpenPerson = null,
                         topInset = topInset,
                     )
+                    // The screen mounts the bar over the body (EpisodeDetailScreen.kt, ImmersiveStatusBar), so the yield is observed here too.
+                    ImmersiveStatusBar(artwork, topInset, Modifier.align(Alignment.TopCenter))
                 }
             }
         }
