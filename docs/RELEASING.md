@@ -1027,6 +1027,16 @@ generation, so the build stops and asks for a decision rather than widening the
 screen. `Apache-2.0` alongside `LGPL-2.1-or-later` (JNA, dual-licensed, #826) is
 the case that uses the second record today.
 
+**JNA licence choice (the owner's decision, 2026-12-04, #826).** The desktop
+runtime uses `net.java.dev.jna:jna` and `net.java.dev.jna:jna-platform` under
+the **Apache-2.0** election of their dual licence. The Licenses screen keeps
+showing both records (Apache-2.0 and LGPL-2.1-or-later), so the attribution is
+complete either way. Nothing else changes: JNA stays in the desktop runtime, and
+the list stays as it is. If JNA is ever dropped, regenerate the list
+(`./gradlew :app:androidApp:regenerateOssLicenses`) so its entries go with it,
+run `verifyOssLicenses` to confirm the list matches the reports, and remove this
+paragraph in the same PR. The verifier itself needs no change.
+
 To refresh the list after a dependency change:
 
 ```bash
