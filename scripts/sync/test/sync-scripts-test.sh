@@ -72,6 +72,7 @@ done
 # "rls-probe", its anonymous writes come without a token and are refused with 42501.
 if [[ "$args" == *"/auth/v1/admin/users"* ]]; then route=auth-admin; code=${CURL_ADMIN:-200}; body='{"id":"x"}'
 elif [[ "$args" == *"/auth/v1/token"* ]]; then route=auth-token; code=${CURL_TOKEN_CODE:-200}; body=${CURL_TOKEN_BODY-'{"access_token":"tok.ABC.def"}'}
+elif [[ "$args" == *"/rest/v1/entitlement"* && "$args" == *"Bearer svc-key"* ]]; then route=entitlement-grant; code=${CURL_GRANT:-201}; body=''
 elif [[ "$args" == *"count=exact"* ]]; then
   route=rest-count; code=${CURL_COUNT:-200}; body=''
   [ -n "$headers" ] && printf 'Content-Range: 0-0/%s\r\n' "${CURL_COUNT_TOTAL:-7}" > "$headers"
@@ -167,6 +168,12 @@ D="$WORK/s-notoken"; mkdir -p "$D"
 CURL_TOKEN_BODY='{"error":"invalid_grant"}' CURL_TOKEN_CODE=400 lib "pull_database '$D'"
 if [ "$RC" -ne 0 ] && [ ! -e "$D/muviss.db" ]; then pass "no access token: pull_database fails, no database written"
 else fail "no token: rc=$RC db=$(ls "$D")"; fi
+
+D="$WORK/s-nogrant"; mkdir -p "$D"
+CURL_GRANT=401 lib "pull_database '$D'"
+if [ "$RC" -ne 0 ] && [ ! -e "$D/muviss.db" ] && ! grep -q "curl auth-token" "$CALLS"; then
+  pass "entitlement grant refused: pull_database fails before minting a token"
+else fail "grant 401: rc=$RC db=$(ls "$D") calls=$(cat "$CALLS")"; fi
 
 D="$WORK/s-ok"; mkdir -p "$D"
 lib "db=\$(pull_database '$D') && access_token \"\$db\""
