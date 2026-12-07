@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.StateFlow
  *   because `:core:common` cannot see `ResultMode`; the settings data layer reads it and falls back to the enum's default.
  * @property lineupUrl where the Discover Lineup is published (EPIC 54, ADR 0040), or null to
  *   use only the copy shipped in the app. Nothing reads it yet.
+ * @property syncEnabled whether sync is switched on (#1158). Off hides it and stops every cycle; the session
+ *   and local data are kept. It never decides what the server accepts.
+ * @property coWatchEnabled the same for co-watch, which also needs [syncEnabled].
  */
 data class RemoteValues(
     val byokEnabled: Boolean,
@@ -35,6 +38,8 @@ data class RemoteValues(
     val bugReportUrl: String? = null,
     val nextPickDefaultResultMode: String = NEXT_PICK_DEFAULT_RESULT_MODE,
     val lineupUrl: String? = null,
+    val syncEnabled: Boolean = false,
+    val coWatchEnabled: Boolean = false,
 )
 
 /** The compiled default for [RemoteValues.nextPickDefaultResultMode]: `ResultMode.DEFAULT` in `:feature:nextpick:api`. */
