@@ -55,7 +55,9 @@ Requires `adb`, `sqlite3`, `curl`, `python3` and the `supabase` CLI.
 `MUVISS_SUPABASE_TARGET=local` points the scripts at the stack `supabase start`
 runs. There is no device there, so the signed-in session is a throwaway account
 made through the local admin API, and its token goes into a stand-in database
-with only `syncAccount.accessToken`.
+with only `syncAccount.accessToken`. The helper first writes that account an
+`entitlement` row (`MANUAL:probe`), because every synced table requires the
+`sync_until` claim (ADR 0019).
 
 - **Run against local:** `verify-rls.sh`, `verify-lww-trigger.sh`,
   `verify-null-clearing.sh`, `verify-pagination.sh`, `verify-server-seq.sh`.
