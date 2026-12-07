@@ -1032,9 +1032,10 @@ runtime uses `net.java.dev.jna:jna` and `net.java.dev.jna:jna-platform` under
 the **Apache-2.0** election of their dual licence. The Licenses screen keeps
 showing both records (Apache-2.0 and LGPL-2.1-or-later), so the attribution is
 complete either way. Nothing else changes: JNA stays in the desktop runtime, and
-the list and `verifyOssLicenses` stay as they are. If JNA is ever dropped, the
-list and `verifyOssLicenses` change in the same PR, and this paragraph goes with
-them.
+the list stays as it is. If JNA is ever dropped, regenerate the list
+(`./gradlew :app:androidApp:regenerateOssLicenses`) so its entries go with it,
+run `verifyOssLicenses` to confirm the list matches the reports, and remove this
+paragraph in the same PR. The verifier itself needs no change.
 
 To refresh the list after a dependency change:
 

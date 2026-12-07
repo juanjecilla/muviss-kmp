@@ -10,8 +10,10 @@ follows.
   the forms do not fit: a question about your data, the privacy policy, or a
   request to delete something you sent through a form.
 - **In-app forms**, Settings → About: **Report a problem** and **Request a
-  feature**. Each opens a form in your browser. What you write may be copied to
-  the public issue tracker, so leave anything private out of it.
+  feature**. Each opens a form in your browser, and a row appears only when its
+  form is set up. If you do not see one, use email or GitHub instead. What you
+  write may be copied to the public issue tracker, so leave anything private out
+  of it.
 - **GitHub issues**, for anything that is fine to say in public.
 
 ## Who reads the mailbox
