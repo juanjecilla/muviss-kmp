@@ -11,7 +11,9 @@ import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.core.database.PersistenceStatus
 import com.codingpit.muviss.core.network.MetadataProvider
+import com.codingpit.muviss.core.sync.AccountLocalDataEraser
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
+import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.feature.collection.api.CollectionApi
@@ -47,6 +49,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 
 /**
  * Assembles the real app graph and resolves every feature's public contract.
@@ -113,6 +116,11 @@ class AppGraphTest {
         assertNotNull(koin.get<ListsApi>())
         assertNotNull(koin.get<CoWatchApi>())
         assertNotNull(koin.get<SyncEngine>())
+        // ADR 0019: the seam that deleting the account erases through. If the bridge
+        // did not bind it, the deletion would silently keep the library.
+        // Not the no-op default: missing, or ordered before syncModule, the bridge would let an account
+        // deletion report success while keeping the library.
+        assertNotSame<AccountLocalDataEraser>(NoOpAccountLocalDataEraser, koin.get<AccountLocalDataEraser>())
         // Bound by `databaseModule` rather than by `MuvissApp`'s own module, so
         // that it exists on the platforms that start Koin before Compose — this
         // test's `startGraph` is the shape of those entry points, and it is the

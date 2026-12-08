@@ -157,6 +157,8 @@
     <string name="image_viewer_backdrop">Fondo %1$d de %2$d</string>
     <string name="image_viewer_poster">Póster %1$d de %2$d</string>
     <string name="image_viewer_still">Fotograma %1$d de %2$d</string>
+    <string name="image_viewer_loading">Cargando imagen</string>
+    <string name="image_viewer_failed">No se pudo cargar esta imagen.</string>
     <string name="image_open_backdrop">Ver el fondo a pantalla completa</string>
     <string name="image_open_poster">Ver el póster a pantalla completa</string>
     <string name="image_open_still">Ver el fotograma a pantalla completa</string>
