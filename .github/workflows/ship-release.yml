@@ -166,6 +166,12 @@ jobs:
           WAIT: ${{ inputs.wait_minutes }}
           VERSION: ${{ steps.branch.outputs.version }}
           BRANCH: ${{ steps.branch.outputs.name }}
+          # The union check builds its commit to read it back (union --check, never pushed), and git needs an identity
+          # to make one. This step's env only: the push step sets the App's identity in git config, which these would override.
+          GIT_AUTHOR_NAME: ship-check
+          GIT_AUTHOR_EMAIL: ship-check@users.noreply.github.com
+          GIT_COMMITTER_NAME: ship-check
+          GIT_COMMITTER_EMAIL: ship-check@users.noreply.github.com
         run: |
           # A whole number of minutes, checked before it is used in arithmetic (bash evaluates an array subscript in
           # an arithmetic expression as a command substitution, so the input must not reach it unchecked).
@@ -197,17 +203,32 @@ jobs:
             if [[ "$STATE" == *DIRTY* ]]; then
               # Judged before anything is waited for: a path outside CHANGELOG.md does not change while waiting. --check
               # reads and verifies the union and pushes nothing; the push is the next step, under a fresh App token.
+              # Exit 3: git merges the refs cleanly, so GitHub's DIRTY is stale. Not a refusal: poll again until the deadline.
+              NOT_READY=""
               RC=0
               ruby "$RM" union "$BRANCH" "$HEAD" --check >/dev/null 2>"$RUNNER_TEMP/union.err" || RC=$?
               case "$RC" in
                 0) ;;
+                3) NOT_READY="GitHub still reports DIRTY but git merges main and $BRANCH cleanly" ;;
                 2) MSG="#$N cannot be resolved by ship: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err") Merge main into $BRANCH by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, then run ship again."
                    echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
                 *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N with main could not be checked; nothing was pushed"; exit 1 ;;
               esac
-              # Then the same gates as a clean merge, read on this head, except the PR-only checks that cannot run on it (#882).
-              NOT_READY=""
-              [ "$CHECKS" = pass ] || NOT_READY="checks are $CHECKS"
+              # Then the same gates as a clean merge, read on this head (#882: the union commit itself is never checked).
+              [ "$CHECKS" = pass ] || NOT_READY="${NOT_READY:+$NOT_READY; }checks are $CHECKS"
+              # A blocking review holds the union as it holds the clean merge: the approval on HEAD below is not enough
+              # when another reviewer requested changes. An empty decision is not APPROVED either.
+              DECISION="${STATE%% *}"
+              [ "$DECISION" = APPROVED ] || NOT_READY="${NOT_READY:+$NOT_READY; }review decision is ${DECISION:-none}"
+              # Every context the rules require must be green on this head, as on the clean path (#793). A context that
+              # has not reported is not green: "no check failed" is not enough to authorize the App push.
+              RC=0
+              UNMET="$(GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" unmet "$HEAD" 2>"$RUNNER_TEMP/unmet.err")" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) NOT_READY="${NOT_READY:+$NOT_READY; }not green: $(tr '\n' ' ' <<<"$UNMET")" ;;
+                *) cat "$RUNNER_TEMP/unmet.err"; echo "::error::the required checks of #$N could not be read; nothing was pushed"; exit 1 ;;
+              esac
               RC=0
               GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" approved "$N" "$HEAD" 2>"$RUNNER_TEMP/approved.err" || RC=$?
               case "$RC" in
@@ -229,7 +250,8 @@ jobs:
                 break
               fi
               if [ "$(date +%s)" -ge "$deadline" ]; then
-                echo "::error::#$N conflicts with main and is not ready for its union yet ($NOT_READY). Run ship again once it is."
+                MSG="#$N conflicts with main and is not ready for its union yet ($NOT_READY). Run ship again once it is. A required check that never reported on $HEAD will not report on a retry if #$N conflicted before its PR checks ran (GitHub runs no pull_request checks on a conflicted PR): merge main into $BRANCH by hand instead (docs/RELEASING.md, \"A release branch conflicts with main\")."
+                echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
                 exit 1
               fi
               sleep 60
@@ -316,6 +338,7 @@ jobs:
           case "$RC" in
             0) echo "Pushed the verified union of $BRANCH to main ($COMMIT). #$N is merged by GitHub when its head is in main; release.yml then tags the merge commit. Check the tag names the union commit." >> "$GITHUB_STEP_SUMMARY" ;;
             2) MSG="#$N was not pushed: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err")"; echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            3) MSG="#$N was not pushed: git now merges main and $BRANCH cleanly, so there is no union to push. Run ship again: GitHub merges it once it reports #$N clean."; echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
             *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N could not be pushed; nothing was merged"; exit 1 ;;
           esac
 
