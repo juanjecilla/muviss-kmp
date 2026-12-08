@@ -48,6 +48,15 @@ class ChangelogUnionTest < Minitest::Test
     assert_match(/docs\/changelog/, union(main, branch).lines.first(4).join)
   end
 
+  # #1331 review: a side whose last section has no trailing newline must not have the next heading joined to it.
+  def test_a_last_section_without_a_trailing_newline_is_not_joined_to_the_next_heading
+    main = HEADER + "## 1.3.0 — x\n\nnew"
+    branch = HEADER + "## 1.2.0 — y\n\nold\n"
+    merged = union(main, branch)
+    assert_includes merged, "new\n## 1.2.0"
+    assert_equal %w[1.3.0 1.2.0], merged.scan(/^## (\d+\.\d+\.\d+)/).flatten
+  end
+
   def test_a_heading_without_a_version_is_refused
     error = assert_raises(ReleaseMerge::Unresolvable) { union(HEADER + "## Unreleased\n", HEADER) }
     assert_match(/Unreleased/, error.message)
@@ -867,6 +876,45 @@ class ReleaseMergeCliTest < Minitest::Test
     assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
   end
 
+  # #1331 review: GitHub may still say DIRTY while git merges the refs cleanly. That is not a conflict the verifier
+  # refuses, so it gets its own exit code (the workflow re-polls on it) and nothing is pushed.
+  def test_union_of_a_branch_git_merges_cleanly_exits_clean_and_pushes_nothing
+    git("switch", "-q", "-c", "release/1.5.0", @main)
+    write("other.txt", "clean\n"); git("add", "-A"); git("commit", "-q", "-m", "release: clean")
+    git("push", "-q", "origin", "release/1.5.0")
+    branch = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    code, _out, err = cli("union", "release/1.5.0", branch)
+    assert_equal ReleaseMerge::Cli::CLEAN, code, err
+    refute_equal ReleaseMerge::Cli::HELD, ReleaseMerge::Cli::CLEAN
+    assert_includes err, "cleanly"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
+  end
+
+  # #1331 review: the branch is read before the union is built; if it moves to another head before the push, the
+  # union of the old head must not reach main.
+  def test_union_holds_a_branch_that_moves_before_the_push_and_pushes_nothing
+    moved = nil
+    repo = ReleaseMerge::Repo.new(dir: @dir)
+    test = self
+    # The branch moves right after fetch_branch read it at the approved head, so the union is built from that head.
+    calls = 0
+    repo.define_singleton_method(:fetch_branch) do |branch|
+      sha = super(branch)
+      calls += 1
+      moved = test.send(:push_a_new_branch_commit) if calls == 1
+      sha
+    end
+    out = StringIO.new
+    err = StringIO.new
+    code = ReleaseMerge::Cli.run(["union", "release/1.4.0", @branch], repo: repo, out: out, err: err)
+    assert_equal ReleaseMerge::Cli::HELD, code, err.string
+    assert_includes err.string, "release/1.4.0"
+    assert_includes err.string, "nothing was pushed"
+    assert_equal moved, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0")
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
+  end
+
   def test_rehearse_prints_the_verdict_and_tree_and_moves_nothing
     code, out, err = cli("rehearse", "1.4.0")
     assert_equal 0, code, err
@@ -928,6 +976,17 @@ class ReleaseMergeCliTest < Minitest::Test
   end
 
   private
+
+  # Pushes one more commit to origin's release/1.4.0 from a second clone, as a late push to the branch would.
+  def push_a_new_branch_commit
+    other = Dir.mktmpdir
+    git_in(other, "clone", "-q", "-b", "release/1.4.0", @origin, ".")
+    git_in(other, "-c", "user.email=t@example.com", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", "late")
+    git_in(other, "push", "-q", "origin", "release/1.4.0")
+    git_in(other, "rev-parse", "HEAD")
+  ensure
+    FileUtils.remove_entry(other) if other && File.directory?(other)
+  end
 
   # Moves origin's main by one commit that edits `path`, as a later merge into main would.
   def write_and_push_main_edit(path, text)

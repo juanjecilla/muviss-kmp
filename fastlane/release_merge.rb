@@ -27,6 +27,7 @@ module ReleaseMerge
 
   # A push that did not move main. Never retried with force.
   class MainMoved < StandardError; end
+  class BranchMoved < StandardError; end
 
   # CHANGELOG.md: one `## X.Y.Z — date` section per version, under a header. The
   # union keeps every version once, newest first. The header comes from main,
@@ -55,7 +56,9 @@ module ReleaseMerge
       end
 
       ordered = by_version.sort_by { |version, _| Gem::Version.new(version) }.reverse
-      header(main_head, branch_head) + ordered.map(&:last).join
+      # Every section ends in a newline, or the last one of a side without a trailing newline would swallow the
+      # next heading (`old## 1.1.0`, #1331 review).
+      header(main_head, branch_head) + ordered.map { |_, text| text.end_with?("\n") ? text : "#{text}\n" }.join
     end
 
     def header(main_head, branch_head)
@@ -230,10 +233,19 @@ module ReleaseMerge
 
     # A plain push: git refuses it unless `sha` descends from main, so a main
     # that moved is refused, never overwritten. `expected` is checked first, for
-    # a reason that names the move.
-    def push_main(sha, expected:)
-      remote = git("ls-remote", "origin", "refs/heads/main").split.first
-      raise MainMoved, "main is at #{remote}, not #{expected}" unless remote == expected
+    # a reason that names the move. With `branch:` and `head:`, origin's branch
+    # must still be at head, read in the same ls-remote just before the push: a
+    # union of an approved head is not pushed once the branch has moved past it
+    # (#1331 review). Not atomic with the push; the narrower window is recorded
+    # in the issue that tracks an atomic guard.
+    def push_main(sha, expected:, branch: nil, head: nil)
+      refs = ["refs/heads/main"]
+      refs << "refs/heads/#{branch}" if branch
+      remote = git("ls-remote", "origin", *refs).lines.to_h { |line| line.split.reverse }
+      raise MainMoved, "main is at #{remote['refs/heads/main']}, not #{expected}" unless remote["refs/heads/main"] == expected
+      if branch && remote["refs/heads/#{branch}"] != head
+        raise BranchMoved, "#{branch} is at #{remote["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
+      end
 
       git("push", "--quiet", "origin", "#{sha}:refs/heads/main")
     end
@@ -466,12 +478,15 @@ module ReleaseMerge
   #                                               read it back (verify_union) and push it to main as the caller's
   #                                               credentials, expecting main where it was read; --check verifies and
   #                                               pushes nothing. Prints the commit. 0 when pushed (or verified); 2 when
-  #                                               held, naming why (a moved branch, another path, a moved main); 1 when unreadable
+  #                                               held, naming why (a moved branch, another path, a moved main); 3 when
+  #                                               git merges main and HEAD cleanly (GitHub's DIRTY is stale: poll again); 1 when unreadable
   #   release_merge.rb rehearse VERSION [--push]  judge and print the Sunday merge of release/VERSION
   #                                               without moving main; --push also puts the merge
   #                                               commit on rehearsal/VERSION as the App, then deletes it
   module Cli
     HELD = 2
+    # `union` only: git merges the two cleanly, so there is no union to push and GitHub's DIRTY is not explained yet.
+    CLEAN = 3
     USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | union BRANCH SHA [--check] | rehearse VERSION [--push]".freeze
     VERSION_NAME = /\A\d+\.\d+\.\d+\z/
     BRANCH_NAME = %r{\A(?:release|hotfix)/\d+\.\d+\.\d+\z}
@@ -554,7 +569,8 @@ module ReleaseMerge
       built = ReleaseMerge.verified_union(repo, main: main, head: head, message: union_message(branch))
       case built[:status]
       when :clean
-        return held(err, "git merges main and #{branch} cleanly, so there is no union to push; run again")
+        err.puts "clean: git merges main and #{branch} cleanly, so there is no union to push; nothing was pushed. Poll again"
+        return CLEAN
       when :blocked
         return held(err, "#{branch} conflicts with main in #{built[:conflicts].join(', ')}, and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved here")
       when :unverified
@@ -565,9 +581,11 @@ module ReleaseMerge
       return 0 if check
 
       begin
-        repo.push_main(built[:commit], expected: main)
+        repo.push_main(built[:commit], expected: main, branch: branch, head: head)
       rescue MainMoved
         return held(err, "main moved while #{branch} was being merged; nothing was pushed. Run ship again")
+      rescue BranchMoved => e
+        return held(err, "#{e.message} (approved and built) at the push, so nothing was pushed. Approve the new head, then run ship again")
       end
       0
     end

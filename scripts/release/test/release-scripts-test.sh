@@ -1087,8 +1087,27 @@ rm -rf "$ident_repo"
 expect_eq "the DIRTY path requires every rule context green on HEAD" "$(ruby -ryaml -e "$WAIT_STEP"'
 dirty = s["run"][/if \[\[ "\$STATE" == \*DIRTY\* \]\]; then\n(.*?)\n\s+sleep 60/m, 1].to_s
 print dirty.include?(%q{ruby "$RM" unmet "$HEAD"}) ? "yes" : "no"' "$SHIP_WF")" "yes"
-# (3) The runbook's Step 3 completes the merge before pushing, or the push sends the unchanged ref.
-expect_eq "RELEASING.md Step 3 commits the merge before pushing" "$(sed -n '/^3\. Stage each/,/^4\. /p' "$SCRIPTS/../../docs/RELEASING.md" | grep -c 'git commit --no-edit')" "1"
+# (3) The runbook's Step 3 completes the merge before pushing, or the push sends the unchanged ref: both commands are
+# there, once each, and the commit comes first.
+step3="$(sed -n '/^3\. Stage each/,/^4\. /p' "$SCRIPTS/../../docs/RELEASING.md")"
+expect_eq "RELEASING.md Step 3 commits the merge once" "$(grep -c 'git commit --no-edit' <<<"$step3")" "1"
+expect_eq "RELEASING.md Step 3 pushes the branch once" "$(grep -c 'git push origin release/' <<<"$step3")" "1"
+commit_at="$(grep -n 'git commit --no-edit' <<<"$step3" | head -1 | cut -d: -f1)"
+push_at="$(grep -n 'git push origin release/' <<<"$step3" | head -1 | cut -d: -f1)"
+expect_eq "RELEASING.md Step 3 commits before it pushes" "$([ -n "$commit_at" ] && [ -n "$push_at" ] && [ "$commit_at" -lt "$push_at" ] && echo yes || echo no)" "yes"
+# (4) A blocking review holds the union as it holds the clean merge: the DIRTY gate reads the PR's reviewDecision.
+expect_eq "the DIRTY path requires an APPROVED review decision" "$(ruby -ryaml -e "$WAIT_STEP"'
+dirty = s["run"][/if \[\[ "\$STATE" == \*DIRTY\* \]\]; then\n(.*?)\n\s+sleep 60/m, 1].to_s
+print dirty.match?(/DECISION="\$\{STATE%% \*\}"/) && dirty.include?(%q{[ "$DECISION" = APPROVED ] || NOT_READY=}) ? "yes" : "no"' "$SHIP_WF")" "yes"
+# (5) union exits 3 when git merges the refs cleanly (GitHub's DIRTY is stale). The wait step polls on it rather than
+# sending the operator to a hand merge, and the push step names it rather than calling it unreadable.
+expect_eq "the wait step polls again when the union check finds a clean merge" "$(ruby -ryaml -e "$WAIT_STEP"'
+arm = s["run"][/^\s*3\) (.*?) ;;$/, 1].to_s
+print arm.start_with?("NOT_READY=") && !arm.include?("by hand") ? "yes" : "no"' "$SHIP_WF")" "yes"
+expect_eq "the push step names a clean merge (exit 3)" "$(ruby -ryaml -e '
+s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x| x["id"] == "union" }
+print s["run"].match?(/^\s*3\) MSG=.*cleanly/) ? "yes" : "no"' "$SHIP_WF")" "yes"
+expect_eq "release_merge.rb's clean exit is 3" "$(ruby -r "$SCRIPTS/../../fastlane/release_merge.rb" -e 'print ReleaseMerge::Cli::CLEAN')" "3"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

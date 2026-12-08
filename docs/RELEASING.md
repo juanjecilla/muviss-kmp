@@ -441,10 +441,12 @@ the schedule, the gates and where a fix goes.
   CHANGELOG.md-only conflict the Sunday way (#717, #854).** A release PR that
   conflicts with main gets no PR-only checks (GitHub runs none on a PR it cannot
   merge). For `ship`, when the only conflict is `CHANGELOG.md`, the run waits for
-  the head's approval, a `pass` on its checks and the newest RC built from it,
-  then pushes the verified union (`release_merge.rb union`, the same
+  the head's approval, an `APPROVED` review decision, every required context green
+  on that head and the newest RC built from it, then pushes the verified union (`release_merge.rb union`, the same
   `verify_union` check as the Sunday step) to main as the release App. Any other
-  conflict holds at once with its paths, and nothing is pushed. `merge` never
+  conflict holds at once with its paths, and nothing is pushed. A PR that conflicted
+  before its PR-only checks ran on the head never gets them, so ship holds on it
+  every time: merge main into the branch by hand. `merge` never
   resolves a conflict. `release_merge.rb sync` and its push to the release branch
   stay gone. See **A release branch conflicts with main** below.
 - **The Sunday union is checked before it is pushed (#854).** When the only
@@ -467,12 +469,14 @@ the schedule, the gates and where a fix goes.
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
 `action=ship`, a conflict whose only path is `CHANGELOG.md` is resolved without a
-hand edit, once the head is approved, every context the rules require is green on
+hand edit, once the head is approved, the PR's review decision is `APPROVED` (a
+request for changes holds it), every context the rules require is green on
 that head, and the newest RC is built from it. The run builds the union of both sides (the same
 `ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
 (parents `[main, head]`, every other path the clean three-way result, the
 changelog recomputed), and pushes it to **main** as the release App with a plain
-push that holds if main moved. It never pushes to the release branch. GitHub then
+push that holds if main moved, or if the release branch is no longer at the
+approved head when the push starts. It never pushes to the release branch. GitHub then
 marks the PR merged, and `release.yml` should tag the merge commit (not yet run
 live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
 run's summary asks for the tag to be checked). The required contexts are read
@@ -482,9 +486,16 @@ checks: the PR-only contexts never ran on it (#882), so, as on the Sunday step
 (#854), nothing reads it. Any other conflict holds at once, with its paths.
 `action=merge` never resolves a conflict.
 
-When a `release/X.Y.Z` PR cannot merge into main by that route (ship holds on a
-path outside `CHANGELOG.md`, or `merge` says `conflicts with main`), a person
-merges main into the branch by hand. Nothing else does it.
+When a `release/X.Y.Z` PR cannot merge into main by that route, a person merges
+main into the branch by hand. Nothing else does it. That is the case when:
+
+- ship holds on a path outside `CHANGELOG.md`;
+- `merge` says `conflicts with main`;
+- ship holds on a required context that never reported on the head because the
+  PR conflicted before its PR-only checks ran (for example `Release tooling
+  tests`): GitHub runs no `pull_request` checks on a conflicted PR, so a retry
+  against the same head never clears it. The context stays required; the hand
+  merge gives the PR a new head that merges cleanly, and the checks run on it.
 
 1. In a worktree of the release branch: `git fetch origin && git switch release/X.Y.Z && git merge origin/main`.
 2. Resolve each conflict. For `CHANGELOG.md`, keep one `## X.Y.Z — date` section
