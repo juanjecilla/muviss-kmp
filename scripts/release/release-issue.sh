@@ -26,25 +26,28 @@ plan() {
   open="$(git ls-remote --heads origin 'release/*' | sed -n 's#.*refs/heads/release/##p')"
   issues="$(gh issue list --label release --state all --limit 500 --json title,body)"
   input="$(mktemp)"
-  OPEN="$open" ISSUES="$issues" ruby -rjson -e '
+  # The issue list goes on stdin: one environment string is capped (128 KiB on Linux) and the list has every body.
+  printf '%s' "$issues" | OPEN="$open" ruby -rjson -e '
     open = ENV["OPEN"].to_s.split("\n").reject(&:empty?)
-    puts JSON.generate("open" => open, "issues" => JSON.parse(ENV["ISSUES"]))
+    puts JSON.generate("open" => open, "issues" => JSON.parse(STDIN.read))
   ' >"$input"
   ruby "$STAGES" plan "$input"
   rm -f "$input"
 }
 
 # The slot each release branch records: its first commit's Muviss-Release-Slot trailer (#1250), as "X.Y.Z DATE"
-# lines. A branch the train cut has it; a hand cut does not. Only branches with a slot print.
+# lines. A branch the train cut has it; a hand cut does not. Only branches with a slot print. A branch that cannot be
+# read fails the lookup (exit 1): skipping it would let the train adopt a slot's own cut (#1336 review).
 branch_slots() {
-  local v log slot
+  local v log slot versions
+  versions="$(git ls-remote --heads origin 'release/*' | sed -n 's#.*refs/heads/release/##p')" || { echo "cannot list the release branches" >&2; return 1; }
   while read -r v; do
     [ -n "$v" ] || continue
-    git fetch --quiet origin "release/$v" 2>/dev/null || continue
-    log="$(git log --format='%(trailers:key=Muviss-Release-Slot,valueonly)' "origin/develop..FETCH_HEAD" 2>/dev/null || true)"
+    git fetch --quiet origin "release/$v" 2>/dev/null || { echo "cannot read release/$v" >&2; return 1; }
+    log="$(git log --format='%(trailers:key=Muviss-Release-Slot,valueonly)' "origin/develop..FETCH_HEAD" 2>/dev/null)" || { echo "cannot read the log of release/$v" >&2; return 1; }
     slot="$(printf '%s\n' "$log" | sed -n '/./{p;q;}')"
     [ -z "$slot" ] || echo "$v $slot"
-  done < <(git ls-remote --heads origin 'release/*' | sed -n 's#.*refs/heads/release/##p')
+  done <<<"$versions"
 }
 
 # The version whose release issue, or whose branch, was cut for the slot on DATE (YYYY-MM-DD), or nothing. A late
@@ -53,12 +56,13 @@ branch_slots() {
 cut_in_slot() {
   local issues branches input version
   issues="$(gh issue list --label release --state all --limit 500 --json title,body)"
-  branches="$(branch_slots)"
+  branches="$(branch_slots)" || return 1
   input="$(mktemp)"
-  ISSUES="$issues" BRANCHES="$branches" ruby -rjson -e '
+  # The issue list goes on stdin, as in plan: an environment string is capped.
+  printf '%s' "$issues" | BRANCHES="$branches" ruby -rjson -e '
     branches = {}
     ENV["BRANCHES"].to_s.each_line { |line| version, slot = line.split; branches[version] = slot if version && slot }
-    puts JSON.generate("issues" => JSON.parse(ENV["ISSUES"]), "branches" => branches)
+    puts JSON.generate("issues" => JSON.parse(STDIN.read), "branches" => branches)
   ' >"$input"
   version="$(ruby "$STAGES" cut-in-slot "$input" "$1")"
   rm -f "$input"

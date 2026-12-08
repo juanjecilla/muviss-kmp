@@ -212,7 +212,7 @@ if [ "$1 $2" = "issue create" ] && [ -n "${FAKE_BODY_OUT:-}" ]; then
   while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cp "$2" "$FAKE_BODY_OUT"; shift; done
 fi
 case "$*" in
-  "issue list"*"title,body"*) printf '%s' "${FAKE_ISSUES_JSON:-[]}" ;;
+  "issue list"*"title,body"*) if [ -n "${FAKE_ISSUES_FILE:-}" ]; then cat "$FAKE_ISSUES_FILE"; else printf '%s' "${FAKE_ISSUES_JSON:-[]}"; fi ;;
   "issue list"*) printf '%s' "${FAKE_TITLES:-}" ;;
   "api --paginate"*) printf '%s' "${FAKE_MILESTONE:-}" ;;
 esac
@@ -300,6 +300,30 @@ expect_eq "#1250 a branch that records another slot is not this slot's cut" "$(s
 body9="$(mktemp)"; cut9="$(cd "$r9" && PATH="$fakebin:$PATH" "$R9" cut-date 1.9.0)"
 (cd "$r9" && FAKE_TITLES="" FAKE_BODY_OUT="$body9" PATH="$fakebin:$PATH" "$R9" ensure 1.9.0 "$cut9" 2026-12-07 >/dev/null)
 expect_eq "#1250 the retry creates the missing issue with its slot" "$(grep -c -- '"slot":"2026-12-07"' "$body9")" "1"
+# #1336 review: a release branch that cannot be read fails the lookup. Skipping it would let the workflow adopt the
+# slot's own branch (an adopted issue with no slot, which ensure never corrects).
+gitshim="$(mktemp -d)"; real_git="$(command -v git)"
+cat >"$gitshim/git" <<SHIM
+#!/bin/bash
+[ "\$1" = fetch ] && [[ "\$*" == *release/* ]] && exit 128
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$gitshim/git"
+unreadable_out="$(cd "$r9" && FAKE_ISSUES_JSON='[]' PATH="$gitshim:$fakebin:$PATH" "$R9" cut-in-slot 2026-12-07 2>&1)"; unreadable_rc=$?
+expect_eq "#1336 an unreadable release branch fails cut-in-slot" "$([ "$unreadable_rc" -ne 0 ] && echo failed || echo "exit 0: $unreadable_out")" "failed"
+expect_eq "#1336 and names the branch" "$(grep -c 'cannot read release/1.9.0' <<<"$unreadable_out")" "1"
+rm -rf "$gitshim"
+# #1336 review: the issue list reaches Ruby on stdin, not in an environment variable (Linux caps one at 128 KiB, and
+# macOS caps argv + env at 1 MiB). A list past both still answers.
+big_issues="$(mktemp)"
+ruby -rjson -e '
+  filler = "x" * 2000
+  list = (1..600).map { |i| { "title" => "Release 0.#{i}.0", "body" => "<!-- muviss-release: {\"version\":\"0.#{i}.0\",\"stage\":\"done\",\"cut_on\":\"2020-01-01\"} -->\n#{filler}" } }
+  list << { "title" => "Release 1.8.0", "body" => "<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\",\"slot\":\"2026-11-30\"} -->" }
+  print JSON.generate(list)' >"$big_issues"
+expect_eq "#1336 a release issue list over 1 MiB still answers cut-in-slot" "$(cd "$r7" && FAKE_ISSUES_FILE="$big_issues" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 2>&1 || echo failed)" "1.8.0"
+expect_eq "#1336 and plan" "$(cd "$r7" && FAKE_ISSUES_FILE="$big_issues" PATH="$fakebin:$PATH" "$RI" plan 2>/dev/null | ruby -rjson -e 'print JSON.parse(STDIN.read).key?("adopt") ? "json" : "no"' 2>/dev/null || echo failed)" "json"
+rm -f "$big_issues"
 
 
 echo "version-code.sh (ADR 0030)"
