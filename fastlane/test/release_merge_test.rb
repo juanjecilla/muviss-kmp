@@ -48,6 +48,15 @@ class ChangelogUnionTest < Minitest::Test
     assert_match(/docs\/changelog/, union(main, branch).lines.first(4).join)
   end
 
+  # #1331 review: a side whose last section has no trailing newline must not have the next heading joined to it.
+  def test_a_last_section_without_a_trailing_newline_is_not_joined_to_the_next_heading
+    main = HEADER + "## 1.3.0 — x\n\nnew"
+    branch = HEADER + "## 1.2.0 — y\n\nold\n"
+    merged = union(main, branch)
+    assert_includes merged, "new\n## 1.2.0"
+    assert_equal %w[1.3.0 1.2.0], merged.scan(/^## (\d+\.\d+\.\d+)/).flatten
+  end
+
   def test_a_heading_without_a_version_is_refused
     error = assert_raises(ReleaseMerge::Unresolvable) { union(HEADER + "## Unreleased\n", HEADER) }
     assert_match(/Unreleased/, error.message)
@@ -209,6 +218,185 @@ class ReleaseMergeRepoTest < Minitest::Test
 
   def git(*args)
     out, err, status = Open3.capture3("git", *args, chdir: @dir)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.force_encoding(Encoding::UTF_8).strip
+  end
+end
+
+# verify_union (#854): the union commit is read back and must be exactly main's side plus CHANGELOG.md. Pass cases
+# are what the Sunday merge builds; hold cases are doctored trees and parents, each made by hand so the check, not
+# git, is what refuses them.
+class VerifyUnionTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.2.0 — x\n\nold\n")
+    write("app.txt", "base\n")
+    write("shared.txt", "one\ntwo\nthree\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.3.0 — y\n\nmain 1.3.0\n\n## 1.2.0 — x\n\nold\n")
+    git("commit", "-q", "-am", "main: 1.3.0")
+    @main = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "release", @base)
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.4.0 — z\n\nbranch 1.4.0\n\n## 1.2.0 — x\n\nold\n")
+    write("feature.txt", "from the branch\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "release: 1.4.0")
+    @head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def repo = ReleaseMerge::Repo.new(dir: @dir)
+
+  def union_of(main = @main, head = @head)
+    repo.merge_commit(main, head, message: "union")[:commit]
+  end
+
+  # A commit with `parents` whose tree is `rev`'s tree with `edits` applied (path => text, or nil to delete).
+  def doctored(rev, edits, parents)
+    Dir.mktmpdir do |idx_dir|
+      env = { "GIT_INDEX_FILE" => File.join(idx_dir, "index") }
+      git_env(env, "read-tree", rev)
+      edits.each do |path, text|
+        if text.nil?
+          git_env(env, "update-index", "--force-remove", path)
+        else
+          blob = git_env(env, "hash-object", "-w", "--stdin", stdin: text)
+          git_env(env, "update-index", "--add", "--cacheinfo", "100644,#{blob},#{path}")
+        end
+      end
+      tree = git_env(env, "write-tree")
+      args = ["commit-tree", tree]
+      parents.each { |p| args += ["-p", p] }
+      git_env({}, *args, stdin: "doctored")
+    end
+  end
+
+  # #882: after a person merges main into the branch by hand, main is an ancestor of the head, so the Sunday merge is
+  # clean and GitHub makes it. No union is built, so the union check does not run and nothing is held on it.
+  def test_after_a_hand_merge_of_main_the_sunday_merge_is_clean_and_needs_no_union
+    git("switch", "-q", "release")
+    _out, _err, status = Open3.capture3("git", "merge", "--no-ff", "--no-commit", @main, chdir: @dir)
+    refute status.success?, "the CHANGELOG sides conflict, as they do on the branch"
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.4.0 — z\n\nbranch 1.4.0\n\n## 1.3.0 — y\n\nmain 1.3.0\n\n## 1.2.0 — x\n\nold\n")
+    git("add", "-A")
+    git("commit", "-q", "--no-edit")
+    head = git("rev-parse", "HEAD")
+    result = repo.merge_commit(@main, head, message: "m")
+    assert_equal [], result[:conflicts], "main is already in the head, so git merges it cleanly"
+    refute_nil result[:commit], "the clean merge is GitHub's to make; no union is built"
+  end
+
+  def test_the_sunday_union_is_exactly_main_plus_changelog
+    assert_nil repo.verify_union(union_of, main: @main, head: @head)
+  end
+
+  def test_main_clean_changes_beside_a_changelog_union_pass
+    git("switch", "-q", "main")
+    write("main.txt", "main only\n")
+    git("add", "-A"); git("commit", "-q", "-m", "main: main.txt")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    assert_nil repo.verify_union(union_of(main), main: main, head: @head), "main's own change is main's side"
+  end
+
+  def test_an_extra_edit_to_a_branch_only_path_holds_and_names_it
+    commit = doctored(union_of, { "feature.txt" => "hand edit\n" }, [@main, @head])
+    reason = repo.verify_union(commit, main: @main, head: @head)
+    assert_match(/feature\.txt/, reason)
+  end
+
+  def test_a_main_change_reverted_to_the_head_version_holds
+    git("switch", "-q", "main")
+    write("main.txt", "main only\n")
+    git("add", "-A"); git("commit", "-q", "-m", "main: main.txt")
+    main = git("rev-parse", "HEAD")
+    commit = doctored(union_of(main), { "main.txt" => nil }, [main, @head])
+    assert_match(/main\.txt/, repo.verify_union(commit, main: main, head: @head))
+  end
+
+  def test_a_changelog_that_is_not_the_union_holds
+    commit = doctored(union_of, { "CHANGELOG.md" => "# Changelog\n\nHand written.\n" }, [@main, @head])
+    assert_match(/CHANGELOG\.md is not the union/, repo.verify_union(commit, main: @main, head: @head))
+  end
+
+  def test_a_changelog_stored_as_a_symlink_holds
+    blob = git_env({}, "hash-object", "-w", "--stdin", stdin: "CHANGELOG.md")
+    Dir.mktmpdir do |idx_dir|
+      env = { "GIT_INDEX_FILE" => File.join(idx_dir, "index") }
+      git_env(env, "read-tree", union_of)
+      git_env(env, "update-index", "--add", "--cacheinfo", "120000,#{blob},CHANGELOG.md")
+      tree = git_env(env, "write-tree")
+      commit = git_env({}, "commit-tree", tree, "-p", @main, "-p", @head, stdin: "symlink")
+      assert_match(/CHANGELOG\.md is missing or not a regular file/, repo.verify_union(commit, main: @main, head: @head))
+    end
+  end
+
+  def test_parents_in_the_wrong_order_hold
+    commit = doctored(union_of, {}, [@head, @main])
+    assert_match(/parents are not/, repo.verify_union(commit, main: @main, head: @head))
+  end
+
+  def test_a_commit_with_one_parent_holds
+    commit = doctored(union_of, {}, [@main])
+    assert_match(/parents are not/, repo.verify_union(commit, main: @main, head: @head))
+  end
+
+  def test_a_path_both_sides_changed_that_git_merged_cleanly_holds
+    git("switch", "-q", "main")
+    write("shared.txt", "ONE\ntwo\nthree\n")
+    git("commit", "-q", "-am", "main: first line")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    write("shared.txt", "one\ntwo\nTHREE\n")
+    git("commit", "-q", "-am", "release: last line")
+    head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    commit = doctored(union_of(main, head), {}, [main, head])
+    reason = repo.verify_union(commit, main: main, head: head)
+    assert_match(/shared\.txt changed on both sides/, reason)
+  end
+
+  def test_two_merge_bases_hold
+    git("switch", "-q", "-c", "m1", @base)
+    write("m.txt", "m1\n"); git("add", "-A"); git("commit", "-q", "-m", "m1")
+    m1 = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "h1", @base)
+    write("h.txt", "h1\n"); git("add", "-A"); git("commit", "-q", "-m", "h1")
+    h1 = git("rev-parse", "HEAD")
+    git("switch", "-q", "m1")
+    git("merge", "-q", "--no-ff", "-m", "m2", h1)
+    m2 = git("rev-parse", "HEAD")
+    git("switch", "-q", "h1")
+    git("merge", "-q", "--no-ff", "-m", "h2", m1)
+    h2 = git("rev-parse", "HEAD")
+    assert_equal 2, repo.send(:merge_bases, m2, h2).size, "the setup is a criss-cross"
+    commit = doctored(m2, {}, [m2, h2])
+    assert_match(/2 merge bases, not one/, repo.verify_union(commit, main: m2, head: h2))
+  end
+
+  private
+
+  def write(path, text)
+    File.write(File.join(@dir, path), text)
+  end
+
+  def git(*args)
+    git_env({}, *args)
+  end
+
+  def git_env(env, *args, stdin: nil)
+    out, err, status = Open3.capture3(env, "git", *args, chdir: @dir, stdin_data: stdin.to_s)
     raise "git #{args.join(' ')} failed: #{err}" unless status.success?
 
     out.force_encoding(Encoding::UTF_8).strip
@@ -632,103 +820,99 @@ class ReleaseMergeCliTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
   end
 
-  # `sync` runs in the branch's checkout, so these tests check the branch out first.
-  def test_sync_merges_main_into_a_changelog_only_conflict_and_pushes_it_to_the_branch
-    git("switch", "-q", "release/1.4.0")
-    code, out, err = cli("sync", "release/1.4.0")
-    assert_equal ReleaseMerge::Cli::PUSHED, code, err
-    assert_includes out, "pushed"
-    tip = git_in(@origin, "rev-parse", "refs/heads/release/1.4.0")
-    assert_equal [@branch, @main].join(" "), git_in(@origin, "log", "-1", "--format=%P", tip), "the branch first, then main"
-    changelog = git_in(@origin, "show", "#{tip}:CHANGELOG.md")
-    assert_operator changelog.index("## 1.4.0"), :<, changelog.index("## 1.3.0"), "both sides' sections, newest first"
-    assert_equal "from the branch", git_in(@origin, "show", "#{tip}:feature.txt"), "the branch's own work is kept"
+  # #882: the manual path never pushes to a release branch, so `sync` is gone (a usage error). `union` is the
+  # manual path's verified union into main (#717, #854): it needs a branch and the head it was approved on.
+  def test_sync_is_gone_and_union_needs_a_branch_and_a_head
+    code, _out, err = cli("sync", "release/1.4.0")
+    assert_equal 64, code
+    assert_includes err, "usage"
+    code, _out, err = cli("union", "release/1.4.0")
+    assert_equal 64, code, err
+    code, _out, err = cli("union", "feature/x", @branch)
+    assert_equal 64, code, err
+    assert_equal @branch, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "origin's branch is untouched"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
+  end
+
+  # #717 behaviour on the manual path: a CHANGELOG.md-only conflict is resolved with the Sunday union, verified
+  # before it is pushed to main, and nothing is pushed to the release branch.
+  def test_union_pushes_the_verified_union_to_main_and_not_the_branch
+    code, out, err = cli("union", "release/1.4.0", @branch)
+    assert_equal 0, code, err
+    commit = out.strip
+    assert_equal commit, git_in(@origin, "rev-parse", "refs/heads/main"), "main moved to the union"
+    assert_equal @branch, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "the release branch is untouched"
+    assert_equal [commit, @main, @branch].join(" "), git_in(@origin, "rev-list", "--parents", "-n", "1", commit)
+    changelog = git_in(@origin, "show", "#{commit}:CHANGELOG.md")
+    assert_includes changelog, "## 1.4.0"
+    assert_includes changelog, "## 1.3.0"
+    assert_equal "from the branch\n", git_in(@origin, "show", "#{commit}:feature.txt") + "\n"
+  end
+
+  def test_union_check_verifies_and_pushes_nothing
+    code, out, err = cli("union", "release/1.4.0", @branch, "--check")
+    assert_equal 0, code, err
+    refute_empty out.strip
     assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
   end
 
-  def test_sync_pushes_nothing_when_the_branch_merges_into_main_cleanly
-    git("switch", "-q", "-c", "release/1.6.0", @base)
-    write("other.txt", "only the branch\n"); git("add", "-A"); git("commit", "-q", "-m", "clean")
-    git("push", "-q", "origin", "release/1.6.0")
-    tip = git_in(@dir, "rev-parse", "HEAD")
-    code, out, _err = cli("sync", "release/1.6.0")
-    assert_equal 0, code
-    assert_includes out, "nothing to merge"
-    assert_equal tip, git_in(@origin, "rev-parse", "refs/heads/release/1.6.0")
-  end
-
-  def test_sync_holds_a_conflict_outside_the_changelog_with_its_path_and_pushes_nothing
-    write_and_push_main_edit("app.txt", "main edit\n")
-    git("switch", "-q", "-c", "release/1.5.0", @base)
-    write("app.txt", "branch edit\n"); git("commit", "-q", "-am", "release: app")
-    git("push", "-q", "origin", "release/1.5.0")
-    branch_now = git_in(@dir, "rev-parse", "HEAD")
-    code, _out, err = cli("sync", "release/1.5.0")
-    assert_equal ReleaseMerge::Cli::HELD, code
-    assert_includes err, "app.txt"
-    assert_equal branch_now, git_in(@origin, "rev-parse", "refs/heads/release/1.5.0")
-    refute File.exist?(File.join(@dir, ".git", "MERGE_HEAD")), "no merge is left in progress"
-  end
-
-  def test_a_changelog_the_union_cannot_resolve_aborts_the_merge_and_leaves_the_checkout_clean
-    # Both sides carry a 1.4.0 section with different text: the union refuses to guess, so nothing is merged.
-    git("switch", "-q", "main")
-    write("CHANGELOG.md", CHANGELOG_HEAD + "## 1.4.0 — main\n\nmain's 1.4.0\n\n## 1.3.0 — y\n\nmain 1.3.0\n\n## 1.2.0 — x\n\nold\n")
-    git("commit", "-q", "-am", "main: a different 1.4.0")
-    git("push", "-q", "origin", "main")
+  def test_union_holds_a_conflict_outside_the_changelog_and_pushes_nothing
     git("switch", "-q", "release/1.4.0")
-    code, _out, err = cli("sync", "release/1.4.0")
-    assert_equal 1, code
-    assert_includes err, "different text"
-    assert_equal @branch, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "origin's branch is untouched"
-    refute File.exist?(File.join(@dir, ".git", "MERGE_HEAD")), "the merge is aborted, not left half done"
-    assert_empty git_in(@dir, "status", "--porcelain")
-  end
-
-  def test_sync_refuses_a_checkout_that_is_not_at_the_branch_head_and_pushes_nothing
-    git("switch", "-q", "-c", "stale", @base)
-    code, _out, err = cli("sync", "release/1.4.0")
-    assert_equal 1, code
-    assert_includes err, "the checkout is at"
-    assert_equal @branch, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0")
-  end
-
-  def test_push_branch_refuses_a_branch_that_moved_on_origin_and_pushes_nothing
-    git("switch", "-q", "release/1.4.0")
-    write("feature.txt", "moved on origin\n"); git("commit", "-q", "-am", "someone else")
+    write("app.txt", "from the branch\n")
+    git("commit", "-q", "-am", "branch: app.txt")
     git("push", "-q", "origin", "release/1.4.0")
-    moved = git_in(@origin, "rev-parse", "refs/heads/release/1.4.0")
-    write("feature.txt", "ours\n"); git("commit", "-q", "-am", "ours")
-    ours = git("rev-parse", "HEAD")
-    assert_raises(ReleaseMerge::HeadMoved) { ReleaseMerge::Repo.new(dir: @dir).push_branch(ours, "release/1.4.0", expected: @branch) }
-    assert_equal moved, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "origin keeps its own commit"
+    branch = git("rev-parse", "HEAD")
+    write_and_push_main_edit("app.txt", "from main\n")
+    code, _out, err = cli("union", "release/1.4.0", branch)
+    assert_equal 2, code
+    assert_includes err, "app.txt"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
   end
 
-  def test_push_branch_refuses_a_branch_deleted_and_recreated_at_an_ancestor
-    # A plain push would accept this: the origin commit is an ancestor of the new one. The lease refuses it.
-    git("switch", "-q", "release/1.4.0")
-    write("feature.txt", "next\n"); git("commit", "-q", "-am", "next")
-    ours = git("rev-parse", "HEAD")
-    git_in(@origin, "update-ref", "-d", "refs/heads/release/1.4.0")
-    git_in(@origin, "update-ref", "refs/heads/release/1.4.0", @base)
-    assert_raises(ReleaseMerge::HeadMoved) { ReleaseMerge::Repo.new(dir: @dir).push_branch(ours, "release/1.4.0", expected: @branch) }
-    assert_equal @base, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0"), "origin keeps the recreated branch"
-  end
-
-  def test_push_branch_refuses_a_branch_deleted_on_origin
-    git("switch", "-q", "release/1.4.0")
-    write("feature.txt", "next\n"); git("commit", "-q", "-am", "next")
-    ours = git("rev-parse", "HEAD")
-    git_in(@origin, "update-ref", "-d", "refs/heads/release/1.4.0")
-    assert_raises(ReleaseMerge::HeadMoved) { ReleaseMerge::Repo.new(dir: @dir).push_branch(ours, "release/1.4.0", expected: @branch) }
-    assert_empty git_in(@origin, "for-each-ref", "refs/heads/release/1.4.0"), "a deleted branch is not recreated"
-  end
-
-  def test_the_union_command_is_gone_and_is_a_usage_error
-    code, _out, err = cli("union", "release/1.4.0", "--expect-head", @branch)
-    assert_equal 64, code
-    assert_includes err, "usage"
+  def test_union_holds_a_branch_that_moved_since_it_was_read_and_pushes_nothing
+    code, _out, err = cli("union", "release/1.4.0", @base)
+    assert_equal 2, code
+    assert_includes err, "nothing was pushed"
     assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
+  end
+
+  # #1331 review: GitHub may still say DIRTY while git merges the refs cleanly. That is not a conflict the verifier
+  # refuses, so it gets its own exit code (the workflow re-polls on it) and nothing is pushed.
+  def test_union_of_a_branch_git_merges_cleanly_exits_clean_and_pushes_nothing
+    git("switch", "-q", "-c", "release/1.5.0", @main)
+    write("other.txt", "clean\n"); git("add", "-A"); git("commit", "-q", "-m", "release: clean")
+    git("push", "-q", "origin", "release/1.5.0")
+    branch = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    code, _out, err = cli("union", "release/1.5.0", branch)
+    assert_equal ReleaseMerge::Cli::CLEAN, code, err
+    refute_equal ReleaseMerge::Cli::HELD, ReleaseMerge::Cli::CLEAN
+    assert_includes err, "cleanly"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
+  end
+
+  # #1331 review: the branch is read before the union is built; if it moves to another head before the push, the
+  # union of the old head must not reach main.
+  def test_union_holds_a_branch_that_moves_before_the_push_and_pushes_nothing
+    moved = nil
+    repo = ReleaseMerge::Repo.new(dir: @dir)
+    test = self
+    # The branch moves right after fetch_branch read it at the approved head, so the union is built from that head.
+    calls = 0
+    repo.define_singleton_method(:fetch_branch) do |branch|
+      sha = super(branch)
+      calls += 1
+      moved = test.send(:push_a_new_branch_commit) if calls == 1
+      sha
+    end
+    out = StringIO.new
+    err = StringIO.new
+    code = ReleaseMerge::Cli.run(["union", "release/1.4.0", @branch], repo: repo, out: out, err: err)
+    assert_equal ReleaseMerge::Cli::HELD, code, err.string
+    assert_includes err.string, "release/1.4.0"
+    assert_includes err.string, "nothing was pushed"
+    assert_equal moved, git_in(@origin, "rev-parse", "refs/heads/release/1.4.0")
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
   end
 
   def test_rehearse_prints_the_verdict_and_tree_and_moves_nothing
@@ -778,13 +962,6 @@ class ReleaseMergeCliTest < Minitest::Test
     assert_equal "refs/heads/rehearsal/1.4.0", git_in(@origin, "for-each-ref", "--format=%(refname)", "refs/heads/rehearsal")
   end
 
-  def test_a_branch_that_is_not_a_release_or_hotfix_name_is_refused_before_any_git_call
-    code, _out, err = cli("sync", "main:refs/heads/main")
-    assert_equal 64, code
-    assert_includes err, "usage"
-    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
-  end
-
   def test_a_version_that_is_not_x_y_z_is_refused
     code, _out, err = cli("rehearse", "1.4.0 --push")
     assert_equal 64, code
@@ -799,6 +976,17 @@ class ReleaseMergeCliTest < Minitest::Test
   end
 
   private
+
+  # Pushes one more commit to origin's release/1.4.0 from a second clone, as a late push to the branch would.
+  def push_a_new_branch_commit
+    other = Dir.mktmpdir
+    git_in(other, "clone", "-q", "-b", "release/1.4.0", @origin, ".")
+    git_in(other, "-c", "user.email=t@example.com", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", "late")
+    git_in(other, "push", "-q", "origin", "release/1.4.0")
+    git_in(other, "rev-parse", "HEAD")
+  ensure
+    FileUtils.remove_entry(other) if other && File.directory?(other)
+  end
 
   # Moves origin's main by one commit that edits `path`, as a later merge into main would.
   def write_and_push_main_edit(path, text)

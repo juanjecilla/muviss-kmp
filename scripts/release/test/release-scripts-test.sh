@@ -1063,5 +1063,51 @@ rm -rf "$fdbin"
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
+echo "ship-release.yml: the DIRTY path, the union check's identity (#1331 review)"
+# Read the real workflow, not a copy: the wait step's env and its run script.
+SHIP_WF="$SCRIPTS/../../.github/workflows/ship-release.yml"
+WAIT_STEP='s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x| x["id"] == "wait" }'
+# (1) The union --check builds a commit, and commit-tree needs an identity. The wait step must carry one;
+# the push step still sets the App's own identity in git config, which an env var would override.
+expect_eq "the wait step carries a git identity for the union check" "$(ruby -ryaml -e "$WAIT_STEP"'
+env = s["env"] || {}
+print %w[GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL].all? { |k| env[k].to_s != "" } ? "yes" : "no"' "$SHIP_WF")" "yes"
+# The identity it carries is the one commit-tree is run with: without one, git refuses (no ident), with it, it builds.
+ident_repo="$(mktemp -d)"; git -C "$ident_repo" init -q
+ct_tree="$(git -C "$ident_repo" mktree </dev/null)"
+run_commit_tree() { (cd "$ident_repo" && env -i PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$@" git -c user.useConfigOnly=true commit-tree "$ct_tree" -m check >/dev/null 2>&1); echo $?; }
+no_ident="$(run_commit_tree)"
+if [ "$no_ident" = 0 ]; then fail "commit-tree with no identity built a commit: the test does not model the runner"; else pass "commit-tree with no identity refuses"; fi
+ct_env="$(ruby -ryaml -e "$WAIT_STEP"'
+print %w[GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL].map { |k| "#{k}=#{s.fetch("env", {})[k]}" }.join(" ")' "$SHIP_WF")"
+expect_eq "commit-tree with the wait step's identity builds" "$(run_commit_tree env $ct_env)" "0"
+rm -rf "$ident_repo"
+# (2) The DIRTY path must require every rule context green on HEAD, through the same reader as the clean path. It
+# used to accept "no check failed" (CHECKS=pass with nothing reported), which let the App push on an unchecked head.
+expect_eq "the DIRTY path requires every rule context green on HEAD" "$(ruby -ryaml -e "$WAIT_STEP"'
+dirty = s["run"][/if \[\[ "\$STATE" == \*DIRTY\* \]\]; then\n(.*?)\n\s+sleep 60/m, 1].to_s
+print dirty.include?(%q{ruby "$RM" unmet "$HEAD"}) ? "yes" : "no"' "$SHIP_WF")" "yes"
+# (3) The runbook's Step 3 completes the merge before pushing, or the push sends the unchanged ref: both commands are
+# there, once each, and the commit comes first.
+step3="$(sed -n '/^3\. Stage each/,/^4\. /p' "$SCRIPTS/../../docs/RELEASING.md")"
+expect_eq "RELEASING.md Step 3 commits the merge once" "$(grep -c 'git commit --no-edit' <<<"$step3")" "1"
+expect_eq "RELEASING.md Step 3 pushes the branch once" "$(grep -c 'git push origin release/' <<<"$step3")" "1"
+commit_at="$(grep -n 'git commit --no-edit' <<<"$step3" | head -1 | cut -d: -f1)"
+push_at="$(grep -n 'git push origin release/' <<<"$step3" | head -1 | cut -d: -f1)"
+expect_eq "RELEASING.md Step 3 commits before it pushes" "$([ -n "$commit_at" ] && [ -n "$push_at" ] && [ "$commit_at" -lt "$push_at" ] && echo yes || echo no)" "yes"
+# (4) A blocking review holds the union as it holds the clean merge: the DIRTY gate reads the PR's reviewDecision.
+expect_eq "the DIRTY path requires an APPROVED review decision" "$(ruby -ryaml -e "$WAIT_STEP"'
+dirty = s["run"][/if \[\[ "\$STATE" == \*DIRTY\* \]\]; then\n(.*?)\n\s+sleep 60/m, 1].to_s
+print dirty.match?(/DECISION="\$\{STATE%% \*\}"/) && dirty.include?(%q{[ "$DECISION" = APPROVED ] || NOT_READY=}) ? "yes" : "no"' "$SHIP_WF")" "yes"
+# (5) union exits 3 when git merges the refs cleanly (GitHub's DIRTY is stale). The wait step polls on it rather than
+# sending the operator to a hand merge, and the push step names it rather than calling it unreadable.
+expect_eq "the wait step polls again when the union check finds a clean merge" "$(ruby -ryaml -e "$WAIT_STEP"'
+arm = s["run"][/^\s*3\) (.*?) ;;$/, 1].to_s
+print arm.start_with?("NOT_READY=") && !arm.include?("by hand") ? "yes" : "no"' "$SHIP_WF")" "yes"
+expect_eq "the push step names a clean merge (exit 3)" "$(ruby -ryaml -e '
+s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x| x["id"] == "union" }
+print s["run"].match?(/^\s*3\) MSG=.*cleanly/) ? "yes" : "no"' "$SHIP_WF")" "yes"
+expect_eq "release_merge.rb's clean exit is 3" "$(ruby -r "$SCRIPTS/../../fastlane/release_merge.rb" -e 'print ReleaseMerge::Cli::CLEAN')" "3"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
