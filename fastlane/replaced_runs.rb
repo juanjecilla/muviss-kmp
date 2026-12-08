@@ -71,7 +71,7 @@ module ReplacedRuns
     def run(repo:, current_id:, now:, gh:, out:, err:)
       raise Unreadable, "not a repository: #{repo.inspect}" unless SLUG.match?(repo.to_s)
 
-      targets = ReplacedRuns.replaced(runs(repo, gh), current_id: current_id, now: now)
+      targets = ReplacedRuns.replaced(runs(repo, gh, now), current_id: current_id, now: now)
       if targets.empty?
         out.puts "no production run was replaced recently"
         return 0
@@ -97,14 +97,18 @@ module ReplacedRuns
       0
     end
 
-    # The production runs of both workflows that have completed, as Run values, with whether any job started.
-    def runs(repo, gh)
+    # The production runs of both workflows that have completed within the window, as Run values, with whether any
+    # job started. A run outside the window is dropped before its jobs are read (#1339 review): its jobs would cost a
+    # call each, and a failed one would stop the recent notices. The boundary is inclusive, as in `replaced`.
+    def runs(repo, gh, now)
       ReplacedRuns::WORKFLOWS.flat_map do |workflow|
         lines = call!(gh, "api", "--paginate", "repos/#{repo}/actions/workflows/#{workflow}/runs?status=completed&per_page=50",
                       "--jq", ".workflow_runs[]|{id,conclusion,created_at,html_url}")
-        lines.map do |line|
+        lines.filter_map do |line|
           row = JSON.parse(line)
           created = Time.iso8601(row.fetch("created_at"))
+          next unless now >= created && now - created <= ReplacedRuns::WINDOW
+
           started = row["conclusion"] == "cancelled" && started?(repo, row.fetch("id"), gh)
           ReplacedRuns::Run.new(id: row.fetch("id"), workflow: workflow, conclusion: row["conclusion"],
                                 created_at: created, url: row["html_url"], started: started)
@@ -114,11 +118,13 @@ module ReplacedRuns
       raise Unreadable, "an unreadable run listing"
     end
 
-    # A cancelled run is asked for its jobs only when it is recent, to keep the calls few.
+    # A cancelled run is asked for its jobs only when it is recent, to keep the calls few. A job counts as started
+    # when it has a start time and was not skipped: a production run with no rehearsal skips its `rehearse` job, and
+    # GitHub may stamp that job with started_at although it never ran (#1339 review).
     def started?(repo, run_id, gh)
       jobs = call!(gh, "api", "--paginate", "repos/#{repo}/actions/runs/#{run_id}/jobs",
-                   "--jq", ".jobs[]|select(.started_at != null)|.id")
-      jobs.any?
+                   "--jq", ".jobs[]|{started_at,conclusion}")
+      jobs.map { |line| JSON.parse(line) }.any? { |job| !job["started_at"].nil? && job["conclusion"] != "skipped" }
     end
 
     # Numbers of the open issues labelled release whose title is "Release X.Y.Z".

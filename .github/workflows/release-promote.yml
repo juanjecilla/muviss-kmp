@@ -174,8 +174,10 @@ jobs:
           token: ${{ steps.app.outputs.token }}
 
       # #885: a production run this one replaced before it started is recorded on the release issues. It only
-      # comments; it never dispatches and never holds the Sunday step.
+      # comments; it never dispatches and never holds the Sunday step. A dry run changes nothing, so it records nothing
+      # either: the condition is the promotion's own (DRY_RUN false), and the next acting run records what it missed.
       - name: Record a production run this one replaced
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: ruby fastlane/replaced_runs.rb

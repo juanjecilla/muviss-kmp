@@ -563,8 +563,10 @@ checks the beta track before it waits, so the missed promotion fails early.
   that were cancelled before any job began, and posts one comment per run on every open
   "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
   and its link. **Nothing re-dispatches it:** a person decides whether the step is still
-  due, and re-runs it with `gh workflow run` (`release-promote.yml` for the Sunday step,
-  `play-rollout-ramp.yml` for the ramp). A run that finds nothing is silent; a read or
+  due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
+  Sunday step (`dry_run` defaults to true, so a bare dispatch only evaluates; run that
+  first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp.
+  A dry run records nothing. A run that finds nothing is silent; a read or
   write that fails is a `::warning::` and never holds a release.
   - **What it cannot detect:** a replaced run when no production run starts afterwards
     (the record waits for the next run, and a last run never records anything); a

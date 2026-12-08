@@ -1185,5 +1185,17 @@ s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x
 print s["run"].match?(/^\s*3\) MSG=.*cleanly/) ? "yes" : "no"' "$SHIP_WF")" "yes"
 expect_eq "release_merge.rb's clean exit is 3" "$(ruby -r "$SCRIPTS/../../fastlane/release_merge.rb" -e 'print ReleaseMerge::Cli::CLEAN')" "3"
 
+echo "release-promote.yml: the replaced-run record stays read-only on a dry run (#1339 review)"
+PROMOTE_WF="$SCRIPTS/../../.github/workflows/release-promote.yml"
+# The record step writes comments, so it runs only when the promotion acts: on a schedule, or a dispatch with
+# dry_run unticked. Its condition is the promotion's own DRY_RUN=false condition.
+expect_eq "the record step runs only when the promotion acts" "$(ruby -ryaml -e '
+steps = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] || [] }
+record = steps.find { |x| x["run"].to_s.include?("fastlane/replaced_runs.rb") }
+acts = %q{github.event_name == '"'"'schedule'"'"' || (github.event_name == '"'"'workflow_dispatch'"'"' && inputs.dry_run == false)}
+print record && record["if"].to_s.include?(acts) ? "yes" : "no: #{record && record["if"].inspect}"' "$PROMOTE_WF")" "yes"
+# The Sunday recovery command must act: dry_run defaults to true, so a bare re-run only evaluates.
+expect_eq "RELEASING.md's Sunday recovery passes dry_run=false" "$(grep -c 'gh workflow run release-promote.yml -f dry_run=false' "$SCRIPTS/../../docs/RELEASING.md")" "1"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

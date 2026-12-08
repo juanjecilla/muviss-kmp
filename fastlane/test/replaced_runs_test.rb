@@ -67,10 +67,12 @@ class ReplacedRunsCliTest < Minitest::Test
   NOW = Time.utc(2026, 12, 6, 10, 0, 0)
   CURRENT = 500
 
-  # Runs as the API returns them (workflow_runs), per workflow; `jobs` maps a run id to its started jobs.
-  def fake_gh(runs: {}, started: [], issues: [], comments: {}, fail: nil, comment_code: 0)
+  # Runs as the API returns them (workflow_runs), per workflow. `started` lists run ids with one job that ran;
+  # `jobs` maps a run id to its jobs as the API returns them ({started_at, conclusion}). `calls` records every call.
+  def fake_gh(runs: {}, started: [], jobs: {}, issues: [], comments: {}, fail: nil, comment_code: 0, calls: [])
     posts = []
     gh = lambda do |*args|
+      calls << args
       return [fail, 1] if fail && args.any? { |a| a.to_s.include?(fail) }
 
       case args
@@ -79,7 +81,8 @@ class ReplacedRunsCliTest < Minitest::Test
         [runs.fetch(wf, []).map { |r| JSON.generate(r) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/actions/runs/(\d+)/jobs}, *] then
         id = args[2][%r{runs/(\d+)/jobs}, 1].to_i
-        [started.include?(id) ? "77\n" : "", 0]
+        list = jobs.fetch(id) { started.include?(id) ? [{ "started_at" => NOW.iso8601, "conclusion" => "success" }] : [] }
+        [list.map { |j| JSON.generate(j) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/issues\?}, *] then
         [issues.map { |i| JSON.generate(i) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/issues/(\d+)/comments}, *] then
@@ -129,6 +132,39 @@ class ReplacedRunsCliTest < Minitest::Test
     gh, posts = fake_gh(runs: { "play-rollout-ramp.yml" => [cancelled(11)] }, started: [11], issues: [release(1)])
     run_cli(gh)
     assert_empty posts
+  end
+
+  # #1339 review: a production run with no rehearsal skips its `rehearse` job, and GitHub may stamp that skipped job
+  # with started_at. It never ran, so a run cancelled while `promote` waited is still replaced.
+  def test_a_skipped_job_with_a_start_time_does_not_count_as_started
+    skipped = { "started_at" => (NOW - 590).iso8601, "conclusion" => "skipped" }
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(13)] }, jobs: { 13 => [skipped] }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal [1], posts.map(&:first)
+  end
+
+  def test_a_job_that_ran_beside_a_skipped_one_still_counts_as_started
+    skipped = { "started_at" => (NOW - 590).iso8601, "conclusion" => "skipped" }
+    ran = { "started_at" => (NOW - 580).iso8601, "conclusion" => "cancelled" }
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(14)] }, jobs: { 14 => [skipped, ran] }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts
+  end
+
+  # #1339 review: a cancelled run outside the window is not asked for its jobs at all (one call per old run, and a
+  # failed one would stop the recent notices). The edge of the window is still inside.
+  def test_a_cancelled_run_outside_the_window_is_not_asked_for_its_jobs
+    calls = []
+    old = cancelled(15, NOW - ReplacedRuns::WINDOW - 1)
+    edge = cancelled(16, NOW - ReplacedRuns::WINDOW)
+    gh, posts = fake_gh(runs: { "release-promote.yml" => [old, edge] }, issues: [release(1)], fail: "runs/15/jobs", calls: calls)
+    code, _out, err = run_cli(gh)
+    assert_equal 0, code
+    refute_includes err, "::warning::"
+    assert calls.none? { |args| args[2].to_s.include?("runs/15/jobs") }, "an old run's jobs are not read"
+    assert calls.any? { |args| args[2].to_s.include?("runs/16/jobs") }, "a run at the edge is read"
+    assert_equal [1], posts.map(&:first)
+    assert posts.first.last.include?(ReplacedRuns.marker(16))
   end
 
   def test_both_production_workflows_are_read
