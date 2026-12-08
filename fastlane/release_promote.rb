@@ -150,7 +150,7 @@ class ReleasePromotion
     ordered.map do |issue, state|
       next nil if only && state["version"] != only
 
-      unreadable = ReleaseStages.unreadable_dates_reason(state)
+      unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::PLAY_DATE_KEYS)
       if unreadable
         hold!(issue, state, [unreadable])
         next Outcome.new(state["version"], nil, :held, [unreadable])

@@ -1013,4 +1013,16 @@ class ReleasePromotionTest < Minitest::Test
     assert_includes outcome_for(outcomes, "1.0.0").reasons.first, "beta_done_on"
     assert_equal "beta", state_of("1.0.0")["stage"]
   end
+
+  # An iOS-only date is read by the iOS track, not by Play: a bad one must not hold the Play step.
+  def test_an_impossible_ios_only_date_does_not_hold_play
+    state = ReleaseStages.new_state("1.0.0", CUT).merge("stage" => "internal")
+    state["ios"]["beta_done_on"] = "2026-02-30"
+    state["ios"]["ramp"]["paused_on"] = "2026-13-01"
+    @github.issues << { "number" => 200, "title" => ReleaseStages.title("1.0.0"), "body" => ReleaseStages.render(state) }
+    add_rc("1.0.0", rc: 1, code: 1_000_001)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.0.0")
+    refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
+    refute_includes outcome.reasons.join(" "), "ios."
+  end
 end

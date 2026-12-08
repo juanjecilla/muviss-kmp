@@ -36,6 +36,12 @@ module ReleaseStages
                      PRODUCTION => "App Store (7-day phased release)" }.freeze
   IOS_KEY = "ios".freeze
 
+  # The marker dates each track's decision reads, as dotted paths. A hold check scans only these: a date
+  # the other track reads (Play's top-level beta_done_on, iOS's ios.* fields) cannot hold this one.
+  # Keep in step with release_promote.rb's due_step (Play) and ios_train.rb's due_step and ramp (iOS).
+  PLAY_DATE_KEYS = %w[beta_on beta_done_on].freeze
+  IOS_DATE_KEYS = %w[beta_on ios.beta_done_on ios.ramp.paused_on].freeze
+
   module_function
 
   # The Sunday after the cut: six days after a Monday cut (ADR 0030).
@@ -349,34 +355,34 @@ module ReleaseStages
   # raising, and the caller decides what that means for its own issue: cut_in_slot skips that issue, and
   # the steps that act on a date hold the version (unreadable_dates_reason). Arguments the operator types
   # still go through to_date and error.
+  # Date.iso8601 raises Date::Error for an impossible date, and a plain ArgumentError for a string too long
+  # to parse (over 128 characters); Date::Error is itself an ArgumentError, so one rescue covers both.
   def marker_date(value)
     return nil unless value.is_a?(String)
 
     Date.iso8601(value)
-  rescue Date::Error
+  rescue ArgumentError
     nil
   end
 
-  # The date fields of a marker that are set but do not read as dates: every key ending in _on on the
-  # top level, the iOS track and its ramp. Absent (nil) dates are not unreadable. Returned as dotted
-  # names with their values, so a hold can say which field to fix.
-  def unreadable_dates(state)
+  # The fields among `keys` (dotted paths into the marker) that are set but do not read as dates. Absent
+  # (nil) dates are not unreadable, and neither is a key a track does not read. A `false` is set, so it
+  # is unreadable. Returned as dotted names with their values, so a hold can say which field to fix.
+  def unreadable_dates(state, keys)
     return [] unless state.is_a?(Hash)
 
-    ios = state[IOS_KEY].is_a?(Hash) ? state[IOS_KEY] : {}
-    ramp = ios["ramp"].is_a?(Hash) ? ios["ramp"] : {}
-    [["", state], ["ios.", ios], ["ios.ramp.", ramp]].flat_map do |prefix, fields|
-      fields.filter_map do |key, value|
-        next unless key.to_s.end_with?("_on") && !value.nil? && marker_date(value).nil?
+    keys.filter_map do |path|
+      value = path.split(".").reduce(state) { |node, key| node.is_a?(Hash) ? node[key] : nil }
+      next if value.nil? || marker_date(value)
 
-        "#{prefix}#{key} #{value.inspect}"
-      end
+      "#{path} #{value.inspect}"
     end
   end
 
-  # The hold reason for a version whose marker has an unreadable date, or nil when every date reads.
-  def unreadable_dates_reason(state)
-    fields = unreadable_dates(state)
+  # The hold reason for a version whose marker has an unreadable date among `keys`, or nil when every
+  # date reads.
+  def unreadable_dates_reason(state, keys)
+    fields = unreadable_dates(state, keys)
     return nil if fields.empty?
 
     "the marker has a date that is not a real YYYY-MM-DD: #{fields.join(', ')}; fix it so the train knows when this version is due"

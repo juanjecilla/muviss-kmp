@@ -241,6 +241,15 @@ class IosTrainTest < Minitest::Test
     assert_equal :hold, IosTrain.brake_decision(action: "pause", phased: "ACTIVE", track: track, today: SUNDAY)[:action]
   end
 
+  # A pause date that is present but not a string (false) is unreadable, not absent: resuming would clear
+  # the pause without counting its days against Apple's budget.
+  def test_a_recorded_pause_with_a_false_paused_on_holds_and_does_not_resume
+    ramp = { "phased_state" => "PAUSED", "paused_by" => "gate", "paused_on" => false, "paused_days" => 2 }
+    track = state_with(stage: "production", ramp: ramp)["ios"]
+    assert_equal :hold, IosTrain.ramp_decision(gate_hold: nil, phased: "PAUSED", track: track, today: SUNDAY)[:action]
+    assert_equal :hold, IosTrain.brake_decision(action: "resume", phased: "PAUSED", track: track, today: SUNDAY)[:action]
+  end
+
   def test_an_impossible_paused_on_with_no_recorded_pause_is_not_read
     # paused_on only counts while paused_by is set, so a leftover bad date on a live rollout does not stop the gate.
     ramp = { "phased_state" => "ACTIVE", "paused_by" => nil, "paused_on" => "2026-13-01", "paused_days" => 0 }

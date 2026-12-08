@@ -182,7 +182,8 @@ module IosTrain
   # or when no pause is recorded (then no date is read at all).
   def unreadable_pause(track)
     ramp = (track && track["ramp"]) || {}
-    return nil unless ramp["paused_by"] && ramp["paused_on"]
+    # `false` is a recorded value, not an absent one: only nil means no date was written.
+    return nil unless ramp["paused_by"] && !ramp["paused_on"].nil?
     return nil if ReleaseStages.marker_date(ramp["paused_on"])
 
     { action: :hold, reason: "the phased release's paused_on #{ramp['paused_on'].inspect} is not a real date, so its paused days cannot be counted; fix the marker" }
