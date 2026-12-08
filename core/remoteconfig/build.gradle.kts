@@ -21,6 +21,10 @@ fun localProperty(name: String): String? {
 
 val configCatSdkKey: String = localProperty("CONFIGCAT_SDK_KEY") ?: ""
 val byokEnabled: Boolean = localProperty("BYOK_ENABLED").toBoolean()
+// The remote switches for sync and co-watch (#1158). Unset reads as off, which is what a release build
+// must read until Remote Config serves true; set them locally to develop against sync offline.
+val syncFlagDefault: Boolean = localProperty("SYNC_FLAG_DEFAULT").toBoolean()
+val coWatchFlagDefault: Boolean = localProperty("COWATCH_FLAG_DEFAULT").toBoolean()
 // The Feature Request form (ADR 0035): blank URL keeps the Settings row hidden until the
 // owner has created the form; Remote Config overrides both without a release.
 val featureRequestUrl: String = localProperty("FEATURE_REQUEST_URL")?.trim() ?: ""
@@ -38,6 +42,8 @@ val generateBuildConfig by tasks.registering {
     val outDir = buildConfigDir
     val sdkKey = configCatSdkKey
     val byok = byokEnabled
+    val syncFlag = syncFlagDefault
+    val coWatchFlag = coWatchFlagDefault
     val requestUrl = featureRequestUrl
     val bugUrl = bugReportUrl
     val requestProvider = featureRequestProvider
@@ -46,6 +52,8 @@ val generateBuildConfig by tasks.registering {
     // ignored until a clean build.
     inputs.property("configCatSdkKey", sdkKey)
     inputs.property("byokEnabled", byok)
+    inputs.property("syncFlagDefault", syncFlag)
+    inputs.property("coWatchFlagDefault", coWatchFlag)
     inputs.property("featureRequestUrl", requestUrl)
     inputs.property("bugReportUrl", bugUrl)
     inputs.property("featureRequestProvider", requestProvider)
@@ -66,6 +74,8 @@ val generateBuildConfig by tasks.registering {
             internal object MuvissBuildConfig {
                 const val CONFIGCAT_SDK_KEY: String = "${literal(sdkKey)}"
                 const val BYOK_ENABLED: Boolean = $byok
+                const val SYNC_FLAG_DEFAULT: Boolean = $syncFlag
+                const val COWATCH_FLAG_DEFAULT: Boolean = $coWatchFlag
                 const val FEATURE_REQUEST_URL: String = "${literal(requestUrl)}"
                 const val BUG_REPORT_URL: String = "${literal(bugUrl)}"
                 const val FEATURE_REQUEST_PROVIDER: String = "${literal(requestProvider)}"
