@@ -903,6 +903,150 @@ expect_eq "a 429 that stays is retried only once" "$(grep -c run "$calls")" "2"
 retry_run 9 "Compilation error. See log for more details"
 expect_eq "any other failure is not retried" "$(grep -c run "$calls")" "1"
 rm -f "$fake" "$calls"
+echo "forward-approve.sh (#573)"
+# The automatic approval of a forward PR: it is approved and merged only when
+# it is provably the fix already merged. Real git objects; the GitHub reads go
+# to a fake gh that prints FA_ORIG (the original PR) and FA_REVIEWS.
+APP_EMAIL="1+muviss-release[bot]@users.noreply.github.com"
+fw="$(new_repo)"
+rev() { git -C "$fw" rev-parse "$1"; }
+put() { printf "$2" >"$fw/$1"; git -C "$fw" add -- "$1"; }
+ctl() { GIT_AUTHOR_EMAIL="$APP_EMAIL" GIT_COMMITTER_EMAIL="$APP_EMAIL" git -C "$fw" "$@"; }
+put f.txt 'a\nb\nc\nd\ne\n'; git -C "$fw" commit -q -m "chore: init"; D0="$(rev HEAD)"
+git -C "$fw" switch -q -c release/1.0.0
+put f.txt 'a\nb fixed\nc\nd\ne\n'; git -C "$fw" commit -q -m "fix: b"; O="$(rev HEAD)"
+git -C "$fw" switch -q -c side2 "$D0"
+put f.txt 'a\nb\nc\nd\ne fixed\n'; git -C "$fw" commit -q -m "fix: e"
+git -C "$fw" switch -q release/1.0.0; git -C "$fw" merge -q --no-ff side2 -m "Merge side2"; M="$(rev HEAD)"
+git -C "$fw" switch -q -c develop "$D0" 2>/dev/null || git -C "$fw" switch -q develop
+put f.txt 'x\na\nb\nc\nd\ne\n'; git -C "$fw" commit -q -m "feat: x"; D1="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"
+ctl cherry-pick "$O" >/dev/null 2>&1; C1="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"; ctl cherry-pick -m 1 "$M" >/dev/null 2>&1; CM="$(rev HEAD)"
+# A forward commit made by a person (default identity), same change.
+git -C "$fw" switch -q --detach "$D1"; git -C "$fw" cherry-pick "$O" >/dev/null 2>&1; C_id="$(rev HEAD)"
+# A person's extra commit on top of the forward commit.
+git -C "$fw" switch -q --detach "$C1"; put g.txt 'hand\n'; git -C "$fw" commit -q -m "fix: hand edit"; C_extra="$(rev HEAD)"
+# One commit as the App, but a different tree from the original's change.
+git -C "$fw" switch -q --detach "$D1"; put f.txt 'x\na\nb fixed\nc\nd\ne fixed\nz\n'; ctl commit -q -am "forward"; C_tree="$(rev HEAD)"
+# An empty forward commit as the App.
+git -C "$fw" switch -q --detach "$D1"; ctl commit -q --allow-empty -m "forward"; C_empty="$(rev HEAD)"
+# A develop that changed the same line: the original conflicts there.
+git -C "$fw" switch -q --detach "$D1"; put f.txt 'x\na\nb other\nc\nd\ne\n'; git -C "$fw" commit -q -m "feat: other"; D2="$(rev HEAD)"
+put f.txt 'x\na\nb other\nc\nd\ne fixed\n'; ctl commit -q -am "forward"; C_conflict="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"
+
+orig_json() { # merge sha, base ref, merged?, login
+  printf '{"merged_at":%s,"base":{"ref":"%s"},"user":{"login":"%s"},"merge_commit_sha":"%s"}' \
+    "$([ "${3:-yes}" = yes ] && echo '"2026-11-01T00:00:00Z"' || echo null)" "${2:-release/1.0.0}" "${4:-alice}" "$1"
+}
+OK_ORIG="$(orig_json "$O")"
+OK_MERGE="$(orig_json "$M")"
+fdbin="$(mktemp -d)"
+cat >"$fdbin/gh" <<'FAKEGH'
+#!/bin/bash
+case "$*" in
+  *"/reviews"*)
+    # The real --jq filter runs on the fake reviews, so the author rule is exercised.
+    expr=""; prev=""
+    for a in "$@"; do [ "$prev" = --jq ] && expr="$a"; prev="$a"; done
+    printf '%s' "${FA_REVIEWS:-[]}" | jq -r "$expr" ;;
+  "api "*) printf '%s' "${FA_ORIG:-}" ;;
+esac
+exit 0
+FAKEGH
+chmod +x "$fdbin/gh"
+# fdecide HEAD_REF BASE_REF AUTHOR SAME_REPO HEAD_SHA TESTED_SHA ORIG_JSON REVIEWS_JSON
+rv() { printf '[{"id":%s,"state":"%s","user":{"login":"%s","type":"%s"}}]' "$1" "$2" "$3" "$4"; }
+R_OK="$(rv 1 APPROVED juanjecilla User)"
+R_CR="$(rv 1 APPROVED 'coderabbitai[bot]' Bot)"
+R_BOB="$(rv 1 APPROVED bob User)"
+R_SELF="$(rv 1 APPROVED alice User)"
+R_NONE='[]'
+R_CHANGED='[{"id":1,"state":"APPROVED","user":{"login":"juanjecilla","type":"User"}},{"id":2,"state":"CHANGES_REQUESTED","user":{"login":"juanjecilla","type":"User"}}]'
+R_DISMISSED='[{"id":1,"state":"DISMISSED","user":{"login":"juanjecilla","type":"User"}}]'
+R_CR_COMMENTED='[{"id":1,"state":"APPROVED","user":{"login":"coderabbitai[bot]","type":"Bot"}},{"id":2,"state":"COMMENTED","user":{"login":"coderabbitai[bot]","type":"Bot"}}]'
+R_BOTH='[{"id":1,"state":"APPROVED","user":{"login":"juanjecilla","type":"User"}},{"id":2,"state":"APPROVED","user":{"login":"bob","type":"User"}}]'
+R_LOOKALIKE_LOGIN="$(rv 1 APPROVED juanjecilla2 User)"
+R_LOOKALIKE_BOT="$(rv 1 APPROVED 'juanjecilla[bot]' Bot)"
+R_CR_AS_USER="$(rv 1 APPROVED 'coderabbitai[bot]' User)"
+R_CR_NO_SUFFIX="$(rv 1 APPROVED coderabbitai Bot)"
+R_PREFIX_BOT="$(rv 1 APPROVED 'xcoderabbitai[bot]' Bot)"
+fdecide() {
+  (cd "$fw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
+    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
+    PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
+}
+FB=forward/pr-7-to-develop
+base_at() { git -C "$fw" update-ref refs/remotes/origin/develop "$1"; git -C "$fw" update-ref refs/remotes/origin/release/1.0.0 "$O"; }
+base_at "$D1"
+expect_eq "an untouched forward commit merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a forward of a merge commit merges (first parent)" \
+  "$(fdecide $FB develop app/muviss-release true "$CM" "$CM" "$OK_MERGE" "$R_OK")" "merge"
+expect_eq "a PR a person opened is not forwarded by this" \
+  "$(fdecide $FB develop alice true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a fork's forward branch is not approved" \
+  "$(fdecide $FB develop app/muviss-release false "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a head moved since CI ran on it waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a forward into a branch other than its target waits" \
+  "$(fdecide $FB release/1.0.0 app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a branch that is not a forward branch is ignored" \
+  "$(fdecide feat/x develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "ignore"
+expect_eq "a forward to a release line that is not the base is held" \
+  "$(fdecide forward/pr-7-to-release-1.1.0 develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original that is not merged waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 no)" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original into develop is not a release fix" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" develop)" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original a bot opened waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes muviss-release[bot])" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original whose only approval is its author's waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
+expect_eq "an approval by another human alone waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
+expect_eq "the owner and another human both approving waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
+expect_eq "a look-alike login (owner prefix) does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
+expect_eq "a look-alike bot named after the owner does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
+expect_eq "CodeRabbit's login as a User does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
+expect_eq "a CodeRabbit login without the bot suffix does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
+expect_eq "a bot whose login only ends in CodeRabbit's does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
+expect_eq "an owner approval changed later by request is void" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval that was dismissed is void" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
+expect_eq "a later comment does not void a CodeRabbit approval" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
+expect_eq "an original with no standing approval waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
+expect_eq "a forward branch with a person's commit on top waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C_extra" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a forward commit that is not the original's change waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_tree" "$C_tree" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an empty forward commit waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_empty" "$C_empty" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a forward commit a person made waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_id" "$C_id" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+base_at "$D2"
+expect_eq "a forward that would need conflict resolution waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_conflict" "$C_conflict" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+base_at "$D1"
+# A forward commit whose parent is not on the base: the branch carries two commits beyond it.
+git -C "$fw" switch -q --detach "$D0"; git -C "$fw" switch -q -c side3; put h.txt 'side\n'; git -C "$fw" commit -q -m "side"; S3="$(rev HEAD)"
+ctl cherry-pick -n "$O" >/dev/null 2>&1; ctl commit -q -m "forward off side" >/dev/null 2>&1; C_side="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"
+expect_eq "a forward whose parent is not on the base waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
+rm -rf "$fdbin"
 
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"

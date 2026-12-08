@@ -261,7 +261,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           bundler-cache: true
 
@@ -293,6 +293,13 @@ jobs:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          # Sync (#1158), dark until Remote Config switches it on; same rules as
+          # android-release-build.yml. The Xcode build's Gradle phase reads these from
+          # the environment. CONFIGCAT_SDK_KEY, which serves the switch, is passed above.
+          SYNC_ENABLED: 'true'
+          SYNC_BACKGROUND_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: bundle exec fastlane ios beta
 
       # Before the dSYM upload, so a Sentry failure after a good upload does not hide it from the record job.
@@ -337,7 +344,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true
