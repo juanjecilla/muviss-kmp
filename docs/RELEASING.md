@@ -437,6 +437,22 @@ the schedule, the gates and where a fix goes.
   Scheduled runs read their workflow files and scripts from the default branch,
   which is `develop`, so a change to them takes effect on the first scheduled run
   after it merges there.
+- **A slot's cut is recorded, not inferred (#1249, #1178, #1250).** The train
+  cuts for a slot (its scheduled date) and records that slot in two places: the
+  release issue's marker (`"slot"`) and a `Muviss-Release-Slot:` trailer on the
+  branch's first commit (`start-release.sh --slot`). An issue is the slot's cut
+  only when its `slot` is that date and it is not marked `"adopted": true`. A
+  branch that records the slot is the slot's cut even with no issue, which is
+  what a retry after a failed issue creation finds: the retry creates the
+  missing issue and exits, instead of adopting its own branch and reporting a
+  stagger hold. An adopted issue (a hand-made branch, or one the train found
+  without its issue, `release-issue.sh adopt`) is never a slot's cut, so its
+  hold is reported again on the next run. A `cut_on` no longer decides the slot
+  for a new issue. Limits: an issue written before the `slot` field (and a branch
+  cut before the trailer) keeps the old `cut_on`-on-or-after rule, and nothing
+  backfills it, so an adopted issue of that age can still read as a cut; a
+  `slot` that is not a real date reads as no match and is not named by the
+  unreadable-date hold; a branch with no trailer is adopted as before.
 - **Ship release never pushes to a release branch (#882), and resolves a
   CHANGELOG.md-only conflict the Sunday way (#717, #854).** A release PR that
   conflicts with main gets no PR-only checks (GitHub runs none on a PR it cannot
@@ -542,6 +558,39 @@ checks the beta track before it waits, so the missed promotion fails early.
   `release-promote.yml` with `rehearse` and `version` (`rehearse_push` also puts the
   merge commit on `rehearsal/X.Y.Z` as the App, then deletes it). It prints the
   verdict, the tree and the paths the merge changes; main does not move.
+- **A production run replaced before it started (#885).** The Sunday step and the
+  daily ramp share one concurrency group, `play-promote`. GitHub keeps one pending run
+  per group, so a newer run that queues cancels an older one that has not started,
+  without running a job, and nothing else says so. Both schedules stay: the ramp runs
+  daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
+  `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
+  that were cancelled before any job began, and posts one comment per run on every open
+  "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
+  and its link. **Nothing re-dispatches it:** a person decides whether the step is still
+  due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
+  Sunday step (`dry_run` defaults to true, so a bare dispatch only evaluates; run that
+  first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp.
+  A dry run records nothing, and is never reported as missed: the API lists no dispatch
+  inputs, so `release-promote.yml`'s `run-name` puts the mode in the run's title (`Release
+  promote` for the schedule, `: dispatch`, `: dry run`, `: rehearsal`), and only a
+  schedule, an acting dispatch or a ramp run counts. A run whose `promote` job was
+  skipped (a rehearsal) never counts either. A run that finds nothing is silent; a read or
+  write that fails is a `::warning::` and never holds a release.
+  - **What it cannot detect:** a replaced run when no production run starts afterwards
+    (the record waits for the next run, and a last run never records anything); a
+    manual cancel, which reads the same as a replacement; a replaced run older than the
+    three-day window; anything but the two production workflows; a `release-promote.yml`
+    dispatch from before the `run-name` existed (its mode is unknown, so it is not
+    reported). It also cannot say whether the replaced step was still due, which is the
+    person's call.
+  - **Before it can be trusted:** the `actions: read` and `issues: write` the record uses
+    come from the workflow's own token. A live run (a replaced run in a real queue) is
+    the only proof that the listing sees a cancelled-before-start run as one; the tests
+    use recorded API shapes.
+  - **Possible later improvements:** a daily watchdog job that records without waiting
+    for the next production run; removing the overlap (the ramp skips the Sunday, so
+    the two never queue together); or a record in a channel the owner reads, not only the
+    release issue.
 - **Brakes.** `gh workflow run play-promote.yml -f action=halt` stops a production
   rollout (the ramp leaves a halted release alone until `resume`). A
   `release-blocker` issue or PR in the milestone holds the next Sunday step. The
