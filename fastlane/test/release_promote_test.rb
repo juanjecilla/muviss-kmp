@@ -984,4 +984,45 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :production, ReleaseGates.due_step(beta, Date.new(2026, 10, 25))
     assert_nil ReleaseGates.due_step(internal.merge("stage" => "production"), Date.new(2027, 1, 1))
   end
+
+  # #1231: the Play readers of a hand-edited date (ReleaseGates.due_step) and the run that holds on it.
+
+  def test_an_impossible_beta_on_or_beta_done_on_is_not_due_and_does_not_raise
+    internal = ReleaseStages.new_state("1.1.0", CUT).merge("stage" => "internal", "beta_on" => "2026-13-01")
+    assert_nil ReleaseGates.due_step(internal, SUNDAY_BETA)
+    beta = ReleaseStages.new_state("1.1.0", CUT).merge("stage" => "beta", "beta_done_on" => "2026-02-30")
+    assert_nil ReleaseGates.due_step(beta, Date.new(2026, 12, 31))
+  end
+
+  def test_an_impossible_beta_on_holds_that_version_and_says_why_without_promoting_it
+    add_version("1.0.0", "internal", "beta_on" => "2026-13-01")
+    outcomes = run_on(SUNDAY_BETA)
+    outcome = outcome_for(outcomes, "1.0.0")
+    assert_equal :held, outcome.status
+    assert_nil outcome.step
+    assert_includes outcome.reasons.first, "beta_on \"2026-13-01\""
+    assert_includes state_of("1.0.0")["holds"].first, "not a real YYYY-MM-DD"
+    assert_equal "internal", state_of("1.0.0")["stage"]
+    assert_equal [1_010_003], @play.calls # only 1.1.0 reached Play
+  end
+
+  def test_an_impossible_beta_done_on_holds_that_version_before_production_is_considered
+    add_version("1.0.0", "beta", "beta_done_on" => "2026-13-01")
+    outcomes = run_on(Date.new(2026, 12, 31))
+    assert_equal :held, outcome_for(outcomes, "1.0.0").status
+    assert_includes outcome_for(outcomes, "1.0.0").reasons.first, "beta_done_on"
+    assert_equal "beta", state_of("1.0.0")["stage"]
+  end
+
+  # An iOS-only date is read by the iOS track, not by Play: a bad one must not hold the Play step.
+  def test_an_impossible_ios_only_date_does_not_hold_play
+    state = ReleaseStages.new_state("1.0.0", CUT).merge("stage" => "internal")
+    state["ios"]["beta_done_on"] = "2026-02-30"
+    state["ios"]["ramp"]["paused_on"] = "2026-13-01"
+    @github.issues << { "number" => 200, "title" => ReleaseStages.title("1.0.0"), "body" => ReleaseStages.render(state) }
+    add_rc("1.0.0", rc: 1, code: 1_000_001)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.0.0")
+    refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
+    refute_includes outcome.reasons.join(" "), "ios."
+  end
 end

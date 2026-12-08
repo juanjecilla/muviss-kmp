@@ -53,7 +53,8 @@ module ReleaseGates
   def due_step(state, today)
     case state["stage"]
     when ReleaseStages::INTERNAL
-      state["beta_on"] && today >= Date.iso8601(state["beta_on"]) ? :beta : nil
+      beta = ReleaseStages.marker_date(state["beta_on"])
+      beta && today >= beta ? :beta : nil
     when ReleaseStages::BETA
       # An iOS-only override merged this version without Play (ADR 0033): Play
       # waits for the owner, so nothing here may promote it.
@@ -62,8 +63,8 @@ module ReleaseGates
       # the promotion, never the merge.
       return :play_retry if state["merged_on"]
 
-      done = state["beta_done_on"]
-      done && today >= ReleaseStages.production_on(Date.iso8601(done)) ? :production : nil
+      done = ReleaseStages.marker_date(state["beta_done_on"])
+      done && today >= ReleaseStages.production_on(done) ? :production : nil
     end
   end
 
@@ -149,6 +150,11 @@ class ReleasePromotion
     ordered.map do |issue, state|
       next nil if only && state["version"] != only
 
+      unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::PLAY_DATE_KEYS)
+      if unreadable
+        hold!(issue, state, [unreadable])
+        next Outcome.new(state["version"], nil, :held, [unreadable])
+      end
       step = ReleaseGates.due_step(state, @today)
       next Outcome.new(state["version"], nil, :not_due, []) unless step
 
