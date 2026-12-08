@@ -2,9 +2,13 @@
 
 package com.codingpit.muviss.feature.cowatch.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -41,6 +45,17 @@ class ShortlistScreenTest {
      * and the note has to say the honest reason rather than implying nothing
      * was found.
      */
+    @Test
+    fun the_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        val api = FakeCoWatchApi()
+        setContent { MuvissTheme(darkTheme = false) { ShortlistScreen("pal", ShortlistViewModel(api), onBack = { backs++ }, onOpenDetail = {}) } }
+
+        onNode(hasText("Watch together") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
+    }
+
     @Test
     fun before_either_side_has_published_it_explains_itself() = runComposeUiTest {
         val api = FakeCoWatchApi()

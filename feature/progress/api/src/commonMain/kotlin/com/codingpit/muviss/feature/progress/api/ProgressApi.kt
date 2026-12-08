@@ -265,9 +265,10 @@ interface ProgressApi {
     suspend fun undoBulkMark(episodeIds: List<EpisodeId>)
 
     /**
-     * Marks every episode at or before [target] across [seasons] as seen — the "catch me up" action — and returns
-     * exactly the ids it ticked, so its undo can take back those and nothing else. Already-seen episodes keep the
-     * history they have and are not in the result, so a catch-up that ticks nothing returns an empty list.
+     * Marks every episode at or before [target] across [seasons] that has aired as seen — the "catch me up" action —
+     * and returns exactly the ids it ticked, so its undo can take back those and nothing else. Unaired and undated
+     * episodes are never ticked (ADR 0005, #1215). Already-seen episodes keep the history they have and are not in the
+     * result, so a catch-up that ticks nothing returns an empty list.
      */
     suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId): List<EpisodeId>
 
