@@ -18,13 +18,13 @@ androidx-uiautomator = "2.4.1"
 composeMultiplatform = "1.12.2"
 junit = "4.13.2"
 kotlin = "2.4.21"
-kotlin-wrappers = "2026.11.2"
+kotlin-wrappers = "2026.11.4"
 # Pinned to the -0.6.x-compat line that io.ktor:ktor-openapi-schema already resolves (via
 # ktor-serialization-kotlinx-json). Plain 0.8.0 would upgrade that transitive graph for every consumer.
 kotlinx-datetime = "0.8.0-0.6.x-compat"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
-ktor = "3.6.1"
+ktor = "3.6.2"
 material3 = "1.9.0"
 material3Adaptive = "1.2.0"
 
@@ -36,7 +36,7 @@ configcat = "5.1.0"
 # app/androidApp/build.gradle.kts allows each artifact by exact coordinates and version
 # (allowDependency), not the licence URL: a version bump has to be allowed again by hand.
 playReview = "2.0.2"
-ksafe = "3.3.0"
+ksafe = "3.3.2"
 coil = "3.6.3"
 telephoto = "0.19.0"
 navigationCompose = "2.9.2"
@@ -58,7 +58,7 @@ sentryCocoa = "9.29.2"
 # stamps `release`/`dist`. It is a build-time tool: it runs on the build machine
 # and is not part of the shipped app, so the `licensee` allow-list below does not
 # see it.
-sentryGradlePlugin = "6.27.0"
+sentryGradlePlugin = "6.28.0"
 licensee = "1.14.1"
 # Coverage report only, no threshold yet (EPIC 38, #71).
 kover = "0.9.11"
@@ -131,7 +131,7 @@ sqldelight-nativeDriver = { module = "app.cash.sqldelight:native-driver", versio
 sqldelight-sqliteDriver = { module = "app.cash.sqldelight:sqlite-driver", version.ref = "sqldelight" }
 sqldelight-asyncExtensions = { module = "app.cash.sqldelight:async-extensions", version.ref = "sqldelight" }
 sqldelight-webWorkerDriver = { module = "app.cash.sqldelight:web-worker-driver", version.ref = "sqldelight" }
-kotlinx-browser = { module = "org.jetbrains.kotlinx:kotlinx-browser", version = "0.5.0" }
+kotlinx-browser = { module = "org.jetbrains.kotlinx:kotlinx-browser", version = "0.6.1" }
 
 # Ktor client
 ktor-clientCore = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }

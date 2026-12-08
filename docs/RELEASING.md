@@ -664,8 +664,17 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   `pull-requests: write` could approve its own PR, which makes `develop`'s one
   approval self-service. Leave it off.
 - **A push after the approval does not dismiss it on develop yet (#986).** The
-  merge is pinned to the approved commit, and a failed merge dismisses the
-  approval; a person merging a moved head by hand is the open case.
+  merge is pinned to the approved commit, and a failed merge tries to dismiss
+  the approval (if that call fails, the run says so and the approval must be
+  dismissed by hand); a person merging a moved head by hand is the open case.
+- **The same App approves green Dependabot PRs** (`dependabot-approve.yml`,
+  from the same environment). It runs when CI or PR guards completes, and
+  approves only a PR Dependabot opened whose required checks are green on the
+  commit it is pinned to. It does not wait for the other workflow: a required
+  check that has not reported yet is not waited for (#1385). Merging is still
+  gated by the required checks, and it never merges.
+  A Dependabot branch that a bot commit changed (checksums, worker lockfiles)
+  waits for a person. Not yet run on a real bump.
 - **Forward PRs are covered only when they are the same change.** See
   **Forward PRs** below (#573).
 
@@ -696,9 +705,13 @@ the PR's title, body or commit messages):
 The required checks must be green on that commit. The approval is pinned to it
 (`commit_id`), and the merge is `--match-head-commit` with a merge commit, so the
 verified commit is what lands; a head a person pushed to after the approval is
-refused, and the approval is dismissed. A push after the merge is the open case
-of #986. A forward into `release/*` needs no approval (that ruleset has none), so
-the approval there only records the check.
+refused, and the workflow tries to dismiss the approval. If that dismissal call
+fails, the approval stays standing and the run's error says so; the recovery is
+to dismiss the approval by hand from the PR's Reviews before merging anything
+else. A push after the approval and before the merge is the open case of #986:
+develop does not dismiss the approval itself. A forward into `release/*` needs
+no approval (that ruleset has none), so the approval there only records the
+check.
 
 Owner decision (2026-12-03): no ruleset, secret, environment or App permission
 changed. The approver App already has Pull requests write on this repository.
@@ -929,8 +942,9 @@ The decisions behind it:
   release permission on `com.codingpit.muviss`).
 - The Play account is a personal one created before November 2023, so the
   12-tester / 14-day closed-test requirement does not apply.
-- v1 is **local-only** (ADR 0024): sync stays compiled out, as the comment in
-  `android-release-build.yml` already insists.
+- v1 is **local-only** (ADR 0024). Release builds carry sync since #1158, but it
+  stays switched off remotely, and unconfigured while the Supabase secrets are
+  unset (§12).
 
 ### The GitHub Release (issue #45)
 
@@ -951,8 +965,8 @@ workflow-artifact limit.
   than a partial one.
 
 The notes say plainly that the desktop installers are unsigned (#39, #179),
-that the `.aab` is not directly installable, and that sync is compiled out of
-release builds (ADR 0018).
+that the `.aab` is not directly installable, and that sync and co-watch are
+switched off (ADR 0018).
 
 ## 6. OSS attribution / license report
 
@@ -1012,6 +1026,16 @@ written as the optional trailing `secondLicenseName`/`secondLicenseUrl` pair of
 generation, so the build stops and asks for a decision rather than widening the
 screen. `Apache-2.0` alongside `LGPL-2.1-or-later` (JNA, dual-licensed, #826) is
 the case that uses the second record today.
+
+**JNA licence choice (the owner's decision, 2026-12-04, #826).** The desktop
+runtime uses `net.java.dev.jna:jna` and `net.java.dev.jna:jna-platform` under
+the **Apache-2.0** election of their dual licence. The Licenses screen keeps
+showing both records (Apache-2.0 and LGPL-2.1-or-later), so the attribution is
+complete either way. Nothing else changes: JNA stays in the desktop runtime, and
+the list stays as it is. If JNA is ever dropped, regenerate the list
+(`./gradlew :app:androidApp:regenerateOssLicenses`) so its entries go with it,
+run `verifyOssLicenses` to confirm the list matches the reports, and remove this
+paragraph in the same PR. The verifier itself needs no change.
 
 To refresh the list after a dependency change:
 
@@ -1764,8 +1788,10 @@ PR. What CI cannot show is behaviour on a signed device, so expect to adjust:
 
 ## 12. Remote config (ConfigCat) — EPIC 45 / issue #297
 
-Remote Config (ADR 0026) serves two values without a release: `byokEnabled`
-and `tmdbFallbackReadToken`. It is **off until you create the product**: a
+Remote Config (ADR 0026) serves values without a release. The full set is
+`RemoteValues` in `:core:common`: among them `byokEnabled`,
+`tmdbFallbackReadToken`, and the sync switches `syncEnabled` and
+`coWatchEnabled` (booleans, default `false`, #1158). It is **off until you create the product**: a
 build with a blank `CONFIGCAT_SDK_KEY` binds a defaults-only implementation
 that never makes a request, which is what every local, CI and current release
 build does.
@@ -1800,6 +1826,14 @@ secret than the one in the APK — the point is rotation, not secrecy. Set it ba
 `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` already describe the request
 (it exposes the device IP to ConfigCat and sends nothing about the user), so
 setting the secret needs no further copy change.
+
+**Sync switches** (#1158): `syncEnabled` and `coWatchEnabled`. Release builds
+read them as off until the config serves `true`. An install fetches the config
+only on a foreground at least an hour after its previous attempt, so a change
+can take longer than an hour to reach a device, and longer still if a fetch
+fails; background workers use the stored copy and never fetch. Release builds only contain sync when the
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets are set, and those are added only
+after `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` describe sync.
 
 ## 13. Feature Request form (Tally) — EPIC 53 / issue #447
 
