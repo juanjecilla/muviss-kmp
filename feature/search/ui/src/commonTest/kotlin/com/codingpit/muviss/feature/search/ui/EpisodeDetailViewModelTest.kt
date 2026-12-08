@@ -255,6 +255,40 @@ class EpisodeDetailViewModelTest {
     }
 
     @Test
+    fun an_episode_whose_load_failed_offers_no_tick_even_for_a_saved_show() = runTest {
+        val library = FakeCollectionApi().holding(LibraryState.SAVED)
+        val progress = FakeProgressApi()
+        val vm = viewModel(result = Result.failure(MetadataError.NotFound()), progressApi = progress, library = library)
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.aired, "the air date was never read, so nothing is offered")
+        vm.recordRewatch()
+        advanceUntilIdle()
+
+        assertEquals(0, vm.state.value.playCount, "a tick is not written for an episode whose air date is unknown")
+    }
+
+    @Test
+    fun an_absent_show_whose_details_fail_offline_says_so() = runTest {
+        val vm = viewModel(showAnswers = listOf(CompletableDeferred(Result.failure(MetadataError.Offline()))))
+        advanceUntilIdle()
+
+        assertEquals(false, vm.state.value.canLog)
+        assertTrue(vm.state.value.libraryOffline)
+        assertFalse(vm.state.value.libraryRefreshing)
+    }
+
+    @Test
+    fun an_absent_show_whose_details_fail_for_another_reason_is_not_called_offline() = runTest {
+        val vm = viewModel(showAnswers = listOf(CompletableDeferred(Result.failure(MetadataError.NotFound()))))
+        advanceUntilIdle()
+
+        assertEquals(false, vm.state.value.canLog)
+        assertFalse(vm.state.value.libraryOffline, "only a missing connection is named as one")
+        assertFalse(vm.state.value.libraryRefreshing)
+    }
+
+    @Test
     fun marking_an_unseen_episode_watched_is_one_first_viewing_that_adds_the_show() = runTest {
         val library = FakeCollectionApi()
         val progressApi = FakeProgressApi()

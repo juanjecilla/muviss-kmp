@@ -48,6 +48,8 @@ class TickAddingToLibraryUseCase(
      * library then already holds everything the tick needs; an absent title with null details is refused.
      */
     suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
+        // The details must be the title being ticked: adding or ticking another title's ids would write the wrong show.
+        require(details == null || details.summary.id == mediaId) { "the details are for ${details?.summary?.id}, not $mediaId" }
         val library = collectionApi()
         val before = library.presence(mediaId).state
         // The catalog on screen can be newer than the stored one, so the tick raises the snapshot to it too (#1125).

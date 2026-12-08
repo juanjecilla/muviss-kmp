@@ -68,6 +68,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history_
 import com.codingpit.muviss.feature.search.ui.generated.resources.clear_history_question
 import com.codingpit.muviss.feature.search.ui.generated.resources.crew
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_code
+import com.codingpit.muviss.feature.search.ui.generated.resources.episode_log_details_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_log_details_unavailable
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_mark_watched
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_not_watched
@@ -309,11 +310,15 @@ private fun WatchHistorySection(
                 }
                 if (state.canLog == false) {
                     Text(
-                        stringResource(Res.string.episode_log_details_unavailable),
+                        stringResource(
+                            if (state.libraryOffline) Res.string.episode_log_details_unavailable else Res.string.episode_log_details_failed,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(onClick = onRetryLibrary, shape = CircleShape) { Text(stringResource(Res.string.action_retry)) }
+                    OutlinedButton(onClick = onRetryLibrary, enabled = !state.libraryRefreshing, shape = CircleShape) {
+                        Text(stringResource(Res.string.action_retry))
+                    }
                 }
             } else if (state.seen) {
                 Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
