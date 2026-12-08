@@ -1,6 +1,7 @@
 require "minitest/autorun"
 require "date"
 require "json"
+require "open3"
 require "tmpdir"
 require_relative "../release_stages"
 
@@ -430,9 +431,91 @@ class ReleaseStagesTest < Minitest::Test
     path = File.join(Dir.tmpdir, "cut-in-slot-#{Process.pid}.json")
     File.write(path, JSON.generate("issues" => [release_issue("1.8.0", "2026-12-01")]))
     script = File.expand_path("../release_stages.rb", __dir__)
-    assert_equal "1.8.0\n", `ruby #{script} cut-in-slot #{path} 2026-11-30`
-    assert_equal "", `ruby #{script} cut-in-slot #{path} 2026-12-02`
+    # The exit status is checked too: a failing run that prints nothing must not pass (#1231).
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-11-30")
+    assert status.success?, err
+    assert_equal "1.8.0\n", out
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-12-02")
+    assert status.success?, err
+    assert_equal "", out
   ensure
     File.delete(path) if path && File.exist?(path)
+  end
+
+  # #1231: every reader of a hand-edited marker date. marker_date is the shared reader; the readers above
+  # and the ones in ios_train.rb and release_promote.rb use it. The render path must not raise on one.
+  def test_marker_date_reads_a_real_date_and_nothing_else
+    assert_equal Date.new(2026, 12, 6), ReleaseStages.marker_date("2026-12-06")
+    assert_nil ReleaseStages.marker_date("2026-13-01")
+    assert_nil ReleaseStages.marker_date("2026-02-30")
+    assert_nil ReleaseStages.marker_date("")
+    assert_nil ReleaseStages.marker_date(nil)
+    assert_nil ReleaseStages.marker_date(20_261_206)
+  end
+
+  def test_the_render_path_shows_an_impossible_ios_beta_done_on_instead_of_raising
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    state["ios"]["stage"] = "beta"
+    state["ios"]["beta_done_on"] = "2026-13-01"
+    body = ReleaseStages.render(state)
+    assert_includes body, "unreadable beta_done_on \"2026-13-01\""
+    assert_equal state, ReleaseStages.parse(body)
+  end
+
+  def test_unreadable_dates_names_each_impossible_date_and_ignores_absent_ones
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    assert_empty ReleaseStages.unreadable_dates(state, ReleaseStages::IOS_DATE_KEYS)
+    assert_nil ReleaseStages.unreadable_dates_reason(state, ReleaseStages::IOS_DATE_KEYS)
+
+    state["beta_on"] = "2026-13-01"
+    state["ios"]["beta_done_on"] = "2026-02-30"
+    state["ios"]["ramp"]["paused_on"] = "not a date"
+    assert_equal ['beta_on "2026-13-01"', 'ios.beta_done_on "2026-02-30"', 'ios.ramp.paused_on "not a date"'],
+                 ReleaseStages.unreadable_dates(state, ReleaseStages::IOS_DATE_KEYS)
+    reason = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::IOS_DATE_KEYS)
+    assert_includes reason, "beta_on"
+    assert_includes reason, "fix it so the train knows when this version is due"
+  end
+
+  # A date string longer than Ruby's parse limit raises a plain ArgumentError, not Date::Error. It is still
+  # a marker that does not read, so it must not raise out of the hold check either.
+  def test_a_date_string_too_long_to_parse_does_not_read_and_does_not_raise
+    long = "2" * 200
+    assert_nil ReleaseStages.marker_date(long)
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    state["beta_on"] = long
+    assert_equal ["beta_on #{long.inspect}"], ReleaseStages.unreadable_dates(state, ReleaseStages::PLAY_DATE_KEYS)
+  end
+
+  # The table: each track holds only on the date keys its own decision reads, and on nothing else.
+  # Rows are dotted paths into the marker; the columns say whether Play and iOS read that key.
+  def test_each_track_holds_only_on_the_dates_it_reads
+    table = {
+      "beta_on" => { play: true, ios: true },
+      "beta_done_on" => { play: true, ios: false },
+      "ios.beta_done_on" => { play: false, ios: true },
+      "ios.ramp.paused_on" => { play: false, ios: true },
+      "cut_on" => { play: false, ios: false },
+      "ios.production_started_on" => { play: false, ios: false },
+    }
+    bad_values = ["2026-13-01", false, "2" * 200]
+    tracks = { play: ReleaseStages::PLAY_DATE_KEYS, ios: ReleaseStages::IOS_DATE_KEYS }
+    table.each do |path, reads|
+      tracks.each do |track, keys|
+        bad_values.each do |bad|
+          state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+          parts = path.split(".")
+          owner = parts[0...-1].reduce(state) { |node, key| node[key] }
+          owner[parts.last] = bad
+          reason = ReleaseStages.unreadable_dates_reason(state, keys)
+          msg = "#{track} with #{path}=#{bad.inspect}"
+          if reads.fetch(track)
+            refute_nil reason, "#{msg} should hold"
+          else
+            assert_nil reason, "#{msg} should not hold"
+          end
+        end
+      end
+    end
   end
 end
