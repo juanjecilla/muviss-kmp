@@ -1185,5 +1185,31 @@ s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x
 print s["run"].match?(/^\s*3\) MSG=.*cleanly/) ? "yes" : "no"' "$SHIP_WF")" "yes"
 expect_eq "release_merge.rb's clean exit is 3" "$(ruby -r "$SCRIPTS/../../fastlane/release_merge.rb" -e 'print ReleaseMerge::Cli::CLEAN')" "3"
 
+echo "release-promote.yml: the replaced-run record stays read-only on a dry run (#1339 review)"
+PROMOTE_WF="$SCRIPTS/../../.github/workflows/release-promote.yml"
+# The record step writes comments, so it runs only when the promotion acts: on a schedule, or a dispatch with
+# dry_run unticked. Its condition is the promotion's own DRY_RUN=false condition.
+expect_eq "the record step runs only when the promotion acts" "$(ruby -ryaml -e '
+steps = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] || [] }
+record = steps.find { |x| x["run"].to_s.include?("fastlane/replaced_runs.rb") }
+acts = %q{github.event_name == '"'"'schedule'"'"' || (github.event_name == '"'"'workflow_dispatch'"'"' && inputs.dry_run == false)}
+print record && record["if"].to_s.include?(acts) ? "yes" : "no: #{record && record["if"].inspect}"' "$PROMOTE_WF")" "yes"
+# The run-name records the mode replaced_runs.rb judges by (#1339 review): its expression is evaluated here for each
+# mode, with GitHub's && / || / falsy semantics (Ruby's are the same for these values; an unset input is nil), and
+# must give exactly ReplacedRuns' title for that mode, so a rename on either side fails.
+expect_eq "release-promote's run-name gives each mode its ReplacedRuns title" "$(ruby -ryaml -r "$SCRIPTS/../../fastlane/replaced_runs.rb" -e '
+expr = YAML.load_file(ARGV[0])["run-name"].to_s[/\A\$\{\{(.*)\}\}\z/m, 1].to_s
+code = expr.gsub("github.event_name", "ev").gsub("inputs.rehearse", "re").gsub("inputs.dry_run", "dr")
+title = ->(ev, re, dr) { eval(code) }
+cases = { %w[schedule] + [nil, nil] => ReplacedRuns::TITLE_SCHEDULED,
+          ["workflow_dispatch", false, false] => ReplacedRuns::TITLE_DISPATCH,
+          ["workflow_dispatch", false, true] => ReplacedRuns::TITLE_DRY_RUN,
+          ["workflow_dispatch", true, false] => ReplacedRuns::TITLE_REHEARSAL,
+          ["workflow_dispatch", true, true] => ReplacedRuns::TITLE_REHEARSAL }
+bad = expr.empty? ? ["no run-name"] : cases.reject { |args, want| title.call(*args) == want }.map { |args, want| "#{args.inspect} -> #{title.call(*args).inspect}, not #{want.inspect}" }
+print bad.empty? ? "yes" : bad.join("; ")' "$PROMOTE_WF")" "yes"
+# The Sunday recovery command must act: dry_run defaults to true, so a bare re-run only evaluates.
+expect_eq "RELEASING.md's Sunday recovery passes dry_run=false" "$(grep -c 'gh workflow run release-promote.yml -f dry_run=false' "$SCRIPTS/../../docs/RELEASING.md")" "1"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
