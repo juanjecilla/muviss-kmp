@@ -166,6 +166,12 @@ jobs:
           WAIT: ${{ inputs.wait_minutes }}
           VERSION: ${{ steps.branch.outputs.version }}
           BRANCH: ${{ steps.branch.outputs.name }}
+          # The union check builds its commit to read it back (union --check, never pushed), and git needs an identity
+          # to make one. This step's env only: the push step sets the App's identity in git config, which these would override.
+          GIT_AUTHOR_NAME: ship-check
+          GIT_AUTHOR_EMAIL: ship-check@users.noreply.github.com
+          GIT_COMMITTER_NAME: ship-check
+          GIT_COMMITTER_EMAIL: ship-check@users.noreply.github.com
         run: |
           # A whole number of minutes, checked before it is used in arithmetic (bash evaluates an array subscript in
           # an arithmetic expression as a command substitution, so the input must not reach it unchecked).
@@ -205,9 +211,18 @@ jobs:
                    echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
                 *) cat "$RUNNER_TEMP/union.err"; echo "::error::the union of #$N with main could not be checked; nothing was pushed"; exit 1 ;;
               esac
-              # Then the same gates as a clean merge, read on this head, except the PR-only checks that cannot run on it (#882).
+              # Then the same gates as a clean merge, read on this head (#882: the union commit itself is never checked).
               NOT_READY=""
               [ "$CHECKS" = pass ] || NOT_READY="checks are $CHECKS"
+              # Every context the rules require must be green on this head, as on the clean path (#793). A context that
+              # has not reported is not green: "no check failed" is not enough to authorize the App push.
+              RC=0
+              UNMET="$(GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" unmet "$HEAD" 2>"$RUNNER_TEMP/unmet.err")" || RC=$?
+              case "$RC" in
+                0) ;;
+                2) NOT_READY="${NOT_READY:+$NOT_READY; }not green: $(tr '\n' ' ' <<<"$UNMET")" ;;
+                *) cat "$RUNNER_TEMP/unmet.err"; echo "::error::the required checks of #$N could not be read; nothing was pushed"; exit 1 ;;
+              esac
               RC=0
               GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" approved "$N" "$HEAD" 2>"$RUNNER_TEMP/approved.err" || RC=$?
               case "$RC" in

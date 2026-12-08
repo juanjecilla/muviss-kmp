@@ -467,18 +467,19 @@ the schedule, the gates and where a fix goes.
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
 `action=ship`, a conflict whose only path is `CHANGELOG.md` is resolved without a
-hand edit, once the head is approved, its checks read `pass`, and the newest RC
-is built from it. The run builds the union of both sides (the same
+hand edit, once the head is approved, every context the rules require is green on
+that head, and the newest RC is built from it. The run builds the union of both sides (the same
 `ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
 (parents `[main, head]`, every other path the clean three-way result, the
 changelog recomputed), and pushes it to **main** as the release App with a plain
 push that holds if main moved. It never pushes to the release branch. GitHub then
 marks the PR merged, and `release.yml` should tag the merge commit (not yet run
 live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
-run's summary asks for the tag to be checked). The checks are read
-on the head the PR had before the conflict, not on the union: the PR-only
-contexts never ran on it (#882), so, as on the Sunday step (#854), the union
-commit itself gets no checks. Any other conflict holds at once, with its paths.
+run's summary asks for the tag to be checked). The required contexts are read
+on the head the PR had before the conflict, not on the union, and a context that
+has not reported on that head holds the run. The union commit itself gets no
+checks: the PR-only contexts never ran on it (#882), so, as on the Sunday step
+(#854), nothing reads it. Any other conflict holds at once, with its paths.
 `action=merge` never resolves a conflict.
 
 When a `release/X.Y.Z` PR cannot merge into main by that route (ship holds on a
@@ -490,8 +491,11 @@ merges main into the branch by hand. Nothing else does it.
    per version, each once, newest first, under main's header (the same rule as
    `ChangelogUnion`). Any other conflict is resolved by reading both sides; if the
    two sides cannot be reconciled, stop and say so on the release issue.
-3. Run the checks you can locally that CI would run for the files you touched,
-   then `git push origin release/X.Y.Z`. The release branches are checks-only
+3. Stage each resolved file and complete the merge: `git add <resolved paths>`
+   then `git commit --no-edit`. Run the checks you can locally that CI would run for
+   the files you touched, then `git push origin release/X.Y.Z`. The push sends the
+   merge commit; without the commit the ref does not move and no new CI run or RC
+   starts. The release branches are checks-only
    rulesets (no approval, no PR), so the owner's push is allowed; the push is not
    a PR, so `release-forward.yml` does not run for it, and the merge needs no
    forward (main's changes reach develop through the back-merge).
