@@ -1,0 +1,8 @@
+What's new in Muviss 1.9.0:
+- Catch-up ticks only episodes that have aired
+- A gallery picture that cannot load shows a message and retry
+- Keep scrolled content out from under the status bar and back control
+- Top bar with title and back on every screen reached from Settings and Profile
+- The disabled log button says the details could not load
+- A tick restores a removed title and joins the verdict's transaction (#1154,)
+- Bug fixes and improvements.
