@@ -22,7 +22,18 @@ module ReplacedRuns
   RELEASE_TITLE = /\ARelease \d+\.\d+\.\d+\z/
   SLUG = %r{\A[\w.-]+/[\w.-]+\z}
 
-  Run = Struct.new(:id, :workflow, :conclusion, :created_at, :url, :started, keyword_init: true)
+  # The titles release-promote.yml's run-name gives each mode (#1339 review). The runs API returns no dispatch
+  # inputs, so the title is the only record on the run of whether a dispatch was going to act. A rename in the
+  # workflow must change these too; release-scripts-test.sh checks that the run-name carries each one.
+  TITLE_SCHEDULED = "Release promote".freeze
+  TITLE_DISPATCH = "Release promote: dispatch".freeze
+  TITLE_DRY_RUN = "Release promote: dry run".freeze
+  TITLE_REHEARSAL = "Release promote: rehearsal".freeze
+  EVENTS = %w[schedule workflow_dispatch].freeze
+
+  # `event` and `title` come from the run listing; `promote_skipped` from its jobs (a rehearsal skips `promote`).
+  Run = Struct.new(:id, :workflow, :conclusion, :created_at, :url, :started, :event, :title, :promote_skipped,
+                   keyword_init: true)
 
   # The runs could not be read or written. The message says what, never a token or a URL with one.
   class Unreadable < StandardError; end
@@ -33,15 +44,33 @@ module ReplacedRuns
     [out, status.exitstatus]
   end
 
-  # A run that was cancelled before any of its jobs started, within the window, and is not the running one.
-  # A run cancelled after it started is not replaced; it ran (and its own step decides what it left undone).
+  # A run that was cancelled before any of its jobs started, within the window, is not the running one, and would
+  # have acted (a production run, see `acting?`). A run cancelled after it started is not replaced; it ran (and its
+  # own step decides what it left undone).
   module_function
 
   def replaced(runs, current_id:, now:)
     runs.select do |run|
-      run.id != current_id && run.conclusion == "cancelled" && !run.started &&
-        now >= run.created_at && now - run.created_at <= WINDOW
+      run.id != current_id && run.conclusion == "cancelled" && !run.started && !run.promote_skipped &&
+        in_window?(run.created_at, now) && acting?(run.workflow, run.event, run.title)
     end
+  end
+
+  # Inclusive: a run exactly WINDOW old is still reported.
+  def in_window?(created_at, now)
+    now >= created_at && now - created_at <= WINDOW
+  end
+
+  # Whether a run of `workflow` was going to change production, judged from the listing alone (#1339 review). The
+  # ramp has no inputs, so each of its runs acts. A release-promote schedule acts; a dispatch acts only when its
+  # title says so: a dry run and a rehearsal change nothing, and a dispatch from before the run-name has no mode on
+  # record, so it is not called missed. Any other event is not a production run.
+  def acting?(workflow, event, title)
+    return false unless EVENTS.include?(event)
+    return true if workflow == "play-rollout-ramp.yml"
+    return true if event == "schedule"
+
+    title == TITLE_DISPATCH
   end
 
   # The comment for one replaced run. The marker first, so a later run can tell it was already posted.
@@ -103,28 +132,36 @@ module ReplacedRuns
     def runs(repo, gh, now)
       ReplacedRuns::WORKFLOWS.flat_map do |workflow|
         lines = call!(gh, "api", "--paginate", "repos/#{repo}/actions/workflows/#{workflow}/runs?status=completed&per_page=50",
-                      "--jq", ".workflow_runs[]|{id,conclusion,created_at,html_url}")
+                      "--jq", ".workflow_runs[]|{id,conclusion,created_at,html_url,event,display_title}")
         lines.filter_map do |line|
           row = JSON.parse(line)
           created = Time.iso8601(row.fetch("created_at"))
-          next unless now >= created && now - created <= ReplacedRuns::WINDOW
+          # Judged from the listing before any jobs are read: an old run, or one that would not have acted (a dry
+          # run, a rehearsal), costs no call.
+          next unless ReplacedRuns.in_window?(created, now)
+          next unless ReplacedRuns.acting?(workflow, row["event"], row["display_title"])
 
-          started = row["conclusion"] == "cancelled" && started?(repo, row.fetch("id"), gh)
+          jobs = row["conclusion"] == "cancelled" ? jobs(repo, row.fetch("id"), gh) : []
           ReplacedRuns::Run.new(id: row.fetch("id"), workflow: workflow, conclusion: row["conclusion"],
-                                created_at: created, url: row["html_url"], started: started)
+                                created_at: created, url: row["html_url"], event: row["event"],
+                                title: row["display_title"], started: jobs.any? { |job| started_job?(job) },
+                                promote_skipped: jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" })
         end
       end
     rescue JSON::ParserError, KeyError, ArgumentError
       raise Unreadable, "an unreadable run listing"
     end
 
-    # A cancelled run is asked for its jobs only when it is recent, to keep the calls few. A job counts as started
-    # when it has a start time and was not skipped: a production run with no rehearsal skips its `rehearse` job, and
-    # GitHub may stamp that job with started_at although it never ran (#1339 review).
-    def started?(repo, run_id, gh)
-      jobs = call!(gh, "api", "--paginate", "repos/#{repo}/actions/runs/#{run_id}/jobs",
-                   "--jq", ".jobs[]|{started_at,conclusion}")
-      jobs.map { |line| JSON.parse(line) }.any? { |job| !job["started_at"].nil? && job["conclusion"] != "skipped" }
+    # A cancelled run's jobs, read only when it is recent and would have acted, to keep the calls few. A job counts
+    # as started when it has a start time and was not skipped: a production run skips its `rehearse` job, and GitHub
+    # stamps that skipped job with started_at although it never ran (observed live, #1339 review).
+    def jobs(repo, run_id, gh)
+      call!(gh, "api", "--paginate", "repos/#{repo}/actions/runs/#{run_id}/jobs",
+            "--jq", ".jobs[]|{name,started_at,conclusion}").map { |line| JSON.parse(line) }
+    end
+
+    def started_job?(job)
+      !job["started_at"].nil? && job["conclusion"] != "skipped"
     end
 
     # Numbers of the open issues labelled release whose title is "Release X.Y.Z".

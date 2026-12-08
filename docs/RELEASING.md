@@ -566,13 +566,19 @@ checks the beta track before it waits, so the missed promotion fails early.
   due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
   Sunday step (`dry_run` defaults to true, so a bare dispatch only evaluates; run that
   first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp.
-  A dry run records nothing. A run that finds nothing is silent; a read or
+  A dry run records nothing, and is never reported as missed: the API lists no dispatch
+  inputs, so `release-promote.yml`'s `run-name` puts the mode in the run's title (`Release
+  promote` for the schedule, `: dispatch`, `: dry run`, `: rehearsal`), and only a
+  schedule, an acting dispatch or a ramp run counts. A run whose `promote` job was
+  skipped (a rehearsal) never counts either. A run that finds nothing is silent; a read or
   write that fails is a `::warning::` and never holds a release.
   - **What it cannot detect:** a replaced run when no production run starts afterwards
     (the record waits for the next run, and a last run never records anything); a
     manual cancel, which reads the same as a replacement; a replaced run older than the
-    three-day window; anything but the two production workflows. It also cannot say
-    whether the replaced step was still due, which is the person's call.
+    three-day window; anything but the two production workflows; a `release-promote.yml`
+    dispatch from before the `run-name` existed (its mode is unknown, so it is not
+    reported). It also cannot say whether the replaced step was still due, which is the
+    person's call.
   - **Before it can be trusted:** the `actions: read` and `issues: write` the record uses
     come from the workflow's own token. A live run (a replaced run in a real queue) is
     the only proof that the listing sees a cancelled-before-start run as one; the tests

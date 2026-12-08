@@ -1,4 +1,8 @@
 name: Release promote
+# The run's title records its mode (#1339 review): the runs API returns no dispatch inputs, and
+# fastlane/replaced_runs.rb reads the title to tell a replaced production run from a dry run or a rehearsal.
+# The four strings are ReplacedRuns::TITLE_*; change both together.
+run-name: "${{ github.event_name != 'workflow_dispatch' && 'Release promote' || inputs.rehearse && 'Release promote: rehearsal' || inputs.dry_run == false && 'Release promote: dispatch' || 'Release promote: dry run' }}"
 
 # The Sunday step of the staged releases (ADR 0030). Every version in flight is
 # checked: a version in internal is promoted to open beta, and one in beta,
