@@ -831,8 +831,10 @@ It runs in three places, each with its own base:
   `origin/<base_ref>`, so develop, `release/*` and `hotfix/*` each compare with
   their own tip.
 - **A pull request into main** (pr-guards.yml's `migration-order` job, always on
-  for `main`): the release PR is the last gate before production, so it is
-  checked on its own rather than only when the supabase lane happens to run.
+  for `main`): the release PR is checked against `origin/main` on its own, rather
+  than only when the supabase lane happens to run. This is a status, not a
+  required check: main's ruleset does not list it, so a release PR whose check
+  fails can still be merged (#1396).
 - **A push** to develop, main, `release/*` or `hotfix/*` (ci.yml, `--push`): the
   base is the branch's tip before the push (`github.event.before`), so every
   commit in a multi-commit push is judged against what the branch had. A new
@@ -851,9 +853,11 @@ Limits, so nobody reads more into it than it checks:
   not require branches to be up to date (`strict_required_status_checks_policy:
   false`), so a PR can merge on a green run taken before a newer migration landed.
   The push check then fails develop's CI run, and the owner renames the file in a
-  new PR. The gate that stops a bad migration reaching production is the release
-  PR into main; the develop check only makes the drift visible early. A strict
-  ruleset would prevent it, and this change does not touch rulesets.
+  new PR. Nothing stops a bad migration reaching production today: the release
+  PR's check is not required on main (#1396), and the automatic Sunday promotion
+  does not wait for it (#1395). The develop check only makes the drift visible
+  early. A strict ruleset would prevent the develop case, and this change does
+  not touch rulesets.
 - **It judges file names, not contents or applied state.** It cannot tell that a
   migration was applied by hand to a hosted database. The pgTAP job checks the
   chain on a fresh database, not the order on a database that already ran the
@@ -861,11 +865,21 @@ Limits, so nobody reads more into it than it checks:
 - **Migrations in one push are judged against the base, not against each other.**
   A push lands atomically on develop, so no database sees one of them without the
   others.
-- **A force-push that rewrites develop** makes the previous tip unreachable from
-  the new push, so the check errors rather than comparing the wrong range.
+- **A force-push that rewrites develop** removes the previous tip from the new
+  push, and the check has two outcomes. If the checkout does not have that commit,
+  the check errors. If another ref still holds it, the check judges the migrations
+  added since the common ancestor and does not error.
+- **A later push never cancels an earlier one.** ci.yml cancels only pull-request
+  runs, and each push has its own concurrency group. A push run that a newer push
+  cancelled before its migration step ran would be judged against the wrong base,
+  or not at all, so the push check would be lost.
 - **A release PR into main is judged against main's tip when the check runs.** If
   main moves afterwards, the push to main is judged against its own previous tip,
   so the gap closes at merge time, after the fact.
+- **The automatic Sunday promotion does not run this check.**
+  `fastlane/release_promote.rb` checks the release branch head, then opens and
+  merges the release PR as the release App, which bypasses the approval. Neither
+  the PR status nor the push check is a precondition on that path (#1395).
 - **The main job and the supabase job can both run on a PR into main** (the
   supabase job only when its lane is on). The duplicate costs seconds and both
   compare with `origin/main`.

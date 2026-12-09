@@ -19,9 +19,13 @@ on:
 permissions:
   contents: read
 
+# Only a pull request run is cancelled by a newer push to the same ref. A push is never
+# cancelled or replaced: its migration check judges the push against its own
+# `github.event.before`, and a later push that cancelled it before that step ran would
+# leave the earlier push's migrations unjudged (#1334). Each push gets its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Every lane below is gated on this one, because the expensive lane is not

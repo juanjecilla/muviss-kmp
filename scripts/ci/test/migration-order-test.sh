@@ -135,5 +135,16 @@ expect_eq "a push whose previous tip is not in the checkout fails closed" \
   "$(push_check "$r" 1111111111111111111111111111111111111111)" "1"
 expect_eq "a push without a before sha is a usage error" "$(cd "$r" && "$CI/check-migration-order.sh" --push >/dev/null 2>&1; echo $?)" "1"
 
+# A push's check is judged against its own before-sha, so a later push must never cancel an earlier
+# push's run before its migration step runs (#1334). Only pull requests may be cancelled, and each
+# push gets its own concurrency group so GitHub cannot replace a queued push run either.
+echo "ci.yml concurrency keeps every push's run (#1334)"
+WORKFLOW="$CI/../../.github/workflows/ci.yml"
+conc="$(ruby -ryaml -e 'c = YAML.load_file(ARGV[0])["concurrency"]; puts c["group"], c["cancel-in-progress"].to_s' "$WORKFLOW" 2>/dev/null)"
+expect_eq "cancel-in-progress is true only for pull requests" \
+  "$(sed -n 2p <<<"$conc")" "\${{ github.event_name == 'pull_request' }}"
+expect_eq "a push gets its own group (its run_id), so no push run is cancelled or replaced" \
+  "$(sed -n 1p <<<"$conc")" "\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
