@@ -827,6 +827,26 @@ jobs:
             -destination "platform=iOS Simulator,id=$udid" \
             CODE_SIGNING_ALLOWED=NO
 
+      # The export smoke test on an iPad (#521). On an iPad the share sheet is a popover, and UIKit
+      # throws at present time unless it is anchored (#415, #186); the iPhone run above never reaches
+      # that path. Only this one test runs here, to keep the extra time small (about 4-6 minutes,
+      # mostly the iPad simulator's cold boot). It reuses the products the iPhone run built
+      # (test-without-building), so there is no second Xcode build phase and no Gradle daemon.
+      # TARGETED_DEVICE_FAMILY is "1,2", so the same app binary runs on both.
+      - name: Run the export smoke test on an iPad simulator
+        timeout-minutes: 15
+        run: |
+          # Shut the iPhone simulator down first: two booted at once roughly double what the
+          # simulator needs from the runner's RAM (#784).
+          xcrun simctl shutdown all || true
+          udid=$(scripts/ios/simulator-udid.sh iPad)
+          scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
+            -project app/iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -only-testing:iosAppUITests/MuvissSmokeUITests/testExportPresentsTheShareSheetWithoutCrashing \
+            CODE_SIGNING_ALLOWED=NO
+
       # Last step on purpose: the caches above are populated by the link and test
       # steps, so saving earlier would store a half-built ~/.konan. Only develop
       # saves (#1148): it is the default branch, so every ref restores its entry. A
