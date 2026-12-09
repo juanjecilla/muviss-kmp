@@ -11,13 +11,14 @@ require "date"
 WORKFLOW = File.expand_path("../../../.github/workflows/pr-guards.yml", __dir__)
 
 # Jobs that run on every PR base. Each one is a repo-wide policy or tooling check.
-REPO_WIDE_JOBS = %w[workflow-lint release-tooling].freeze
+REPO_WIDE_JOBS = %w[workflow-lint release-tooling sqm-collision].freeze
 
 # Jobs that guard one base. The base is named in `if:`, so they skip elsewhere.
 BASE_SCOPED_JOBS = {
   "main-source-guard" => "main",
   "release-notes-guard" => "main",
-  "landing-guard" => "develop"
+  "landing-guard" => "develop",
+  "migration-order" => "main"
 }.freeze
 
 # Check names the rulesets require (scripts/release/owner-setup.sh). Renaming a
