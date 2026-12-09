@@ -975,6 +975,53 @@ class ReleaseMergeCliTest < Minitest::Test
     assert_includes err, "usage"
   end
 
+  # #1332: the rehearsal judges drift against the head, so a main-only change holds the verdict and moves nothing.
+  def test_rehearse_holds_when_main_carries_a_change_the_branch_lacks
+    write_and_push_main_edit("app.txt", "hotfix\n")
+    code, out, _err = cli("rehearse", "1.4.0")
+    assert_equal 2, code
+    assert_includes out, "verdict: held, main has 1 change that release/1.4.0 was not built from"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main is untouched"
+  end
+
+  # #1332: drift is judged on origin's main against the candidate sha. Clean when main only carries CHANGELOG.md.
+  def test_drift_is_clean_when_main_carries_only_changelog
+    code, out, err = cli("drift", "release/1.4.0", @branch)
+    assert_equal 0, code, err
+    assert_equal "", out
+  end
+
+  def test_drift_holds_naming_a_main_only_change_the_candidate_lacks
+    write_and_push_main_edit("app.txt", "hotfix\n")
+    code, out, err = cli("drift", "release/1.4.0", @branch)
+    assert_equal 2, code
+    assert_equal "app.txt\n", out
+    assert_includes err, "held: main has 1 change that release/1.4.0 was not built from"
+    assert_includes err, "A release branch conflicts with main"
+  end
+
+  # #1369 review: the head moved H0 -> H1 while ship waited, and the checkout only has H0. drift fetches the branch,
+  # so H1 is readable and judged, rather than the run stopping on an object it cannot read.
+  def test_drift_judges_a_head_pushed_after_the_checkout
+    moved = push_a_new_branch_commit
+    code, out, err = cli("drift", "release/1.4.0", moved)
+    assert_equal 0, code, err
+    assert_equal "", out
+  end
+
+  # A branch origin does not have cannot be fetched: that is unreadable (1), never a pass.
+  def test_drift_of_a_branch_origin_lacks_is_unreadable_not_clean
+    code, out, _err = cli("drift", "hotfix/1.3.1", @branch)
+    assert_equal 1, code
+    assert_equal "", out
+  end
+
+  def test_drift_is_a_usage_error_without_a_release_or_hotfix_branch_name
+    code, _out, err = cli("drift", "main", @branch)
+    assert_equal 64, code
+    assert_includes err, "usage"
+  end
+
   private
 
   # Pushes one more commit to origin's release/1.4.0 from a second clone, as a late push to the branch would.
@@ -1016,5 +1063,127 @@ class ReleaseMergeCliTest < Minitest::Test
     raise "git #{args.join(' ')} failed: #{err}" unless status.success?
 
     out.force_encoding(Encoding::UTF_8).strip
+  end
+end
+
+# #1332: the drift hold. main may carry CHANGELOG.md and other versions' release metadata that a branch lacks;
+# anything else main carries that the candidate was not built from holds. Real repos, real merge-tree.
+class ReleaseMetadataTest < Minitest::Test
+  def test_another_versions_changelog_note_and_play_notes_are_exempt
+    assert ReleaseMerge::ReleaseMetadata.other_version?("docs/changelog/1.0.0.md", "1.1.0")
+    assert ReleaseMerge::ReleaseMetadata.other_version?("fastlane/release-notes/v1.0.0/en-US.txt", "1.1.0")
+    assert ReleaseMerge::ReleaseMetadata.other_version?("fastlane/release-notes/v1.0.0/fr-FR.txt", "1.1.0")
+  end
+
+  def test_the_version_being_shipped_is_never_exempt
+    refute ReleaseMerge::ReleaseMetadata.other_version?("docs/changelog/1.1.0.md", "1.1.0")
+    refute ReleaseMerge::ReleaseMetadata.other_version?("fastlane/release-notes/v1.1.0/en-US.txt", "1.1.0")
+  end
+
+  def test_loose_and_nested_names_are_not_exempt
+    [
+      "docs/changelog/1.0.0.md.orig",
+      "docs/changelog/1.0.01.md",
+      "docs/changelog/1.0.0.md/extra.md",
+      "docs/changelog/v1.0.0.md",
+      "docs/changelog/1.0.0.txt",
+      "fastlane/release-notes/v1.0.0x/en-US.txt",
+      "fastlane/release-notes/v1.0.01/en-US.txt",
+      "fastlane/release-notes/v1.0.0/sub/en-US.txt",
+      "fastlane/release-notes/1.0.0/en-US.txt",
+      "fastlane/release-notes/v1.0.0",
+      "app/fastlane/release-notes/v1.0.0/en-US.txt",
+      "CHANGELOG.md"
+    ].each do |path|
+      refute ReleaseMerge::ReleaseMetadata.other_version?(path, "1.1.0"), path
+    end
+  end
+end
+
+class DriftTest < Minitest::Test
+  def write(path, text)
+    full = File.join(@dir, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.write(full, text)
+  end
+
+  def git(*args)
+    out, err, status = Open3.capture3("git", *args, chdir: @dir)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.force_encoding(Encoding::UTF_8).strip
+  end
+
+  def setup
+    @dir = Dir.mktmpdir
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    write("CHANGELOG.md", "# Changelog\n\nHeader.\n\n## 1.0.0 — x\n\nold\n")
+    write("app/src.txt", "v0\n")
+    git("add", "-A"); git("commit", "-q", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "develop")
+    git("switch", "-q", "-c", "release/1.1.0")
+    write("app/feat.txt", "feature\n")
+    git("add", "-A"); git("commit", "-q", "-m", "release: 1.1.0 start")
+    @head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def repo = ReleaseMerge::Repo.new(dir: @dir)
+
+  def commit_on_main(files, message)
+    files.each { |path, text| write(path, text) }
+    git("add", "-A"); git("commit", "-q", "-m", message)
+    git("rev-parse", "HEAD")
+  end
+
+  # The normal staggered release: 1.0.0 (already merged) left its note and Play notes on main, which 1.1.0 never had.
+  def test_a_staggered_release_passes_with_only_the_previous_versions_metadata_on_main
+    commit_on_main({ "docs/changelog/1.0.0.md" => "notes\n", "fastlane/release-notes/v1.0.0/en-US.txt" => "Play\n",
+                     "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.0.0 — x\n\nold\n## 0.9.0 — y\n\nolder\n" }, "merge 1.0.0")
+    assert_equal [], repo.drift(repo.rev_parse("main"), @head, "1.1.0")
+  end
+
+  def test_a_hotfix_on_main_that_the_candidate_was_not_built_from_holds_and_is_named
+    commit_on_main({ "app/src.txt" => "v0 hotfixed\n", "docs/changelog/1.0.0.md" => "notes\n" }, "hotfix 1.0.1 merged")
+    assert_equal ["app/src.txt"], repo.drift(repo.rev_parse("main"), @head, "1.1.0")
+  end
+
+  def test_a_change_main_and_the_branch_both_carry_is_not_drift
+    commit_on_main({ "app/src.txt" => "fixed\n" }, "fix on main")
+    git("switch", "-q", "release/1.1.0")
+    write("app/src.txt", "fixed\n")
+    git("commit", "-q", "-am", "fix forwarded")
+    built = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    assert_equal [], repo.drift(repo.rev_parse("main"), built, "1.1.0")
+  end
+
+  def test_the_shipped_versions_own_metadata_on_main_holds
+    commit_on_main({ "docs/changelog/1.1.0.md" => "notes\n" }, "stray 1.1.0 note")
+    assert_equal ["docs/changelog/1.1.0.md"], repo.drift(repo.rev_parse("main"), @head, "1.1.0")
+  end
+
+  # #1369 review: an exemption matches the exact path bytes. A main-only "CHANGELOG.md " or " CHANGELOG.md" is a
+  # different file, not the changelog, and holds under its own name.
+  def test_a_path_that_only_looks_exempt_after_stripping_spaces_holds
+    paths = ["CHANGELOG.md ", " CHANGELOG.md", "docs/changelog/1.0.0.md "]
+    commit_on_main(paths.to_h { |path| [path, "x\n"] }, "lookalikes")
+    assert_equal paths.sort, repo.drift(repo.rev_parse("main"), @head, "1.1.0").sort
+  end
+
+  def test_the_drift_reason_names_the_paths_and_points_at_the_runbook
+    reason = ReleaseMerge.drift_reason(["app/src.txt"], "release/1.1.0")
+    assert_includes reason, "app/src.txt"
+    assert_includes reason, "release/1.1.0"
+    assert_includes reason, "A release branch conflicts with main"
+    assert_includes ReleaseMerge.drift_reason(%w[a b], "hotfix/1.0.1"), "2 changes"
   end
 end
