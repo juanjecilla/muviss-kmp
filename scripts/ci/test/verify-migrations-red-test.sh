@@ -49,9 +49,13 @@ v1
   || { echo "FAIL fixture: could not generate 1.db"; tail -20 "$tmp/gen.log"; exit 1; }
 
 # verify <name> <want exit>
+# A red result must be the migration check speaking (SQLDelight's diagnostic),
+# not any Gradle failure, or a transient daemon error would count as proof.
 verify() {
   "$gradlew" -p "$proj" verifyMainDbMigration --max-workers=2 -q >"$tmp/verify.log" 2>&1; got=$?
-  if { [ "$2" -eq 0 ] && [ "$got" -ne 0 ]; } || { [ "$2" -ne 0 ] && [ "$got" -eq 0 ]; }; then
+  if [ "$2" -ne 0 ] && [ "$got" -ne 0 ] && ! grep -q "fresh database looks different from migration database" "$tmp/verify.log"; then
+    echo "FAIL $1: exit $got without the verifyMigrations diagnostic"; tail -20 "$tmp/verify.log"; fail=1
+  elif { [ "$2" -eq 0 ] && [ "$got" -ne 0 ]; } || { [ "$2" -ne 0 ] && [ "$got" -eq 0 ]; }; then
     echo "FAIL $1: exit $got, wanted $2"; tail -20 "$tmp/verify.log"; fail=1
   else
     echo "ok   $1 (exit $got)"
