@@ -51,6 +51,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       ios: ${{ steps.filter.outputs.ios }}
       supabase: ${{ steps.filter.outputs.supabase }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,11 +303,11 @@ jobs:
       - name: Compile web targets (JS + Wasm) and bundle them
         run: ./gradlew compileKotlinJs compileKotlinWasmJs :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack --stacktrace
 
-      # The production Wasm bundle (wasmJsBrowserDistribution) is not built on
-      # PRs while web is deferred (#851), but it is the build that fails when
-      # the Binaryen download is missing from gradle/verification-metadata.xml
-      # (#836). Its setup task is that download, so run only that: seconds, not
-      # the optimize pass. The Kotlin plugin picks the artifact per host, so
+      # The production Wasm bundle (wasmJsBrowserDistribution) is built by the
+      # web-distribution job (#851). This step stays because it is the cheap
+      # first failure for a missing Binaryen download in
+      # gradle/verification-metadata.xml (#836): its setup task is that download,
+      # so run only that: seconds, not the optimize pass. The Kotlin plugin picks the artifact per host, so
       # this guards the Linux x86_64 one, the host this job runs on.
       - name: Binaryen download passes dependency verification
         run: ./gradlew :app:webApp:kotlinWasmBinaryenSetup --stacktrace
@@ -430,6 +431,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        # Read-only (#1148): only `build` writes Gradle caches on develop. Every entry
+        # this job would save is a multi-hundred-MB key that the other lanes never
+        # restore by name, and the 10 GB Actions cache evicts the least recently used.
+        with:
+          cache-read-only: true
 
       # Nothing in this repo configures the browser: `jsBrowserTest` uses the
       # Kotlin plugin's default karma + `karma-chrome-launcher`, which resolves
@@ -503,6 +509,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        # Read-only (#1148): only `build` writes Gradle caches on develop. Every entry
+        # this job would save is a multi-hundred-MB key that the other lanes never
+        # restore by name, and the 10 GB Actions cache evicts the least recently used.
+        with:
+          cache-read-only: true
 
       # Three steps, because they fail on different things and until EPIC 23
       # only the first existed: desktop was compiled on every PR and never
@@ -587,6 +598,38 @@ jobs:
           xvfb-run -a ./gradlew :app:desktopApp:runDistributable --stacktrace | tee run.log
           grep -q "first frame composed" run.log
 
+  # The production Wasm bundle (#851). `build` compiles and bundles the development
+  # targets on every PR, but nothing built wasmJsBrowserDistribution, so the
+  # optimize pass and the Binaryen step it runs were first exercised on develop.
+  # Its own job, because the optimize pass is the memory-hungry part and `build`
+  # has died from resource exhaustion before (see `desktop` above). Only runs when
+  # the diff can reach the web app or what it bundles (decide-lanes.sh). Pushes
+  # always run it, like every other lane.
+  web-distribution:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      # Read-only (#1148): this job reads the caches `build` writes.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Production Wasm distribution
+        run: ./gradlew :app:webApp:wasmJsBrowserDistribution --stacktrace
+
   # Everything above runs on Linux, which cannot build a single line of iOS.
   # The consequence was not theoretical: between EPIC 11 (2026-07) and this
   # job, three epics landed and the iOS app went unbuilt for two months, in
@@ -651,6 +694,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        # Read-only (#1148): only `build` writes Gradle caches on develop. Every entry
+        # this job would save is a multi-hundred-MB key that the other lanes never
+        # restore by name, and the 10 GB Actions cache evicts the least recently used.
+        with:
+          cache-read-only: true
 
       # The single most expensive thing in this file, and it was uncached.
       # `setup-gradle` above caches ~/.gradle; Kotlin/Native keeps its platform
@@ -764,10 +812,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       # Last step on purpose: the caches above are populated by the link and test
-      # steps, so saving earlier would store a half-built ~/.konan. Only push runs
-      # (develop, main, release/*, hotfix/*) save; pull_request runs never do (#1148).
+      # steps, so saving earlier would store a half-built ~/.konan. Only develop
+      # saves (#1148): it is the default branch, so every ref restores its entry. A
+      # save from main or release/* or hotfix/* is a second ~530 MB entry that only
+      # its own branch can read, and pull_request runs never save.
       - name: Save Kotlin/Native toolchain and compiler caches
-        if: github.event_name == 'push' && steps.konan.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/develop' && steps.konan.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
