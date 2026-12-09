@@ -1134,7 +1134,106 @@ git -C "$fw" switch -q --detach "$D1"
 expect_eq "a forward whose parent is not on the base waits" \
   "$(fdecide $FB develop app/muviss-release true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
-rm -rf "$fdbin"
+
+echo "forward-approve.sh release notes (#1209)"
+# forward-fix.sh drops another version's release notes on a newer line, and takes
+# the picked side of a delete/modify conflict on a note. The verifier must agree
+# with it, and hold every other difference. Real git objects, as above.
+nw="$(new_repo)"
+git -C "$nw" config rerere.enabled false
+nrev() { git -C "$nw" rev-parse "$1"; }
+nput() { mkdir -p "$nw/$(dirname "$1")"; printf '%b' "$2" >"$nw/$1"; git -C "$nw" add -- "$1"; }
+nctl() { GIT_AUTHOR_EMAIL="$APP_EMAIL" GIT_COMMITTER_EMAIL="$APP_EMAIL" git -C "$nw" "$@"; }
+nsw() { git -C "$nw" switch -q --detach "$1"; }
+nref() { git -C "$nw" update-ref "refs/remotes/origin/$1" "$2"; }
+# Stage PICK on TARGET (conflicts included) and seal it as the App, keeping PICK's author.
+nstage() { nsw "$1"; nctl cherry-pick -n "$2" >/dev/null 2>&1 || true; }
+nseal() { nctl commit -q --allow-empty -C "$1"; }
+# ndecide HEAD_REF BASE_REF HEAD_SHA ORIGINAL_SHA, against the refs set by nref.
+ndecide() {
+  (cd "$nw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR=app/muviss-release SAME_REPO=true HEAD_SHA="$3" TESTED_SHA="$3" \
+    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla \
+    FA_ORIG="$(orig_json "$4")" FA_REVIEWS="$R_OK" PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
+}
+N1=fastlane/release-notes/v1.0.0/en-US.txt
+N2=fastlane/release-notes/v1.1.0/en-US.txt
+L=docs/changelog/1.0.0.txt
+X='x\na\nb\nc\nd\ne\n'
+nput f.txt 'a\nb\nc\nd\ne\n'; nput "$N1" 'Notes one.\n'; nput "$N2" 'Notes two.\n'; nput "$L" 'Plain one.\n'
+git -C "$nw" commit -q -m "chore: init"; B0="$(nrev HEAD)"
+# The originals, merged into a release branch: O1 changes code and the 1.0.0 note,
+# O2 code and the 1.1.0 note, O4 a plain file that looks like a changelog.
+nsw "$B0"; nput f.txt 'a\nb fixed\nc\nd\ne\n'; nput "$N1" 'Notes one fixed.\n'; git -C "$nw" commit -q -m "fix: b"; O1="$(nrev HEAD)"
+nsw "$B0"; nput f.txt 'a\nb\nc\nd\ne fixed\n'; nput "$N2" 'Notes two fixed.\n'; git -C "$nw" commit -q -m "fix: e"; O2="$(nrev HEAD)"
+nsw "$B0"; nput "$L" 'Plain one fixed.\n'; git -C "$nw" commit -q -m "fix: plain"; O4="$(nrev HEAD)"
+# The targets the forwards go to.
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; R1="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; nput "$N1" 'Notes one target.\n'; git -C "$nw" commit -q -m "feat: r1 note"; R1B="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" rm -q -- "$N1"; git -C "$nw" commit -q -m "feat: r1 no 1.0.0 note"; R1C="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" rm -q -- "$N2"; git -C "$nw" commit -q -m "feat: r1 no 1.1.0 note"; R1D="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; nput "$N2" 'Notes two target.\n'; git -C "$nw" commit -q -m "feat: r1 own note"; R1F="$(nrev HEAD)"
+nsw "$B0"; nput f.txt 'a\nb other\nc\nd\ne\n'; nput "$N1" 'Notes one target.\n'; git -C "$nw" commit -q -m "feat: other b"; R1G="$(nrev HEAD)"
+nsw "$B0"; git -C "$nw" rm -q -- f.txt; git -C "$nw" commit -q -m "feat: no f"; R1E="$(nrev HEAD)"
+nsw "$B0"; git -C "$nw" rm -q -- "$N1"; git -C "$nw" commit -q -m "feat: develop has no 1.0.0 note"; D1="$(nrev HEAD)"
+# release/1.1.0 is R1. The forwards below are what forward-fix.sh commits, then variants of them.
+nref release/1.1.0 "$R1"
+nstage "$R1" "$O1"; nctl checkout -q "$R1" -- "$N1"; nseal "$O1"; F1="$(nrev HEAD)"
+nstage "$R1" "$O1"; nseal "$O1"; FKEEP="$(nrev HEAD)"
+nsw "$FKEEP"; nctl checkout -q "$R1" -- f.txt; nctl commit -q --amend --no-edit; FNOCODE="$(nrev HEAD)"
+nsw "$F1"; nput "$N1" 'Hand edit.\n'; nctl commit -q --amend --no-edit; FWRONG="$(nrev HEAD)"
+nsw "$F1"; nput extra.txt 'extra\n'; nctl commit -q --amend --no-edit; FEXTRA="$(nrev HEAD)"
+nstage "$R1" "$O2"; nseal "$O2"; F6="$(nrev HEAD)"
+nstage "$R1" "$O2"; nctl checkout -q "$R1" -- "$N2"; nseal "$O2"; FN5="$(nrev HEAD)"
+nstage "$R1" "$O4"; nctl checkout -q "$R1" -- "$L"; nseal "$O4"; FLIKE="$(nrev HEAD)"
+nstage "$R1B" "$O1"; nctl checkout -q --ours -- "$N1"; nctl add -- "$N1"; nseal "$O1"; F2="$(nrev HEAD)"
+nstage "$R1C" "$O1"; nctl rm -q -- "$N1"; nseal "$O1"; F3="$(nrev HEAD)"
+nstage "$R1D" "$O2"; nctl checkout -q --theirs -- "$N2"; nctl add -- "$N2"; nseal "$O2"; F5="$(nrev HEAD)"
+nstage "$R1F" "$O2"; nctl checkout -q --ours -- "$N2"; nctl add -- "$N2"; nseal "$O2"; FUU_SAME="$(nrev HEAD)"
+nstage "$R1G" "$O1"; nctl checkout -q --ours -- f.txt "$N1"; nctl add -- f.txt "$N1"; nseal "$O1"; FUU_CODE="$(nrev HEAD)"
+nstage "$R1E" "$O1"; nctl rm -q -- f.txt; nctl checkout -q "$R1E" -- "$N1"; nseal "$O1"; FDU_CODE="$(nrev HEAD)"
+nstage "$D1" "$O1"; nctl checkout -q --theirs -- "$N1"; nctl add -- "$N1"; nseal "$O1"; FDU_DEV="$(nrev HEAD)"
+nstage "$D1" "$O1"; nctl rm -q -- "$N1"; nseal "$O1"; FDU_DEV_DROP="$(nrev HEAD)"
+
+# Positives: the forward is the original's change, with the notes as forward-fix.sh leaves them.
+expect_eq "a notes-carrying forward into a newer release line merges without the other version's note" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$F1" "$O1")" "merge"
+expect_eq "another version's note edited on the target is kept as the target has it (a conflict)" \
+  "$(nref release/1.1.0 "$R1B"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$F2" "$O1")" "merge"
+expect_eq "another version's note the target deleted stays deleted" \
+  "$(nref release/1.1.0 "$R1C"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$F3" "$O1")" "merge"
+expect_eq "a note the target deleted (develop never had it) takes the picked side" \
+  "$(nref develop "$D1"; ndecide forward/pr-1-to-develop develop "$FDU_DEV" "$O1")" "merge"
+expect_eq "the same-version note the target deleted takes the picked side" \
+  "$(nref release/1.1.0 "$R1D"; ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$F5" "$O2")" "merge"
+expect_eq "the same-version note is kept on its own line" \
+  "$(nref release/1.1.0 "$R1"; ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$F6" "$O2")" "merge"
+expect_eq "develop takes every version's note, so the plain forward merges" \
+  "$(nref develop "$R1"; ndecide forward/pr-1-to-develop develop "$FKEEP" "$O1")" "merge"
+
+# Holds: a forward that differs from the rules, in any other way, still waits.
+nref release/1.1.0 "$R1"
+expect_eq "a forward that keeps another version's note on a newer line waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FKEEP" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a forward that drops the code change and keeps the note waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FNOCODE" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a forward whose note a person edited waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FWRONG" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a forward with an extra file beside the notes waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FEXTRA" "$O1" | cut -d: -f1)" "hold"
+expect_eq "the same-version note dropped from a forward waits" \
+  "$(ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$FN5" "$O2" | cut -d: -f1)" "hold"
+expect_eq "a changelog-like file that is not a release note is not dropped" \
+  "$(ndecide forward/pr-4-to-release-1.1.0 release/1.1.0 "$FLIKE" "$O4" | cut -d: -f1)" "hold"
+expect_eq "a same-version note both sides changed still waits" \
+  "$(nref release/1.1.0 "$R1F"; ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$FUU_SAME" "$O2" | cut -d: -f1)" "hold"
+expect_eq "another version's note conflicting beside a code conflict waits" \
+  "$(nref release/1.1.0 "$R1G"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FUU_CODE" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a code file the target deleted (delete/modify) waits" \
+  "$(nref release/1.1.0 "$R1E"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FDU_CODE" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a develop note the forward dropped instead of taking the picked side waits" \
+  "$(nref develop "$D1"; ndecide forward/pr-1-to-develop develop "$FDU_DEV_DROP" "$O1" | cut -d: -f1)" "hold"
+nref release/1.1.0 "$R1"
+rm -rf "$fdbin" "$nw"
 
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
