@@ -19,9 +19,13 @@ on:
 permissions:
   contents: read
 
+# Only a pull request run is cancelled by a newer push to the same ref. A push is never
+# cancelled or replaced: its migration check judges the push against its own
+# `github.event.before`, and a later push that cancelled it before that step ran would
+# leave the earlier push's migrations unjudged (#1334). Each push gets its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Every lane below is gated on this one, because the expensive lane is not
@@ -51,6 +55,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       ios: ${{ steps.filter.outputs.ios }}
       supabase: ${{ steps.filter.outputs.supabase }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,15 +90,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The migration-order check compares with origin/develop (#727).
+          # The migration-order check compares with the PR base or the pre-push tip (#727, #1281).
           fetch-depth: 0
 
-      # A migration this change adds must sort after develop's newest (#727). The
+      # A migration this change adds must sort after its base's newest (#727). The
       # test proves the check itself, so the check is not trusted on its own.
-      - name: Migrations sort after develop's
+      # A PR is judged against its base; a push (develop, main, release/*, hotfix/*) against the
+      # branch's tip before the push (#1281). Judging a push against itself passed vacuously.
+      - name: Migrations sort after their base's
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           scripts/ci/test/migration-order-test.sh
-          scripts/ci/check-migration-order.sh origin/develop
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            scripts/ci/check-migration-order.sh "origin/$BASE_REF"
+          else
+            scripts/ci/check-migration-order.sh --push "$BEFORE_SHA"
+          fi
 
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
@@ -292,11 +307,11 @@ jobs:
       - name: Compile web targets (JS + Wasm) and bundle them
         run: ./gradlew compileKotlinJs compileKotlinWasmJs :app:webApp:jsBrowserDevelopmentWebpack :app:webApp:wasmJsBrowserDevelopmentWebpack --stacktrace
 
-      # The production Wasm bundle (wasmJsBrowserDistribution) is not built on
-      # PRs while web is deferred (#851), but it is the build that fails when
-      # the Binaryen download is missing from gradle/verification-metadata.xml
-      # (#836). Its setup task is that download, so run only that: seconds, not
-      # the optimize pass. The Kotlin plugin picks the artifact per host, so
+      # The production Wasm bundle (wasmJsBrowserDistribution) is built by the
+      # web-distribution job (#851). This step stays because it is the cheap
+      # first failure for a missing Binaryen download in
+      # gradle/verification-metadata.xml (#836): its setup task is that download,
+      # so run only that: seconds, not the optimize pass. The Kotlin plugin picks the artifact per host, so
       # this guards the Linux x86_64 one, the host this job runs on.
       - name: Binaryen download passes dependency verification
         run: ./gradlew :app:webApp:kotlinWasmBinaryenSetup --stacktrace
@@ -420,6 +435,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        # Read-only (#1148): only `build` writes Gradle caches on develop. Every entry
+        # this job would save is a multi-hundred-MB key that the other lanes never
+        # restore by name, and the 10 GB Actions cache evicts the least recently used.
+        with:
+          cache-read-only: true
 
       # Nothing in this repo configures the browser: `jsBrowserTest` uses the
       # Kotlin plugin's default karma + `karma-chrome-launcher`, which resolves
@@ -493,6 +513,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        # Read-only (#1148): only `build` writes Gradle caches on develop. Every entry
+        # this job would save is a multi-hundred-MB key that the other lanes never
+        # restore by name, and the 10 GB Actions cache evicts the least recently used.
+        with:
+          cache-read-only: true
 
       # Three steps, because they fail on different things and until EPIC 23
       # only the first existed: desktop was compiled on every PR and never
@@ -577,6 +602,38 @@ jobs:
           xvfb-run -a ./gradlew :app:desktopApp:runDistributable --stacktrace | tee run.log
           grep -q "first frame composed" run.log
 
+  # The production Wasm bundle (#851). `build` compiles and bundles the development
+  # targets on every PR, but nothing built wasmJsBrowserDistribution, so the
+  # optimize pass and the Binaryen step it runs were first exercised on develop.
+  # Its own job, because the optimize pass is the memory-hungry part and `build`
+  # has died from resource exhaustion before (see `desktop` above). Only runs when
+  # the diff can reach the web app or what it bundles (decide-lanes.sh). Pushes
+  # always run it, like every other lane.
+  web-distribution:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      # Read-only (#1148): this job reads the caches `build` writes.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Production Wasm distribution
+        run: ./gradlew :app:webApp:wasmJsBrowserDistribution --stacktrace
+
   # Everything above runs on Linux, which cannot build a single line of iOS.
   # The consequence was not theoretical: between EPIC 11 (2026-07) and this
   # job, three epics landed and the iOS app went unbuilt for two months, in
@@ -641,6 +698,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        # Read-only (#1148): only `build` writes Gradle caches on develop. Every entry
+        # this job would save is a multi-hundred-MB key that the other lanes never
+        # restore by name, and the 10 GB Actions cache evicts the least recently used.
+        with:
+          cache-read-only: true
 
       # The single most expensive thing in this file, and it was uncached.
       # `setup-gradle` above caches ~/.gradle; Kotlin/Native keeps its platform
@@ -747,17 +809,55 @@ jobs:
         timeout-minutes: 20
         run: |
           udid=$(scripts/ios/simulator-udid.sh)
-          xcodebuild test \
+          # Build the test bundles first. The app's "Compile Kotlin Framework" build phase
+          # runs ./gradlew, so anything that builds must come before the daemons are stopped.
+          xcodebuild build-for-testing \
+            -project app/iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -destination "platform=iOS Simulator,id=$udid" \
+            CODE_SIGNING_ALLOWED=NO
+          # The link steps leave the Gradle daemon (5 GiB ceiling) and the Kotlin
+          # daemon (6 GiB) alive. Stop them so the simulator starts with the
+          # runner's memory to itself: the UI tests died in app.launch() with
+          # "Timed out while acquiring background assertion" (#784, develop run
+          # 47358022802), and the sampler below records whether RAM is tight here.
+          ./gradlew --stop
+          pkill -f KotlinCompileDaemon || true
+          # test-without-building skips build phases, so no Gradle daemon is started again
+          # before the UI tests launch.
+          scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
             -project app/iosApp/iosApp.xcodeproj \
             -scheme iosApp \
             -destination "platform=iOS Simulator,id=$udid" \
             CODE_SIGNING_ALLOWED=NO
 
+      # The export smoke test on an iPad (#521). On an iPad the share sheet is a popover, and UIKit
+      # throws at present time unless it is anchored (#415, #186); the iPhone run above never reaches
+      # that path. Only this one test runs here, to keep the extra time small (about 4-6 minutes,
+      # mostly the iPad simulator's cold boot). It reuses the products the iPhone run built
+      # (test-without-building), so there is no second Xcode build phase and no Gradle daemon.
+      # TARGETED_DEVICE_FAMILY is "1,2", so the same app binary runs on both.
+      - name: Run the export smoke test on an iPad simulator
+        timeout-minutes: 15
+        run: |
+          # Shut the iPhone simulator down first: two booted at once roughly double what the
+          # simulator needs from the runner's RAM (#784).
+          xcrun simctl shutdown all || true
+          udid=$(scripts/ios/simulator-udid.sh iPad)
+          scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
+            -project app/iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -only-testing:iosAppUITests/MuvissSmokeUITests/testExportPresentsTheShareSheetWithoutCrashing \
+            CODE_SIGNING_ALLOWED=NO
+
       # Last step on purpose: the caches above are populated by the link and test
-      # steps, so saving earlier would store a half-built ~/.konan. Only push runs
-      # (develop, main, release/*, hotfix/*) save; pull_request runs never do (#1148).
+      # steps, so saving earlier would store a half-built ~/.konan. Only develop
+      # saves (#1148): it is the default branch, so every ref restores its entry. A
+      # save from main or release/* or hotfix/* is a second ~530 MB entry that only
+      # its own branch can read, and pull_request runs never save.
       - name: Save Kotlin/Native toolchain and compiler caches
-        if: github.event_name == 'push' && steps.konan.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/develop' && steps.konan.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan

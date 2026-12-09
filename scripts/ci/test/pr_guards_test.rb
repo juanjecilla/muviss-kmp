@@ -17,7 +17,8 @@ REPO_WIDE_JOBS = %w[workflow-lint release-tooling].freeze
 BASE_SCOPED_JOBS = {
   "main-source-guard" => "main",
   "release-notes-guard" => "main",
-  "landing-guard" => "develop"
+  "landing-guard" => "develop",
+  "migration-order" => "main"
 }.freeze
 
 # Check names the rulesets require (scripts/release/owner-setup.sh). Renaming a

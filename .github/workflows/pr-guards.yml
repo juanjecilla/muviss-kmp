@@ -62,6 +62,22 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: scripts/release/check-release-notes.sh "${HEAD_REF#*/}" --final
 
+  # The release PR into main is the last gate before production (#1281). A push to
+  # develop is checked after the fact (the ruleset is not strict, so a stale green PR
+  # can land); this one runs before anything reaches main. It is cheap: git only.
+  migration-order:
+    name: Migrations sort after main's newest
+    if: github.base_ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Migrations this PR adds sort after main's newest
+        run: scripts/ci/check-migration-order.sh origin/main
+
   # Every free, user-visible feature reaches the landing (website/) in the PR
   # that ships it. The landing deploys from `main` only, so muvissapp.com then
   # goes live with exactly what a release ships. A `feat` PR that changes a
