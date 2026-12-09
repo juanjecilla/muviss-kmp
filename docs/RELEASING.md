@@ -818,6 +818,102 @@ it approves once every comment it made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
 
+### Migration order (#727, #1281)
+
+`scripts/ci/check-migration-order.sh` fails a change that adds a migration to
+`supabase/migrations` with a timestamp at or before the newest one on its base.
+Supabase applies the files in name order, so such a migration is applied out of
+order on any database that already has the newer one.
+
+It runs in three places, each with its own base:
+
+- **A pull request** (ci.yml's `supabase` job, on the supabase lane): the base is
+  `origin/<base_ref>`, so develop, `release/*` and `hotfix/*` each compare with
+  their own tip.
+- **A pull request into main** (pr-guards.yml's `migration-order` job, always on
+  for `main`): the release PR is checked against `origin/main` on its own, rather
+  than only when the supabase lane happens to run. This is a status, not a
+  required check: main's ruleset does not list it, so a release PR whose check
+  fails can still be merged (#1396).
+- **A push** to develop, main, `release/*` or `hotfix/*` (ci.yml, `--push`): the
+  base is the branch's tip before the push (`github.event.before`), so every
+  commit in a multi-commit push is judged against what the branch had. A new
+  branch (all-zero before) is judged against `origin/develop`, the branch it is
+  cut from. Comparing a push with its own tip adds nothing and passes, which is
+  what the check did on develop before #1281.
+
+Every path fails closed: a base that is not a commit in the checkout (a
+force-pushed tip that was garbage-collected, a missing fetch depth) is an error,
+never an empty comparison. `scripts/ci/test/migration-order-test.sh` proves the
+red and green cases on throwaway repositories, including the race below.
+
+Limits, so nobody reads more into it than it checks:
+
+- **It is a signal after a develop merge, not a block.** develop's ruleset does
+  not require branches to be up to date (`strict_required_status_checks_policy:
+  false`), so a PR can merge on a green run taken before a newer migration landed.
+  The push check then fails develop's CI run, and the owner renames the file in a
+  new PR. Nothing stops a bad migration reaching production today: the release
+  PR's check is not required on main (#1396), and the automatic Sunday promotion
+  does not wait for it (#1395). The develop check only makes the drift visible
+  early. A strict ruleset would prevent the develop case, and this change does
+  not touch rulesets.
+- **It judges file names, not contents or applied state.** It cannot tell that a
+  migration was applied by hand to a hosted database. The pgTAP job checks the
+  chain on a fresh database, not the order on a database that already ran the
+  newer one.
+- **Migrations in one push are judged against the base, not against each other.**
+  A push lands atomically on develop, so no database sees one of them without the
+  others.
+- **A force-push that rewrites develop** removes the previous tip from the new
+  push, and the check has two outcomes. If the checkout does not have that commit,
+  the check errors. If another ref still holds it, the check judges the migrations
+  added since the common ancestor and does not error.
+- **A later push never cancels an earlier one.** ci.yml cancels only pull-request
+  runs, and each push has its own concurrency group. A push run that a newer push
+  cancelled before its migration step ran would be judged against the wrong base,
+  or not at all, so the push check would be lost.
+- **A release PR into main is judged against main's tip when the check runs.** If
+  main moves afterwards, the push to main is judged against its own previous tip,
+  so the gap closes at merge time, after the fact.
+- **The automatic Sunday promotion does not run this check.**
+  `fastlane/release_promote.rb` checks the release branch head, then opens and
+  merges the release PR as the release App, which bypasses the approval. Neither
+  the PR status nor the push check is a precondition on that path (#1395).
+- **The main job and the supabase job can both run on a PR into main** (the
+  supabase job only when its lane is on). The duplicate costs seconds and both
+  compare with `origin/main`.
+
+### Renaming a migration
+
+A migration's version is its timestamp prefix, and the database records that
+version when it applies the file. So renaming a file changes the version the
+history holds. `supabase db push` applies pending files in name order, and a
+failed run can leave the older file recorded and the newer one not, so the first
+step is always to read every database's history before the file moves.
+
+1. **List each database's history.** `supabase migration list --linked` shows
+   the linked project; `supabase migration list --db-url <url>` shows any other
+   database (the URL carries the password: percent-encode it and never paste it
+   into a log, a comment or the shell history). A version with a Local entry and
+   an empty Remote column is not applied on that database.
+2. **Find the old version** in the Remote column of every database a migration
+   can reach. A database that cannot be listed counts as applied until it is
+   listed.
+3. **Take the case that matches.**
+
+| State of the old version X | Rename X? | What to do |
+|---|---|---|
+| Not applied on any database (a held migration that never deployed) | yes | Rename it to a timestamp after the newest migration, commit. No history changes; `db push` applies it in the new order. |
+| Applied on some database, not on others (for example develop ran X, then the newer migration N failed, so X is recorded and N is not) | no | Keep X's name. Renaming it leaves X's version recorded with no file, and later `db push` runs fail on that mismatch. Fix forward: put any remaining change in a new migration with a timestamp after N, and leave X where it is. |
+| Applied on every database | no | Never rename it. Any later change goes in a new migration. |
+| Applied, and its effects are reverted by hand on that database | yes, on that database only | Run `supabase migration repair --status reverted X` (it changes the history table and runs no SQL), rename, then `db push` applies the new version. This runs X's SQL again under the new name, so it is valid only if the SQL is idempotent or the effects are verifiably gone. |
+| Effects already present, the new name must be recorded without rerunning SQL | yes, after the rename | Confirm by hand that every effect is present, then `supabase migration repair --status applied <new-version>` on that database. Never repair a version whose effects you have not checked. |
+
+When in doubt, do not rename. An applied migration is never moved; a
+correction is a new migration, and the order check (above) judges that new
+file against the newest migration on its base.
+
 ### Back-merges (#890)
 
 `release.yml` opens `back-merge/vX.Y.Z → develop` as the release App. `develop`
