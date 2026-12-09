@@ -44,12 +44,14 @@ module IosTrain
     track = ReleaseStages.ios_of(state)
     return nil unless track
 
+    # An unreadable date reads as nil here, so the step is not due; the promote run holds the version and says why first.
     case track["stage"]
     when INTERNAL
-      state["beta_on"] && today >= Date.iso8601(state["beta_on"]) ? :beta : nil
+      beta = ReleaseStages.marker_date(state["beta_on"])
+      beta && today >= beta ? :beta : nil
     when BETA
-      done = track["beta_done_on"]
-      done && today >= ReleaseStages.production_on(Date.iso8601(done)) ? :production : nil
+      done = ReleaseStages.marker_date(track["beta_done_on"])
+      done && today >= ReleaseStages.production_on(done) ? :production : nil
     end
   end
 
@@ -138,6 +140,8 @@ module IosTrain
   def ramp_decision(gate_hold:, phased:, track:, today:)
     ramp = (track && track["ramp"]) || {}
     return { action: :none, reason: "the phased release state could not be read" } if phased.nil?
+    hold = unreadable_pause(track)
+    return hold if hold
 
     if phased == PHASED_PAUSED
       if ramp["paused_by"] == "gate" && gate_hold.nil?
@@ -168,8 +172,21 @@ module IosTrain
   # Days already paused before today, across every pause of this version.
   def paused_days_used(ramp, today)
     total = ramp["paused_days"].to_i
-    total += (today - Date.iso8601(ramp["paused_on"])).to_i if ramp["paused_on"] && ramp["paused_by"]
+    paused_on = ReleaseStages.marker_date(ramp["paused_on"])
+    total += (today - paused_on).to_i if paused_on && ramp["paused_by"]
     total
+  end
+
+  # A recorded pause whose paused_on does not read cannot be counted against Apple's budget, so nothing is
+  # paused or resumed on it (fail closed): the decision holds, and says which date to fix. nil when it reads,
+  # or when no pause is recorded (then no date is read at all).
+  def unreadable_pause(track)
+    ramp = (track && track["ramp"]) || {}
+    # `false` is a recorded value, not an absent one: only nil means no date was written.
+    return nil unless ramp["paused_by"] && !ramp["paused_on"].nil?
+    return nil if ReleaseStages.marker_date(ramp["paused_on"])
+
+    { action: :hold, reason: "the phased release's paused_on #{ramp['paused_on'].inspect} is not a real date, so its paused days cannot be counted; fix the marker" }
   end
 
   # The owner's brake (app-store-brake.yml). `pause` is refused unless the release
@@ -177,6 +194,9 @@ module IosTrain
   def brake_decision(action:, phased:, track:, today:)
     ramp = (track && track["ramp"]) || {}
     paused = phased.to_s == PHASED_PAUSED
+    hold = unreadable_pause(track)
+    return hold if hold && %w[pause resume].include?(action)
+
     case action
     when "pause"
       return { action: :none, reason: "already paused" } if paused

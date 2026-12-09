@@ -45,6 +45,11 @@ class IosPromotion
     records.map do |issue, state|
       next nil if only && state["version"] != only
 
+      unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::IOS_DATE_KEYS)
+      if unreadable
+        hold!(issue, state, [unreadable])
+        next Outcome.new(state["version"], nil, :held, [unreadable])
+      end
       step = IosTrain.due_step(state, @today)
       next Outcome.new(state["version"], nil, :not_due, []) unless step
 
@@ -91,7 +96,7 @@ class IosPromotion
       decision = IosTrain.ramp_decision(gate_hold: gate, phased: phased && phased["state"], track: track, today: @today)
       next Outcome.new(version, :ramp, :not_due, []) if decision[:action] == :none
 
-      if decision[:action] == :budget
+      if %i[budget hold].include?(decision[:action])
         hold!(issue, state, [decision[:reason]], :ios)
         next Outcome.new(version, :ramp, :held, [decision[:reason]])
       end
@@ -126,7 +131,7 @@ class IosPromotion
     @out.puts "#{version}: #{decision[:action]} (#{decision[:reason]})"
     return Outcome.new(version, :brake, decision[:action], [decision[:reason]]) if decision[:action] == :none || !@apply
 
-    if decision[:action] == :budget
+    if %i[budget hold].include?(decision[:action])
       hold!(issue, state, [decision[:reason]], :ios)
       return Outcome.new(version, :brake, :held, [decision[:reason]])
     end
