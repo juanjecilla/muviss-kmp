@@ -230,6 +230,9 @@ jobs:
       # ci.yml's lane filter must fail open (#490): proved on throwaway repositories.
       - name: CI lane filter fails open
         run: scripts/ci/test/decide-lanes-test.sh
+      # Review-bot threads become issues on merge (#1202, #1362): fixtures and a fake gh, never a real PR.
+      - name: Review threads to issues
+        run: scripts/ci/test/review-bridge-test.sh
       # Play's field limits (title 30, short 80, full 4000 characters) on every
       # listing locale, on the PR that edits the copy rather than at the next
       # release cut (#76).
