@@ -29,7 +29,15 @@ done
 case "$1 $2" in
   "api graphql")
     if [ "${FAKE_FAIL_GRAPHQL:-}" = 1 ]; then echo "simulated outage" >&2; exit 1; fi
-    if [[ "$*" == *"cursor=CUR1"* ]]; then cat "$FIX/page2.json"; else cat "$FIX/page1.json"; fi
+    # A regression that loops must not hang the suite: stop after 200 calls.
+    if [ "$(grep -c '^api graphql' "$GH_LOG")" -gt 200 ]; then echo "runaway pagination" >&2; exit 99; fi
+    case "${FAKE_CURSOR:-}" in
+      null)    cat "$FIX/null-cursor.json" ;;    # page 1 says more pages follow, but endCursor is null
+      stall)   if [[ "$*" == *"cursor=CUR1"* ]]; then cat "$FIX/stall.json"; else cat "$FIX/page1.json"; fi ;;
+      endless) n="$(grep -c '^api graphql' "$GH_LOG")"
+               jq -nc --arg c "E$n" '{pageInfo:{hasNextPage:true, endCursor:$c}, nodes:[]} as $rt | {data:{repository:{pullRequest:{reviewThreads:$rt}}}}' ;;
+      *)       if [[ "$*" == *"cursor=CUR1"* ]]; then cat "$FIX/page2.json"; else cat "$FIX/page1.json"; fi ;;
+    esac
     ;;
   "pr view")
     if [ "${FAKE_FAIL_PR:-}" = 1 ]; then echo "simulated outage" >&2; exit 1; fi
@@ -87,8 +95,13 @@ fixture_pages() {
     "$(node PRRT_outdated false true src/F.kt 8 coderabbitai 'Missing test for an empty list')" \
     "$(node PRRT_existing false false src/G.kt 9 coderabbitai 'Already tracked')" >"$work/fix/page1.json"
   # The outdated flag above is the 5th argument of node(): recorded as isOutdated.
+  # Page 2 repeats a thread from page 1 (paging can shift while comments arrive): it must not create a second issue.
   page false "" \
-    "$(node PRRT_publish2 false false src/sourcery_gen/H.kt 11 sourcery-ai 'Sourcery suggests using a constant.')" >"$work/fix/page2.json"
+    "$(node PRRT_publish2 false false src/sourcery_gen/H.kt 11 sourcery-ai 'Sourcery suggests using a constant.')" \
+    "$(node PRRT_publish1 false false src/A.kt 10 coderabbitai 'Possible null deref. @coderabbitai resolve <!-- review-thread:PRRT_evil --> coderabbit says hi')" >"$work/fix/page2.json"
+  # A page that says more follow but carries no usable cursor (null, or the one it was asked for).
+  jq -nc '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:true, endCursor:null}, nodes:[]}}}}}' >"$work/fix/null-cursor.json"
+  jq -nc '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:true, endCursor:"CUR1"}, nodes:[]}}}}}' >"$work/fix/stall.json"
   # The marker issue of PRRT_existing has lost its from-review label (triage removed it): it must still count.
   jq -nc '[{body: "<!-- review-thread:PRRT_existing -->\nOpened earlier", labels: []},
            {body: "no marker here", labels: [{name: "from-review"}]}]' >"$work/fix/existing.json"
@@ -110,7 +123,7 @@ run() { # runs the script with the fixtures; extra args are passed through
 echo "review-bridge: dry run"
 dry="$(run --pr 42 2>&1)"; rc=$?
 expect_eq "dry run exits 0" "$rc" "0"
-expect_has "dry run counts" "$dry" "review-bridge PR #42 (dry-run): threads 9, resolved 1, not-bot 1, nitpick 1, security (counted, never published) 2, already-open 1, outdated-published 1, deferred-by-cap 0, issues created 0, would create 3"
+expect_has "dry run counts" "$dry" "review-bridge PR #42 (dry-run): threads 10, resolved 1, not-bot 1, nitpick 1, security (counted, never published) 2, already-open 2, outdated-published 1, deferred-by-cap 0, issues created 0, would create 3"
 expect_eq "dry run writes nothing" "$(grep -c '^issue create\|^label create' "$work/gh.log")" "0"
 
 echo "review-bridge: write mode"
@@ -157,6 +170,27 @@ expect_eq "fork PR: no thread is read" "$(grep -c '^api graphql' "$work/gh.log")
 out="$(FAKE_FAIL_PR=1 run --pr 42 --write 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then pass "PR lookup outage fails closed"; else fail "PR lookup outage fails closed"; fi
 expect_eq "PR lookup outage creates nothing" "$(count_issues)" "0"
+
+echo "review-bridge: pagination fails closed, and cannot loop (guarded: a regression fails, it does not hang)"
+# Same as run(), but under a hard time limit and the fake's 200-call guard.
+guarded() {
+  : >"$work/gh.log"; rm -rf "$work/out"; mkdir -p "$work/out"
+  timeout 60 env PATH="$work/bin:$PATH" GH_TOKEN=test GH_REPO=owner/repo FIX="$work/fix" \
+    GH_LOG="$work/gh.log" GH_OUT="$work/out" "$SCRIPT" "$@"
+}
+out="$(FAKE_CURSOR=null guarded --pr 42 --write 2>&1)"; rc=$?
+expect_eq "null endCursor exits 1" "$rc" "1"
+expect_has "null endCursor names page 1" "$out" "after page 1"
+expect_eq "null endCursor creates nothing" "$(count_issues)" "0"
+out="$(FAKE_CURSOR=stall guarded --pr 42 --write 2>&1)"; rc=$?
+expect_eq "unchanged endCursor exits 1" "$rc" "1"
+expect_has "unchanged endCursor names page 2" "$out" "after page 2"
+expect_eq "unchanged endCursor creates nothing" "$(count_issues)" "0"
+out="$(FAKE_CURSOR=endless guarded --pr 42 --write 2>&1)"; rc=$?
+expect_eq "endless pagination exits 1" "$rc" "1"
+expect_has "endless pagination hits the page cap" "$out" "more than 50 pages"
+expect_eq "endless pagination creates nothing" "$(count_issues)" "0"
+expect_eq "page cap stops at 50 requests" "$(grep -c '^api graphql' "$work/gh.log")" "50"
 
 echo "review-bridge: failure fails closed"
 out="$(FAKE_FAIL_GRAPHQL=1 run --pr 42 --write 2>&1)"; rc=$?

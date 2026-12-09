@@ -78,16 +78,30 @@ if [ "$merged" != true ] || [ "$cross" != false ]; then
 fi
 
 # 1. Every review thread of the PR, all pages. A failed call fails the run (no partial read).
+# The loop ends only on a page without hasNextPage, and every continuation must name a new cursor:
+# a missing, null or repeated endCursor fails at once, and max_pages bounds the rest (a cycle of
+# cursors could otherwise repeat forever). Standalone runs have no workflow timeout to stop them.
+max_pages=50
 cursor=""
+page_no=0
 while :; do
+  page_no=$((page_no + 1))
+  if [ "$page_no" -gt "$max_pages" ]; then
+    echo "::error::more than $max_pages pages of review threads; refusing to continue, nothing was written" >&2
+    exit 1
+  fi
   if [ -z "$cursor" ]; then cursor_arg=(-F cursor=null); else cursor_arg=(-f "cursor=$cursor"); fi
   page="$(gh api graphql -f query="$QUERY" -F owner="$owner" -F name="$name" -F number="$pr" "${cursor_arg[@]}")"
   jq -c '.data.repository.pullRequest.reviewThreads.nodes[]' <<<"$page" >>"$threads"
   if [ "$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage' <<<"$page")" != "true" ]; then
     break
   fi
-  cursor="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor' <<<"$page")"
-  [ -n "$cursor" ] || { echo "::error::pagination cursor missing" >&2; exit 1; }
+  next="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' <<<"$page")"
+  if [ -z "$next" ] || [ "$next" = "$cursor" ]; then
+    echo "::error::review thread pagination stalled after page $page_no: the next cursor is missing or unchanged; nothing was written" >&2
+    exit 1
+  fi
+  cursor="$next"
 done
 
 # 2. Markers of the issues already opened, whatever their labels or state: triage may have removed
@@ -197,6 +211,8 @@ while IFS= read -r row; do
   else
     n_would=$((n_would + 1))
   fi
+  # Remember it for the rest of this run: a thread repeated by paging must not open a second issue.
+  printf '%s\n' "$marker" >>"$existing"
 done <"$work/classified.jsonl"
 
 summary="review-bridge PR #$pr ($mode): threads $n_total, resolved $n_resolved, not-bot $n_notbot, nitpick $n_nitpick, security (counted, never published) $n_security, already-open $n_existing, outdated-published $n_outdated, deferred-by-cap $n_deferred, issues created $n_created, would create $n_would"
