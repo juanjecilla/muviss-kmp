@@ -18,7 +18,9 @@ where the gates live.
    exactly like `SYNC_ENABLED` (ADR 0007) and folded into
    `SyncAvailability.isBackgroundAvailable()` (which is `isConfigured() &&
    SYNC_BACKGROUND_ENABLED`). Release CI sets none of them, so the feature ships
-   dark. When false the Profile screen renders no switch at all, the same rule
+   dark. *Amended 2026-11-29 (#1158):* release CI now sets both, and Remote
+   Config's `syncEnabled` keeps sync dark instead (ADR 0018 and ADR 0019
+   amendments). When false the Profile screen renders no switch at all, the same rule
    ADR 0018 set for `Unavailable`.
 2. **A per-device switch**, `FeatureFlags.syncAutomatically`, stored in
    `appSettings.syncAutomatically` (the column came with EPIC 39's `9.sqm`, so
