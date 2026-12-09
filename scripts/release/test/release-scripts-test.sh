@@ -1235,6 +1235,13 @@ expect_eq "a develop note the forward dropped instead of taking the picked side 
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
+echo "release-forward.yml runs the script from the base revision (ci hardening)"
+fwd="$REPO_ROOT/.github/workflows/release-forward.yml"
+expect_eq "the checkout is the base revision" "$(grep -c 'ref: ${{ github.event.pull_request.base.sha }}' "$fwd")" "1"
+expect_eq "no checkout is the merged commit" "$(grep -c 'ref: .*merge_commit_sha' "$fwd")" "0"
+expect_eq "the checkout persists no credential" "$(grep -c 'persist-credentials: false' "$fwd")" "1"
+expect_eq "the checkout takes no token" "$(grep -c '^ *token: ' "$fwd")" "0"
+
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
