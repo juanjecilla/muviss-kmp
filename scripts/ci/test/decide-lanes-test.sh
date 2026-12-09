@@ -45,6 +45,9 @@ expect "a feature change reaches the iOS link and the code lanes" "true true fal
 repo app/webApp/src/Main.kt
 expect "a web-app change runs the web distribution, not iOS" "true false false true" "$(lanes pull_request base)"
 
+repo lib/shimmer/src/commonMain/kotlin/com/codingpit/shimmer/Shimmer.kt
+expect "a shimmer-only change reaches the iOS link and the web distribution" "true true false true" "$(lanes pull_request base)"
+
 repo app/androidApp/src/Main.kt
 expect "an Android-only change skips iOS" "true false false false" "$(lanes pull_request base)"
 
