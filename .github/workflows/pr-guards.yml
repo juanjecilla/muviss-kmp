@@ -101,6 +101,32 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/release/landing-guard.sh
 
+  # A migration number this change adds must not be claimed by another open PR
+  # (#1186). The claim is checked against every open PR, whatever its base, so
+  # this runs on every base. A PR that adds no .sqm makes no API call. It reads
+  # pull requests only, and runs on pull_request, so a fork's read-only token is
+  # enough.
+  sqm-collision:
+    name: Migration numbers are unclaimed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Migration numbers are not claimed by another open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci/check-sqm-collision.sh --repo "$REPO" --pr "$PR_NUMBER" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
+
   # actionlint (#581) over every workflow. A workflow typo or a shellcheck
   # finding in a `run:` block is otherwise found only when that workflow runs,
   # which for ship-release.yml is with release credentials. The job always runs,
@@ -198,6 +224,9 @@ jobs:
       # The R8 mapping assertion in ci.yml, proved red on generated fixtures (#486).
       - name: CI check scripts go red on bad input
         run: scripts/ci/test/check-r8-output-test.sh
+      # The migration-number collision check (#1186), proved red and green on a fake gh.
+      - name: Migration-number collision check (#1186)
+        run: scripts/ci/test/sqm-collision-test.sh
       # ci.yml's lane filter must fail open (#490): proved on throwaway repositories.
       - name: CI lane filter fails open
         run: scripts/ci/test/decide-lanes-test.sh
