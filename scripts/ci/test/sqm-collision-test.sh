@@ -202,5 +202,35 @@ FLAKY='pulls?state' run_check 1305
 expect_eq "a transient listing failure is retried and passes" "$RC" "0"
 expect_eq "...with a second attempt" "$(calls_matching 'pulls?state')" "2"
 
+# A rename into a new number is a claim: git reports it as R100 unless renames are off, and the
+# destination must still count (33.sqm moved to 34.sqm claims 34.sqm).
+new_repo
+git -C "$REPO_DIR" mv "$DIR/33.sqm" "$DIR/34.sqm"
+git -C "$REPO_DIR" commit -q -m "feat: rename 33 to 34"
+HEAD_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
+reset_fixtures; write_pulls "$OPEN_1300"
+write_files 1300 "[{\"filename\":\"$DIR/34.sqm\",\"status\":\"added\",\"sha\":\"$(blob_of "$CONTENT_THEIRS")\"}]"
+run_check 1305
+expect_eq "a rename whose destination another open PR claims fails" "$RC" "1"
+expect_has "...and names the other PR" "$OUT" "#1300"
+
+# GitHub lists at most 3000 files per PR. A listing at the cap may hide a claim, so it fails closed.
+new_repo
+commit_file "$DIR/34.sqm" "$CONTENT_OURS"
+reset_fixtures; write_pulls "$OPEN_1300"
+write_files 1300 "$(jq -nc '[range(3000) | {filename: "docs/f\(.).md", status: "modified", sha: "x"}]')"
+run_check 1305
+expect_eq "a file listing at the 3000-file cap fails closed" "$RC" "1"
+expect_has "...says the listing is capped" "$OUT" "3000"
+
+# The warning names the later PR and says which one to renumber: here #1290 is the earlier number.
+new_repo
+commit_file "$DIR/34.sqm" "$CONTENT_OURS"
+reset_fixtures; write_pulls "$OPEN_1300"
+write_files 1300 "[{\"filename\":\"$DIR/34.sqm\",\"status\":\"added\",\"sha\":\"$(blob_of "$CONTENT_THEIRS")\"}]"
+run_check 1290
+expect_has "the warning says #1300 opened later" "$OUT" "which opened later"
+expect_lacks "...and does not say #1300 opened first" "$OUT" "which opened first"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

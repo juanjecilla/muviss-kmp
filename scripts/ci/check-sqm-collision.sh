@@ -46,7 +46,8 @@ done
 
 # Migrations this change adds: added since the merge base, not already on the base (#727).
 base_files="$(git ls-tree --name-only "$BASE_SHA" -- "$DIR/")"
-added="$(git diff --name-only --diff-filter=A "$BASE_SHA...$HEAD_SHA" -- "$DIR/")"
+# --no-renames reports a move as a delete plus an add, so its destination (a new number) is an added path.
+added="$(git diff --no-renames --name-only --diff-filter=A "$BASE_SHA...$HEAD_SHA" -- "$DIR/")"
 mine_paths=(); mine_names=(); mine_blobs=()
 while IFS= read -r path; do
   [ -n "$path" ] || continue
@@ -90,6 +91,13 @@ for other in $numbers; do
     echo "::error::could not list the files of open pull request #$other from GitHub after 3 attempts, so $DIR's migration numbers cannot be checked against it. Re-run this job."
     exit 1
   fi
+  # GitHub stops listing a PR's files at 3000. A listing that reaches it may omit a claim: fail closed.
+  listed="$(jq -s 'add | length' <<<"$files")" \
+    || { echo "::error::the files of open pull request #$other did not parse. Re-run this job."; exit 1; }
+  if [ "$listed" -ge 3000 ]; then
+    echo "::error::open pull request #$other lists 3000 or more files, the most GitHub returns, so $DIR's migration numbers cannot be checked against it. Split that pull request or check its migrations by hand."
+    exit 1
+  fi
   # Added or renamed only: a removed file claims nothing. Paths are compared whole.
   claims="$(jq -r --arg dir "$DIR/" '.[]
       | select(.status == "added" or .status == "renamed")
@@ -110,7 +118,7 @@ for other in $numbers; do
         echo "::error::$DIR/${mine_names[$i]} is claimed by open pull request #$other ($fname), which opened first. Renumber this migration to one no open pull request claims (CLAUDE.md, Migrations)."
         failed=1
       else
-        echo "::warning::$DIR/${mine_names[$i]} is also claimed by open pull request #$other ($fname), which opened first. This pull request is the later claim, so it is the one to renumber if the two collide."
+        echo "::warning::$DIR/${mine_names[$i]} is also claimed by open pull request #$other ($fname), which opened later. This pull request claimed the number first, so pull request #$other is the one to renumber if the two collide."
       fi
     done
   done <<<"$claims"
