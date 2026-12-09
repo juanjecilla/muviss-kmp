@@ -884,6 +884,36 @@ Limits, so nobody reads more into it than it checks:
   supabase job only when its lane is on). The duplicate costs seconds and both
   compare with `origin/main`.
 
+### Renaming a migration
+
+A migration's version is its timestamp prefix, and the database records that
+version when it applies the file. So renaming a file changes the version the
+history holds. `supabase db push` applies pending files in name order, and a
+failed run can leave the older file recorded and the newer one not, so the first
+step is always to read every database's history before the file moves.
+
+1. **List each database's history.** `supabase migration list --linked` shows
+   the linked project; `supabase migration list --db-url <url>` shows any other
+   database (the URL carries the password: percent-encode it and never paste it
+   into a log, a comment or the shell history). A version with a Local entry and
+   an empty Remote column is not applied on that database.
+2. **Find the old version** in the Remote column of every database a migration
+   can reach. A database that cannot be listed counts as applied until it is
+   listed.
+3. **Take the case that matches.**
+
+| State of the old version X | Rename X? | What to do |
+|---|---|---|
+| Not applied on any database (a held migration that never deployed) | yes | Rename it to a timestamp after the newest migration, commit. No history changes; `db push` applies it in the new order. |
+| Applied on some database, not on others (for example develop ran X, then the newer migration N failed, so X is recorded and N is not) | no | Keep X's name. Renaming it leaves X's version recorded with no file, and later `db push` runs fail on that mismatch. Fix forward: put any remaining change in a new migration with a timestamp after N, and leave X where it is. |
+| Applied on every database | no | Never rename it. Any later change goes in a new migration. |
+| Applied, and its effects are reverted by hand on that database | yes, on that database only | Run `supabase migration repair --status reverted X` (it changes the history table and runs no SQL), rename, then `db push` applies the new version. This runs X's SQL again under the new name, so it is valid only if the SQL is idempotent or the effects are verifiably gone. |
+| Effects already present, the new name must be recorded without rerunning SQL | yes, after the rename | Confirm by hand that every effect is present, then `supabase migration repair --status applied <new-version>` on that database. Never repair a version whose effects you have not checked. |
+
+When in doubt, do not rename. An applied migration is never moved; a
+correction is a new migration, and the order check (above) judges that new
+file against the newest migration on its base.
+
 ### Back-merges (#890)
 
 `release.yml` opens `back-merge/vX.Y.Z → develop` as the release App. `develop`
