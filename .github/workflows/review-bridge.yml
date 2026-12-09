@@ -43,9 +43,12 @@ jobs:
       issues: write
       # Read the PR's review threads (GraphQL reviewThreads).
       pull-requests: read
-    # One run at a time: two overlapping runs would both see "no issue yet" for a thread.
+    # One run at a time per PR: two overlapping runs for one PR would both see "no issue yet" for a
+    # thread. Per PR, not global: a global group let a third PR's run replace a pending run of another
+    # PR, and that run's threads were never bridged. Threads of different PRs never collide, so they
+    # need no shared lock.
     concurrency:
-      group: review-bridge
+      group: review-bridge-${{ github.event.pull_request.number || inputs.pr }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

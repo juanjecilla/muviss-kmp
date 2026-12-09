@@ -20,15 +20,28 @@ mkdir -p "$work/bin" "$work/fix" "$work/out"
 cat >"$work/bin/gh" <<'FAKE'
 #!/bin/bash
 echo "$*" >>"$GH_LOG"
+expr=""; label=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "--jq" ]; then expr="$a"; fi
+  if [ "$prev" = "--label" ]; then label="$a"; fi
+  prev="$a"
+done
 case "$1 $2" in
   "api graphql")
     if [ "${FAKE_FAIL_GRAPHQL:-}" = 1 ]; then echo "simulated outage" >&2; exit 1; fi
     if [[ "$*" == *"cursor=CUR1"* ]]; then cat "$FIX/page2.json"; else cat "$FIX/page1.json"; fi
     ;;
+  "pr view")
+    if [ "${FAKE_FAIL_PR:-}" = 1 ]; then echo "simulated outage" >&2; exit 1; fi
+    jq -r "$expr" "${PR_FIXTURE:-$FIX/pr.json}"
+    ;;
   "issue list")
-    expr=""; prev=""
-    for a in "$@"; do if [ "$prev" = "--jq" ]; then expr="$a"; fi; prev="$a"; done
-    jq -r "$expr" "$FIX/existing.json"
+    # Like gh: --label keeps only the issues that carry it; without it, every issue is listed.
+    if [ -n "$label" ]; then
+      jq -c --arg l "$label" '[.[] | select((.labels // []) | map(.name) | index($l))]' "$FIX/existing.json" | jq -r "$expr"
+    else
+      jq -r "$expr" "$FIX/existing.json"
+    fi
     ;;
   "issue create")
     n=$(( $(ls "$GH_OUT" | grep -c '\.md$') + 1 ))
@@ -75,8 +88,13 @@ fixture_pages() {
     "$(node PRRT_existing false false src/G.kt 9 coderabbitai 'Already tracked')" >"$work/fix/page1.json"
   # The outdated flag above is the 5th argument of node(): recorded as isOutdated.
   page false "" \
-    "$(node PRRT_publish2 false false src/H.kt 11 coderabbitai 'Use const here')" >"$work/fix/page2.json"
-  jq -nc '[{body: "<!-- review-thread:PRRT_existing -->\nOpened earlier"}, {body: "no marker here"}]' >"$work/fix/existing.json"
+    "$(node PRRT_publish2 false false src/sourcery_gen/H.kt 11 sourcery-ai 'Sourcery suggests using a constant.')" >"$work/fix/page2.json"
+  # The marker issue of PRRT_existing has lost its from-review label (triage removed it): it must still count.
+  jq -nc '[{body: "<!-- review-thread:PRRT_existing -->\nOpened earlier", labels: []},
+           {body: "no marker here", labels: [{name: "from-review"}]}]' >"$work/fix/existing.json"
+  jq -nc '{mergedAt: "2026-12-08T10:00:00Z", isCrossRepository: false}' >"$work/fix/pr.json"
+  jq -nc '{mergedAt: null, isCrossRepository: false}' >"$work/fix/pr-open.json"
+  jq -nc '{mergedAt: "2026-12-08T10:00:00Z", isCrossRepository: true}' >"$work/fix/pr-fork.json"
 }
 fixture_pages
 
@@ -100,16 +118,19 @@ out="$(run --pr 42 --write 2>&1)"; rc=$?
 expect_eq "write exits 0" "$rc" "0"
 expect_has "write counts" "$out" "issues created 3, would create 0"
 expect_eq "label is ensured once" "$(grep -c '^label-created' "$work/gh.log")" "1"
+expect_eq "marker lookup is not filtered by label" "$(grep -c '^issue list.*--label' "$work/gh.log")" "0"
 expect_eq "three issues created" "$(count_issues)" "3"
 all_bodies="$(cat "$work"/out/*.md "$work"/out/*.title)"
 expect_lacks "no security thread is published (SQL)" "$all_bodies" "SQL injection"
 expect_lacks "no security thread is published (path)" "$all_bodies" "Consider pinning"
-expect_lacks "the vendor is never named" "$all_bodies" "coderabbit"
+expect_lacks "the CodeRabbit name is never written" "$all_bodies" "coderabbit"
+expect_lacks "the Sourcery name is never written" "$all_bodies" "sourcery"
 expect_lacks "bot text cannot mention the bot" "$all_bodies" "@coderabbitai"
 expect_lacks "bot text cannot forge a marker" "$all_bodies" "<!-- review-thread:PRRT_evil"
 expect_lacks "already-open thread is not republished" "$all_bodies" "Already tracked"
 expect_has "outdated note is shown" "$(cat "$work/out/issue-2.md")" "Outdated (the code changed after the comment): true"
-expect_has "pagination: second page thread published" "$all_bodies" "Use const here"
+expect_has "pagination: second page thread published" "$all_bodies" "[review-bot] suggests using a constant."
+expect_has "vendor is scrubbed from the path too" "$(cat "$work/out/issue-3.title")" "src/[review-bot]_gen/H.kt:11"
 expect_eq "marker is the first line" "$(head -n1 "$work/out/issue-1.md")" "<!-- review-thread:PRRT_publish1 -->"
 expect_eq "exactly one marker per issue" "$(grep -c '^<!-- review-thread:' "$work/out/issue-1.md")" "1"
 expect_has "bot text is quoted" "$all_bodies" "> Possible null deref."
@@ -122,11 +143,26 @@ out="$(run --pr 42 --write --max-issues 1 2>&1)"
 expect_has "cap limits creation" "$out" "deferred-by-cap 2, issues created 1, would create 0"
 expect_eq "one issue under the cap" "$(count_issues)" "1"
 
+echo "review-bridge: the selected PR is checked before anything is read or written"
+out="$(PR_FIXTURE="$work/fix/pr-open.json" run --pr 42 --write 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ]; then pass "open PR is refused in write mode"; else fail "open PR is refused in write mode"; fi
+expect_eq "open PR: no thread is read" "$(grep -c '^api graphql' "$work/gh.log")" "0"
+expect_eq "open PR: nothing is created" "$(count_issues)" "0"
+out="$(PR_FIXTURE="$work/fix/pr-open.json" run --pr 42 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ]; then pass "open PR is refused in dry run"; else fail "open PR is refused in dry run"; fi
+out="$(PR_FIXTURE="$work/fix/pr-fork.json" run --pr 42 --write 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ]; then pass "merged fork PR is refused in write mode"; else fail "merged fork PR is refused in write mode"; fi
+expect_eq "fork PR: nothing is created" "$(count_issues)" "0"
+expect_eq "fork PR: no thread is read" "$(grep -c '^api graphql' "$work/gh.log")" "0"
+out="$(FAKE_FAIL_PR=1 run --pr 42 --write 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ]; then pass "PR lookup outage fails closed"; else fail "PR lookup outage fails closed"; fi
+expect_eq "PR lookup outage creates nothing" "$(count_issues)" "0"
+
 echo "review-bridge: failure fails closed"
 out="$(FAKE_FAIL_GRAPHQL=1 run --pr 42 --write 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then pass "API outage exits non-zero"; else fail "API outage exits non-zero"; fi
 expect_eq "API outage creates nothing" "$(count_issues)" "0"
-out="$(env PATH="$work/bin:$PATH" GH_TOKEN=test FIX="$work/fix" GH_LOG="$work/gh.log" GH_OUT="$work/out" "$SCRIPT" --pr 42 2>&1)"; rc=$?
+out="$(env -u GH_REPO PATH="$work/bin:$PATH" GH_TOKEN=test FIX="$work/fix" GH_LOG="$work/gh.log" GH_OUT="$work/out" "$SCRIPT" --pr 42 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then pass "missing GH_REPO exits non-zero"; else fail "missing GH_REPO exits non-zero"; fi
 out="$(run --pr abc 2>&1)"; rc=$?
 if [ "$rc" -eq 2 ]; then pass "non-numeric PR exits 2"; else fail "non-numeric PR exits 2 (got $rc)"; fi

@@ -68,6 +68,15 @@ threads="$work/threads.jsonl"
 existing="$work/existing-markers.txt"
 : >"$threads"
 
+# 0. Only a merged PR from this repository is bridged, by hand as much as automatically: a manual
+# run names any PR number, so the PR itself is checked before a thread is read or an issue written.
+merged="$(gh pr view "$pr" --repo "$GH_REPO" --json mergedAt --jq '.mergedAt != null')"
+cross="$(gh pr view "$pr" --repo "$GH_REPO" --json isCrossRepository --jq '.isCrossRepository')"
+if [ "$merged" != true ] || [ "$cross" != false ]; then
+  echo "::error::PR #$pr is not a merged PR from this repository (merged=$merged, cross-repository=$cross); nothing was read or written" >&2
+  exit 1
+fi
+
 # 1. Every review thread of the PR, all pages. A failed call fails the run (no partial read).
 cursor=""
 while :; do
@@ -81,12 +90,14 @@ while :; do
   [ -n "$cursor" ] || { echo "::error::pagination cursor missing" >&2; exit 1; }
 done
 
-# 2. Markers of the issues already opened. A listing that hits the cap could hide a marker, so it fails.
+# 2. Markers of the issues already opened, whatever their labels or state: triage may have removed
+# the from-review label, and a label filter would then miss the marker and open a duplicate. A listing
+# that hits the cap could hide a marker, so it fails.
 list_cap=5000
-gh issue list --repo "$GH_REPO" --label "$LABEL" --state all --limit "$list_cap" --json body \
+gh issue list --repo "$GH_REPO" --state all --limit "$list_cap" --json body \
   --jq '.[] | .body // "" | split("\n")[0]' >"$work/first-lines.txt"
 if [ "$(wc -l <"$work/first-lines.txt")" -ge "$list_cap" ]; then
-  echo "::error::more than $list_cap '$LABEL' issues; dedup cannot be trusted" >&2
+  echo "::error::more than $list_cap issues in the repository; dedup cannot be trusted" >&2
   exit 1
 fi
 grep -E "$MARKER_RE" "$work/first-lines.txt" >"$existing" || true
@@ -94,8 +105,10 @@ grep -E "$MARKER_RE" "$work/first-lines.txt" >"$existing" || true
 # 3. Classify each thread. Category first, then the publishable fields.
 # shellcheck disable=SC2016 # literal GraphQL/jq text, not shell expansion
 classify='
+  # Both review vendors, with their bot logins (coderabbitai, sourcery-ai): never written to an issue.
+  def vendor: gsub("(?i)(coderabbit|sourcery)([-_]?ai)?"; "[review-bot]");
   def neutral:
-    gsub("(?i)coderabbit"; "[review-bot]")
+    vendor
     | gsub("@"; "@\u200b")
     | gsub("<!--"; "&lt;!--")
     | gsub("-->"; "--&gt;")
@@ -113,7 +126,7 @@ classify='
   | {
       cat: $cat,
       id: $t.id,
-      path: (($t.path // "") | gsub("@"; "@\u200b")),
+      path: (($t.path // "") | gsub("@"; "@\u200b") | vendor),
       line: ($t.line // null),
       outdated: $t.isOutdated,
       replies: (($t.comments.totalCount // 1) - 1),
