@@ -244,9 +244,13 @@ module ReleaseMerge
       end
     end
 
-    # The paths that differ between two commits (no renames).
+    # The paths that differ between two commits (no renames), byte for byte: NUL-delimited and never stripped, so a
+    # "CHANGELOG.md " is not read as CHANGELOG.md and exempted (#1369 review). Bypasses `git`, which strips.
     def changed_paths(from, to)
-      git("diff", "--no-renames", "--name-only", from, to).lines.map(&:strip).reject(&:empty?)
+      out, _err, status = run("git", "diff", "--no-renames", "--name-only", "-z", from, to)
+      raise "git diff exited #{status.exitstatus}" unless status.success?
+
+      out.split("\0").reject(&:empty?)
     end
 
     # Pushes a sha to a ref that is not main, with no force. Only the rehearsal
@@ -606,8 +610,11 @@ module ReleaseMerge
     end
 
     # 0 when main carries nothing `sha` was not built from; HELD (2) naming the paths otherwise (#1332).
+    # The branch is fetched first: ship's checkout has the head it started on, and a push while it waits gives it a
+    # newer `sha` that only origin has (#1369 review). `sha` itself is still what is judged, not the fetched tip.
     def drifted(branch, sha, repo, out, err)
       version = BRANCH_NAME.match(branch)[1]
+      repo.fetch_branch(branch)
       paths = repo.drift(repo.main_sha, sha, version)
       return 0 if paths.empty?
 

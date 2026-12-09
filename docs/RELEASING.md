@@ -515,7 +515,11 @@ main into the branch by hand. Nothing else does it. That is the case when:
   merge gives the PR a new head that merges cleanly, and the checks run on it.
 
 The same runbook clears a drift hold (main carries a change the candidate was
-not built from; see the section after this one).
+not built from; see the section after this one). A drift hold needs no conflict.
+When `git merge origin/main` in step 1 finishes cleanly, git has already made the
+merge commit: skip step 2 and the `git add`/`git commit --no-edit` of step 3, and
+continue with step 3's checks and push, then steps 4 to 6 (new RC, beta
+promotion, approval).
 
 1. In a worktree of the release branch: `git fetch origin && git switch release/X.Y.Z && git merge origin/main`.
 2. Resolve each conflict. For `CHANGELOG.md`, keep one `## X.Y.Z — date` section
@@ -523,7 +527,8 @@ not built from; see the section after this one).
    `ChangelogUnion`). Any other conflict is resolved by reading both sides; if the
    two sides cannot be reconciled, stop and say so on the release issue.
 3. Stage each resolved file and complete the merge: `git add <resolved paths>`
-   then `git commit --no-edit`. Run the checks you can locally that CI would run for
+   then `git commit --no-edit` (after a clean merge there is nothing to commit;
+   skip to the checks). Run the checks you can locally that CI would run for
    the files you touched, then `git push origin release/X.Y.Z`. The push sends the
    merge commit; without the commit the ref does not move and no new CI run or RC
    starts. The release branches are checks-only

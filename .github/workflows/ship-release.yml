@@ -286,6 +286,7 @@ jobs:
               esac
               # main must carry nothing the newest candidate was not built from (#1332): a hotfix on main that the branch
               # lacks would reach production in a binary without it. CHANGELOG.md and other versions' notes are exempt.
+              # drift fetches $BRANCH (as it fetches main), so a $HEAD pushed after the checkout is readable; $HEAD is judged.
               RC=0
               GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" drift "$BRANCH" "$HEAD" 2>"$RUNNER_TEMP/drift.err" || RC=$?
               case "$RC" in
