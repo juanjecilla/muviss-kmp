@@ -338,6 +338,10 @@ class ReleasePromotion
       # allow-listed ones are resolved at merge time, or named by a dry run.
       facts[:main] = safe("main") { @git.main_sha }
       facts[:conflicts] = facts[:main] && head ? safe("merge check") { @git.conflicts(facts[:main], head) } : nil
+      # What main would ship that the RC binary was not built from (#1332). The candidate's commit, not the head:
+      # they are equal here, because the head_is_rc gate holds otherwise.
+      facts[:branch] = "#{ReleaseGates::BRANCH_PREFIX}#{version}"
+      facts[:drift] = facts[:main] && rc_sha ? safe("merged tree") { @git.drift(facts[:main], rc_sha, version) } : nil
     end
     facts
   end
@@ -346,12 +350,24 @@ class ReleasePromotion
   # conflicts, and git could say so. Only production merges, so only it asks.
   def merge_holds(facts)
     return [] unless facts.key?(:conflicts)
-    return ["the merge into main could not be checked (git merge-tree)"] if facts[:conflicts].nil?
 
-    blocked = facts[:conflicts] - ReleaseMerge::ALLOWED_CONFLICTS
-    return [] if blocked.empty?
-
-    ["merging into main conflicts in #{blocked.join(', ')}; only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved by the promotion, so resolve it on the release branch"]
+    reasons = []
+    if facts[:conflicts].nil?
+      reasons << "the merge into main could not be checked (git merge-tree)"
+    else
+      blocked = facts[:conflicts] - ReleaseMerge::ALLOWED_CONFLICTS
+      unless blocked.empty?
+        reasons << "merging into main conflicts in #{blocked.join(', ')}; only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved by the promotion. Merge main into the release branch by hand (docs/RELEASING.md, \"A release branch conflicts with main\"), approve the new head, and the next Sunday retries"
+      end
+    end
+    # #1332: main must not carry anything the RC binary was not built from (CHANGELOG.md and other versions'
+    # release metadata excepted). Unreadable holds too: "we could not look" is not "nothing is wrong".
+    if facts[:drift].nil?
+      reasons << "the tree of main could not be compared with the release candidate"
+    elsif facts[:drift].any?
+      reasons << ReleaseMerge.drift_reason(facts[:drift], facts[:branch])
+    end
+    reasons
   end
 
   def retry_facts(state)
@@ -447,12 +463,15 @@ class ReleasePromotion
 
     built = nil
     problem = act("build the merge commit for release/#{version}") do
-      built = @git.merge_commit(main, facts[:head], message: merge_message(version, pr))
+      # The union is pushed only when it is exactly main's side plus CHANGELOG.md (#854): read back from the commit, not
+      # trusted from the merge that built it. The manual path builds it the same way (ReleaseMerge.verified_union).
+      built = ReleaseMerge.verified_union(@git, main: main, head: facts[:head], message: merge_message(version, pr))
     end
     return problem if problem
     # git sees a clean merge: GitHub's refusal is then not explained, and stays the reason.
-    return refused if built[:conflicts].empty?
-    return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" unless built[:commit]
+    return refused if built[:status] == :clean
+    return "#{refused}; git also conflicts in #{built[:conflicts].join(', ')}, which is not allow-listed" if built[:status] == :blocked
+    return "#{refused}; the union of release/#{version} is not main's side plus CHANGELOG.md (#854): #{built[:reason]}; nothing was pushed" if built[:status] == :unverified
 
     @git.push_main(built[:commit], expected: main)
     nil
@@ -670,8 +689,17 @@ module ReleasePromotionAdapters
       ReleaseMerge::Repo.new.merge_commit(main, branch, message: message)
     end
 
+    # #1332: what main would ship that the candidate was not built from. Object reads only.
+    def drift(main, built_from, version)
+      ReleaseMerge::Repo.new.drift(main, built_from, version)
+    end
+
     def push_main(sha, expected:)
       ReleaseMerge::Repo.new.push_main(sha, expected: expected)
+    end
+
+    def verify_union(commit, main:, head:)
+      ReleaseMerge::Repo.new.verify_union(commit, main: main, head: head)
     end
   end
 

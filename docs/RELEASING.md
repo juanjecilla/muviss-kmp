@@ -409,7 +409,9 @@ the schedule, the gates and where a fix goes.
   with a plain push (never forced), then records the merge as usual. A main that
   moved in the meantime holds the step, and the next Sunday retries. Any other
   conflict holds before a PR is opened, and the hold names the paths
-  (`fastlane/release_merge.rb`, #712). A dry run says `would self-resolve`.
+  (`fastlane/release_merge.rb`, #712), with the pointer to **A release branch
+  conflicts with main** (a person merges main into the branch by hand, #882).
+  A dry run says `would self-resolve`; the union is verified (#854) when it is built.
 - **The nightly check finds a conflict before the Sunday.** The `mergeability` job
   of `release-train.yml` merges every live release branch onto main, in version
   order, each one on top of the merges before it. It does this in memory and
@@ -435,31 +437,165 @@ the schedule, the gates and where a fix goes.
   Scheduled runs read their workflow files and scripts from the default branch,
   which is `develop`, so a change to them takes effect on the first scheduled run
   after it merges there.
-- **Ship release settles a `CHANGELOG.md`-only conflict by merging main into the
-  release branch (#717, #882).** Before it waits, `ship-release.yml` runs
-  `fastlane/release_merge.rb sync BRANCH` in the branch's checkout. When main and
-  the branch conflict only in `CHANGELOG.md`, it merges main in (that file resolved
-  as the union of both sides) and pushes the merge to the branch as the App, with a
-  plain push that refuses a branch that moved. A conflict in any other path holds,
-  naming it, and pushes nothing. A branch that merges cleanly is left alone, since
-  GitHub merges it. Only `ship` pushes; `merge` holds on a conflicting PR and says
-  to run `ship`.
-  **The approval contract.** Every push to a release branch is a new release
-  candidate (`vX.Y.Z-rcN`, built and uploaded to internal). Production gets the
-  newest candidate, so a merge is only allowed when that candidate is built from
-  the approved head (`release_merge.rb rc`). A sync push therefore stops the run:
-  the new candidate has to be tested on internal, and then ship is run again. The
-  approval is given on the head that is then merged; an approval given before a
-  sync does not carry over, because the head has moved. The push gives the PR a new head: its checks run there, and the
-  run waits for an approval of that new head, then merges with GitHub's own merge
-  pinned to it (`--match-head-commit`). Nothing is pushed to main by this job, so
-  there is no ruleset bypass. A merge that fails leaves the checkout clean and pushes
-  nothing. The script it runs is this run's own commit's copy, not the release
-  branch's. The Sunday step still judges the branch head's runs, a gap tracked in #854.
+- **A slot's cut is recorded, not inferred (#1249, #1178, #1250).** The train
+  cuts for a slot (its scheduled date) and records that slot in two places: the
+  release issue's marker (`"slot"`) and a `Muviss-Release-Slot:` trailer on the
+  branch's first commit (`start-release.sh --slot`). An issue is the slot's cut
+  only when its `slot` is that date and it is not marked `"adopted": true`. A
+  branch that records the slot is the slot's cut even with no issue, which is
+  what a retry after a failed issue creation finds: the retry creates the
+  missing issue and exits, instead of adopting its own branch and reporting a
+  stagger hold. An adopted issue (a hand-made branch, or one the train found
+  without its issue, `release-issue.sh adopt`) is never a slot's cut, so its
+  hold is reported again on the next run. A `cut_on` no longer decides the slot
+  for a new issue. Limits: an issue written before the `slot` field (and a branch
+  cut before the trailer) keeps the old `cut_on`-on-or-after rule, and nothing
+  backfills it, so an adopted issue of that age can still read as a cut; a
+  `slot` that is not a real date reads as no match and is not named by the
+  unreadable-date hold; a branch with no trailer is adopted as before.
+- **Ship release never pushes to a release branch (#882), and resolves a
+  CHANGELOG.md-only conflict the Sunday way (#717, #854).** A release PR that
+  conflicts with main gets no PR-only checks (GitHub runs none on a PR it cannot
+  merge). For `ship`, when the only conflict is `CHANGELOG.md`, the run waits for
+  the head's approval, an `APPROVED` review decision, every required context green
+  on that head and the newest RC built from it, then pushes the verified union (`release_merge.rb union`, the same
+  `verify_union` check as the Sunday step) to main as the release App. Any other
+  conflict holds at once with its paths, and nothing is pushed. A PR that conflicted
+  before its PR-only checks ran on the head never gets them, so ship holds on it
+  every time: merge main into the branch by hand. `merge` never
+  resolves a conflict. `release_merge.rb sync` and its push to the release branch
+  stay gone. See **A release branch conflicts with main** below.
+- **The Sunday union is checked before it is pushed (#854).** When the only
+  conflict is `CHANGELOG.md`, the Sunday step builds the union merge and reads it
+  back before pushing it to main as the release App (`ReleaseMerge::Repo#verify_union`,
+  also run by `rehearse`). The commit must have the parents `[main, head]` in that
+  order and one merge base; every path other than `CHANGELOG.md` must equal the
+  three-way clean result (main's change where only main changed, the head's where
+  only the head changed, and a path both changed differently holds, even when git
+  merged it cleanly); and `CHANGELOG.md` must be the union of both sides,
+  recomputed. Any difference holds with the path named on the release issue, and
+  nothing is pushed. A main that moved since the build holds too (no force).
+  Main's own changes since the merge base (for example a hotfix the release
+  branch does not contain) pass this check, because they are exactly main's side.
+  They were checked when they merged into main, not together with this head, and
+  `release.yml` promotes the RC built from the branch head, which does not contain
+  them. That gap is tracked in a follow-up issue; nothing here gates it.
+
+### A release branch conflicts with main
+
+**Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
+`action=ship`, a conflict whose only path is `CHANGELOG.md` is resolved without a
+hand edit, once the head is approved, the PR's review decision is `APPROVED` (a
+request for changes holds it), every context the rules require is green on
+that head, and the newest RC is built from it. The run builds the union of both sides (the same
+`ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
+(parents `[main, head]`, every other path the clean three-way result, the
+changelog recomputed), and pushes it to **main** as the release App with a plain
+push that holds if main moved, or if the release branch is no longer at the
+approved head when the push starts. It never pushes to the release branch. GitHub then
+marks the PR merged, and `release.yml` should tag the merge commit (not yet run
+live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
+run's summary asks for the tag to be checked). The required contexts are read
+on the head the PR had before the conflict, not on the union, and a context that
+has not reported on that head holds the run. The union commit itself gets no
+checks: the PR-only contexts never ran on it (#882), so, as on the Sunday step
+(#854), nothing reads it. Any other conflict holds at once, with its paths.
+`action=merge` never resolves a conflict.
+
+When a `release/X.Y.Z` PR cannot merge into main by that route, a person merges
+main into the branch by hand. Nothing else does it. That is the case when:
+
+- ship holds on a path outside `CHANGELOG.md`;
+- `merge` says `conflicts with main`, or the Sunday step holds on a conflict
+  outside `CHANGELOG.md`;
+- ship holds on a required context that never reported on the head because the
+  PR conflicted before its PR-only checks ran (for example `Release tooling
+  tests`): GitHub runs no `pull_request` checks on a conflicted PR, so a retry
+  against the same head never clears it. The context stays required; the hand
+  merge gives the PR a new head that merges cleanly, and the checks run on it.
+
+The same runbook clears a drift hold (main carries a change the candidate was
+not built from; see the section after this one). A drift hold needs no conflict.
+When `git merge origin/main` in step 1 finishes cleanly, git has already made the
+merge commit: skip step 2 and the `git add`/`git commit --no-edit` of step 3, and
+continue with step 3's checks and push, then steps 4 to 6 (new RC, beta
+promotion, approval).
+
+1. In a worktree of the release branch: `git fetch origin && git switch release/X.Y.Z && git merge origin/main`.
+2. Resolve each conflict. For `CHANGELOG.md`, keep one `## X.Y.Z — date` section
+   per version, each once, newest first, under main's header (the same rule as
+   `ChangelogUnion`). Any other conflict is resolved by reading both sides; if the
+   two sides cannot be reconciled, stop and say so on the release issue.
+3. Stage each resolved file and complete the merge: `git add <resolved paths>`
+   then `git commit --no-edit` (after a clean merge there is nothing to commit;
+   skip to the checks). Run the checks you can locally that CI would run for
+   the files you touched, then `git push origin release/X.Y.Z`. The push sends the
+   merge commit; without the commit the ref does not move and no new CI run or RC
+   starts. The release branches are checks-only
+   rulesets (no approval, no PR), so the owner's push is allowed; the push is not
+   a PR, so `release-forward.yml` does not run for it, and the merge needs no
+   forward (main's changes reach develop through the back-merge).
+4. The push starts CI on the new head and `release-rc.yml` builds a new RC
+   (`vX.Y.Z-rcN+1`) that goes to the internal track. Wait for both to be green.
+5. If the version is already on beta, production needs the beta track to carry the
+   new RC (`beta_has_rc`). Nothing moves a new RC onto beta by itself: the Sunday
+   beta step runs only while the version is internal. Promote the new RC from
+   internal to beta by hand (Play Console, or `bundle exec fastlane android beta
+   version_code:N`) before the Sunday step, or it holds on the beta track.
+6. Approve the new head (`ship` requires an approval of the head it merges), then run
+   `ship-release.yml` (`action=ship`). Nothing from before the push carries over:
+   an approval of the old head does not count.
+
+**Limits of the manual merge (#882, #717).** A hand merge has no bot in the loop,
+so: its merge commit is not checked by the union guard (the `ship` union is, the
+Sunday one is too); nothing enforces that the hand resolution is the union; the new
+head is not compared with what was approved before, so a bad resolution is
+caught only by tests and review; a missed beta promotion is caught only by the
+Sunday hold on `beta_has_rc`, not by the manual run; and it depends on one
+person remembering all six steps. Possible later improvements, to revisit:
+(a) a bot merge through `release_merge.rb` with the union guard and a release
+candidate gate on the result, which #882 ruled out for now; (b) running the
+release guards on `push` to `release/**` and `hotfix/**` (the option #882 left
+open), so a hand push is judged before it is tagged; (c) a `ship` step that
+checks the beta track before it waits, so the missed promotion fails early.
+
 - **Rehearse the Sunday merge without moving main (#732).** Dispatch
   `release-promote.yml` with `rehearse` and `version` (`rehearse_push` also puts the
   merge commit on `rehearsal/X.Y.Z` as the App, then deletes it). It prints the
   verdict, the tree and the paths the merge changes; main does not move.
+- **A production run replaced before it started (#885).** The Sunday step and the
+  daily ramp share one concurrency group, `play-promote`. GitHub keeps one pending run
+  per group, so a newer run that queues cancels an older one that has not started,
+  without running a job, and nothing else says so. Both schedules stay: the ramp runs
+  daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
+  `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
+  that were cancelled before any job began, and posts one comment per run on every open
+  "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
+  and its link. **Nothing re-dispatches it:** a person decides whether the step is still
+  due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
+  Sunday step (`dry_run` defaults to true, so a bare dispatch only evaluates; run that
+  first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp.
+  A dry run records nothing, and is never reported as missed: the API lists no dispatch
+  inputs, so `release-promote.yml`'s `run-name` puts the mode in the run's title (`Release
+  promote` for the schedule, `: dispatch`, `: dry run`, `: rehearsal`), and only a
+  schedule, an acting dispatch or a ramp run counts. A run whose `promote` job was
+  skipped (a rehearsal) never counts either. A run that finds nothing is silent; a read or
+  write that fails is a `::warning::` and never holds a release.
+  - **What it cannot detect:** a replaced run when no production run starts afterwards
+    (the record waits for the next run, and a last run never records anything); a
+    manual cancel, which reads the same as a replacement; a replaced run older than the
+    three-day window; anything but the two production workflows; a `release-promote.yml`
+    dispatch from before the `run-name` existed (its mode is unknown, so it is not
+    reported). It also cannot say whether the replaced step was still due, which is the
+    person's call.
+  - **Before it can be trusted:** the `actions: read` and `issues: write` the record uses
+    come from the workflow's own token. A live run (a replaced run in a real queue) is
+    the only proof that the listing sees a cancelled-before-start run as one; the tests
+    use recorded API shapes.
+  - **Possible later improvements:** a daily watchdog job that records without waiting
+    for the next production run; removing the overlap (the ramp skips the Sunday, so
+    the two never queue together); or a record in a channel the owner reads, not only the
+    release issue.
 - **Brakes.** `gh workflow run play-promote.yml -f action=halt` stops a production
   rollout (the ramp leaves a halted release alone until `resume`). A
   `release-blocker` issue or PR in the milestone holds the next Sunday step. The
@@ -503,6 +639,55 @@ the schedule, the gates and where a fix goes.
   refused (the step then holds, with that reason). A self-resolved merge (#712)
   is a direct push to `main` rather than a merge, so that bypass has to cover
   pushes as well. Not verified against the live ruleset yet (#716).
+
+### main carries what the release candidate lacks (#1332)
+
+The Sunday step and `ship-release.yml` hold a merge into main that would ship a
+change the release candidate was not built from. The check compares the tree of
+the merge result with the newest candidate's commit
+(`ReleaseMerge::Repo#drift`, `release_merge.rb drift BRANCH SHA`; the Sunday step
+runs the same method, and `rehearse` prints the verdict). Anything that differs
+holds, with the paths named, and points at the runbook above. Two kinds are exempt,
+and only these:
+
+- `CHANGELOG.md`, which the union resolves.
+- Another version's release metadata, matched exactly: `docs/changelog/<V>.md`
+  and `fastlane/release-notes/v<V>/<file>` (one level, a canonical `X.Y.Z`), with
+  `V` not the version being shipped. No prefix matching (`1.0.01`, `1.0.0x`), no
+  nested paths.
+
+Why the exemption is needed: ADR 0030 cuts the next release while the previous one
+is in beta, so its branch starts without the previous version's notes and changelog
+section (`start-release.sh` writes them on the branch start commit, and forwards do
+not carry them). The back-merge that brings them to develop lands after that cut.
+Without the exemption every staggered release would hold. A simulation (real git,
+throwaway repos) confirms it: a normal staggered 1.1.0 passes; a hotfix merged to
+main that the branch lacks holds with `app/hotfix.txt` named. A fix that was
+forwarded to the branch has equal content, so it does not hold.
+
+**The fix is the runbook above** (merge main into the branch by hand, approve the new
+head, a new RC is built). A hold on the metadata paths of an earlier version is the
+same fix; it is not a sign that the release is wrong.
+
+**Limits and gaps (for later):**
+
+- **A manual merge in the GitHub UI is not gated.** Only `ship-release.yml` and the
+  Sunday step judge before merging. A PR merged by hand goes through `release.yml`,
+  whose tag job only *warns* when the branch moved after the newest RC
+  (`rc-is-branch-head.sh`), after the merge, and promotes the newest RC regardless.
+  Nothing holds it.
+- The Sunday step and ship hold on a branch head that is not the newest RC
+  (`head_is_rc`, `release_merge.rb rc`); `release.yml` only warns. The two checks
+  agree, so the hold covers the same cases the warning does.
+- The check runs when the merge is judged. A commit that lands on main after that is
+  not re-judged; the Sunday push is refused only if main moved (expected-sha push),
+  and `ship-release.yml` merges the PR without re-reading main.
+- Exemptions are by path, not content. A stray edit to another version's notes on
+  main passes silently, and a file under those directories with another name holds.
+- `rehearse` compares against the branch head, not the newest RC. They are equal
+  whenever the head gate holds, and the rehearsal says nothing about a moved branch.
+- Tested with throwaway repos and the CLI; the live Sunday run and a live `ship`
+  have not been exercised against GitHub for this change.
 
 ### iOS in the train
 
