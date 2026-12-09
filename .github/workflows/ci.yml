@@ -805,7 +805,23 @@ jobs:
         timeout-minutes: 20
         run: |
           udid=$(scripts/ios/simulator-udid.sh)
-          xcodebuild test \
+          # Build the test bundles first. The app's "Compile Kotlin Framework" build phase
+          # runs ./gradlew, so anything that builds must come before the daemons are stopped.
+          xcodebuild build-for-testing \
+            -project app/iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -destination "platform=iOS Simulator,id=$udid" \
+            CODE_SIGNING_ALLOWED=NO
+          # The link steps leave the Gradle daemon (5 GiB ceiling) and the Kotlin
+          # daemon (6 GiB) alive. Stop them so the simulator starts with the
+          # runner's memory to itself: the UI tests died in app.launch() with
+          # "Timed out while acquiring background assertion" (#784, develop run
+          # 47358022802), and the sampler below records whether RAM is tight here.
+          ./gradlew --stop
+          pkill -f KotlinCompileDaemon || true
+          # test-without-building skips build phases, so no Gradle daemon is started again
+          # before the UI tests launch.
+          scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
             -project app/iosApp/iosApp.xcodeproj \
             -scheme iosApp \
             -destination "platform=iOS Simulator,id=$udid" \
