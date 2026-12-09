@@ -33,7 +33,8 @@ sqldelight {
     databases {
         create("Db") {
             packageName.set("x")
-            dialect("app.cash.sqldelight:sqlite-3-38-dialect:2.4.1")
+            // No dialect(...): the app (core/database/build.gradle.kts) leaves
+            // it unset too, so both get the plugin's default SQLite dialect.
             verifyMigrations.set(true)
             schemaOutputDirectory.set(file("src/main/sqldelight/x/databases"))
         }

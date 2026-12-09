@@ -12,7 +12,14 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 "$gradlew" -p "$repo" :detekt-rules:jar --max-workers=2 -q >"$tmp/jar.log" 2>&1 \
   || { echo "FAIL fixture: could not build :detekt-rules:jar"; tail -20 "$tmp/jar.log"; exit 1; }
-jar="$(ls "$repo"/detekt-rules/build/libs/*.jar | grep -v sources | head -1)"
+# Pick by basename: the checkout path may itself contain "sources" (or "build").
+jar=""
+for f in "$repo"/detekt-rules/build/libs/*.jar; do
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in *-sources.jar|*-javadoc.jar) continue ;; esac
+  jar="$f"; break
+done
+[ -n "$jar" ] || { echo "FAIL fixture: no custom-rules jar in detekt-rules/build/libs"; exit 1; }
 
 proj="$tmp/project"
 mkdir -p "$proj/src/main/kotlin/commonMain"
