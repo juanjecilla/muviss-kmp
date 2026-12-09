@@ -18,7 +18,7 @@ androidx-uiautomator = "2.4.1"
 composeMultiplatform = "1.12.2"
 junit = "4.13.2"
 kotlin = "2.4.21"
-kotlin-wrappers = "2026.11.4"
+kotlin-wrappers = "2026.12.0"
 # Pinned to the -0.6.x-compat line that io.ktor:ktor-openapi-schema already resolves (via
 # ktor-serialization-kotlinx-json). Plain 0.8.0 would upgrade that transitive graph for every consumer.
 kotlinx-datetime = "0.8.0-0.6.x-compat"
@@ -42,7 +42,7 @@ telephoto = "0.19.0"
 navigationCompose = "2.9.2"
 turbine = "1.2.1"
 detekt = "1.23.8"
-detektCompose = "0.6.8"
+detektCompose = "0.6.10"
 spotless = "8.12.0"
 ktlint = "1.8.0"
 sentryKmp = "0.30.0"
@@ -65,7 +65,7 @@ kover = "0.9.11"
 androidxWork = "2.12.0"
 # AppFunctions (EPIC 701): Android-only, consumed by :app:androidApp alone. KSP generates the service.
 appfunctions = "1.0.0"
-ksp = "2.3.14"
+ksp = "2.3.15"
 
 [libraries]
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
