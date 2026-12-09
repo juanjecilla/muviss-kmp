@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Proves Android Lint with ContentDescription = error goes red (#490). A
+# throwaway Android project is written at run time: an ImageView with no label
+# (red), then the same layout labelled (control). Uses the Android SDK the repo
+# builds with (ANDROID_HOME, or sdk.dir in local.properties) and the same AGP
+# version as the app. Slow (about a minute per run).
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$here/../../.."
+gradlew="$repo/gradlew"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+[ -n "$sdk" ] || sdk="$(sed -n 's/^sdk\.dir=//p' "$repo/local.properties" 2>/dev/null)"
+[ -n "$sdk" ] || { echo "FAIL: no Android SDK (set ANDROID_HOME or sdk.dir in local.properties)"; exit 1; }
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+proj="$tmp/project"
+mkdir -p "$proj/src/main/res/layout"
+cat > "$proj/settings.gradle.kts" <<'KTS'
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "lint-fixture"
+KTS
+cat > "$proj/build.gradle.kts" <<'KTS'
+plugins {
+    id("com.android.application") version "9.2.1"
+}
+android {
+    namespace = "fixture.lint"
+    compileSdk = 37
+    defaultConfig { applicationId = "fixture.lint"; minSdk = 26 }
+    lint {
+        abortOnError = true
+        error += setOf("ContentDescription")
+    }
+}
+KTS
+printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" />\n' > "$proj/src/main/AndroidManifest.xml"
+echo "sdk.dir=$sdk" > "$proj/local.properties"
+echo "android.useAndroidX=true" > "$proj/gradle.properties"
+
+# layout <extra attribute or empty>
+layout() {
+  cat > "$proj/src/main/res/layout/activity_main.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+    <ImageView
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        $1
+        android:src="@android:drawable/ic_menu_info_details" />
+</LinearLayout>
+XML
+}
+fail=0
+
+# expect <name> <want exit> <layout attribute>
+expect() {
+  layout "$3"
+  "$gradlew" -p "$proj" lintDebug --max-workers=2 -q >"$tmp/lint.log" 2>&1; got=$?
+  # A red result must be the ContentDescription rule speaking; otherwise the fixture is broken.
+  if [ "$2" -ne 0 ] && [ "$got" -ne 0 ] && ! grep -q "ContentDescription" "$tmp/lint.log"; then got=0; fi
+  if { [ "$2" -eq 0 ] && [ "$got" -ne 0 ]; } || { [ "$2" -ne 0 ] && [ "$got" -eq 0 ]; }; then
+    echo "FAIL $1: exit $got, wanted $2"; tail -20 "$tmp/lint.log"; fail=1
+  else
+    echo "ok   $1 (exit $got)"
+  fi
+}
+
+expect "an unlabelled ImageView fails lint" 1 ""
+expect "a labelled ImageView passes lint"    0 'android:contentDescription="Info"'
+exit $fail
