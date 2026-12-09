@@ -2,8 +2,12 @@
 
 package com.codingpit.muviss.feature.settings.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -46,6 +50,18 @@ class TasteProfileScreenTest {
     private val netflix = TasteOption(TasteItem(TasteKind.SERVICE, "8", "Netflix"), liked = false, muted = false)
     private val talk = TasteOption(TasteItem(TasteKind.GENRE, "tv:10767", "Talk"), liked = false, muted = true)
     private val action = TasteOption(TasteItem(TasteKind.GENRE, "movie:28", "Action"), liked = true, muted = false)
+
+    @Test
+    fun the_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        setContent {
+            MuvissTheme(darkTheme = false) { TasteProfilePage(state(), onToggle = {}, onRetryGenres = {}, onBack = { backs++ }) }
+        }
+
+        onNode(hasText("Your taste") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
+    }
 
     private fun state(vararg tvGenres: TasteOption) = TasteProfileUiState(
         loading = false,
