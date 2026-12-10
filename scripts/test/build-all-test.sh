@@ -128,8 +128,8 @@ if [ "$code" -eq 1 ] && has "$out" "kotlin-js-store/ is stale"; then r=0; else r
 report "a stale kotlin-js-store fails the web lane" $r
 
 run web
-if [ "$code" -eq 0 ] && has "$out" "done (web)"; then r=0; else r=1; fi
-report "a clean kotlin-js-store lets the web lane finish" $r
+if [ "$code" -eq 0 ] && has "$out" "done (web)" && has "$calls" "wasmJsBrowserDistribution"; then r=0; else r=1; fi
+report "a clean kotlin-js-store lets the web lane finish, with CI's production Wasm distribution" $r
 
 # The desktop smoke launch opens the developer's real app-data directory (#1398),
 # so a default run must skip it and only --desktop-smoke may run it.
@@ -168,6 +168,74 @@ else
   if [ "$code" -eq 0 ] && [ -n "$build_at" ] && [ -n "$stop_at" ] && [ -n "$run_at" ] \
     && [ "$build_at" -lt "$stop_at" ] && [ "$stop_at" -lt "$run_at" ]; then r=0; else r=1; fi
   report "ios smoke order: build-for-testing, stop daemons, test-without-building" $r
+
+  # The iPad export run comes after the iPhone run and the simulator shutdown.
+  ipad_at="$(printf '%s\n' "$out" | grep -n '<ipad-udid>' | head -n 1 | cut -d: -f1)"
+  shutdown_at="$(printf '%s\n' "$out" | grep -n 'shut the iPhone simulator down' | head -n 1 | cut -d: -f1)"
+  if [ "$code" -eq 0 ] && [ -n "$ipad_at" ] && [ -n "$shutdown_at" ] && [ -n "$run_at" ] \
+    && [ "$run_at" -lt "$shutdown_at" ] && [ "$shutdown_at" -lt "$ipad_at" ]; then r=0; else r=1; fi
+  report "ios dry-run: iPad export run comes after the iPhone run and the shutdown" $r
+fi
+
+# Real iOS lane with fake Xcode tools (macOS only: the lane needs macOS). The fakes
+# replace the simulator lookup, the wrapper, xcodebuild, xcrun, pkill and the
+# script tests in a throwaway repo, so no simulator or Gradle heap is touched.
+if [ "$is_macos" -eq 1 ]; then
+  mkdir -p "$repo/scripts/ios/test"
+  cat > "$repo/scripts/ios/simulator-udid.sh" <<'FAKE'
+#!/usr/bin/env bash
+# Fake lookup: prints a UDID per family; an iPad lookup fails when FAKE_NO_IPAD is set.
+family="${1:-iPhone}"
+echo "simudid $family" >> "$BUILD_ALL_CALLS"
+if [ "$family" = iPad ] && [ -n "${FAKE_NO_IPAD:-}" ]; then
+  echo "no available iPad simulator; install an iOS runtime in Xcode" >&2
+  exit 1
+fi
+echo "udid-$family"
+FAKE
+  cat > "$repo/scripts/ios/with-memory-sample.sh" <<'FAKE'
+#!/usr/bin/env bash
+# Fake wrapper: logs the command it wraps, then runs it.
+echo "wrap $*" >> "$BUILD_ALL_CALLS"
+exec "$@"
+FAKE
+  cat > "$repo/scripts/ios/test/set-version-test.sh" <<'FAKE'
+#!/usr/bin/env bash
+echo "version-test" >> "$BUILD_ALL_CALLS"
+FAKE
+  cat > "$repo/scripts/ios/test/with-memory-sample-test.sh" <<'FAKE'
+#!/usr/bin/env bash
+echo "sampler-test" >> "$BUILD_ALL_CALLS"
+FAKE
+  cat > "$tmp/bin/xcodebuild" <<'FAKE'
+#!/usr/bin/env bash
+echo "xcodebuild $*" >> "$BUILD_ALL_CALLS"
+FAKE
+  cat > "$tmp/bin/xcrun" <<'FAKE'
+#!/usr/bin/env bash
+echo "xcrun $*" >> "$BUILD_ALL_CALLS"
+FAKE
+  cat > "$tmp/bin/pkill" <<'FAKE'
+#!/usr/bin/env bash
+echo "pkill $*" >> "$BUILD_ALL_CALLS"
+FAKE
+  chmod +x "$repo/scripts/ios/simulator-udid.sh" "$repo/scripts/ios/with-memory-sample.sh" \
+    "$repo/scripts/ios/test/"*.sh "$tmp/bin/xcodebuild" "$tmp/bin/xcrun" "$tmp/bin/pkill"
+
+  run ios
+  iphone_at="$(grep -n 'xcodebuild test-without-building.*id=udid-iPhone' "$BUILD_ALL_CALLS" | head -n 1 | cut -d: -f1)"
+  shut_at="$(grep -n '^xcrun simctl shutdown all' "$BUILD_ALL_CALLS" | head -n 1 | cut -d: -f1)"
+  ipad_at="$(grep -n 'xcodebuild test-without-building.*id=udid-iPad.*-only-testing:iosAppUITests/MuvissSmokeUITests/testExportPresentsTheShareSheetWithoutCrashing' "$BUILD_ALL_CALLS" | head -n 1 | cut -d: -f1)"
+  if [ "$code" -eq 0 ] && [ -n "$iphone_at" ] && [ -n "$shut_at" ] && [ -n "$ipad_at" ] \
+    && [ "$iphone_at" -lt "$shut_at" ] && [ "$shut_at" -lt "$ipad_at" ] \
+    && has "$calls" "wrap xcodebuild test-without-building"; then r=0; else r=1; fi
+  report "real ios lane: iPhone run, then shutdown, then the iPad export run (wrapped)" $r
+
+  export FAKE_NO_IPAD=1
+  run ios
+  unset FAKE_NO_IPAD
+  if [ "$code" -eq 1 ] && has "$out" "no iPad simulator is available" && ! has "$calls" "build-for-testing" && ! has "$calls" "only-testing"; then r=0; else r=1; fi
+  report "a missing iPad simulator fails closed, before any simulator run" $r
 fi
 
 if [ "$fail" -eq 0 ]; then echo "all build-all tests passed"; fi

@@ -2,8 +2,9 @@
 # Runs the checks CI's lanes run (.github/workflows/ci.yml) as separate
 # sequential Gradle invocations, with the daemon stopped around the
 # memory-heavy steps (#689). It is not every task `./gradlew build` runs:
-# device-framework links, some packaging and compile tasks, and the production
-# Wasm job are not covered (gaps tracked in #1368).
+# device-framework links, and some packaging and compile tasks, are not covered
+# (gaps tracked in #1368). The web-tests job is disabled in CI (if: false), so
+# it is not run here either.
 #
 # Why not `./gradlew build`: one invocation holds every task's heap at once.
 # On a full build the iOS framework links, the R8 passes, lint analysis and the
@@ -164,6 +165,8 @@ lane_web() {
   else
     echo "==> [$lane] kotlin-js-store is current (skipped in dry-run)"
   fi
+  # CI's production Wasm job (ci.yml, "Production Wasm distribution").
+  gradle_step heavy web-distribution :app:webApp:wasmJsBrowserDistribution --stacktrace
 }
 
 lane_shared() {
@@ -223,15 +226,25 @@ lane_ios() {
   # run the Kotlin build phase, which starts Gradle again, right before the
   # simulator launches, so the build and the run are split. The daemons stop
   # between them, and test-without-building runs no build phase.
+  local export_test="iosAppUITests/MuvissSmokeUITests/testExportPresentsTheShareSheetWithoutCrashing"
   if [ "$dry_run" -eq 1 ]; then
-    echo "    would run: xcodebuild build-for-testing -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <simulator-udid> CODE_SIGNING_ALLOWED=NO"
+    echo "    would run: xcodebuild build-for-testing -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <iphone-udid> CODE_SIGNING_ALLOWED=NO"
     echo "    would stop the Gradle and Kotlin daemons (./gradlew --stop; pkill -f KotlinCompileDaemon)"
-    echo "    would run: scripts/ios/with-memory-sample.sh xcodebuild test-without-building -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <simulator-udid> CODE_SIGNING_ALLOWED=NO"
+    echo "    would run: scripts/ios/with-memory-sample.sh xcodebuild test-without-building -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <iphone-udid> CODE_SIGNING_ALLOWED=NO"
+    echo "    would shut the iPhone simulator down (xcrun simctl shutdown all)"
+    echo "    would run: scripts/ios/with-memory-sample.sh xcodebuild test-without-building -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <ipad-udid> -only-testing:$export_test CODE_SIGNING_ALLOWED=NO"
     return 0
   fi
-  local udid
+  local udid ipad_udid
   udid="$(scripts/ios/simulator-udid.sh)" || fail
   [ -n "$udid" ] || { echo "build-all: no simulator UDID was returned" >&2; fail; }
+  # Resolve the iPad before the long iPhone run, so a machine without an iPad
+  # simulator fails now rather than after the iPhone tests.
+  ipad_udid="$(scripts/ios/simulator-udid.sh iPad)" || {
+    echo "build-all: no iPad simulator is available (install an iPad simulator runtime in Xcode); the iPad export smoke cannot run" >&2
+    fail
+  }
+  [ -n "$ipad_udid" ] || { echo "build-all: no iPad simulator UDID was returned" >&2; fail; }
   step="iOS UI smoke build (build-for-testing)"
   xcodebuild build-for-testing -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
     -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO || fail
@@ -244,6 +257,17 @@ lane_ios() {
   scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
     -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
     -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO || fail
+  # CI's iPad run (ci.yml, "Run the export smoke test on an iPad simulator", #521).
+  # The iPad popover path is the one the iPhone run never reaches. It runs only
+  # this one test and reuses the products built above, so no build phase runs.
+  # The iPhone simulator goes down first: two booted at once roughly double what
+  # the simulator needs from RAM (#784).
+  step="iOS iPad export smoke (test-without-building)"
+  xcrun simctl shutdown all || true
+  scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
+    -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
+    -destination "platform=iOS Simulator,id=$ipad_udid" \
+    -only-testing:"$export_test" CODE_SIGNING_ALLOWED=NO || fail
 }
 
 echo "build-all: lanes: ${lanes[*]}$([ "$dry_run" -eq 1 ] && echo ' (dry run)')"
