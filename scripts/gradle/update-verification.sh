@@ -11,7 +11,8 @@
 #
 #   scripts/gradle/update-verification.sh          add what a bump needs
 #   scripts/gradle/update-verification.sh --prune  also drop the checksums Gradle wrote that
-#                                                   no lane resolves any more
+#                                                   no lane resolves any more, and the
+#                                                   hand-verified ones for unpinned versions
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

@@ -6,8 +6,9 @@
 # outside dependency resolution, #850) is not regenerated, and nothing else retires it when its
 # version is bumped. The plugin picks those versions from its own defaults, which change with Kotlin.
 # scripts/gradle/hand-verified-pins.txt records the Kotlin version and the tool versions the
-# hand-verified checksums were checked against, so a Kotlin bump fails this check until someone
-# re-verifies the new defaults and updates the pins.
+# hand-verified checksums were checked against, so a Kotlin bump fails this check until the pins
+# name the new Kotlin version. It compares version strings only: it cannot tell whether anyone
+# re-verified the defaults, nor that a pinned version has entries for the hosts outside CI.
 #
 #   python3 -I scripts/gradle/check-hand-verified.py gradle/verification-metadata.xml gradle/libs.versions.toml
 #       fails if the pins name another Kotlin version, or a hand-verified checksum is for a version
