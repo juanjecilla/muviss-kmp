@@ -152,18 +152,29 @@ jobs:
             echo "::error::the file is not Gradle's verification metadata"
             exit 1
           fi
+          # The Windows leg writes CRLF; the repository file is LF (.gitattributes, #861). Strip the
+          # CRs here, before the policy check, so the next step checks the very bytes "Commit and
+          # push" copies. Stripping after the check would let a CR inside an attribute, which an XML
+          # parser reads as a space ("androidx.<CR>activity" is a new coordinate), become an existing
+          # coordinate with a different checksum once committed (#871 review).
+          tr -d '\r' < verification-metadata.xml > verification-metadata.lf
+          mv verification-metadata.lf verification-metadata.xml
 
       # Branch-controlled Gradle code ran in the legs with --write-verification-metadata, so it
       # could have written a well-formed file that trusts everything (a match-all rule, verification
       # off). Only checksum additions under the checked-out policy are accepted: the root and
       # <configuration> unchanged, every existing checksum kept as it was, and new entries shaped
       # exactly as Gradle writes them (component > artifact > sha256, no also-trust, no keys).
-      # Python's standard library is a runner tool, not repository code.
+      # Gradle never writes whitespace in a coordinate, artifact name or checksum, nor a control
+      # character in an origin. An XML parser reads a literal tab, CR or LF there as a space and a
+      # character reference (&#13;) as the character itself, so either is refused rather than read
+      # as another coordinate. Python's standard library is a runner tool, not repository code.
       - name: Accept only checksum additions under the current policy
         env:
           SRC: ${{ runner.temp }}/metadata
         run: |
           python3 - "$SRC/verification-metadata.xml" <<'PY'
+          import re
           import sys
           import xml.etree.ElementTree as ET
 
@@ -194,6 +205,16 @@ jobs:
               fail("<configuration> changed: the verification policy is not the bot's to edit")
 
 
+          SPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
+          CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]|" + chr(0x2028) + "|" + chr(0x2029))
+
+
+          def plain(where, attrib):
+              for name, value in attrib.items():
+                  if (CONTROL if name == "origin" else SPACE_OR_CONTROL).search(value):
+                      fail(f"whitespace or a control character in {name}={value!r} {where}; Gradle never writes one")
+
+
           def entries(root, strict):
               out = {}
               for comp in root.find(NS + "components"):
@@ -201,12 +222,18 @@ jobs:
                       if strict:
                           fail(f"unexpected component entry {comp.tag} {dict(comp.attrib)}")
                       continue
+                  if strict:
+                      plain("in a component", comp.attrib)
                   for art in comp:
                       if strict and (art.tag != NS + "artifact" or set(art.attrib) != {"name"}):
                           fail(f"unexpected entry under {dict(comp.attrib)}: {art.tag} {dict(art.attrib)}")
+                      if strict:
+                          plain(f"under {dict(comp.attrib)}", art.attrib)
                       for sum_ in art:
                           if strict and (sum_.tag != NS + "sha256" or not set(sum_.attrib) <= {"value", "origin"} or "value" not in sum_.attrib or len(sum_)):
                               fail(f"unexpected checksum entry under {dict(comp.attrib)} {art.get('name')}: {sum_.tag} {dict(sum_.attrib)}")
+                          if strict:
+                              plain(f"under {dict(comp.attrib)} {art.get('name')}", sum_.attrib)
                           key = (comp.get("group"), comp.get("name"), comp.get("version"), art.get("name"), sum_.tag)
                           out.setdefault(key, set()).add(sum_.get("value"))
               return out
@@ -228,9 +255,8 @@ jobs:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
-          # The Windows leg writes CRLF. The repository file is LF (.gitattributes, #861), so the
-          # commit must not carry the host's line endings or the diff is the whole file.
-          tr -d '\r' < "$SRC/verification-metadata.xml" > gradle/verification-metadata.xml
+          # Exactly the bytes the policy check read: their CRs were stripped before it (#861, #871).
+          cp "$SRC/verification-metadata.xml" gradle/verification-metadata.xml
           if git diff --quiet -- gradle/verification-metadata.xml; then
             echo "Checksums already cover this branch." >> "$GITHUB_STEP_SUMMARY"
             exit 0

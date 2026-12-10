@@ -262,3 +262,7 @@ jobs:
       # token job free of repository code. That split is the workflow's shape.
       - name: Dependabot worker-lock workflow keeps its secret split (#638)
         run: ruby scripts/ci/test/dependabot_worker_locks_test.rb
+      # The checksum push job commits exactly the bytes it checked, and refuses whitespace or
+      # control characters an XML parser would fold into another coordinate (#871).
+      - name: Gradle checksum push commits only what it checked (#871)
+        run: ruby scripts/ci/test/gradle_verification_push_test.rb

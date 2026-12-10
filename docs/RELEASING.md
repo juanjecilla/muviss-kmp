@@ -1128,7 +1128,7 @@ ivy repository, so it is an ordinary artifact to Gradle).
   `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
   already holds, if there is one, for example
   `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
-  A missing entry goes in its component, in the same CRLF file, as:
+  A missing entry goes in its component, in the same LF file, as:
 
   ```xml
   <artifact name="binaryen-130-x86_64-macos.tar.gz">
@@ -1374,8 +1374,8 @@ git diff feature/settings/domain/src/commonMain/kotlin/com/codingpit/muviss/feat
 ```
 
 If the regeneration also changes `gradle/verification-metadata.xml` (a new
-artifact on some target), keep the file's CRLF line endings: Gradle writes LF,
-and a whole-file diff hides the real change.
+artifact on some target), the file stays LF whatever host wrote it (`.gitattributes`,
+#861), so the diff shows only the real change.
 
 Commit the rewritten file with the dependency change. The generated entries
 come from the reports' names and licences exactly as licensee gives them; the
