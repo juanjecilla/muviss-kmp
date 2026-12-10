@@ -102,6 +102,24 @@ run --dry-run shared release
 if [ "$code" -eq 0 ] && has "$out" "==> [shared]" && has "$out" "==> [release]"; then r=0; else r=1; fi
 report "named lanes run in the order given" $r
 
+# The desktop smoke launch opens the developer's real app-data directory (#1398),
+# so a default run must skip it and only --desktop-smoke may run it.
+run desktop
+if [ "$code" -eq 0 ] && has "$out" "desktop smoke launch skipped" && ! has "$calls" "runDistributable" && has "$calls" "verifyJlinkModules"; then r=0; else r=1; fi
+report "default desktop lane skips the smoke launch and runs its Gradle steps" $r
+
+run --dry-run --desktop-smoke desktop
+if [ "$code" -eq 0 ] && has "$out" "would run: MUVISS_EXIT_AFTER_FIRST_FRAME=1" && ! has "$out" "desktop smoke launch skipped"; then r=0; else r=1; fi
+report "--desktop-smoke dry-run prints the smoke launch instead of skipping it" $r
+
+if [ "$is_macos" -eq 1 ]; then
+  # The fake gradlew prints no "first frame composed", so the real run must reach
+  # runDistributable and then fail the grep, proving the flag runs the launch.
+  run --desktop-smoke desktop
+  if [ "$code" -eq 1 ] && has "$calls" "runDistributable"; then r=0; else r=1; fi
+  report "--desktop-smoke runs the packaged launch and fails without a first frame" $r
+fi
+
 if [ "$is_macos" -eq 0 ]; then
   run --dry-run
   if [ "$code" -eq 0 ] && has "$out" "skipping the ios lane" && ! has "$out" "[ios]"; then r=0; else r=1; fi

@@ -109,7 +109,7 @@ scripts/build-all.sh                           # the checks CI's lanes run, one 
 scripts/build-all.sh --dry-run jvm-tests       # resolve a lane's tasks (Gradle --dry-run) without running them
 ```
 
-Don't run `./gradlew build` to check everything: it holds every task's heap in one daemon, and on a full build the iOS framework links, R8, lint and the wasm test compile ran out of memory (#689). `scripts/build-all.sh` runs the checks CI's lanes run as one Gradle invocation per CI step, stopping the daemon around the heavy ones. It is not full-build coverage: device-framework links, some packaging and compile tasks, and the production Wasm job are not in it (gaps in #1368). Lanes: `static jvm-tests android web shared release desktop ios`.
+Don't run `./gradlew build` to check everything: it holds every task's heap in one daemon, and on a full build the iOS framework links, R8, lint and the wasm test compile ran out of memory (#689). `scripts/build-all.sh` runs the checks CI's lanes run as one Gradle invocation per CI step, stopping the daemon around the heavy ones. It is not full-build coverage: device-framework links, some packaging and compile tasks, and the production Wasm job are not in it (gaps in #1368). The desktop lane's first-frame launch is opt-in (`--desktop-smoke`): it opens the developer's real app-data directory (#1398). Lanes: `static jvm-tests android web shared release desktop ios`.
 
 iOS: open `app/iosApp` in Xcode. Enable the pre-commit hook once per clone: `git config core.hooksPath .githooks`.
 

@@ -10,12 +10,17 @@
 # wasm test compile each ran out of memory when run inside it, and each passes
 # alone. Splitting the work into invocations keeps the peak at one lane's.
 #
-#   scripts/build-all.sh [--dry-run] [LANE...]
+#   scripts/build-all.sh [--dry-run] [--desktop-smoke] [LANE...]
 #   scripts/build-all.sh --help
 #
 # Lanes, in order: static jvm-tests android web shared release desktop ios.
 # No LANE runs every lane; `ios` is macOS only and is skipped with a notice
 # elsewhere. Naming `ios` explicitly on another OS is an error.
+#
+# --desktop-smoke adds the desktop lane's first-frame launch of the packaged
+# app. It is opt-in because the launch opens the developer's real app-data
+# directory and can migrate its database (#1398). Without it the desktop lane
+# prints a skip line and runs its Gradle steps only.
 #
 # --dry-run passes Gradle's own --dry-run to each Gradle step, which resolves
 # every task name and prints the graph without running it, and prints the
@@ -42,11 +47,13 @@ is_lane() {
 }
 
 dry_run=0
+desktop_smoke=0
 lanes=()
 for arg in "$@"; do
   case "$arg" in
     -h|--help) usage; exit 0 ;;
     --dry-run) dry_run=1 ;;
+    --desktop-smoke) desktop_smoke=1 ;;
     -*) echo "build-all: unknown option '$arg' (see --help)" >&2; exit 2 ;;
     *)
       if is_lane "$arg"; then
@@ -168,6 +175,10 @@ lane_desktop() {
   gradle_step heavy desktop-package :app:desktopApp:packageDistributionForCurrentOS --stacktrace
   gradle_step light desktop-jlink :app:desktopApp:verifyJlinkModules --stacktrace
   step="desktop smoke launch"
+  if [ "$desktop_smoke" -eq 0 ]; then
+    echo "==> [$lane] desktop smoke launch skipped: it opens your real app-data directory (pass --desktop-smoke to run it; #1398)"
+    return 0
+  fi
   echo "==> [$lane] $step"
   if [ "$dry_run" -eq 1 ]; then
     echo "    would run: MUVISS_EXIT_AFTER_FIRST_FRAME=1 ./gradlew :app:desktopApp:runDistributable (and grep 'first frame composed')"
