@@ -3,9 +3,9 @@
 # throwaway Android project is written at run time: an ImageView with no label
 # (red), then the same layout labelled (control). Uses the Android SDK the repo
 # builds with (ANDROID_HOME, or sdk.dir in local.properties) and the same AGP
-# version as the app. The lint block is the app's own (#1299): the error set is
-# read from app/androidApp/build.gradle.kts, and the app's lint-baseline.xml is
-# loaded, so a weakened config or baseline changes what this fixture sees. Slow
+# version as the app. The lint block is the app's own (#1299), spliced in from
+# app/androidApp/build.gradle.kts with the app's lint-baseline.xml beside it, so
+# a weakened lint setting or baseline changes what this fixture sees. Slow
 # (about a minute per run).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -46,6 +46,12 @@ dependencyResolutionManagement {
 }
 rootProject.name = "lint-fixture"
 KTS
+# The app's whole `lint { }` block goes in verbatim (abortOnError, warningsAsErrors, checkDependencies, the
+# error set, the reports), and its baseline sits beside the fixture so `baseline = file("lint-baseline.xml")`
+# resolves to the same file the app loads. Only the module shell (namespace, SDK, minSdk) is the fixture's own.
+cp "$baseline" "$proj/lint-baseline.xml"
+lint_block="$(sed -n '/^    lint {$/,/^    }$/p' "$app_build")"
+[ -n "$lint_block" ] || { echo "FAIL fixture: no lint block in $app_build"; exit 1; }
 cat > "$proj/build.gradle.kts" <<KTS
 plugins {
     id("com.android.application") version "$agp_version"
@@ -54,13 +60,7 @@ android {
     namespace = "fixture.lint"
     compileSdk = 37
     defaultConfig { applicationId = "fixture.lint"; minSdk = 26 }
-    lint {
-        checkDependencies = true
-        abortOnError = true
-        warningsAsErrors = false
-        baseline = file("$baseline")
-        error += setOf($lint_errors)
-    }
+$lint_block
 }
 KTS
 printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" />\n' > "$proj/src/main/AndroidManifest.xml"

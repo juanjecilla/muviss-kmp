@@ -95,7 +95,7 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | `verifyMigrations` / `verifySqlDelightMigration` | Tested: `scripts/ci/test/verify-migrations-red-test.sh` in `red-fixtures.yml` (#1299). A `.sq` change with no `.sqm` fails; the `*MigrationTest`s prove data survives, not this |
 | Detekt custom rules (`ForbiddenViewModelScopeLaunch`, `HardcodedUiCopy`) | Tested: `scripts/ci/test/detekt-custom-rules-red-test.sh` in `red-fixtures.yml` (#1299), through the shipped `config/detekt/detekt.yml` |
 | Detekt (stock rules) | Neither. The fixture above shows the Detekt task fails on a finding, not that any stock rule is active (#1301) |
-| Android Lint, a11y = error | Tested: `scripts/ci/test/android-lint-a11y-red-test.sh` in `red-fixtures.yml` (#1299). `ContentDescription` as error fails an unlabelled `ImageView`, with the app's error set and `lint-baseline.xml` loaded |
+| Android Lint, a11y = error | Tested: `scripts/ci/test/android-lint-a11y-red-test.sh` in `red-fixtures.yml` (#1299). `ContentDescription` as error fails an unlabelled `ImageView`, with the app's whole `lint { }` block and `lint-baseline.xml` spliced in verbatim |
 | `supabase` lane (pgTAP, Deno) | Neither (#1300) |
 | Build-logic tests, metadata klibs, web compile | Neither |
 | `web-tests` | Not blocking: switched off (`if: false`), see EPICS.md "Web is deferred" |

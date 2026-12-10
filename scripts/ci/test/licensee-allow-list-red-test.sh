@@ -91,6 +91,8 @@ expect() {
 }
 
 expect control-apache-licence-passes 0 "Apache License, Version 2.0" "https://www.apache.org/licenses/LICENSE-2.0"
-expect mit-licence-passes            0 "MIT License" "https://opensource.org/license/mit"
+# The MIT control names MIT by its SPDX URL, which the convention's allowUrl does not list (that one is
+# opensource.org/license/mit). So it passes only through allow("MIT"): drop that line and this control fails.
+expect mit-licence-passes            0 "MIT License" "https://spdx.org/licenses/MIT.html"
 expect gpl-licence-fails             1 "GNU General Public License, version 3" "https://www.gnu.org/licenses/gpl-3.0.txt"
 exit $fail
