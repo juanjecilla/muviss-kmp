@@ -1,9 +1,15 @@
 // Prints the Binaryen and Node versions the Kotlin Gradle plugin will download for :app:webApp (#859),
-// read from the plugin's own env specs after configuration, so nothing is downloaded or written. Use it
-// before changing the `kotlin` line of scripts/gradle/hand-verified-pins.txt: a regeneration's diff
-// cannot show a version whose checksum is already in gradle/verification-metadata.xml.
+// read from the plugin's own env specs after configuration, so no Binaryen or Node archive is downloaded.
+// Use it before changing the `kotlin` line of scripts/gradle/hand-verified-pins.txt: a regeneration's
+// diff cannot show a version whose checksum is already in gradle/verification-metadata.xml. The
+// procedure is docs/RELEASING.md, "After a Kotlin bump"; this is its command, unchanged:
 //
-//   ./gradlew -q --no-configuration-cache --init-script scripts/gradle/print-tool-versions.init.gradle help
+//   ./gradlew -q --no-configuration-cache --dependency-verification=lenient \
+//     --init-script scripts/gradle/print-tool-versions.init.gradle help
+//
+// `lenient` because after a Kotlin bump the new plugin's own jars have no checksums yet, and strict
+// verification fails configuration before anything is printed. It downloads and runs that plugin
+// unverified, as a regeneration does; it still writes nothing to gradle/verification-metadata.xml.
 //
 // Groovy, not Kotlin DSL: an init script does not see the plugin's classes, and Groovy reads the
 // specs' `version` property without them.

@@ -1155,7 +1155,8 @@ ivy repository, so it is an ordinary artifact to Gradle).
   ```
 
   It reads `:app:webApp`'s `kotlinWasmBinaryenSpec`, `kotlinNodeJsSpec` and
-  `kotlinWasmNodeJsSpec` after configuration and downloads no tool. With Kotlin 2.4.21
+  `kotlinWasmNodeJsSpec` after configuration; it downloads no Binaryen or Node archive and
+  writes nothing to `gradle/verification-metadata.xml`. With Kotlin 2.4.21
   it prints `com.github.webassembly:binaryen 130`, `org.nodejs:node 24.16.0` (JS lanes)
   and `org.nodejs:node 26.2.0` (Wasm lanes), then Gradle's `help` text; with the
   catalog set to 2.4.0 it printed 125, 24.10.0 and 25.0.0. `lenient` is needed because

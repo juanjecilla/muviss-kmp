@@ -208,8 +208,9 @@ def check(metadata_path, toml_path, prune=False, pins_path=PINS):
     if kotlin_pin != kotlin_now:
         problems.append(
             f"hand-verified checksums were checked against Kotlin {kotlin_pin}, but libs.versions.toml "
-            f"says {kotlin_now}: re-verify the plugin's Binaryen and Node defaults on each host, then "
-            "update scripts/gradle/hand-verified-pins.txt"
+            f"says {kotlin_now}: check the plugin's Binaryen and Node versions with "
+            "scripts/gradle/print-tool-versions.init.gradle and add any moved version's cross-host entries, then "
+            "update scripts/gradle/hand-verified-pins.txt (docs/RELEASING.md, \"After a Kotlin bump\")"
         )
 
     with open(metadata_path, "rb") as f:
