@@ -57,59 +57,90 @@ class GradleVerificationPushTest < Minitest::Test
     workflow.fetch("jobs").fetch("push").fetch("steps").select { |s| s["run"] }
   end
 
-  # Runs every run-step of the push job on `artifact` (bytes) over `old` (the checkout's file).
-  # Returns [ok, published bytes, git calls].
+  Run = Struct.new(:ok, :failed_step, :output, :published, :calls, :summary)
+
+  # Runs every run-step of the push job on `artifact` (bytes) over `old` (the checkout's file, also
+  # what HEAD holds), stopping at the first failing step as Actions does.
+  #
+  # The git stub answers `git diff --quiet` the way git would, by comparing the working file with
+  # HEAD's copy, so both of the commit step's branches are reachable; every other git call succeeds
+  # and is recorded. No case hard-codes the answer.
   def run_push(artifact, old: OLD)
     Dir.mktmpdir do |tmp|
       work = File.join(tmp, "work")
       FileUtils.mkdir_p(File.join(work, "gradle"))
       File.binwrite(File.join(work, "gradle", "verification-metadata.xml"), old)
+      head = File.join(tmp, "head-verification-metadata.xml")
+      File.binwrite(head, old)
       FileUtils.mkdir_p(File.join(tmp, "metadata"))
       File.binwrite(File.join(tmp, "metadata", "verification-metadata.xml"), artifact)
 
       bin = File.join(tmp, "bin")
       FileUtils.mkdir_p(bin)
       log = File.join(tmp, "git.log")
-      # `git diff --quiet` says "changed"; every other git call succeeds and is recorded.
       File.write(File.join(bin, "git"), <<~SH)
         #!/usr/bin/env bash
         echo "$*" >> "#{log}"
-        case " $* " in *" diff --quiet "*) exit 1 ;; esac
+        case " $* " in
+          *" diff --quiet -- gradle/verification-metadata.xml "*) cmp -s "#{head}" gradle/verification-metadata.xml; exit $? ;;
+          *" diff --quiet "*) echo "unexpected git diff: $*" >&2; exit 2 ;;
+        esac
         exit 0
       SH
       File.write(File.join(bin, "gh"), "#!/usr/bin/env bash\necho 1\n")
       File.chmod(0o755, File.join(bin, "git"), File.join(bin, "gh"))
 
       summary = File.join(tmp, "summary")
-      ok = push_steps.all? do |step|
+      output = +""
+      failed = push_steps.find do |step|
         env = (step["env"] || {}).to_h do |k, v|
           [k, v.to_s.gsub("${{ runner.temp }}", tmp).gsub(/\$\{\{[^}]*\}\}/, "stub")]
         end
         env["PATH"] = "#{bin}:#{ENV.fetch("PATH")}"
         env["GITHUB_STEP_SUMMARY"] = summary
         env["RUNNER_TEMP"] = tmp
-        _out, _status = Open3.capture2e(env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"],
-                                        chdir: work)
-        _status.success?
+        out, status = Open3.capture2e(env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"],
+                                      chdir: work)
+        output << out
+        !status.success?
       end
-      calls = File.exist?(log) ? File.read(log) : ""
-      [ok, File.binread(File.join(work, "gradle", "verification-metadata.xml")), calls]
+      Run.new(failed.nil?, failed && failed["name"], output,
+              File.binread(File.join(work, "gradle", "verification-metadata.xml")),
+              File.exist?(log) ? File.readlines(log, chomp: true) : [],
+              File.exist?(summary) ? File.read(summary) : "")
     end
   end
 
-  def assert_refused(artifact, why)
-    ok, published, calls = run_push(artifact)
-    refute ok, "the push job accepted #{why}"
-    assert_equal OLD, published, "the push job changed the file although it refused #{why}"
-    refute_match(/\bcommit\b/, calls, "the push job committed #{why}")
+  def publishing_calls(run)
+    run.calls.grep(/\A(?:-c \S+ )?(?:add|commit|push)\b/)
   end
+
+  # Accepted with a change: the file is staged, committed and pushed to the PR branch, in that order.
+  def assert_published(run, expected)
+    assert run.ok, "the push job refused it: #{run.failed_step}\n#{run.output}"
+    assert_equal expected, run.published
+    verbs = publishing_calls(run).map { |c| c[/\b(add|commit|push)\b/, 1] }
+    assert_equal %w[add commit push], verbs, "git calls: #{run.calls.inspect}"
+    assert_includes run.calls, "-c core.hooksPath=/dev/null push origin HEAD:refs/heads/stub"
+  end
+
+  # Refused by the policy check for `reason`: nothing staged, committed or pushed, file untouched.
+  def assert_refused(artifact, reason, why)
+    run = run_push(artifact)
+    refute run.ok, "the push job accepted #{why}"
+    assert_equal "Accept only checksum additions under the current policy", run.failed_step,
+                 "#{why} failed somewhere other than the policy check:\n#{run.output}"
+    assert_includes run.output, "::error::#{reason}", "#{why} was refused for another reason"
+    assert_equal OLD, run.published, "the push job changed the file although it refused #{why}"
+    assert_empty publishing_calls(run), "the push job staged, committed or pushed #{why}"
+  end
+
+  NEW_COORDINATE = "an existing checksum was removed or changed"
+  NOT_PLAIN = "whitespace or a control character in"
 
   def test_a_crlf_artifact_with_an_addition_is_committed_as_lf
     added = with_component(group: "com.example", name: "x", version: "1.0", artifact: "x-1.0.jar")
-    ok, published, calls = run_push(crlf(added))
-    assert ok, "a plain CRLF addition was refused"
-    assert_equal added, published
-    assert_match(/\bcommit\b/, calls)
+    assert_published(run_push(crlf(added)), added)
   end
 
   # The repository's own file must pass the stricter checks, or every bot run would fail closed.
@@ -122,52 +153,57 @@ class GradleVerificationPushTest < Minitest::Test
          </artifact>
       </component>
     XML
-    ok, published, = run_push(crlf(added), old: real)
-    assert ok, "the repository's own metadata fails the push job's checks"
-    assert_equal added, published
+    assert_published(run_push(crlf(added), old: real), added)
   end
 
   def test_an_lf_artifact_with_an_addition_is_committed_unchanged
     added = with_component(group: "com.example", name: "x", version: "1.0", artifact: "x-1.0.jar")
-    ok, published, = run_push(added)
-    assert ok
-    assert_equal added, published
+    assert_published(run_push(added), added)
   end
 
-  def test_an_unchanged_artifact_commits_nothing_new
-    ok, published, = run_push(crlf(OLD))
-    assert ok
-    assert_equal OLD, published
+  # Only the line endings differ: after the strip the file equals HEAD, so the job stops at
+  # `git diff --quiet` and stages, commits and pushes nothing.
+  def test_an_unchanged_artifact_commits_and_pushes_nothing
+    run = run_push(crlf(OLD))
+    assert run.ok, "#{run.failed_step}\n#{run.output}"
+    assert_equal OLD, run.published
+    assert_includes run.calls, "diff --quiet -- gradle/verification-metadata.xml"
+    assert_empty publishing_calls(run), "git calls: #{run.calls.inspect}"
+    assert_includes run.summary, "Checksums already cover this branch."
   end
 
   # The review's case: a literal CR inside the group. A parser reads "androidx. activity" (a new
   # coordinate); stripping CRs afterwards would publish "androidx.activity" with a second checksum.
+  # Stripped before the check, it is that existing coordinate with a second value, and refused.
   def test_a_literal_cr_inside_an_attribute_cannot_change_an_existing_checksum
-    assert_refused(crlf(with_component(group: "androidx.\ractivity")), "a CR inside a group")
+    assert_refused(crlf(with_component(group: "androidx.\ractivity")), NEW_COORDINATE, "a CR inside a group")
   end
 
   def test_a_literal_lf_inside_an_attribute_is_refused
-    assert_refused(with_component(group: "androidx.\nactivity"), "an LF inside a group")
+    assert_refused(with_component(group: "androidx.\nactivity"), NOT_PLAIN, "an LF inside a group")
   end
 
   def test_a_literal_tab_inside_an_attribute_is_refused
-    assert_refused(with_component(group: "androidx.\tactivity"), "a tab inside a group")
+    assert_refused(with_component(group: "androidx.\tactivity"), NOT_PLAIN, "a tab inside a group")
   end
 
   def test_a_cr_character_reference_inside_an_attribute_is_refused
-    assert_refused(with_component(group: "androidx.&#13;activity"), "a &#13; inside a group")
+    assert_refused(with_component(group: "androidx.&#13;activity"), NOT_PLAIN, "a &#13; inside a group")
   end
 
   def test_whitespace_in_an_artifact_name_or_checksum_value_is_refused
-    assert_refused(with_component(group: "com.example", artifact: "activity-1.12.4.aar "), "a space in an artifact name")
-    assert_refused(with_component(group: "com.example", value: "b" * 63 + "&#9;"), "a tab in a checksum value")
+    assert_refused(with_component(group: "com.example", artifact: "activity-1.12.4.aar "), NOT_PLAIN,
+                   "a space in an artifact name")
+    assert_refused(with_component(group: "com.example", value: "b" * 63 + "&#9;"), NOT_PLAIN,
+                   "a tab in a checksum value")
   end
 
   def test_a_control_character_in_an_origin_is_refused
-    assert_refused(with_component(group: "com.example", origin: "Generated&#10;by Gradle"), "an LF in an origin")
+    assert_refused(with_component(group: "com.example", origin: "Generated&#10;by Gradle"), NOT_PLAIN,
+                   "an LF in an origin")
   end
 
   def test_a_changed_existing_checksum_is_still_refused
-    assert_refused(crlf(OLD.sub("a" * 64, "c" * 64)), "a changed checksum")
+    assert_refused(crlf(OLD.sub("a" * 64, "c" * 64)), NEW_COORDINATE, "a changed checksum")
   end
 end
