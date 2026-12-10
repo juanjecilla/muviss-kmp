@@ -184,43 +184,6 @@ jobs:
           tr -d '\r' < verification-metadata.xml > verification-metadata.lf
           mv verification-metadata.lf verification-metadata.xml
 
-      # Only the two Yarn locks the upgrade tasks write (#1180), as regular files of sane size that
-      # start with yarn's header and resolve only from the npm registry. Anything else fails here.
-      - name: Accept only the two lock files
-        env:
-          SRC: ${{ runner.temp }}/locks
-        run: |
-          set -euo pipefail
-          cd "$SRC"
-          if [ -n "$(find . -mindepth 1 ! -type f ! -type d -print)" ]; then
-            echo "::error::the locks artifact holds a link or special file; refusing it"
-            exit 1
-          fi
-          want=$(printf '%s\n' kotlin-js-store/wasm/yarn.lock kotlin-js-store/yarn.lock)
-          got=$(find . -type f | sed 's|^\./||' | sort)
-          if [ "$got" != "$want" ]; then
-            echo "::error::the locks artifact must hold exactly the two lock files; it holds:"
-            echo "$got"
-            exit 1
-          fi
-          for f in $want; do
-            size=$(wc -c < "$f")
-            if [ "$size" -gt 1048576 ]; then
-              echo "::error::$f is ${size} bytes, over the 1 MiB ceiling"
-              exit 1
-            fi
-            if ! head -n 3 "$f" | grep -qx '# yarn lockfile v1'; then
-              echo "::error::$f does not start with yarn's lockfile header"
-              exit 1
-            fi
-            # A resolved URL off the npm registry would make the next install fetch from elsewhere.
-            if grep -E '^[[:space:]]+resolved "' "$f" | grep -qvE '^[[:space:]]+resolved "https://registry\.yarnpkg\.com/'; then
-              echo "::error::$f resolves a package from outside https://registry.yarnpkg.com"
-              exit 1
-            fi
-          done
-          echo "ok: $want"
-
       # Branch-controlled Gradle code ran in the legs with --write-verification-metadata, so it
       # could have written a well-formed file that trusts everything (a match-all rule, verification
       # off). Only checksum additions under the checked-out policy are accepted: the root and
@@ -307,6 +270,43 @@ jobs:
           added = sum(len(v) for k, v in after.items() if k not in before)
           print(f"ok: configuration unchanged, every existing checksum kept, {added} added")
           PY
+
+      # Only the two Yarn locks the upgrade tasks write (#1180), as regular files of sane size that
+      # start with yarn's header and resolve only from the npm registry. Anything else fails here.
+      - name: Accept only the two lock files
+        env:
+          SRC: ${{ runner.temp }}/locks
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          if [ -n "$(find . -mindepth 1 ! -type f ! -type d -print)" ]; then
+            echo "::error::the locks artifact holds a link or special file; refusing it"
+            exit 1
+          fi
+          want=$(printf '%s\n' kotlin-js-store/wasm/yarn.lock kotlin-js-store/yarn.lock)
+          got=$(find . -type f | sed 's|^\./||' | sort)
+          if [ "$got" != "$want" ]; then
+            echo "::error::the locks artifact must hold exactly the two lock files; it holds:"
+            echo "$got"
+            exit 1
+          fi
+          for f in $want; do
+            size=$(wc -c < "$f")
+            if [ "$size" -gt 1048576 ]; then
+              echo "::error::$f is ${size} bytes, over the 1 MiB ceiling"
+              exit 1
+            fi
+            if ! head -n 3 "$f" | grep -qx '# yarn lockfile v1'; then
+              echo "::error::$f does not start with yarn's lockfile header"
+              exit 1
+            fi
+            # A resolved URL off the npm registry would make the next install fetch from elsewhere.
+            if grep -E '^[[:space:]]+resolved "' "$f" | grep -qvE '^[[:space:]]+resolved "https://registry\.yarnpkg\.com/'; then
+              echo "::error::$f resolves a package from outside https://registry.yarnpkg.com"
+              exit 1
+            fi
+          done
+          echo "ok: $want"
 
       - name: Copy the locks into the checkout
         env:
