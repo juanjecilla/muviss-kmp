@@ -1145,15 +1145,33 @@ ivy repository, so it is an ordinary artifact to Gradle).
   Gradle wrapper (the wrapper has its own SHA-256 in `gradle-wrapper.properties`),
   and GitHub Actions (pinned to commit SHAs).
 - **After a Kotlin bump** (a Dependabot toolchain patch included), the pins decide what
-  `check-hand-verified.py` accepts, so verify before you edit them. First find the
-  Binaryen and Node versions the new plugin downloads: a regeneration without `--prune`
-  writes their checksums for its own host (new `com.github.webassembly:binaryen` or
-  `org.nodejs:node` components) before its final check fails on the `kotlin` line. If
-  they are the versions the pins already list, change only the `kotlin` line. If either
-  changed, add the new version's line to the pins, add its macOS x86_64 and Linux aarch64
-  entries with the block above, and change the `kotlin` line last. Changing only the
-  `kotlin` line makes the check pass with the old tool pins even when the defaults
-  moved, and leaves the new version with no entry for those two hosts (#1401).
+  `check-hand-verified.py` accepts, so verify before you edit them. First, with the new
+  `kotlin` in `gradle/libs.versions.toml`, ask the plugin which versions it will
+  download:
+
+  ```sh
+  ./gradlew -q --no-configuration-cache --dependency-verification=lenient \
+    --init-script scripts/gradle/print-tool-versions.init.gradle help
+  ```
+
+  It reads `:app:webApp`'s `kotlinWasmBinaryenSpec`, `kotlinNodeJsSpec` and
+  `kotlinWasmNodeJsSpec` after configuration and downloads no tool. With Kotlin 2.4.21
+  it prints `com.github.webassembly:binaryen 130`, `org.nodejs:node 24.16.0` (JS lanes)
+  and `org.nodejs:node 26.2.0` (Wasm lanes), then Gradle's `help` text; with the
+  catalog set to 2.4.0 it printed 125, 24.10.0 and 25.0.0. `lenient` is needed because
+  the new plugin's own jars have no checksums yet (strict, configuration fails with
+  "Dependency verification failed"); it runs that plugin unverified, as a regeneration
+  does. Do not read the versions off a regeneration's diff: a version whose checksum is
+  already in the file adds no line. If the three versions are the ones the pins list,
+  change only the `kotlin` line. If one moved, replace that line in the pins, add the
+  new version's macOS x86_64 and Linux aarch64 entries with the block above, and change
+  the `kotlin` line last. Then the old version's entries fail the check until a
+  `--prune` removes them. Changing only the `kotlin` line makes the check pass with the
+  old tool pins even when the defaults moved, and leaves the new version with no entry
+  for those two hosts (#1401). Run on 2026-12-10: the command above at 2.4.21 and 2.4.0,
+  the block above for Binaryen 130 and Node 24.16.0 and 26.2.0 (every computed digest
+  equals the published one and the file's entry), and the checker against each pins
+  edit. Not run: a full Kotlin bump through the three regeneration legs.
 - **Pins before any `--prune`:** `check-hand-verified.py --prune` removes every
   hand-verified checksum whose version the pins do not list, so an entry added for a
   version not yet pinned is lost. It prunes even when the `kotlin` line does not match,

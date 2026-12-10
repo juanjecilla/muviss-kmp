@@ -1,0 +1,22 @@
+// Prints the Binaryen and Node versions the Kotlin Gradle plugin will download for :app:webApp (#859),
+// read from the plugin's own env specs after configuration, so nothing is downloaded or written. Use it
+// before changing the `kotlin` line of scripts/gradle/hand-verified-pins.txt: a regeneration's diff
+// cannot show a version whose checksum is already in gradle/verification-metadata.xml.
+//
+//   ./gradlew -q --no-configuration-cache --init-script scripts/gradle/print-tool-versions.init.gradle help
+//
+// Groovy, not Kotlin DSL: an init script does not see the plugin's classes, and Groovy reads the
+// specs' `version` property without them.
+gradle.projectsEvaluated { g ->
+    if (g.parent != null) return // an included build (build-logic) runs this too; only the main build has :app:webApp
+    def web = g.rootProject.findProject(":app:webApp")
+    [
+        ["com.github.webassembly:binaryen", "kotlinWasmBinaryenSpec", "the Wasm production optimizer"],
+        ["org.nodejs:node", "kotlinNodeJsSpec", "the JS lanes"],
+        ["org.nodejs:node", "kotlinWasmNodeJsSpec", "the Wasm lanes"],
+    ].each { component, name, role ->
+        def spec = web?.extensions?.findByName(name)
+        if (spec == null) throw new GradleException("print-tool-versions: :app:webApp has no $name extension")
+        println "$component ${spec.version.get()}   ($name, $role)"
+    }
+}
