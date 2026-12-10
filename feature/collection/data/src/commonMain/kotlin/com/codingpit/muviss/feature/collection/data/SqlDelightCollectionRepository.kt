@@ -164,9 +164,19 @@ class SqlDelightCollectionRepository(
         Unit
     }
 
+    /**
+     * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
+     * that changed one (#1213). The read and the guarded UPDATE share a transaction, so the UPDATE removes exactly the
+     * row the read matched.
+     */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
-        val rows = queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = mediaId.toString(), addedAtEpochMs = addedAtEpochMs)
-        rows > 0L
+        val id = mediaId.toString()
+        queries.transactionWithResult {
+            val live = queries.selectById(id).awaitAsOneOrNull()
+                ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
+            if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
+            live
+        }
     }
 
     override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {

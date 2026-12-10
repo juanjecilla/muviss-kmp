@@ -158,7 +158,7 @@ class RecordDecisionAtomicityTest {
 
     /**
      * #1184: a cancellation that lands inside the verdict's transaction, after the entry and the claim are written, rolls
-     * the whole verdict back. The suspension is a viewing write, the last write before the transaction commits.
+     * the whole verdict back. The suspension follows the viewing writes, the last thing before the transaction commits.
      */
     @Test
     fun a_cancellation_inside_the_transaction_rolls_back_the_entry_claim_and_viewings() = runBlocking {
@@ -172,9 +172,13 @@ class RecordDecisionAtomicityTest {
         assertNothingWritten("a cancellation inside the transaction")
     }
 
-    /** Parks inside [recordFirstPlays], the verdict's viewing write, until the caller is cancelled. */
-    private class GatedProgressApi(delegate: ProgressApi, private val entered: CompletableDeferred<Unit>) : ProgressApi by delegate {
+    /**
+     * Writes the verdict's viewings through the real repository, then parks until the caller is cancelled, so the
+     * rollback has viewings and ticks to undo as well as the entry and claim.
+     */
+    private class GatedProgressApi(private val delegate: ProgressApi, private val entered: CompletableDeferred<Unit>) : ProgressApi by delegate {
         override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
+            delegate.recordFirstPlays(episodeIds, watchedAtEpochMs)
             entered.complete(Unit)
             awaitCancellation()
         }

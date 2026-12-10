@@ -1,10 +1,14 @@
 package com.codingpit.muviss.feature.collection.data
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.epochMsAtStartOfDay
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
@@ -95,6 +99,34 @@ class CollectionRestoreTest {
         assertTrue(repository.removeIfAddedAt(show, secondStamp))
         assertTrue(db.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
         assertFalse(repository.removeIfAddedAt(show, secondStamp), "an entry already removed is not removed again")
+    }
+
+    /**
+     * #1213 on the web driver: the JS worker answers an UPDATE with no rows, so SQLDelight reports 0 changed for a
+     * statement that changed one. The answer must not depend on that count. [ZeroRowsForUpdate] runs every statement
+     * and reports 0 for the guarded UPDATE, as that driver does.
+     */
+    @Test
+    fun removeIfAddedAt_answers_true_when_the_driver_reports_no_rows_changed() = runTest {
+        val zeroDb = MuvissDatabase(inMemoryDriver { ZeroRowsForUpdate(it) })
+        val zeroRepository = SqlDelightCollectionRepository(zeroDb.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), clock)
+        zeroRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
+        val stamp = zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
+
+        assertFalse(zeroRepository.removeIfAddedAt(show, stamp + 1), "a stamp that is not the entry's removes nothing")
+        assertFalse(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
+
+        assertTrue(zeroRepository.removeIfAddedAt(show, stamp), "a live entry with its stamp is removed, whatever the driver reports")
+        assertTrue(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
+        assertFalse(zeroRepository.removeIfAddedAt(show, stamp), "an entry already removed is not removed again")
+    }
+}
+
+/** Runs every statement, but reports no rows changed for an UPDATE on `collectionEntry`, as the web worker's answer does (#1213). */
+private class ZeroRowsForUpdate(private val delegate: SqlDriver) : SqlDriver by delegate {
+    override fun execute(identifier: Int?, sql: String, parameters: Int, binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> {
+        val result = delegate.execute(identifier, sql, parameters, binders)
+        return if (sql.trimStart().startsWith("UPDATE collectionEntry")) QueryResult.Value(0L) else result
     }
 }
 

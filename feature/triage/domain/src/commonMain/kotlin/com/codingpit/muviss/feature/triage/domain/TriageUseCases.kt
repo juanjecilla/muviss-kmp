@@ -113,8 +113,10 @@ class RecordDecisionUseCase(
         // Read live, under the lock. Gone means an Undo took the decision back, and writing anything would put the title back.
         val stored = repository.observeDecision(mediaId).first() ?: return
         // The seen set is a Flow read, so it is taken before the transaction (accepted residual, #1184). Only episodes not
-        // seen are planned, so undo can take back only what the verdict wrote; a viewing of one of these episodes made in
-        // the gap is planned again, its id lands in the claim, and undo removes that viewing. Nothing else is affected.
+        // seen are planned, so undo can take back only what the verdict wrote. A viewing of one of these episodes made in
+        // the gap is planned again and its id lands in the claim, but recordFirstPlays skips an episode that already has a
+        // viewing, so the id names no row and undo leaves the person's viewing alone. Only an equal-timestamp collision
+        // makes undo remove it.
         val seenBefore = progressApi.observeSeenEpisodes(mediaId).first()
         val now = clock.nowEpochMs()
         // The add, the claim and the ticks are one transaction (#1076, #1154): a crash or a failure at any point leaves
