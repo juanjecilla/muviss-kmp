@@ -102,6 +102,35 @@ run --dry-run shared release
 if [ "$code" -eq 0 ] && has "$out" "==> [shared]" && has "$out" "==> [release]"; then r=0; else r=1; fi
 report "named lanes run in the order given" $r
 
+# The web lane's lockfile check reads git. A failing git must fail the lane closed:
+# its empty output is not a clean store. The fake git sits first on PATH for these runs.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/git" <<'FAKE'
+#!/usr/bin/env bash
+# Stands in for git in the web lane's `git status --porcelain -- kotlin-js-store/`.
+if [ -n "${FAKE_GIT_FAIL:-}" ]; then echo "fatal: not a git repository" >&2; exit 128; fi
+if [ -n "${FAKE_GIT_STALE:-}" ]; then echo " M kotlin-js-store/yarn.lock"; fi
+exit 0
+FAKE
+chmod +x "$tmp/bin/git"
+export PATH="$tmp/bin:$PATH"
+
+export FAKE_GIT_FAIL=1
+run web
+unset FAKE_GIT_FAIL
+if [ "$code" -eq 1 ] && has "$out" "cannot check kotlin-js-store" && ! has "$out" "done (web)"; then r=0; else r=1; fi
+report "a failing git fails the web lane closed, not as a clean store" $r
+
+export FAKE_GIT_STALE=1
+run web
+unset FAKE_GIT_STALE
+if [ "$code" -eq 1 ] && has "$out" "kotlin-js-store/ is stale"; then r=0; else r=1; fi
+report "a stale kotlin-js-store fails the web lane" $r
+
+run web
+if [ "$code" -eq 0 ] && has "$out" "done (web)"; then r=0; else r=1; fi
+report "a clean kotlin-js-store lets the web lane finish" $r
+
 # The desktop smoke launch opens the developer's real app-data directory (#1398),
 # so a default run must skip it and only --desktop-smoke may run it.
 run desktop

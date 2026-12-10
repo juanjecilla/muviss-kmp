@@ -65,7 +65,7 @@ for arg in "$@"; do
   esac
 done
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "$(dirname "$0")/.." && pwd)" || { echo "build-all: cannot resolve the repository root" >&2; exit 1; }
 cd "$root" || exit 1
 
 is_macos() { [ "$(uname -s)" = "Darwin" ]; }
@@ -150,8 +150,14 @@ lane_web() {
   gradle_step light npm-lockfiles kotlinNpmInstall kotlinStoreYarnLock kotlinWasmNpmInstall kotlinWasmStoreYarnLock --stacktrace
   if [ "$dry_run" -eq 0 ]; then
     step="kotlin-js-store is current"
-    if [ -n "$(git status --porcelain -- kotlin-js-store/)" ]; then
-      git status --short -- kotlin-js-store/
+    # Check git's exit status before reading its output: an empty answer from
+    # a failed git (not a checkout, no git) must not pass as a clean store.
+    store_status="$(git status --porcelain -- kotlin-js-store/)" || {
+      echo "build-all: cannot check kotlin-js-store/ (git status failed); run from the repository checkout" >&2
+      fail
+    }
+    if [ -n "$store_status" ]; then
+      printf '%s\n' "$store_status"
       echo "build-all: kotlin-js-store/ is stale. Run ./gradlew kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock and commit the result." >&2
       fail
     fi
@@ -186,7 +192,7 @@ lane_desktop() {
   fi
   stop_daemons
   local log status
-  log="$(mktemp "${TMPDIR:-/tmp}/muviss-desktop-smoke.XXXXXX")"
+  log="$(mktemp "${TMPDIR:-/tmp}/muviss-desktop-smoke.XXXXXX")" || { echo "build-all: cannot create the smoke log" >&2; fail; }
   # Linux CI runs this under xvfb; macOS has a display of its own.
   local runner=()
   is_macos || runner=(xvfb-run -a)
@@ -225,6 +231,7 @@ lane_ios() {
   fi
   local udid
   udid="$(scripts/ios/simulator-udid.sh)" || fail
+  [ -n "$udid" ] || { echo "build-all: no simulator UDID was returned" >&2; fail; }
   step="iOS UI smoke build (build-for-testing)"
   xcodebuild build-for-testing -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
     -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO || fail
