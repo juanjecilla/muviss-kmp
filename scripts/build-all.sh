@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Runs what a full `./gradlew build` covers, as separate sequential Gradle
-# invocations that mirror CI's lanes (.github/workflows/ci.yml), with the
-# daemon stopped around the memory-heavy steps (#689).
+# Runs the checks CI's lanes run (.github/workflows/ci.yml) as separate
+# sequential Gradle invocations, with the daemon stopped around the
+# memory-heavy steps (#689). It is not every task `./gradlew build` runs:
+# device-framework links, some packaging and compile tasks, and the production
+# Wasm job are not covered (gaps tracked in #1368).
 #
 # Why not `./gradlew build`: one invocation holds every task's heap at once.
 # On a full build the iOS framework links, the R8 passes, lint analysis and the
@@ -29,6 +31,16 @@ usage() {
   sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'
 }
 
+# Exact match against one lane name. A substring test let "shared release",
+# passed as one argument, through as a lane that does not exist.
+is_lane() {
+  local known
+  for known in $ALL_LANES; do
+    [ "$1" = "$known" ] && return 0
+  done
+  return 1
+}
+
 dry_run=0
 lanes=()
 for arg in "$@"; do
@@ -37,10 +49,11 @@ for arg in "$@"; do
     --dry-run) dry_run=1 ;;
     -*) echo "build-all: unknown option '$arg' (see --help)" >&2; exit 2 ;;
     *)
-      case " $ALL_LANES " in
-        *" $arg "*) lanes+=("$arg") ;;
-        *) echo "build-all: unknown lane '$arg'; lanes: $ALL_LANES" >&2; exit 2 ;;
-      esac
+      if is_lane "$arg"; then
+        lanes+=("$arg")
+      else
+        echo "build-all: unknown lane '$arg'; lanes: $ALL_LANES" >&2; exit 2
+      fi
       ;;
   esac
 done
@@ -73,6 +86,11 @@ fail() {
   echo "build-all: FAILED in step '$step' (lane $lane)" >&2
   exit 1
 }
+
+# Every exit after argument handling stops the daemon, a failed step included,
+# so a red run does not leave a Gradle heap resident. The usage and argument
+# errors above exit before this and run nothing.
+trap stop_daemons EXIT
 
 # A Gradle step. `heavy` steps get a fresh daemon: it is stopped before and
 # after, so one step's heap is not still resident for the next.
@@ -184,13 +202,29 @@ lane_ios() {
   shell_step "iOS memory sampler tests" scripts/ios/test/with-memory-sample-test.sh
   step="iOS UI smoke tests"
   echo "==> [$lane] $step"
+  # CI's order (ci.yml, "Run the iOS UI smoke tests"). `xcodebuild test` would
+  # run the Kotlin build phase, which starts Gradle again, right before the
+  # simulator launches, so the build and the run are split. The daemons stop
+  # between them, and test-without-building runs no build phase.
   if [ "$dry_run" -eq 1 ]; then
-    echo "    would run: xcodebuild test -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <simulator-udid> CODE_SIGNING_ALLOWED=NO"
+    echo "    would run: xcodebuild build-for-testing -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <simulator-udid> CODE_SIGNING_ALLOWED=NO"
+    echo "    would stop the Gradle and Kotlin daemons (./gradlew --stop; pkill -f KotlinCompileDaemon)"
+    echo "    would run: scripts/ios/with-memory-sample.sh xcodebuild test-without-building -project app/iosApp/iosApp.xcodeproj -scheme iosApp -destination <simulator-udid> CODE_SIGNING_ALLOWED=NO"
     return 0
   fi
   local udid
   udid="$(scripts/ios/simulator-udid.sh)" || fail
-  xcodebuild test -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
+  step="iOS UI smoke build (build-for-testing)"
+  xcodebuild build-for-testing -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
+    -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO || fail
+  # The Kotlin daemon is also stopped: it is a separate process, and CI kills it
+  # too. On a developer's Mac that includes an IDE's Kotlin daemon, which the IDE
+  # starts again.
+  stop_daemons
+  pkill -f KotlinCompileDaemon || true
+  step="iOS UI smoke tests (test-without-building)"
+  scripts/ios/with-memory-sample.sh xcodebuild test-without-building \
+    -project app/iosApp/iosApp.xcodeproj -scheme iosApp \
     -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO || fail
 }
 

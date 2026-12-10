@@ -68,12 +68,31 @@ if [ "$code" -eq 0 ] && [ "$first_line" = "--stop" ]; then r=0; else r=1; fi
 report "real run stops the daemon before the first heavy step" $r
 if [ "$code" -eq 0 ] && [ -n "$unit_line" ] && [ -n "$cov_line" ] && [ "$unit_line" -lt "$cov_line" ]; then r=0; else r=1; fi
 report "real run runs unit tests before coverage" $r
+# The lane dispatcher's stop alone would pass the check above with the per-step
+# stops removed, so look at the call logged just before each heavy step.
+before_unit="$(sed -n "$((unit_line - 1))p" "$BUILD_ALL_CALLS")"
+before_cov="$(sed -n "$((cov_line - 1))p" "$BUILD_ALL_CALLS")"
+if [ "$code" -eq 0 ] && [ "$unit_line" -gt 1 ] && [ "$before_unit" = "--stop" ] && [ "$before_cov" = "--stop" ]; then r=0; else r=1; fi
+report "each heavy step stops the daemon right before it runs" $r
 
 export FAKE_FAIL=jvmTest
 run jvm-tests
 unset FAKE_FAIL
 if [ "$code" -eq 1 ] && ! has "$calls" "koverXmlReport"; then r=0; else r=1; fi
 report "a failing step stops the lane before the next step" $r
+# A red run must not leave the daemon it started running: the last call is --stop.
+if [ "$code" -eq 1 ] && [ "$(tail -n 1 "$BUILD_ALL_CALLS")" = "--stop" ]; then r=0; else r=1; fi
+report "a failing step still stops the daemon on exit" $r
+
+export FAKE_FAIL=jvmTest
+run --dry-run jvm-tests
+unset FAKE_FAIL
+if [ "$code" -eq 1 ] && ! has "$calls" "--stop"; then r=0; else r=1; fi
+report "a failing dry-run step stops no daemon" $r
+
+run "shared release"
+if [ "$code" -eq 2 ] && [ -z "$calls" ]; then r=0; else r=1; fi
+report "two lane names passed as one argument exit 2 and run nothing" $r
 
 run --dry-run static
 if [ "$code" -eq 0 ] && has "$out" "would run: scripts/gradle/test/verification-test.sh"; then r=0; else r=1; fi
@@ -93,6 +112,15 @@ if [ "$is_macos" -eq 0 ]; then
   report "naming ios off macOS is an error that runs nothing" $r
 else
   echo "skip ios-off-macOS checks (this is macOS)"
+  # The iOS UI smoke must build before the daemons stop and run after it: a test
+  # run that rebuilds would start Gradle again inside the simulator's run.
+  run --dry-run ios
+  build_at="$(printf '%s\n' "$out" | grep -n 'would run: xcodebuild build-for-testing' | head -n 1 | cut -d: -f1)"
+  stop_at="$(printf '%s\n' "$out" | grep -n 'would stop the Gradle and Kotlin daemons' | head -n 1 | cut -d: -f1)"
+  run_at="$(printf '%s\n' "$out" | grep -n 'would run: scripts/ios/with-memory-sample.sh xcodebuild test-without-building' | head -n 1 | cut -d: -f1)"
+  if [ "$code" -eq 0 ] && [ -n "$build_at" ] && [ -n "$stop_at" ] && [ -n "$run_at" ] \
+    && [ "$build_at" -lt "$stop_at" ] && [ "$stop_at" -lt "$run_at" ]; then r=0; else r=1; fi
+  report "ios smoke order: build-for-testing, stop daemons, test-without-building" $r
 fi
 
 if [ "$fail" -eq 0 ]; then echo "all build-all tests passed"; fi
