@@ -60,7 +60,8 @@ def read_pins(path=PINS):
 
 
 class Element:
-    """An element read by parse(): its local name, attributes, children and the 1-based lines its tags begin and end on."""
+    """An element read by parse(): its local name, attributes, children and its byte span [start, end) in the file,
+    from the '<' of its start tag to just past the '>' that closes it (its end tag, or the '/>' of an empty element)."""
 
     def __init__(self, tag, attrs, start, parent):
         self.tag = tag.rsplit("}", 1)[-1]
@@ -71,21 +72,46 @@ class Element:
         self.children = []
 
 
+def start_tag_end(raw, start):
+    """The offset just past the '>' that closes the start tag at `start`; a '>' inside a quoted value does not count."""
+    quote = None
+    i = start
+    while True:
+        c = raw[i:i + 1]
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in (b'"', b"'"):
+            quote = c
+        elif c == b">":
+            return i + 1
+        i += 1
+
+
 def parse(raw):
-    """The document element of the metadata bytes, with line numbers. ElementTree cannot say which lines an
-    element is on, and re-serialising it rewrites every line (CRLF to LF, the declaration, attribute spacing)."""
+    """The document element of the metadata bytes, with the byte span of every element.
+
+    Spans are byte offsets, not line numbers: a line can hold several elements and the parent's own tags. Expat's
+    end-event offset is only the '</' of an end tag; for an empty element it is the next token, so the span of an
+    empty element is read from its own start tag instead."""
     parser = xml.parsers.expat.ParserCreate(namespace_separator="}")
     stack = []
     top = []
+    empty = {}
 
     def start(name, attrs):
         parent = stack[-1] if stack else None
-        element = Element(name, attrs, parser.CurrentLineNumber, parent)
+        element = Element(name, attrs, parser.CurrentByteIndex, parent)
+        tag_end = start_tag_end(raw, element.start)
+        element.end = tag_end
+        empty[id(element)] = raw[tag_end - 2:tag_end] == b"/>"
         (parent.children if parent else top).append(element)
         stack.append(element)
 
     def end(_name):
-        stack.pop().end = parser.CurrentLineNumber
+        element = stack.pop()
+        if not empty[id(element)]:
+            element.end = raw.index(b">", parser.CurrentByteIndex) + 1
 
     parser.StartElementHandler = start
     parser.EndElementHandler = end
@@ -118,24 +144,60 @@ def removed(element, gone):
     return False
 
 
-def pruned_bytes(raw, root, stale):
-    """The metadata with the stale checksums' lines (and any component or artifact they empty) deleted.
+def deletion_for(raw, element):
+    """The byte range to delete for one removed element.
 
-    Only whole lines are dropped, so line endings, the declaration, attribute spelling and ordering of
-    everything else stay byte-for-byte; a second run finds nothing stale and changes nothing."""
+    Whole lines go only when nothing else shares them: the element's start and end are preceded and followed by
+    nothing but whitespace on its lines. Otherwise only the element's own bytes go, so a retained sibling or a
+    parent's tag on the same line survives. Removing a complete element never unbalances the rest of the file."""
+    line_start = raw.rfind(b"\n", 0, element.start) + 1
+    line_end = raw.find(b"\n", element.end)
+    line_end = len(raw) if line_end == -1 else line_end + 1
+    if raw[line_start:element.start].strip() == b"" and raw[element.end:line_end].strip() == b"":
+        return line_start, line_end
+    return element.start, element.end
+
+
+def pruned_bytes(raw, root, stale):
+    """The metadata with the stale checksums (and any component or artifact they empty) removed.
+
+    Everything outside the removed elements' ranges stays byte-for-byte: line endings, the declaration, attribute
+    spelling, ordering, and any retained element that shares a line with a removed one. Before returning, the
+    result is parsed again and must describe exactly the retained elements; if not, this raises ValueError and
+    nothing is written."""
     gone = {id(checksum) for _, _, checksum, _ in stale}
-    drop = set()
+    ranges = []
 
     def collect(element):
         for child in element.children:
             if removed(child, gone):
-                drop.update(range(child.start, child.end + 1))
+                ranges.append(deletion_for(raw, child))
             else:
                 collect(child)
 
     collect(root)
-    lines = raw.splitlines(keepends=True)
-    return b"".join(line for number, line in enumerate(lines, 1) if number not in drop)
+    pieces = []
+    position = 0
+    for begin, finish in sorted(ranges):
+        if begin < position:
+            raise ValueError("overlapping deletions; refusing to prune")
+        pieces.append(raw[position:begin])
+        position = finish
+    pieces.append(raw[position:])
+    result = b"".join(pieces)
+
+    if shape(parse(result)) != shape(root, gone):
+        raise ValueError("the pruned file does not describe the retained elements; refusing to write it")
+    return result
+
+
+def shape(element, gone=frozenset()):
+    """(tag, attributes) of every element in document order, leaving out removed subtrees."""
+    out = [(element.tag, tuple(sorted(element.attrs.items())))]
+    for child in element.children:
+        if not removed(child, gone):
+            out.extend(shape(child, gone))
+    return out
 
 
 def check(metadata_path, toml_path, prune=False, pins_path=PINS):
@@ -154,11 +216,20 @@ def check(metadata_path, toml_path, prune=False, pins_path=PINS):
     root = parse(raw)
     stale = hand_verified_stale(root, tools)
     if prune and stale:
-        # Removing them is the fix, so they are reported as pruned rather than as problems.
-        for *_, description in stale:
-            print(f"pruned stale hand-verified checksum: {description}")
-        with open(metadata_path, "wb") as f:
-            f.write(pruned_bytes(raw, root, stale))
+        # Removing them is the fix, so they are reported as pruned rather than as problems. The bytes are built and
+        # checked before anything is printed or the file is opened for writing.
+        try:
+            result = pruned_bytes(raw, root, stale)
+        except ValueError as error:
+            problems.append(f"{metadata_path}: {error}")
+        else:
+            for *_, description in stale:
+                print(f"pruned stale hand-verified checksum: {description}")
+            # Write beside the file and rename over it, so an interrupted run leaves the original, never a truncated one.
+            temporary = metadata_path + ".pruning"
+            with open(temporary, "wb") as f:
+                f.write(result)
+            os.replace(temporary, metadata_path)
     elif stale:
         for *_, description in stale:
             problems.append(f"hand-verified checksum for a version the pins do not list: {description}")
