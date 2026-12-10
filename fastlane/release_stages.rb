@@ -11,11 +11,12 @@
 # phased-release bookkeeping (fastlane/ios_train.rb decides on them).
 #
 #   ruby fastlane/release_stages.rb schedule YYYY-MM-DD        cut date -> dates, JSON
-#   ruby fastlane/release_stages.rb render VERSION YYYY-MM-DD  the issue body for a fresh cut
+#   ruby fastlane/release_stages.rb render VERSION YYYY-MM-DD [SLOT [adopted]]  the issue body for a fresh cut
 #   ruby fastlane/release_stages.rb plan FILE.json             the train's stagger decision
 #   ruby fastlane/release_stages.rb cut-in-slot FILE.json SLOT the version SLOT already cut, if any (#1169)
 #
 # plan's FILE.json: {"open": ["1.1.0"], "issues": [{"title": "...", "body": "..."}]}
+# cut-in-slot's FILE.json adds "branches": {"1.1.0": "2026-10-12"}, the slot each release branch records (#1250).
 require "date"
 require "json"
 
@@ -35,6 +36,12 @@ module ReleaseStages
   IOS_STEP_NAMES = { INTERNAL => "TestFlight internal (cut)", BETA => "TestFlight external (Beta App Review)",
                      PRODUCTION => "App Store (7-day phased release)" }.freeze
   IOS_KEY = "ios".freeze
+
+  # The marker dates each track's decision reads, as dotted paths. A hold check scans only these: a date
+  # the other track reads (Play's top-level beta_done_on, iOS's ios.* fields) cannot hold this one.
+  # Keep in step with release_promote.rb's due_step (Play) and ios_train.rb's due_step and ramp (iOS).
+  PLAY_DATE_KEYS = %w[beta_on beta_done_on].freeze
+  IOS_DATE_KEYS = %w[beta_on ios.beta_done_on ios.ramp.paused_on].freeze
 
   module_function
 
@@ -57,6 +64,7 @@ module ReleaseStages
     today.wday <= 2 ? today - today.wday : today
   end
 
+  # cut_on is typed by the operator (the render and schedule commands), so an impossible one fails loudly.
   def schedule(cut_on)
     cut = to_date(cut_on)
     beta = beta_on(cut)
@@ -67,8 +75,10 @@ module ReleaseStages
     "#{TITLE_PREFIX}#{version}"
   end
 
-  def new_state(version, cut_on)
-    schedule(cut_on).merge(
+  # `slot` is the train slot the version was cut for (#1249): written only when given, so a marker without it
+  # keeps the cut_on rule. `adopted` marks an issue made for a branch the train did not cut (#1178).
+  def new_state(version, cut_on, slot: nil, adopted: false)
+    state = schedule(cut_on).merge(
       "version" => version,
       "stage" => INTERNAL,
       "rc_tag" => nil,
@@ -78,6 +88,9 @@ module ReleaseStages
       "holds" => [],
       IOS_KEY => new_ios_state,
     )
+    state["slot"] = iso(to_date(slot)) if slot
+    state["adopted"] = true if adopted
+    state
   end
 
   # iOS's own track. `beta_done_on` is the Sunday the RC was submitted to Beta
@@ -217,6 +230,8 @@ module ReleaseStages
     lines << ""
     lines << "Stage: **#{state['stage']}**. Milestone: `#{state['version']}`. Release branch: `release/#{state['version']}`."
     lines << ""
+    lines << slot_line(state) if state.key?("slot") || state["adopted"]
+    lines << "" if state.key?("slot") || state["adopted"]
     lines << "| Step | Date (UTC) | Status |"
     lines << "|---|---|---|"
     lines << "| #{STEP_NAMES[INTERNAL]} (cut) | #{state['cut_on']} | #{status_of(state, INTERNAL)} |"
@@ -230,6 +245,12 @@ module ReleaseStages
     lines.concat(ios_render_lines(state))
     lines << "Gates, the schedule and the rules: docs/RELEASING.md (staged releases). Edit the marker only to move a date."
     lines.join("\n") + "\n"
+  end
+
+  def slot_line(state)
+    return "Adopted: the release branch was not cut by the train for a slot, so it is no slot's cut." if state["adopted"]
+
+    "Cut for the #{state['slot']} train slot."
   end
 
   # The iOS section of the issue. A marker with no iOS track says so, rather
@@ -265,8 +286,14 @@ module ReleaseStages
     track["beta_done_on"] || state["beta_on"]
   end
 
+  # The render path runs on every save, so a hand-edited beta_done_on must not raise here: it is shown as
+  # unreadable, and the hold that names it is set by the step that reads it (unreadable_dates_reason).
   def ios_production_text(state, track)
-    track["production_started_on"] || (track["beta_done_on"] ? ReleaseStages.production_on(to_date(track["beta_done_on"])).iso8601 : state["production_on"])
+    return track["production_started_on"] if track["production_started_on"]
+    return state["production_on"] unless track["beta_done_on"]
+
+    done = marker_date(track["beta_done_on"])
+    done ? production_on(done).iso8601 : "unreadable beta_done_on #{track['beta_done_on'].inspect}"
   end
 
   def ios_ramp_text(track)
@@ -317,11 +344,12 @@ module ReleaseStages
     { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable }
   end
 
-  # #1169: the version this slot already cut, or nil. A release issue whose `cut_on` is on or after the
-  # slot's scheduled date was cut for this slot: a late scheduled run, or a manual dispatch, that starts
-  # after it must not read the version it just cut as a stagger hold. Last week's version still in
-  # internal has an earlier `cut_on`, so it stays a hold. A newer cut wins when there are several.
-  def cut_in_slot(issues:, slot:)
+  # #1169: the version this slot already cut, or nil. A release issue that records this slot, exactly, and was
+  # not adopted, is the slot's cut (#1249). An adopted issue never is (#1178). An issue written before the slot
+  # field keeps the rule it was written under: its cut_on on or after the slot's scheduled date. A release
+  # branch whose first commit records this slot is the slot's cut too, even when its issue never landed: a
+  # retry after a failed issue creation finds its own branch (#1250). A newer cut wins when there are several.
+  def cut_in_slot(issues:, slot:, branch_slots: {})
     slot_date = to_date(slot)
     cuts = issues.filter_map do |issue|
       state = begin
@@ -329,22 +357,64 @@ module ReleaseStages
       rescue JSON::ParserError
         nil
       end
-      next unless state.is_a?(Hash) && state["cut_on"] && state["version"]
+      next unless state.is_a?(Hash) && state["version"] && issue_cut_in_slot?(state, slot_date)
 
-      cut = stored_date(state["cut_on"])
-      [cut, state["version"]] if cut && cut >= slot_date
+      [marker_date(state["cut_on"]) || slot_date, state["version"]]
     end
-    cuts.max_by(&:first)&.last
+    return cuts.max_by(&:first)&.last if cuts.any?
+
+    branch_cut_in_slot(branch_slots, slot_date)
   end
 
-  # A date read from a marker a person may have edited by hand. An impossible one ("2026-13-01") is
-  # valid JSON, so it gets past the parse rescue; it reads as no date for that issue alone, so one bad
-  # historical issue cannot fail the whole train. Arguments the operator types still go through to_date
-  # and error.
-  def stored_date(value)
-    to_date(value)
-  rescue Date::Error
+  def issue_cut_in_slot?(state, slot_date)
+    return marker_date(state["slot"]) == slot_date && state["adopted"] != true if state.key?("slot")
+    return false if state["adopted"] == true
+
+    cut = marker_date(state["cut_on"])
+    !cut.nil? && cut >= slot_date
+  end
+
+  def branch_cut_in_slot(branch_slots, slot_date)
+    versions = Hash(branch_slots).filter_map { |version, recorded| version if marker_date(recorded) == slot_date }
+    versions.max_by { |version| version.to_s.split(".").map(&:to_i) }
+  end
+
+  # The shared reader for a date a marker holds. A marker is hand-editable, and an impossible date
+  # ("2026-13-01") is valid JSON, so it gets past the parse rescue. This returns nil for it instead of
+  # raising, and the caller decides what that means for its own issue: cut_in_slot skips that issue, and
+  # the steps that act on a date hold the version (unreadable_dates_reason). Arguments the operator types
+  # still go through to_date and error.
+  # Date.iso8601 raises Date::Error for an impossible date, and a plain ArgumentError for a string too long
+  # to parse (over 128 characters); Date::Error is itself an ArgumentError, so one rescue covers both.
+  def marker_date(value)
+    return nil unless value.is_a?(String)
+
+    Date.iso8601(value)
+  rescue ArgumentError
     nil
+  end
+
+  # The fields among `keys` (dotted paths into the marker) that are set but do not read as dates. Absent
+  # (nil) dates are not unreadable, and neither is a key a track does not read. A `false` is set, so it
+  # is unreadable. Returned as dotted names with their values, so a hold can say which field to fix.
+  def unreadable_dates(state, keys)
+    return [] unless state.is_a?(Hash)
+
+    keys.filter_map do |path|
+      value = path.split(".").reduce(state) { |node, key| node.is_a?(Hash) ? node[key] : nil }
+      next if value.nil? || marker_date(value)
+
+      "#{path} #{value.inspect}"
+    end
+  end
+
+  # The hold reason for a version whose marker has an unreadable date among `keys`, or nil when every
+  # date reads.
+  def unreadable_dates_reason(state, keys)
+    fields = unreadable_dates(state, keys)
+    return nil if fields.empty?
+
+    "the marker has a date that is not a real YYYY-MM-DD: #{fields.join(', ')}; fix it so the train knows when this version is due"
   end
 
   # `state` is a Play state, or an iOS track with `cut_on` merged in: both carry
@@ -372,6 +442,7 @@ module ReleaseStages
     state["production_started_on"] || state["production_on"]
   end
 
+  # For operator-typed arguments only: an impossible one raises Date::Error on purpose.
   def to_date(value)
     value.is_a?(Date) ? value : Date.iso8601(value.to_s)
   end
@@ -387,17 +458,19 @@ if __FILE__ == $PROGRAM_NAME
   when "schedule"
     puts JSON.pretty_generate(ReleaseStages.schedule(args.fetch(0)))
   when "render"
-    version, cut_on = args
-    puts ReleaseStages.render(ReleaseStages.new_state(version, cut_on))
+    version, cut_on, slot, adopted = args
+    slot = nil if slot.to_s.empty?
+    puts ReleaseStages.render(ReleaseStages.new_state(version, cut_on, slot: slot, adopted: adopted == "adopted"))
   when "plan"
     input = JSON.parse(File.read(args.fetch(0)))
     puts JSON.generate(ReleaseStages.plan(open: input.fetch("open"), issues: input.fetch("issues")))
   when "cut-in-slot"
     input = JSON.parse(File.read(args.fetch(0)))
-    version = ReleaseStages.cut_in_slot(issues: input.fetch("issues"), slot: args.fetch(1))
+    version = ReleaseStages.cut_in_slot(issues: input.fetch("issues"), slot: args.fetch(1),
+                                        branch_slots: input.fetch("branches", {}))
     puts version if version
   else
-    warn "usage: release_stages.rb schedule DATE | render VERSION DATE | plan FILE.json | cut-in-slot FILE.json SLOT"
+    warn "usage: release_stages.rb schedule DATE | render VERSION DATE [SLOT [adopted]] | plan FILE.json | cut-in-slot FILE.json SLOT"
     exit 2
   end
 end
