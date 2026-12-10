@@ -26,32 +26,73 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PINS = os.path.join(HERE, "hand-verified-pins.txt")
 
 
+def without_comment(line):
+    """The line up to a '#' that is outside a quoted string, stripped. TOML strings here are versions, so an escaped
+    quote inside one is not handled."""
+    quote = None
+    for i, c in enumerate(line):
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+        elif c == "#":
+            return line[:i].strip()
+    return line.strip()
+
+
+TABLE = re.compile(r"\[\s*([^\[\]]+?)\s*\]")
+KOTLIN_KEY = re.compile(r"""(?:kotlin|"kotlin"|'kotlin')\s*=\s*(.*)""")
+STRING = re.compile(r""""([^"]*)"|'([^']*)'""")
+
+
 def kotlin_version(toml_path):
-    """The `kotlin` entry of the [versions] table in gradle/libs.versions.toml."""
+    """The `kotlin` entry of the [versions] table in gradle/libs.versions.toml.
+
+    Not a full TOML parser (the scripts also run under macOS's Python 3.9, which has no tomllib), but it reads what TOML
+    allows for this one entry: whitespace inside the table header and around '=', a comment after the header or the
+    value, a bare or quoted key, a double- or single-quoted value. A `kotlin` in any other table is ignored. A rich
+    version (`kotlin = { strictly = ... }`) is refused by name rather than misread. The tests check it against tomllib
+    where that exists."""
     section = None
-    with open(toml_path, encoding="utf-8") as f:
-        for line in f:
-            stripped = line.strip()
+    with open(toml_path, encoding="utf-8-sig") as f:
+        for number, line in enumerate(f, 1):
+            stripped = without_comment(line)
             if stripped.startswith("["):
-                section = stripped
+                table = TABLE.fullmatch(stripped)
+                # An array of tables ([[x]]) is never [versions].
+                section = table.group(1).strip("\"'") if table and not stripped.startswith("[[") else None
                 continue
-            match = re.match(r'kotlin\s*=\s*"([^"]+)"', stripped)
-            if section == "[versions]" and match:
-                return match.group(1)
+            if section != "versions":
+                continue
+            key = KOTLIN_KEY.fullmatch(stripped)
+            if not key:
+                continue
+            value = STRING.fullmatch(key.group(1).strip())
+            if not value:
+                raise ValueError(f"{toml_path}:{number}: [versions] kotlin is not a plain string: {key.group(1).strip()}")
+            return value.group(1) if value.group(1) is not None else value.group(2)
     raise ValueError(f"no kotlin version in the [versions] table of {toml_path}")
 
 
 def read_pins(path=PINS):
-    """(kotlin version, {"group:name": {version, ...}}) from the pins file."""
+    """(kotlin version, {"group:name": {version, ...}}) from the pins file.
+
+    One `<key> <version>` per line, any whitespace between them; '#' starts a comment anywhere on a line. A line with
+    another number of fields, or a second `kotlin` line, is an error naming the line."""
     kotlin = None
     tools = {}
-    with open(path, encoding="utf-8") as f:
-        for raw in f:
-            line = raw.strip()
-            if not line or line.startswith("#"):
+    with open(path, encoding="utf-8-sig") as f:
+        for number, raw in enumerate(f, 1):
+            fields = raw.split("#", 1)[0].split()
+            if not fields:
                 continue
-            key, value = line.split(None, 1)
+            if len(fields) != 2:
+                raise ValueError(f"{path}:{number}: expected `<key> <version>`, got {raw.strip()!r}")
+            key, value = fields
             if key == "kotlin":
+                if kotlin is not None:
+                    raise ValueError(f"{path}:{number}: a second kotlin line")
                 kotlin = value
             else:
                 tools.setdefault(key, set()).add(value)
@@ -202,8 +243,13 @@ def shape(element, gone=frozenset()):
 
 
 def check(metadata_path, toml_path, prune=False, pins_path=PINS):
-    kotlin_pin, tools = read_pins(pins_path)
-    kotlin_now = kotlin_version(toml_path)
+    try:
+        kotlin_pin, tools = read_pins(pins_path)
+        kotlin_now = kotlin_version(toml_path)
+    except ValueError as error:
+        # An unreadable input is a failed check with its reason, not a traceback.
+        print(f"::error::{error}")
+        return 1
     problems = []
     if kotlin_pin != kotlin_now:
         problems.append(

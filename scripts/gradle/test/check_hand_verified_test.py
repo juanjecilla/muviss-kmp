@@ -225,6 +225,81 @@ class CheckHandVerifiedTest(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("2.5.0", out)
 
+    # --- reading libs.versions.toml: every spelling TOML allows for [versions] kotlin (#869 review) ---
+
+    KOTLIN_TOMLS = {
+        "double_quoted": '[versions]\nkotlin = "2.4.21"\n',
+        "single_quoted": "[versions]\nkotlin = '2.4.21'\n",
+        "header_with_comment": '[versions] # Toolchain versions\nkotlin = "2.4.21"\n',
+        "value_with_comment": '[versions]\nkotlin = "2.4.21" # bumped by hand\n',
+        "extra_spacing": '  [ versions ]  \n\tkotlin\t =   "2.4.21"   \n',
+        "quoted_key": '[versions]\n"kotlin" = "2.4.21"\n',
+        "quoted_table_name": '["versions"]\nkotlin = "2.4.21"\n',
+        "crlf": '[versions]\r\nkotlin = "2.4.21"\r\n',
+        "bom": '﻿[versions]\nkotlin = "2.4.21"\n',
+        "hash_inside_a_string_before_it": '[versions]\nagp = "9#2"\nkotlin = "2.4.21"\n',
+        "kotlin_in_another_table_first": (
+            '[plugins]\nkotlin = "9.9.9"\n\n[versions]\nkotlin-wrappers = "1.0"\nkotlin = "2.4.21"\n'
+            '\n[libraries]\nkotlin = { module = "a:b", version = "0.0.1" }\n'
+        ),
+        "versions_subtable_ignored": '[versions.extra]\nkotlin = "9.9.9"\n[versions]\nkotlin = "2.4.21"\n',
+    }
+
+    def test_kotlin_version_reads_every_equivalent_spelling(self):
+        for name, text in self.KOTLIN_TOMLS.items():
+            with self.subTest(name):
+                self.assertEqual("2.4.21", checker.kotlin_version(self.write("libs.versions.toml", text)))
+
+    def test_kotlin_version_agrees_with_tomllib_where_it_exists(self):
+        try:
+            import tomllib
+        except ImportError:  # Python < 3.11 (macOS's /usr/bin/python3 is 3.9); the spelling test above still runs
+            self.skipTest("no tomllib on this Python")
+        for name, text in self.KOTLIN_TOMLS.items():
+            with self.subTest(name):
+                parsed = tomllib.loads(text.lstrip("﻿"))
+                self.assertEqual(parsed["versions"]["kotlin"], checker.kotlin_version(self.write("libs.versions.toml", text)))
+
+    def test_kotlin_version_missing_is_a_clear_error(self):
+        for name, text in {
+            "no_versions_table": '[plugins]\nkotlin = "2.4.21"\n',
+            "only_a_lookalike_key": '[versions]\nkotlin-wrappers = "1.0"\n# kotlin = "2.4.21"\n',
+        }.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, r"no kotlin version in the \[versions\] table"):
+                    checker.kotlin_version(self.write("libs.versions.toml", text))
+
+    def test_a_rich_kotlin_version_is_refused_by_name(self):
+        path = self.write("libs.versions.toml", '[versions]\nkotlin = { strictly = "2.4.21" }\n')
+        with self.assertRaisesRegex(ValueError, r"kotlin is not a plain string"):
+            checker.kotlin_version(path)
+
+    def test_an_unreadable_toml_fails_the_check_with_its_reason(self):
+        meta = self.write("verification-metadata.xml", METADATA)
+        libs = self.write("libs.versions.toml", "[plugins]\n")
+        pin = self.write("pins.txt", PINS)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = checker.check(meta, libs, pins_path=pin)
+        self.assertEqual(1, code)
+        self.assertIn("::error::no kotlin version", out.getvalue())
+
+    # --- reading the pins file ---
+
+    def test_pins_accept_comments_and_any_whitespace(self):
+        path = self.write("pins.txt", "# head\r\nkotlin\t2.4.21  # the plugin\r\n  org.nodejs:node   24.16.0\r\n\r\n")
+        self.assertEqual(("2.4.21", {"org.nodejs:node": {"24.16.0"}}), checker.read_pins(path))
+
+    def test_a_malformed_pins_line_is_an_error_naming_it(self):
+        for name, text in {
+            "missing_version": "kotlin 2.4.21\norg.nodejs:node\n",
+            "extra_field": "kotlin 2.4.21\norg.nodejs:node 24.16.0 26.2.0\n",
+            "second_kotlin": "kotlin 2.4.21\nkotlin 2.5.0\n",
+        }.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, r"pins.txt:2:"):
+                    checker.read_pins(self.write("pins.txt", text))
+
     def test_the_repository_files_pass_the_check(self):
         # What verification-test.sh guards: the checked-in metadata has no stale hand-verified checksum.
         meta = os.path.join(ROOT, "gradle", "verification-metadata.xml")
