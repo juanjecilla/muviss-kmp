@@ -710,9 +710,11 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   /functions/v1/delete-account` with that account's token; if another account
   has signed in by then, nothing is sent. On 200 the session is cleared
   **locally** if it is still that account's (no `/logout`: the user is gone), and then this
-  device's library is **erased**, whoever owns it (it can be another account's,
-  signed in over and not yet resolved; what that account uploaded stays on the
-  server for it), through `AccountLocalDataEraser` — the same
+  device's library is **erased** if it belongs to the account being deleted. If it
+  belongs to another account (signed in over and not yet resolved), nothing local
+  is erased and the library keeps its owner (`DeletedOtherAccountsLibraryKept`):
+  that account can still sync and its unsent edits are not lost (#1372). The
+  erase goes through `AccountLocalDataEraser` — the same
   erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
   `accountDeletionBridgeModule` in `:app:shared`, the same join as
   `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the
@@ -733,7 +735,8 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   library keeps its owner: any other account that signs in next gets
   `AccountChanged` and chooses; it never adopts and uploads the leftover
   library unasked. The outcome is `AccountDeletionOutcome`: `Deleted`,
-  `DeletedLocalDataNotErased(reason)`, `NotSignedIn`, `AccountChanged` (another
+  `DeletedLocalDataNotErased(reason)`, `DeletedOtherAccountsLibraryKept`,
+  `NotSignedIn`, `AccountChanged` (another
   account signed in before the deletion could start; nothing was deleted, so
   ask again for the account now signed in) or `Failed(reason)`. None carries
   text to show.

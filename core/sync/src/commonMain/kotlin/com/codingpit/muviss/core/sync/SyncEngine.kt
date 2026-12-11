@@ -442,14 +442,15 @@ class SyncEngine(
      * (ADR 0019), then erases this device's library, one cycle's lock held so no
      * push can race it into a 409 on the vanished user.
      *
-     * The device's library is **erased**, and the person is told so before this
-     * is called (the confirmation copy belongs to the UI that calls it),
-     * whoever owns it. Usually that is the deleted account, and keeping it would
-     * leave a copy of data the person asked to delete; it can also be another
-     * account's library not yet resolved after a sign-in over it, whose
-     * uploaded data stays on the server for that account. The erasure is the
-     * injected [AccountLocalDataEraser], which is Settings' "Delete all data",
-     * so the two cannot drift apart.
+     * When the library belongs to the deleted account, it is **erased**, and the
+     * person is told so before this is called (the confirmation copy belongs to
+     * the UI that calls it). The erasure is the injected [AccountLocalDataEraser],
+     * which is Settings' "Delete all data", so the two cannot drift apart.
+     *
+     * When the library belongs to a different account (signed in over it and
+     * not yet resolved), nothing local is erased and the library keeps its
+     * owner: that account can still sync, and its unsent edits are its own. The
+     * outcome is [AccountDeletionOutcome.DeletedOtherAccountsLibraryKept].
      *
      * The deletion is bound to the account signed in when this is called: if
      * another one has signed in by the time it runs, nothing is deleted and the
@@ -490,8 +491,12 @@ class SyncEngine(
         // nothing that sync would not have done anyway.
         database.syncStateQueries.ensureRow()
         if (currentOwner() == null) adoptAccount(requestedBy)
+        // Read under the sync lock held for the whole call, so no other account can take the library in between.
+        val libraryIsRequesters = currentOwner() == requestedBy
         return backend.deleteAccount(requestedBy).fold(
-            onSuccess = { eraseAfterAccountDeleted() },
+            onSuccess = {
+                if (libraryIsRequesters) eraseAfterAccountDeleted() else AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
+            },
             onFailure = { failure ->
                 if (failure is CancellationException) throw failure
                 AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
@@ -582,6 +587,14 @@ private const val RENEW_BEFORE_EXPIRY_MS = 60_000L
 sealed interface AccountDeletionOutcome {
     /** The server deleted the account and its data, and this device is signed out and its library erased. */
     data object Deleted : AccountDeletionOutcome
+
+    /**
+     * The server deleted the account and this device is signed out, but the
+     * library on this device belongs to a different account (signed in over it,
+     * not yet resolved). That library is kept as it is, owner included, so the
+     * other account still finds its unsent edits; nothing local was erased.
+     */
+    data object DeletedOtherAccountsLibraryKept : AccountDeletionOutcome
 
     /**
      * The server deleted the account and this device is signed out, but the

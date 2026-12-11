@@ -203,6 +203,30 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun deleting_an_account_never_erases_a_library_that_belongs_to_another_account() = runTest {
+        // Two accounts on one device: A synced, B signed in over A's library and has not chosen yet.
+        // B then deletes its own account. A's library, including edits A never uploaded, must survive.
+        seedDirtyEntry()
+        assertIs<SyncOutcome.Success>(engine.syncNow())
+        database.collectionEntryQueries.upsert(
+            mediaId = "tmdb:movie:550", mediaType = "MOVIE", title = "Fight Club", posterUrl = null, releaseYear = 1999L,
+            productionStatus = "RELEASED", totalEpisodes = 0L, airedEpisodes = 0L, favorite = false, genres = "", runtimeMinutes = null,
+            addedAtEpochMs = 500L, updatedAtEpochMs = 950L, isDirty = true, deleted = false, notificationsMuted = false,
+            rating = null, note = null, revisitWillingness = null, coWatchPinned = false,
+        )
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+
+        val outcome = engine.deleteAccount()
+
+        assertEquals(AccountDeletionOutcome.DeletedOtherAccountsLibraryKept, outcome)
+        assertEquals(1, backend.deletions, "the server still deletes the account that asked")
+        assertEquals(0, erasures, "the library belongs to another account, so nothing local is erased")
+        assertEquals(2, database.collectionEntryQueries.selectAll().executeAsList().size, "A's library is still there")
+        assertTrue(database.collectionEntryQueries.selectAll().executeAsList().any { it.isDirty }, "A's unsent edits are still unsent")
+        assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId, "still A's, not adopted by B")
+    }
+
+    @Test
     fun a_failed_deletion_says_why_and_changes_nothing() = runTest {
         seedDirtyEntry()
         assertIs<SyncOutcome.Success>(engine.syncNow())
