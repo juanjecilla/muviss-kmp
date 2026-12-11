@@ -8,6 +8,7 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncCursor
+import com.codingpit.muviss.core.sync.SyncIdleLock
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
@@ -62,6 +63,7 @@ internal class CompanionAccountChangedException : IllegalStateException("The sig
  * was never supposed to see is the difference between a policy bug being a
  * visible nothing and a silent leak into someone's local database.
  */
+@Suppress("LongParameterList") // one Koin binding per dependency; a parameter object would only rename them
 internal class CompanionSyncer(
     private val database: MuvissDatabase,
     private val backend: SyncBackend,
@@ -69,6 +71,7 @@ internal class CompanionSyncer(
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
     private val coWatchSwitch: CoWatchSwitch = CoWatchSwitch.AlwaysOn,
+    private val syncIdle: SyncIdleLock = SyncIdleLock.None,
 ) {
     private val links = database.companionLinkQueries
     private val pools = database.companionPoolQueries
@@ -79,13 +82,21 @@ internal class CompanionSyncer(
     private val cycleMutex = Mutex()
 
     /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
+    //
+    // Runs under [syncIdle] as well (#1237). Delete all data and account deletion hold it, so a pull in flight
+    // cannot apply companion rows after the erase has removed them. No caller runs this inside a SyncEngine cycle,
+    // which holds the same lock, so this cannot deadlock.
     suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
-        cycleMutex.withLock {
-            // Asked inside the lock, so a cycle queued behind a slow one does not start once co-watch is off.
-            if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
-            val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
-            runCatching { cycle(me) }
+        var outcome: Result<CompanionSyncResult> = Result.success(CompanionSyncResult.Disabled)
+        syncIdle.runIdle {
+            outcome = cycleMutex.withLock {
+                // Asked inside the lock, so a cycle queued behind a slow one does not start once co-watch is off.
+                if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
+                val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
+                runCatching { cycle(me) }
+            }
         }
+        outcome
     }
 
     private suspend fun cycle(me: String): CompanionSyncResult {
