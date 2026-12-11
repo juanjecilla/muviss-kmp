@@ -85,7 +85,7 @@ export const en = {
       { title: "Offline-first", body: "Everything you've saved works without a connection." },
       { title: "No sign-up", body: "Install it and start tracking. Nothing to register." },
       { title: "No social", body: "No feeds, no followers, no comments, no public profile." },
-      { title: "No ads, no analytics", body: "Only optional crash reports, which you can turn off in Settings, and, on desktop, a check for new versions that stays off until you turn it on." },
+      { title: "No ads, no analytics", body: "Only optional crash reports and, on desktop, an optional check for new versions. When one is out, a banner at the top of the app says so until you dismiss it. Turn either off in Settings." },
     ],
     link: "Read the privacy policy",
   },
