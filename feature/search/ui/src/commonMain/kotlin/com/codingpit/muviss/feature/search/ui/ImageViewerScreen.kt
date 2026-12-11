@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -297,15 +298,33 @@ private fun GalleryPage(
     val tappedUrl = seed?.url?.takeIf { image.replacesSeed(seed) }
     val replacement = rememberAsyncImagePainter(model = image.url, contentScale = ContentScale.Fit)
     val tapped = rememberAsyncImagePainter(model = tappedUrl, contentScale = ContentScale.Fit)
+    // The original file is requested once the person has zoomed deep on this page, and then kept (#998). Until it has
+    // loaded the page keeps drawing the replacement, so the zoom does not drop to a blank page.
+    val zoomedDeep = remember(image.fileKey) { mutableStateOf(false) }
+    LaunchedEffect(zoom) {
+        snapshotFlow { zoom.userZoom() }.collect { zoomedDeep.value = wantsOriginal(it, zoomedDeep.value) }
+    }
+    val original = rememberAsyncImagePainter(model = originalUrlOf(image.url).takeIf { zoomedDeep.value }, contentScale = ContentScale.Fit)
     // Collecting the states is what recomposes this page when a load finishes; the sizes are read from the same loads.
     val replacementState = replacement.state.collectAsState().value
     val tappedState = tapped.state.collectAsState().value
+    val originalState = original.state.collectAsState().value
     val replacementLoaded = replacementState is AsyncImagePainter.State.Success
     val tappedLoaded = tappedState is AsyncImagePainter.State.Success
+    val originalLoaded = originalState is AsyncImagePainter.State.Success
     val replacementFailed = replacementState is AsyncImagePainter.State.Error
     val tappedFailed = tappedUrl != null && tappedState is AsyncImagePainter.State.Error
-    val shown = shownImage(replacesSeed = tappedUrl != null, replacementLoaded = replacementLoaded, tappedLoaded = tappedLoaded)
-    val painter = if (shown == ShownImage.Tapped) tapped else replacement
+    val shown = shownImage(
+        replacesSeed = tappedUrl != null,
+        replacementLoaded = replacementLoaded,
+        tappedLoaded = tappedLoaded,
+        originalLoaded = originalLoaded,
+    )
+    val painter = when (shown) {
+        ShownImage.Original -> original
+        ShownImage.Tapped -> tapped
+        else -> replacement
+    }
     val failed = pageFailed(shown, replacesSeed = tappedUrl != null, replacementFailed = replacementFailed, tappedFailed = tappedFailed)
     // Retry asks again only for the loads that failed: Coil does not re-request on its own once a request has errored.
     val retry: () -> Unit = {
@@ -319,6 +338,7 @@ private fun GalleryPage(
         shown,
         replacementSize = replacement.intrinsicSize.takeIf { replacementLoaded },
         tappedSize = tapped.intrinsicSize.takeIf { tappedLoaded },
+        originalSize = original.intrinsicSize.takeIf { originalLoaded },
     )
     LaunchedEffect(size) {
         zoom.setContentLocation(fitLocation(size))
