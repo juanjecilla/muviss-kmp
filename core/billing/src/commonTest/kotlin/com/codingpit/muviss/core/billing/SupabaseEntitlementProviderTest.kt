@@ -159,6 +159,19 @@ class SupabaseEntitlementProviderTest {
     }
 
     @Test
+    fun a_refresh_reads_the_row_even_when_the_token_still_carries_a_grant_so_a_revocation_elsewhere_shows() = runTest {
+        // The token's claim is live, so the fast path says Active; a revocation made on another device
+        // changes only the row. A refresh must read the row, or it would show the old grant until the token expires (#1238).
+        source.grantUntil = NOW + 1_000_000
+        provider.entitlement.test {
+            assertEquals(Entitlement.Active, awaitItem())
+            source.lastRecord = Result.success(EntitlementRecord(active = false, expiresAtEpochMs = null))
+            provider.refresh()
+            assertEquals(Entitlement.Inactive, awaitItem())
+        }
+    }
+
+    @Test
     fun refresh_reads_again_for_a_live_collector() = runTest {
         provider.entitlement.test {
             assertEquals(Entitlement.Inactive, awaitItem())

@@ -44,6 +44,9 @@ class SupabaseEntitlementProvider(
 
     private val rechecks = MutableStateFlow(0)
 
+    /** The last [rechecks] value a collection has answered. A newer one is a [refresh], which must read the row, not the token. */
+    private var answeredRechecks = 0
+
     /**
      * Latest, not map: a sign-out (or any new credentials) cancels a read still in flight for the old ones,
      * which could otherwise land afterwards and report the signed-out account as Active.
@@ -52,14 +55,18 @@ class SupabaseEntitlementProvider(
      * lapses while a collector is open (the Profile screen) reads Locked without a credentials change, a
      * refresh or a foreground (#1324). The wait is cancelled the same way a read is.
      */
-    override val entitlement: Flow<Entitlement> = combine(source.credentials.distinctUntilChanged(), rechecks) { credentials, _ -> credentials }
-        .transformLatest { credentials ->
+    override val entitlement: Flow<Entitlement> = combine(source.credentials.distinctUntilChanged(), rechecks) { credentials, recheck -> credentials to recheck }
+        .transformLatest { (credentials, recheck) ->
             if (credentials == null) {
                 emit(Entitlement.Inactive)
                 return@transformLatest
             }
+            // A refresh asks the row, because the token's claim can outlive a revocation made on another device (#1238).
+            var readRow = recheck != answeredRechecks
+            answeredRechecks = recheck
             while (true) {
-                val reading = evaluate()
+                val reading = evaluate(readRow)
+                readRow = false
                 emit(reading.entitlement)
                 val endsAt = reading.endsAtEpochMs ?: return@transformLatest
                 delay(endsAt - clock.nowEpochMs())
@@ -141,9 +148,9 @@ class SupabaseEntitlementProvider(
     /** A reading, and when an Active one stops being true, if it ever does (null for no end, or for a reading that is not Active). */
     private class Reading(val entitlement: Entitlement, val endsAtEpochMs: Long? = null)
 
-    private suspend fun evaluate(): Reading {
+    private suspend fun evaluate(readRow: Boolean = false): Reading {
         val now = clock.nowEpochMs()
-        source.credentialsGrantUntil()?.takeIf { it > now }?.let { return Reading(Entitlement.Active, endsAtEpochMs = it) }
+        if (!readRow) source.credentialsGrantUntil()?.takeIf { it > now }?.let { return Reading(Entitlement.Active, endsAtEpochMs = it) }
         val record = source.fetchRecord().getOrElse { failure ->
             if (failure is CancellationException) throw failure
             return Reading(Entitlement.Unknown)
