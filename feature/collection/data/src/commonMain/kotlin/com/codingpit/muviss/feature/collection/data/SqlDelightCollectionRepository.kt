@@ -176,6 +176,31 @@ class SqlDelightCollectionRepository(
         Unit
     }
 
+    /**
+     * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
+     * that changed one (#1213). The guarded UPDATE removes only a row whose stamp is still [addedAtEpochMs]. A re-added
+     * entry with a different stamp is left alone. A re-add that gets the same stamp (same millisecond as the original
+     * add, or a clock stepped back to it: `upsertSnapshot` takes the wall clock and does not force a unique stamp) is
+     * indistinguishable from the original and is removed. Qualified in ADR 0037 (#1405).
+     *
+     * This opens no transaction: the read and the UPDATE are two statements, each atomic. A transaction here would add
+     * an END await that a cancelled caller can leave unprotected on the web driver (#1406), for a removal that needs
+     * none. Between the read and the UPDATE a remove and re-add gives the entry a new stamp, so the UPDATE matches
+     * nothing and the new entry is left alone, but the return value still says `true`.
+     *
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
+     */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
+        val id = mediaId.toString()
+        val live = queries.selectById(id).awaitAsOneOrNull()
+            ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
+        if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
+        live
+    }
+
     override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {
         // A one-shot read, not a Flow: it may run inside the progress or triage transaction (ADR 0010, #1076).
         val row = queries.selectById(mediaId.toString()).awaitAsOneOrNull()
