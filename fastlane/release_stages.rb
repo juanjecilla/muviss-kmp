@@ -319,12 +319,19 @@ module ReleaseStages
     stages = {}
     adopt = []
     unreadable = []
+    unreadable_slots = []
     open.each do |version|
       issue = issues.find { |i| i["title"] == title(version) }
       begin
         stage = issue && stage_of(issue["body"])
       rescue JSON::ParserError
         unreadable << version
+        next
+      end
+      # #1338: a hand-edited slot that is not a date reads as "no match" in cut_in_slot, so the slot would look uncut.
+      # Nothing else reads it, so the train holds on it here, the same way it holds on an unreadable marker.
+      if issue && unreadable_slot?(issue["body"])
+        unreadable_slots << version
         next
       end
       if stage
@@ -340,8 +347,20 @@ module ReleaseStages
     unreadable.each do |version|
       reasons << "the marker in issue \"#{title(version)}\" is not valid JSON: fix it so the train knows #{version}'s stage"
     end
+    unreadable_slots.each do |version|
+      reasons << "the slot in issue \"#{title(version)}\" is not a real YYYY-MM-DD: fix it so the train knows which slot #{version} was cut for"
+    end
     hold = reasons.empty? ? nil : reasons.join("; ")
-    { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable }
+    { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable + unreadable_slots }
+  end
+
+  # A `slot` that is set (not nil) and does not read as a date. An absent or null slot is not unreadable: it is
+  # the same as a marker written before the field.
+  def unreadable_slot?(body)
+    state = parse(body)
+    state.is_a?(Hash) && !state["slot"].nil? && marker_date(state["slot"]).nil?
+  rescue JSON::ParserError
+    false
   end
 
   # #1169: the version this slot already cut, or nil. A release issue that records this slot, exactly, and was
