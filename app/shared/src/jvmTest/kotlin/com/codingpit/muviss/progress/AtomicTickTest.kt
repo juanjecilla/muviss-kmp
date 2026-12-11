@@ -273,7 +273,7 @@ class AtomicTickTest {
 
         val result = progress.tickAddingToLibrary(movie, film, LibraryTick.Movie)
 
-        assertEquals(true, result.addedEntry)
+        assertEquals(true, checkNotNull(result).addedEntry)
         assertEquals(Completion(movie, CompletionKind.FINISHED), withTimeout(TIMEOUT_MS) { completion.await() })
     }
 
@@ -283,7 +283,7 @@ class AtomicTickTest {
 
         val result = progress.tickAddingToLibrary(show, details(episodes = 2), LibraryTick.Single(EpisodeId(show, 1, 1)))
 
-        assertEquals(false, result.addedEntry)
+        assertEquals(false, checkNotNull(result).addedEntry)
         assertEquals(WatchStatus.WATCHING, entry().status)
     }
 
@@ -299,7 +299,7 @@ class AtomicTickTest {
         val renamed = details(episodes = 2).copy(summary = MediaSummary(show, "Renamed show"))
         val result = progress.tickAddingToLibrary(show, renamed, LibraryTick.Single(EpisodeId(show, 1, 1)))
 
-        assertEquals(true, result.addedEntry, "a restore is an entry the tick put back, so undo may take it again")
+        assertEquals(true, checkNotNull(result).addedEntry, "a restore is an entry the tick put back, so undo may take it again")
         val after = entry()
         assertEquals("Show", after.title, "the removed row was rebuilt from the details on screen")
         assertEquals(before.addedAtEpochMs, after.addedAtEpochMs, "restoring must keep the original add stamp")
@@ -342,7 +342,7 @@ class AtomicTickTest {
 
         val result = progress.tickAddingToLibrary(show, null, LibraryTick.Single(EpisodeId(show, 1, 1)))
 
-        assertEquals(true, result.addedEntry)
+        assertEquals(true, checkNotNull(result).addedEntry)
         assertEquals(1, entry().seenEpisodes)
     }
 
