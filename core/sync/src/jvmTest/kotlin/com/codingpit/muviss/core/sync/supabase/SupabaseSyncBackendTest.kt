@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
+import com.codingpit.muviss.core.sync.SyncDeletionCleanupException
 import com.codingpit.muviss.core.sync.SyncFailureReason
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionStore
@@ -31,6 +32,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -59,6 +62,18 @@ class SupabaseSyncBackendTest {
         override suspend fun clear() {
             session = null
             cleared = true
+        }
+    }
+
+    /** A store whose clear fails, as a full or locked disk does after the server has confirmed a deletion. */
+    private class ClearFailingSessionStore(private var session: SyncSession? = null) : SyncSessionStore {
+        override suspend fun load(): SyncSession? = session
+        override suspend fun save(session: SyncSession) {
+            this.session = session
+        }
+
+        override suspend fun clear() {
+            error("disk full")
         }
     }
 
@@ -533,6 +548,59 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_sign_in_during_a_renewal_is_not_undone_when_the_renewal_lands() = runTest {
+        // #1416 / #1360: account A's refresh is on the wire when B signs in. Saved without the refresh
+        // lock, B's session would be overwritten by A's refreshed one when the refresh lands.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = 1_000L))
+        val refreshing = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val otherAccount = sessionBody.replace("user-1", "user-2")
+        val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/token") -> {
+                    refreshing.complete(Unit)
+                    answer.await()
+                    jsonOk(sessionBody)
+                }
+
+                request.url.encodedPath.endsWith("/auth/v1/signup") -> jsonOk(otherAccount)
+
+                else -> respond("", HttpStatusCode.NoContent)
+            }
+        }
+
+        val push = launch(Dispatchers.Default) { backend.push(oneDirtyEntry) }
+        refreshing.await()
+        val signedIn = CompletableDeferred<Unit>()
+        val signIn = launch(Dispatchers.Default) {
+            backend.signInAnonymously()
+            signedIn.complete(Unit)
+        }
+        // Checkpoint by a bounded wait: a sign-in that does not wait for the renewal completes here, one that does times out.
+        withContext(Dispatchers.Default) { withTimeoutOrNull(SIGN_IN_SETTLE_MS) { signedIn.await() } }
+        answer.complete(Unit)
+        push.join()
+        signIn.join()
+
+        assertEquals("user-2", backend.session.first()?.userId, "the account that signed in last is the one the device is on")
+        assertEquals("user-2", store.load()?.userId, "and the store agrees")
+    }
+
+    @Test
+    fun a_session_that_cannot_be_cleared_after_a_confirmed_deletion_is_reported_as_a_cleanup_failure() = runTest {
+        // #1254: the server has deleted the account, so the outcome is not a failure whatever the local clear does.
+        // The cleanup failure is its own type so the engine can still erase the library and report it.
+        val store = ClearFailingSessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val (backend, _) = backend(store, FakeClock(1_000L)) { jsonOk("""{"deleted":"user-1"}""") }
+
+        val failure = backend.deleteAccount("user-1").exceptionOrNull()
+
+        val cleanup = assertIs<SyncDeletionCleanupException>(failure)
+        assertIs<IllegalStateException>(cleanup.cause)
+        assertNull(backend.session.first(), "the running process is signed out whatever the store did")
+    }
+
+    @Test
     fun a_failed_deletion_keeps_the_session() = runTest {
         val store = InMemorySessionStore(sessionExpiringAt(null))
         val (backend, _) = backend(store, FakeClock(1_000L)) { respond("""{"error":"delete failed"}""", HttpStatusCode.InternalServerError) }
@@ -665,6 +733,7 @@ class SupabaseSyncBackendTest {
 
     private companion object {
         const val BASE_URL = "https://project.supabase.co"
+        const val SIGN_IN_SETTLE_MS = 500L
         const val REDIRECT = "muviss://auth-callback"
     }
 }

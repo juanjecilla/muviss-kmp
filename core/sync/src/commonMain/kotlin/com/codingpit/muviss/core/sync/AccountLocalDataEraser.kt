@@ -17,7 +17,10 @@ fun interface AccountLocalDataEraser {
     suspend fun eraseLocalData()
 }
 
-/** The default binding `:core:sync` ships on its own, and every test that does not exercise erasure. */
-object NoOpAccountLocalDataEraser : AccountLocalDataEraser {
-    override suspend fun eraseLocalData() = Unit
+/**
+ * The eraser when none is bound, which is `:core:sync` on its own and any test that does not exercise erasure.
+ * It fails rather than succeeds: a deletion whose library was not erased must not be reported as `Deleted` (#1360).
+ */
+object UnboundAccountLocalDataEraser : AccountLocalDataEraser {
+    override suspend fun eraseLocalData(): Nothing = error("No account local-data eraser is bound; the library was not erased")
 }
