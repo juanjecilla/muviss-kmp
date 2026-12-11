@@ -448,6 +448,38 @@ class SyncCoordinatorTest {
     }
 
     @Test
+    fun a_foreground_refresh_lands_before_the_run_so_the_run_reads_the_new_switch() = runTest {
+        // The stored switch is read by the engine when the run starts. A foreground whose config refresh
+        // flips it must run once, under the value the refresh served, not the one it had before (#1244).
+        val rig = rig()
+        var switchOn = true
+        val seen = mutableListOf<Boolean>()
+        rig.runner.outcome = {
+            seen += switchOn
+            if (switchOn) FakeRunner.OK else SyncOutcome.Disabled
+        }
+
+        rig.coordinator.onForeground(refresh = { switchOn = false })
+        runCurrent()
+
+        assertEquals(listOf(false), seen, "one run, under the switch the refresh served")
+        assertEquals(1, rig.runner.calls.size)
+    }
+
+    @Test
+    fun a_foreground_refresh_runs_even_when_the_run_is_skipped_as_recent() = runTest {
+        val rig = rig()
+        rig.runner.lastFinishedAtEpochMs = CLOCK_BASE - 1_000L
+        var refreshed = false
+
+        rig.coordinator.onForeground(refresh = { refreshed = true })
+        runCurrent()
+
+        assertTrue(refreshed, "the remote config refresh is not the sync run and keeps its own schedule")
+        assertTrue(rig.runner.calls.isEmpty())
+    }
+
+    @Test
     fun a_foreground_does_not_depend_on_the_coordinator_having_been_started() = runTest {
         // start() is what watches for writes; foreground goes straight to the runner.
         val rig = rig(enabled = false)

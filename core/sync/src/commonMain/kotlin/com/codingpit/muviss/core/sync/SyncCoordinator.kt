@@ -93,8 +93,14 @@ class SyncCoordinator(
         }
     }
 
-    /** The app came to the foreground. Fire-and-forget: the outcome is on `syncState`, where the Profile screen reads it. */
-    fun onForeground() = requestSkippable(SyncTrigger.Foreground)
+    /**
+     * The app came to the foreground. Fire-and-forget: the outcome is on `syncState`, where the Profile screen reads it.
+     *
+     * [refresh] runs first, to completion, and the run waits for it: the engine reads the remote switch when the run
+     * starts, so a refresh that flips the switch must land before that read (#1244). It runs even when the run is
+     * skipped as recent, because its own schedule is not the sync skip window.
+     */
+    fun onForeground(refresh: suspend () -> Unit = {}) = requestSkippable(SyncTrigger.Foreground, refresh)
 
     /** A web tab became visible or the browser came back online. Shares [onForeground]'s skip window. */
     fun onResume() = requestSkippable(SyncTrigger.Resume)
@@ -104,8 +110,9 @@ class SyncCoordinator(
 
     // --- foreground -------------------------------------------------------------
 
-    private fun requestSkippable(trigger: SyncTrigger) {
+    private fun requestSkippable(trigger: SyncTrigger, beforeRun: suspend () -> Unit = {}) {
         scope.launch {
+            beforeRun()
             if (!skippableRunInFlight.compareAndSet(expect = false, update = true)) return@launch
             try {
                 if (!ranRecently()) noteOutcome(runner.syncNow(trigger))

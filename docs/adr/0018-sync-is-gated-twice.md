@@ -186,7 +186,7 @@ developer's own build, until a fetched config says otherwise.
 Off means no sync or co-watch UI and no cycle, `Manual` included. It signs
 nobody out and erases nothing. The engine asks the switch before the push and
 before the pull, not between pages (#1360). Turning it off also turns
-automatic sync off, which cancels an automatic run in flight (ADR 0021); a
+automatic sync off, which cancels a change-triggered run in flight (ADR 0021); a
 pull stopped part-way saves no cursor, and the next completed pull re-applies
 and reconciles its pages. It is checked inside `SyncEngine` and the
 co-watch syncer, not only on screen, for the reason this ADR gives about the
