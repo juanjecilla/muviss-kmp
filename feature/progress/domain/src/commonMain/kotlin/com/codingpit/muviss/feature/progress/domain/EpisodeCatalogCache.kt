@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.progress.domain
 
 import com.codingpit.muviss.core.common.concurrency.mapBounded
 import com.codingpit.muviss.core.common.erase.DataEraseFence
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,9 @@ class EpisodeCatalogCache(
 
     /** The erase count a publish of a catalog displayed now is requested under. Take it before the displaying write suspends. */
     fun publishRequest(): DataEraseFence.Batch = erasures.batch()
+
+    /** The token a screen takes before its details load (see [CatalogToken]). */
+    fun token(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures.request(), 0L)
 
     /**
      * Publishes [seasons] as [mediaId]'s catalog, to the stored copy and to [catalogs] in one step (ADR 0037). A catalog

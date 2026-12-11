@@ -5,6 +5,7 @@ import com.codingpit.muviss.core.common.crash.reportFailure
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.LibraryState
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.LibraryTickResult
@@ -50,7 +51,9 @@ class TickAddingToLibraryUseCase(
      * library then already holds everything the tick needs. An absent title with null details is refused: returns null
      * and writes nothing (#1183), so the caller can say why nothing happened.
      */
-    suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+    fun catalogToken(mediaId: MediaId): CatalogToken = catalog.token(mediaId)
+
+    suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick, token: CatalogToken? = null): LibraryTickResult? {
         // Before the first suspension: Delete all data may finish during the tick, and the catalog displayed now must not
         // be written back after it (see EpisodeCatalogCache.publish).
         val publication = catalog.publishRequest()
