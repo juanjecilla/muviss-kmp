@@ -256,8 +256,10 @@ class UndoDecisionUseCase(
             // title here, which also erased a rewatch the person made after the verdict.
             stored.tickedPlayIds.forEach { progressApi.removePlay(it) }
             // Removed after the viewings, and only when the person has not watched the title since the decision. The
-            // stamp is compared inside the remove itself (#1213): a remove and re-add of the title since the decision (unless it got the same millisecond stamp; ADR 0037)
-            // carries a new stamp, so the conditional remove leaves the new entry alone.
+            // stamp is compared inside the remove itself (#1213): a remove and re-add of the title since the decision
+            // carries a new stamp, so the conditional remove leaves the new entry alone, unless it got the same
+            // millisecond stamp (ADR 0037). The Boolean from `removeIfAddedAt` says only that the stamp matched when
+            // read, so this use case does not branch on it.
             val addedAt = stored.entryAddedAtEpochMs
             val ownsEntry = stored.createdEntry && addedAt != null
             if (ownsEntry && !watchedSince(mediaId, stored.decidedAtEpochMs)) collectionApi.removeIfAddedAt(mediaId, addedAt)

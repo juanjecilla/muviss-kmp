@@ -176,8 +176,10 @@ class SqlDelightCollectionRepository(
      * none. Between the read and the UPDATE a remove and re-add gives the entry a new stamp, so the UPDATE matches
      * nothing and the new entry is left alone, but the return value still says `true`.
      *
-     * The return value is `true` when the stamp matched when read. It is not proof that this call removed the row.
-     * Callers must not rely on it for anything but "the stamp matched when read".
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
      */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
         val id = mediaId.toString()

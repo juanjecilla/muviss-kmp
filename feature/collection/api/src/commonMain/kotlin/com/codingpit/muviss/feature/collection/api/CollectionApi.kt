@@ -47,10 +47,12 @@ interface CollectionApi {
     suspend fun presence(mediaId: MediaId): LibraryPresence = throw UnsupportedOperationException("presence")
 
     /**
-     * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement: a
-     * remove and re-add of the title since the caller read the stamp leaves the new entry alone unless the re-add got the same stamp (same millisecond, or a clock stepped back; ADR 0037). Returns whether the
-     * stamp matched when it was read; on web that is not proof this call removed it (see the repository's KDoc, #1213).
-     * Defaulted to fail loudly, so a fake must say what it holds.
+     * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement.
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405). Defaulted to fail loudly, so a
+     * fake must say what it holds.
      */
     suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
 
