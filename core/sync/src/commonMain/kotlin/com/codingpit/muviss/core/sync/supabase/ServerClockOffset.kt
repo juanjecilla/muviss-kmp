@@ -12,7 +12,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * `Date` header of the responses it receives, and reads every claim through it.
  *
  * The header has whole seconds, so the offset is good to about a second plus the request's latency. Until a
- * response has been seen the offset is zero, which is the device's own clock, as before.
+ * response has been seen the offset is zero, which is the device's own clock, as before: a cold start reads its
+ * first grant before any response, so the correction does not cover that read yet (#1449).
+ *
+ * On web the `Date` header is not CORS-safelisted, so the browser hides it and the offset stays zero there (#1449).
  */
 internal class ServerClockOffset(private val clock: AppClock) {
 

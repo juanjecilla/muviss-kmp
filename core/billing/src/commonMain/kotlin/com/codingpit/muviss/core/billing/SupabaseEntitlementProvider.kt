@@ -136,13 +136,14 @@ class SupabaseEntitlementProvider(
 /**
  * How long [SupabaseEntitlementProvider.refreshAfterPurchase] waits for the
  * webhook. The defaults read the row 8 times, waiting 1, 2, 4, 8, 8, 8 and 8 s
- * in between — about 40 s in all, which covers RevenueCat's usual delivery with room to spare, without a
- * paywall spinning for minutes over a delivery that has failed.
+ * in between: 39 s of backoff alone, which covers RevenueCat's usual delivery
+ * with room to spare. The deadline is 60 s, so the reads' own time does not cut the last attempt short, and a
+ * paywall never spins for minutes over a delivery that has failed.
  */
 data class PurchasePolling(
     val initialDelayMs: Long = 1_000L,
     val maxDelayMs: Long = 8_000L,
     val maxAttempts: Int = 8,
     /** The whole wait, requests and renewal included: past it the answer is [Entitlement.Unknown], whatever the server is doing. */
-    val deadlineMs: Long = 40_000L,
+    val deadlineMs: Long = 60_000L,
 )

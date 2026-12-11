@@ -240,6 +240,8 @@ internal class SupabaseSyncBackend(
         // reading the claim, and its renewal may carry none. Only actual expiry counts here, not the
         // renewal leeway: a token close to expiry is still honoured (the check after a pull relies on
         // that), and renewing early before a discard or merge is the engine's job.
+        // Device-relative by construction: toSession() stamps it from this device's clock plus the lifetime
+        // GoTrue gave, so it is compared with the device clock and not with the server's.
         val expiresAt = current.expiresAtEpochMs
         if (expiresAt != null && clock.nowEpochMs() >= expiresAt) return null
         return syncUntilClaimEpochMs(current.accessToken)?.let(serverClock::toDeviceClock)
