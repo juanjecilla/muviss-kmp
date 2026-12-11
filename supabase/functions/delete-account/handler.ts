@@ -33,6 +33,22 @@ export function bearer(header: string | null): string | null {
   return m ? m[1] : null;
 }
 
+/**
+ * Whether the token's `exp` claim is still in the future. Read without verifying the signature, which this function
+ * cannot do without the project's secret. That is safe here only because the answer is used for one thing: a 410
+ * from a request that deletes nothing. A forged `exp` can at most make the forger's own device erase its own library.
+ */
+export function tokenIsWithinExpiry(token: string, nowMs: number): boolean {
+  const segments = token.split(".");
+  if (segments.length !== 3) return false;
+  try {
+    const payload = JSON.parse(atob(segments[1].replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: unknown };
+    return typeof payload.exp === "number" && payload.exp * 1000 > nowMs;
+  } catch {
+    return false;
+  }
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function handle(req: Request, deps: Deps): Promise<Response> {
@@ -57,6 +73,10 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     // A GoTrue outage says nothing about the token: answering 401 would make the
     // client treat a live session as a dead one.
     if (who.status >= 500) return json(502, { error: "auth unavailable" });
+    // A token that is still within its own expiry, refused by GoTrue, names a user that is already gone: an
+    // earlier call deleted it and its response was lost (#1242). 410 lets the client erase the library; an
+    // expired token stays a 401 and erases nothing. Nothing is deleted here.
+    if (tokenIsWithinExpiry(token, Date.now())) return json(410, { error: "account already deleted" });
     return json(401, { error: "invalid session" });
   }
   const user = await who.json() as { id?: unknown };

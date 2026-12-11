@@ -1,6 +1,6 @@
 // deno test supabase/functions  (see docs/SYNC.md "Entitlement")
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.13";
-import { bearer, handle } from "./handler.ts";
+import { bearer, handle, tokenIsWithinExpiry } from "./handler.ts";
 
 const UID = "00000000-0000-0000-0000-0000000000a1";
 
@@ -115,4 +115,33 @@ Deno.test("a stalled GoTrue fails instead of hanging", async () => {
     ((_input: string | URL | Request, init?: RequestInit) =>
       new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
   await assertRejects(() => handle(req("Bearer x"), { ...deps(stalled), timeoutMs: 5 }));
+});
+
+/** An unsigned JWT with the given payload: enough for the `exp` read, which does not verify. */
+function jwt(payload: Record<string, unknown>): string {
+  const enc = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${enc({ alg: "none" })}.${enc(payload)}.sig`;
+}
+
+Deno.test("a live token whose user is gone answers 410 and deletes nothing", async () => {
+  const { f, calls } = fakeFetch(401, { msg: "User not found" });
+  const token = jwt({ sub: UID, exp: Math.floor(Date.now() / 1000) + 600 });
+  const res = await handle(req(`Bearer ${token}`), deps(f));
+  assertEquals(res.status, 410);
+  assertEquals(calls.filter((c) => c.url.includes("/admin/users/")).length, 0, "no admin delete was attempted");
+});
+
+Deno.test("an expired token refused by GoTrue is still 401", async () => {
+  const { f } = fakeFetch(401, { msg: "invalid JWT" });
+  const token = jwt({ sub: UID, exp: Math.floor(Date.now() / 1000) - 600 });
+  assertEquals((await handle(req(`Bearer ${token}`), deps(f))).status, 401);
+});
+
+Deno.test("tokenIsWithinExpiry reads exp and refuses anything malformed", () => {
+  const nowMs = 1_000_000;
+  assert(tokenIsWithinExpiry(jwt({ exp: 1_001 }), nowMs));
+  assert(!tokenIsWithinExpiry(jwt({ exp: 1_000 }), nowMs));
+  assert(!tokenIsWithinExpiry(jwt({}), nowMs));
+  assert(!tokenIsWithinExpiry("not-a-jwt", nowMs));
+  assertEquals(tokenIsWithinExpiry("a.%%%.c", nowMs), false);
 });
