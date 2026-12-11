@@ -140,6 +140,28 @@ class ReleaseStagesTest < Minitest::Test
     assert_empty plan["adopt"], "an unreadable issue must not be adopted as a second one"
   end
 
+  # #1338: an impossible slot reads as no match in cut_in_slot, so the slot would look uncut. The train holds on it.
+  def test_a_hand_edited_slot_that_is_not_a_date_holds_the_train_and_names_it
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12", slot: "2026-10-12").merge("stage" => "beta")
+    state["slot"] = "2026-13-01"
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
+    assert_equal ["1.1.0"], plan["unreadable"]
+    assert_includes plan["hold"], "slot"
+    assert_includes plan["hold"], "Release 1.1.0"
+    assert_empty plan["adopt"]
+  end
+
+  def test_an_absent_or_readable_slot_does_not_hold_the_train
+    readable = ReleaseStages.new_state("1.1.0", "2026-10-12", slot: "2026-10-12").merge("stage" => "beta")
+    legacy = ReleaseStages.new_state("1.2.0", "2026-10-19").merge("stage" => "beta")
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(readable) },
+              { "title" => "Release 1.2.0", "body" => ReleaseStages.render(legacy) }]
+    plan = ReleaseStages.plan(open: ["1.1.0", "1.2.0"], issues: issues)
+    assert_nil plan["hold"]
+    assert_empty plan["unreadable"]
+  end
+
   def test_no_open_release_means_no_hold
     plan = ReleaseStages.plan(open: [], issues: [])
     assert_nil plan["hold"]
