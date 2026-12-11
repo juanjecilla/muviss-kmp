@@ -202,9 +202,14 @@ fi
 
 # Binaryen's Wasm optimizer archive is resolved per host. The Intel macOS leg (lanes=wasm) is the
 # CI host that resolves the macOS x86_64 one (#1157); say so when a --prune left any of them out.
-for binaryen in binaryen-130-arm64-macos binaryen-130-x86_64-linux binaryen-130-x86_64-macos binaryen-130-x86_64-windows; do
-  grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||
-    echo "::warning::no checksum for $binaryen.tar.gz; see docs/RELEASING.md (Dependency verification) for restoring it"
+# The versions come from the pins, not a literal, so a Binaryen bump warns about its archives (#1401). The
+# aarch64-linux one is hand-verified (no leg writes it), so a --prune that drops it is named here too.
+for version in $(awk '$1 == "com.github.webassembly:binaryen" { print $2 }' scripts/gradle/hand-verified-pins.txt); do
+  for binaryen in binaryen-$version-arm64-macos binaryen-$version-x86_64-linux binaryen-$version-x86_64-macos \
+    binaryen-$version-x86_64-windows binaryen-$version-aarch64-linux; do
+    grep -q "<artifact name=\"$binaryen.tar.gz\">" gradle/verification-metadata.xml ||
+      echo "::warning::no checksum for $binaryen.tar.gz; see docs/RELEASING.md (Dependency verification) for restoring it"
+  done
 done
 
 echo "gradle/verification-metadata.xml updated: $(grep -c '<component ' gradle/verification-metadata.xml) components"
