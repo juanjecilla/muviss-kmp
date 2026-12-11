@@ -169,20 +169,20 @@ class SqlDelightCollectionRepository(
      * that changed one (#1213). The guarded UPDATE still removes only a row with the stamp, so a re-added entry is never
      * removed.
      *
-     * The return value is `true` when the row matched when it was read. It is not proof that this call removed it. On
-     * the web driver every statement shares one connection, and an exec message carries no transaction id, so another
-     * coroutine's statement can run between the read and the UPDATE even inside this transaction. A remove and re-add in
-     * that window leaves the new entry alone and still returns `true`. Callers must not rely on the answer for anything but "the stamp matched when read".
-     * Excluding other statements for the whole sequence needs a driver seam that does not exist yet (follow-up issue).
+     * This opens no transaction: the read and the UPDATE are two statements, each atomic. A transaction here would add
+     * an END await that a cancelled caller can leave unprotected on the web driver (#1406), for a removal that needs
+     * none. Between the read and the UPDATE a remove and re-add gives the entry a new stamp, so the UPDATE matches
+     * nothing and the new entry is left alone, but the return value still says `true`.
+     *
+     * The return value is `true` when the stamp matched when read. It is not proof that this call removed the row.
+     * Callers must not rely on it for anything but "the stamp matched when read".
      */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
         val id = mediaId.toString()
-        queries.transactionWithResult {
-            val live = queries.selectById(id).awaitAsOneOrNull()
-                ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
-            if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
-            live
-        }
+        val live = queries.selectById(id).awaitAsOneOrNull()
+            ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
+        if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
+        live
     }
 
     override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {

@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.collection.data
 
+import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
@@ -119,6 +120,68 @@ class CollectionRestoreTest {
         assertTrue(zeroRepository.removeIfAddedAt(show, stamp), "a live entry with its stamp is removed, whatever the driver reports")
         assertTrue(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
         assertFalse(zeroRepository.removeIfAddedAt(show, stamp), "an entry already removed is not removed again")
+    }
+
+    /**
+     * The read sees the stamp, then the entry gets a new one before the remove (a remove and re-add in that gap). The
+     * guarded UPDATE must match nothing, so the new entry survives. The return value still says `true`: it reports the
+     * read, as documented on the repository method.
+     */
+    @Test
+    fun removeIfAddedAt_leaves_an_entry_whose_stamp_changes_between_the_read_and_the_remove() = runTest {
+        val id = show.toString()
+        val hooked = MuvissDatabase(inMemoryDriver { StampChangesBeforeRemove(it, id) })
+        val hookedRepository = SqlDelightCollectionRepository(hooked.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), clock)
+        hookedRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
+        val stamp = hooked.collectionEntryQueries.selectById(id).executeAsOne().addedAtEpochMs
+
+        assertTrue(hookedRepository.removeIfAddedAt(show, stamp))
+
+        assertFalse(hooked.collectionEntryQueries.selectById(id).executeAsOne().deleted, "the remove changed a row whose stamp moved")
+    }
+
+    /**
+     * The undo's remove is one guarded UPDATE with a read before it, and it opens no transaction. On the web driver a
+     * cancellation while a transaction's END is awaited can leave later transactions looking nested (#1406), so a
+     * removal that needs no transaction must not open one. The stamp guard in the UPDATE is what keeps a re-added
+     * entry; the read only answers the Boolean.
+     */
+    @Test
+    fun removeIfAddedAt_opens_no_transaction() = runTest {
+        val counting = TransactionCounter(inMemoryDriver())
+        val countingDb = MuvissDatabase(counting)
+        val countingRepository = SqlDelightCollectionRepository(countingDb.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), clock)
+        countingRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
+        val stamp = countingDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
+        val opened = counting.transactionsOpened
+
+        assertTrue(countingRepository.removeIfAddedAt(show, stamp))
+
+        assertEquals(0, counting.transactionsOpened - opened, "removeIfAddedAt opened a transaction")
+    }
+}
+
+/**
+ * Re-stamps the entry just before any soft delete of it, as a remove and re-add in the gap between the read and the
+ * remove would. Only the statement the test names is affected.
+ */
+private class StampChangesBeforeRemove(private val delegate: SqlDriver, private val id: String) : SqlDriver by delegate {
+    override fun execute(identifier: Int?, sql: String, parameters: Int, binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> {
+        if (sql.trimStart().startsWith("UPDATE collectionEntry") && sql.contains("SET deleted = 1")) {
+            delegate.execute(null, "UPDATE collectionEntry SET addedAtEpochMs = addedAtEpochMs + 1000 WHERE mediaId = '$id'", 0, null)
+        }
+        return delegate.execute(identifier, sql, parameters, binders)
+    }
+}
+
+/** Counts the transactions a driver is asked to open. Statements pass through unchanged. */
+private class TransactionCounter(private val delegate: SqlDriver) : SqlDriver by delegate {
+    var transactionsOpened = 0
+        private set
+
+    override fun newTransaction(): QueryResult<Transacter.Transaction> {
+        transactionsOpened++
+        return delegate.newTransaction()
     }
 }
 
