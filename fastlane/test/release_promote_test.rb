@@ -593,6 +593,19 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal [], @git.pushed
   end
 
+  # #1333: a union that would not verify is a hold on apply, so the dry run says so rather than promising a union.
+  def test_a_dry_run_says_a_union_that_would_not_verify_is_a_hold
+    beta_1_1_0_gated
+    @git.conflict_paths = ["CHANGELOG.md"]
+    @git.union_reason = "CHANGELOG.md lost a section"
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25), apply: false), "1.1.0")
+    assert_equal :would_do, outcome.status
+    assert_includes @out.string, "would hold 1.1.0"
+    assert_includes @out.string, "lost a section"
+    refute_includes @out.string, "would self-resolve"
+    assert_equal [], @git.pushed
+  end
+
   def test_a_dry_run_says_it_would_self_resolve_and_pushes_nothing
     beta_1_1_0_gated
     @git.conflict_paths = ["CHANGELOG.md"]
