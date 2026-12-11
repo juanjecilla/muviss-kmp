@@ -63,7 +63,7 @@ internal class RealCollectionApi(private val repository: SqlDelightCollectionRep
 
     override suspend fun remove(mediaId: MediaId) = repository.remove(mediaId)
 
-    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = repository.removeIfAddedAt(mediaId, addedAtEpochMs)
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean = repository.removeIfAddedAt(mediaId, addedAtEpochMs, unlessWatchedSinceEpochMs)
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = repository.setFavorite(mediaId, favorite)
 
