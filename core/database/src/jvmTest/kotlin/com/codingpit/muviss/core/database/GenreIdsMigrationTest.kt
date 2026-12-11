@@ -11,20 +11,20 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Covers `34.sqm` (#565): `collectionEntry.genreIds` arrives empty on every existing row, and an existing row keeps every
+ * Covers `35.sqm` (#565): `collectionEntry.genreIds` arrives empty on every existing row, and an existing row keeps every
  * other column exactly as it was. The column is `NOT NULL DEFAULT ''`, so the mapping can tell "no ids yet" from "no genres".
  */
 class GenreIdsMigrationTest {
 
     private val fixtures = File("src/commonMain/sqldelight/databases")
 
-    /** A v34 database: the v35 fixture with the column dropped, the version set back, and one library row written as v34 wrote it. */
+    /** A v35 database: the v36 fixture with the column dropped, the version set back, and one library row written as v34 wrote it. */
     private fun v34(): JdbcSqliteDriver {
         val working = File(createTempDirectory("muviss-genre-ids-migration").toFile(), "muviss.db")
-        fixtures.resolve("35.db").copyTo(working)
+        fixtures.resolve("36.db").copyTo(working)
         val driver = JdbcSqliteDriver("jdbc:sqlite:${working.absolutePath}")
         driver.execute(null, "ALTER TABLE collectionEntry DROP COLUMN genreIds", 0)
-        driver.execute(null, "PRAGMA user_version = 34", 0)
+        driver.execute(null, "PRAGMA user_version = 35", 0)
         driver.execute(
             null,
             "INSERT INTO collectionEntry(mediaId, mediaType, title, productionStatus, genres, addedAtEpochMs, updatedAtEpochMs, isDirty, deleted) " +
@@ -38,7 +38,7 @@ class GenreIdsMigrationTest {
     fun an_existing_row_gets_an_empty_genre_ids_and_keeps_its_names() {
         val driver = v34()
 
-        runBlocking { MuvissDatabase.Schema.synchronous().migrate(driver, oldVersion = 34L, newVersion = MuvissDatabase.Schema.version) }
+        runBlocking { MuvissDatabase.Schema.synchronous().migrate(driver, oldVersion = 35L, newVersion = MuvissDatabase.Schema.version) }
 
         val row = MuvissDatabase(driver).collectionEntryQueries.selectById("tmdb:movie:603").executeAsOne()
         assertEquals("", row.genreIds)
@@ -50,7 +50,7 @@ class GenreIdsMigrationTest {
     @Test
     fun a_refresh_backfill_writes_ids_without_dirtying_the_row() = runBlocking {
         val driver = v34()
-        MuvissDatabase.Schema.synchronous().migrate(driver, oldVersion = 34L, newVersion = MuvissDatabase.Schema.version)
+        MuvissDatabase.Schema.synchronous().migrate(driver, oldVersion = 35L, newVersion = MuvissDatabase.Schema.version)
         driver.execute(null, "UPDATE collectionEntry SET isDirty = 0", 0)
         val database = MuvissDatabase(driver)
         database.collectionEntryQueries.updateSnapshot(

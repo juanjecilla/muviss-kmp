@@ -25,7 +25,7 @@
 -- change to this table since the EPIC 10 migration baseline (ADR 0008), so
 -- it ships as `2.sqm` rather than editing the `CREATE TABLE` in place.
 --
--- `genreIds` (#565, 34.sqm) is the TMDB genre ids of the title, comma-joined like `genres`, so Muted Genres and mood
+-- `genreIds` (#565, 35.sqm) is the TMDB genre ids of the title, comma-joined like `genres`, so Muted Genres and mood
 -- matching do not depend on the language the names were stored in. It is provider data, so it is written by the
 -- snapshot paths only: `upsert` on add (the one synced write that carries it), `updateSnapshot` on refresh (a
 -- backfill for rows added before this column, which never dirties the row). An empty value means "not known" and
