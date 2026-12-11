@@ -19,7 +19,10 @@
 # touched here: one file per version means no two release branches edit the
 # same lines, so they merge into main in any order (#711).
 #
-# Usage:  scripts/release/start-release.sh 1.2.0 [--hotfix] [--dry-run]
+# --slot DATE (the train passes its scheduled date) records the slot as a Muviss-Release-Slot trailer on the
+# first commit, so a retry after a failed issue creation finds that the branch is the slot's cut (#1250).
+#
+# Usage:  scripts/release/start-release.sh 1.2.0 [--hotfix] [--dry-run] [--stagger-checked] [--slot YYYY-MM-DD]
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
@@ -32,18 +35,30 @@ shift || true
 KIND=release
 DRY_RUN=
 STAGGER_CHECKED=
-for arg in "$@"; do
-  case "$arg" in
+SLOT=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --hotfix) KIND=hotfix ;;
     --dry-run) DRY_RUN=1 ;;
     # The train has applied ADR 0030's stagger rule (release_stages.rb plan),
     # so another open release is allowed as long as it is past internal.
     --stagger-checked) STAGGER_CHECKED=1 ;;
-    *) die "unknown option '$arg'" ;;
+    --slot)
+      [ "$#" -ge 2 ] || die "--slot needs a date (YYYY-MM-DD)"
+      SLOT="$2"
+      shift
+      ;;
+    *) die "unknown option '$1'" ;;
   esac
+  shift
 done
 
-[ -n "$VERSION" ] || die "usage: $0 <X.Y.Z> [--hotfix] [--dry-run] [--stagger-checked]"
+[ -n "$VERSION" ] || die "usage: $0 <X.Y.Z> [--hotfix] [--dry-run] [--stagger-checked] [--slot YYYY-MM-DD]"
+if [ -n "$SLOT" ]; then
+  # An impossible date ("2026-13-01") matches the shape and is refused by Date.iso8601, as the rest of the release scripts do.
+  ruby -rdate -e 'Date.iso8601(ARGV[0])' "$SLOT" 2>/dev/null \
+    || die "--slot must be a real date (YYYY-MM-DD); got '$SLOT'"
+fi
 # Plain X.Y.Z: the tags derived from it (vX.Y.Z-rcN, vX.Y.Z) must keep
 # matching app/androidApp/build.gradle.kts's versionName pattern.
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
@@ -131,8 +146,14 @@ section="$(
 mkdir -p docs/changelog
 printf '%s\n' "$section" >"docs/changelog/$VERSION.md"
 git add "docs/changelog/$VERSION.md"
-git commit --quiet -m "chore(release): start $VERSION" \
-  -m "Writes the Play release notes for every listing locale and docs/changelog/$VERSION.md (ADR 0025, #711)."
+if [ -n "$SLOT" ]; then
+  git commit --quiet -m "chore(release): start $VERSION" \
+    -m "Writes the Play release notes for every listing locale and docs/changelog/$VERSION.md (ADR 0025, #711)." \
+    -m "Muviss-Release-Slot: $SLOT"
+else
+  git commit --quiet -m "chore(release): start $VERSION" \
+    -m "Writes the Play release notes for every listing locale and docs/changelog/$VERSION.md (ADR 0025, #711)."
+fi
 ok "wrote docs/changelog/$VERSION.md"
 
 git push --quiet -u origin "$BRANCH"
