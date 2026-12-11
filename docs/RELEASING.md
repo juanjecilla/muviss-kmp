@@ -950,9 +950,10 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   dismissed by hand); a person merging a moved head by hand is the open case.
 - **The same App approves green Dependabot PRs** (`dependabot-approve.yml`,
   from the same environment). It runs when CI or PR guards completes, and
-  approves only a PR Dependabot opened whose required checks are green on the
-  commit it is pinned to. It does not wait for the other workflow: a required
-  check that has not reported yet is not waited for (#1385). Merging is still
+  approves only a PR Dependabot opened, and only once CI and PR guards have each
+  finished green on the commit it is pinned to (their latest `pull_request` run for
+  that commit). A run still pending is not waited for here: its own completion
+  starts this workflow again (#1385). Merging is still
   gated by the required checks, and it never merges.
   A Dependabot branch that a bot commit changed (checksums, worker lockfiles)
   waits for a person. Not yet run on a real bump.
