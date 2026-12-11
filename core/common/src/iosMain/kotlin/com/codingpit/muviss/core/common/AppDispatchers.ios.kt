@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.common
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.newSingleThreadContext
 
 /**
  * Blocking I/O (SQLite, file and network reads) belongs on the IO pool, as on
@@ -10,3 +11,5 @@ import kotlinx.coroutines.IO
  * unrelated CPU work.
  */
 actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
+
+actual fun newTransactionThreadDispatcher(): CoroutineDispatcher = newSingleThreadContext("muviss-transactions")
