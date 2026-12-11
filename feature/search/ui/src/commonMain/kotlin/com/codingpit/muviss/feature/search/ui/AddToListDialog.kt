@@ -54,10 +54,7 @@ fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, onChan
                         ListMembershipRow(
                             list = list,
                             checked = list.id in state.memberListIds,
-                            onToggle = {
-                                viewModel.toggle(list.id)
-                                onChanged()
-                            },
+                            onToggle = { viewModel.toggle(list.id, onDone = onChanged) },
                         )
                     }
                 }
@@ -72,8 +69,7 @@ fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, onChan
                     )
                     TextButton(
                         onClick = {
-                            viewModel.createAndAdd(newListName)
-                            onChanged()
+                            viewModel.createAndAdd(newListName, onDone = onChanged)
                             newListName = ""
                         },
                         enabled = newListName.isNotBlank(),

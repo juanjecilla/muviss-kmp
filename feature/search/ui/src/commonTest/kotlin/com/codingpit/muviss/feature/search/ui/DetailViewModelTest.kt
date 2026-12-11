@@ -38,6 +38,7 @@ import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
@@ -148,7 +149,11 @@ internal class FakeCollectionApi : CollectionApi {
         membership.value = removedEntries[mediaId] ?: CollectionMembership(mediaId, favorite = false)
     }
 
+    /** When set, [setFavorite] waits here before it writes, so a test can hold an edit mid-IO. */
+    var favoriteGate: CompletableDeferred<Unit>? = null
+
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) {
+        favoriteGate?.await()
         membership.value = membership.value?.copy(favorite = favorite)
     }
 
@@ -1100,6 +1105,27 @@ class DetailViewModelTest {
 
         assertEquals(listOf(mediaId), collection.restored)
         assertTrue(collection.removed.size == 1)
+    }
+
+    @Test
+    fun an_undo_tapped_behind_an_edit_still_takes_back_its_tick() = runTest {
+        val collection = FakeCollectionApi()
+        val progress = FakeProgressApi()
+        val vm = viewModel(collectionApi = collection, progressApi = progress)
+        vm.markMovieWatched()
+        val undo = checkNotNull(vm.state.value.pendingUndo)
+        assertEquals(true, undo.createdEntry)
+
+        // A favorite is held mid-IO; the Undo tap queues behind it, and the edit releases the entry.
+        val gate = CompletableDeferred<Unit>()
+        collection.favoriteGate = gate
+        vm.toggleFavorite()
+        vm.undoBulkMark(undo)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(progress.seenIds.isEmpty(), "the tick the tapped Undo was offered for is taken back")
+        assertTrue(collection.removed.isEmpty(), "the edit released the entry, so Undo leaves it in the library")
     }
 
     @Test

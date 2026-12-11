@@ -150,6 +150,11 @@ data class BulkMarkUndo(
     val createdEntry: Boolean = false,
     /** This is the undo of a removal from the library (#721): Undo brings the entry back as it was. */
     val removedFromLibrary: Boolean = false,
+    /**
+     * Names this offer across the copies an ownership release makes of it (#1212). Undo acts on the offer still pending
+     * with the same id, so a tap queued behind an edit still takes back what it was offered for.
+     */
+    val id: Int = 0,
 )
 
 /**
@@ -414,7 +419,7 @@ class DetailViewModel(
         launchWrite {
             collectionApi.remove(mediaId)
             _state.update {
-                it.copy(pendingUndo = BulkMarkUndo(emptyList(), UiText.Resource(Res.string.removed_from_library), removedFromLibrary = true))
+                it.copy(pendingUndo = BulkMarkUndo(emptyList(), UiText.Resource(Res.string.removed_from_library), removedFromLibrary = true, id = ++undoOffers))
             }
         }
     }
@@ -511,6 +516,9 @@ class DetailViewModel(
 
     /** Numbers each [Celebration], so a second one with the same label still restarts the burst. */
     private var celebrations = 0
+
+    /** Numbers each [BulkMarkUndo] offer, see [BulkMarkUndo.id]. */
+    private var undoOffers = 0
 
     /**
      * Ticks a single episode's checkmark, and offers the same Undo a primary tick does (#751: a checkmark tap used
@@ -625,10 +633,13 @@ class DetailViewModel(
         // Bound to the Undo the person tapped, not whatever is pending once the lock is free: a write queued ahead
         // of this tap may have replaced it, and undoing that one would reverse an action this tap never saw.
         launchWrite {
-            if (_state.value.pendingUndo !== shown) return@launchWrite
-            if (shown.episodeIds.isNotEmpty()) progressApi.undoBulkMark(shown.episodeIds)
-            if (shown.removedFromLibrary) collectionApi.restore(mediaId)
-            if (shown.createdEntry) collectionApi.remove(mediaId)
+            // The offer still pending, read under the lock: an edit that released its entry copied it, so its flags and
+            // ids are the latest. Matched by id, so a copy of the tapped offer still counts as the same one.
+            val pending = _state.value.pendingUndo ?: return@launchWrite
+            if (pending.id != shown.id) return@launchWrite
+            if (pending.episodeIds.isNotEmpty()) progressApi.undoBulkMark(pending.episodeIds)
+            if (pending.removedFromLibrary) collectionApi.restore(mediaId)
+            if (pending.createdEntry) collectionApi.remove(mediaId)
             _state.update { it.copy(pendingUndo = null) }
         }
     }
@@ -638,7 +649,7 @@ class DetailViewModel(
      * pending Undo: a snackbar that timed out after a newer Undo was offered must not clear that one.
      */
     fun dismissUndo(shown: BulkMarkUndo) {
-        _state.update { if (it.pendingUndo === shown) it.copy(pendingUndo = null) else it }
+        _state.update { if (it.pendingUndo?.id == shown.id) it.copy(pendingUndo = null) else it }
     }
 
     /** "I watched this again": records another viewing, leaving earlier ones intact. */
@@ -682,7 +693,7 @@ class DetailViewModel(
      */
     private fun offerUndo(written: List<EpisodeId>, message: UiText, createdEntry: Boolean = false) {
         if (written.isEmpty()) return releaseEntry()
-        _state.update { it.copy(pendingUndo = BulkMarkUndo(written, message, createdEntry = createdEntry)) }
+        _state.update { it.copy(pendingUndo = BulkMarkUndo(written, message, createdEntry = createdEntry, id = ++undoOffers)) }
     }
 
     /**

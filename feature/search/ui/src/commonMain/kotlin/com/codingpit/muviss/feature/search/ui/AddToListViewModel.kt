@@ -45,21 +45,32 @@ class AddToListViewModel(
         }.onEach { _state.value = it }.launchInReporting(viewModelScope)
     }
 
-    /** Adds the title to [listId], or removes it if already a member. */
-    fun toggle(listId: String) {
+    /**
+     * Adds the title to [listId], or removes it if already a member. [onDone] runs only once that write has landed: a
+     * failed write skips it, so the caller never releases an Undo for a change that did not happen (#1212).
+     */
+    fun toggle(listId: String, onDone: () -> Unit = {}) {
         viewModelScope.launchReporting {
             if (listId in _state.value.memberListIds) {
                 listsApi.removeFromList(listId, mediaId)
             } else {
                 listsApi.addToList(listId, mediaId)
             }
+            onDone()
         }
     }
 
-    /** Creates a new list named [name] and immediately adds the title to it — the "create-new-list inline" flow. */
-    fun createAndAdd(name: String) {
+    /**
+     * Creates a new list named [name] and immediately adds the title to it — the "create-new-list inline" flow. [onDone]
+     * runs only once the title is in the new list, for the same reason as [toggle]. A list created but not filled leaves
+     * the Undo alone.
+     */
+    fun createAndAdd(name: String, onDone: () -> Unit = {}) {
         viewModelScope.launchReporting {
-            runCatching { listsApi.createList(name) }.reportFailure().onSuccess { listId -> listsApi.addToList(listId, mediaId) }
+            runCatching { listsApi.createList(name) }.reportFailure().onSuccess { listId ->
+                listsApi.addToList(listId, mediaId)
+                onDone()
+            }
         }
     }
 }

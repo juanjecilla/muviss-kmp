@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.progress.domain
 
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.crash.reportFailure
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.LibraryState
@@ -81,7 +82,11 @@ class TickAddingToLibraryUseCase(
             written = result
             // The catalog the screen displayed is what What's next reads too (ADR 0037): publish it once the tick has
             // committed, to the stored copy and the in-memory one. Only a TV title has episodes to publish.
-            if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) catalog.publish(mediaId, details.seasons)
+            // The tick is committed by now, so a failed publish is reported and dropped: it must not discard the result
+            // Detail's Undo is built from.
+            if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) {
+                runCatching { catalog.publish(mediaId, details.seasons) }.reportFailure()
+            }
         }
         // A title that is not saved has no stored status, so detection judges it as incomplete when the tick has work to do.
         val adding = before != LibraryState.SAVED

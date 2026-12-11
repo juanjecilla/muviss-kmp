@@ -17,6 +17,7 @@ import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.domain.CompletionDetector
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogSource
+import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogStore
 import com.codingpit.muviss.feature.progress.domain.FetchEpisodeCatalogUseCase
 import com.codingpit.muviss.feature.progress.domain.LibraryTickWrites
 import com.codingpit.muviss.feature.progress.domain.MarkAllAiredSeenUseCase
@@ -38,6 +39,9 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -93,7 +97,13 @@ class TickAddingToLibraryCatalogTest {
     private fun season(count: Int) = Season(1, "S1", (1..count).map(::episode))
     private fun details(seasons: List<Season>) = MediaDetails(MediaSummary(show, "Show"), seasons = seasons)
 
-    private class Rig(clock: FakeClock, library: StubLibrary, source: EpisodeCatalogSource) {
+    /** A catalog store whose writes fail, as a full disk or a locked database would. Reads still answer. */
+    private class SaveFailsStore(private val inner: EpisodeCatalogStore) : EpisodeCatalogStore {
+        override suspend fun load(mediaIds: List<MediaId>): Map<MediaId, List<Season>> = inner.load(mediaIds)
+        override suspend fun save(mediaId: MediaId, seasons: List<Season>) = error("catalog write failed")
+    }
+
+    private class Rig(clock: FakeClock, library: StubLibrary, source: EpisodeCatalogSource, saveFails: Boolean = false) {
         val database = inMemoryDatabase()
         val repository = SqlDelightProgressRepository(
             database.episodeProgressQueries,
@@ -103,7 +113,7 @@ class TickAddingToLibraryCatalogTest {
             NoOpWidgetRefresher,
         )
         val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, TickImmediate(UnconfinedTestDispatcher()), clock)
-        val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), store, DataEraseFence())
+        val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), if (saveFails) SaveFailsStore(store) else store, DataEraseFence())
         val tick = TickAddingToLibraryUseCase(
             repository,
             { library },
@@ -145,6 +155,20 @@ class TickAddingToLibraryCatalogTest {
         assertTrue(checkNotNull(result).addedEntry)
         assertEquals(listOf(season(3)), rig.cache.catalogs.value[show], "What's next reads the catalog the tick displayed")
         assertEquals(listOf(season(3)), rig.store.load(listOf(show))[show], "and so does a cold start")
+    }
+
+    @Test
+    fun a_failed_catalog_publish_does_not_discard_the_committed_tick() = runTest {
+        val library = StubLibrary(LibraryState.ABSENT)
+        val rig = Rig(clock, library, NoNetwork, saveFails = true)
+        val tick = EpisodeId(show, 1, 2)
+
+        val result = checkNotNull(rig.tick(show, details(listOf(season(3))), LibraryTick.Single(tick))) { "the committed tick still returns its result" }
+
+        assertTrue(result.addedEntry, "the entry the tick created is reported, so Detail can offer its Undo")
+        assertEquals(listOf(tick), result.written)
+        assertEquals(listOf(show), library.added)
+        assertEquals(setOf(tick), rig.repository.observeForMedia(show).first().filter { it.seen }.map { it.episodeId }.toSet(), "the tick is committed")
     }
 
     @Test
