@@ -1,4 +1,8 @@
 name: Release promote
+# The run's title records its mode (#1339 review): the runs API returns no dispatch inputs, and
+# fastlane/replaced_runs.rb reads the title to tell a replaced production run from a dry run or a rehearsal.
+# The four strings are ReplacedRuns::TITLE_*; change both together.
+run-name: "${{ github.event_name != 'workflow_dispatch' && 'Release promote' || inputs.rehearse && 'Release promote: rehearsal' || inputs.dry_run == false && 'Release promote: dispatch' || 'Release promote: dry run' }}"
 
 # The Sunday step of the staged releases (ADR 0030). Every version in flight is
 # checked: a version in internal is promoted to open beta, and one in beta,
@@ -51,6 +55,9 @@ on:
 
 permissions:
   contents: read
+  # Recording a production run this one replaced (#885): listing the runs, commenting on the release issues.
+  actions: read
+  issues: write
 
 jobs:
   # The rehearsal (#732): a dispatch only, and it changes nothing on main, so it has its own group and
@@ -141,6 +148,11 @@ jobs:
   promote:
     # A rehearsal dispatch does nothing else (on a schedule, `inputs.rehearse` is empty).
     if: ${{ !inputs.rehearse }}
+# Concurrency (#885): GitHub keeps one pending run per group, and a newer run that queues replaces a pending one
+# without running it. Both schedules stay (the daily ramp here, the Sunday step in release-promote.yml), so either
+# can replace the other while it waits. Nothing re-dispatches a replaced run: each production run records the
+# replaced ones as a comment on the open release issues (fastlane/replaced_runs.rb), and a person re-runs it if
+# it is still due. Limits: docs/RELEASING.md, "A production run replaced before it started".
     # Shared with the daily ramp (play-promote.yml), so a Sunday step and a rollout change never edit the production
     # release at the same time. Never cancelled: a production run is only ever queued behind another.
     concurrency:
@@ -164,6 +176,15 @@ jobs:
           # The App's token stays in the checkout: the fetch below needs it when
           # the repository is private.
           token: ${{ steps.app.outputs.token }}
+
+      # #885: a production run this one replaced before it started is recorded on the release issues. It only
+      # comments; it never dispatches and never holds the Sunday step. A dry run changes nothing, so it records nothing
+      # either: the condition is the promotion's own (DRY_RUN false), and the next acting run records what it missed.
+      - name: Record a production run this one replaced
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ruby fastlane/replaced_runs.rb
 
       # Every release branch and tag: the gates read the RC tags and branch heads.
       - name: Fetch the release branches and tags
