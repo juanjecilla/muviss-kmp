@@ -42,6 +42,13 @@ expect_eq "a migration after develop's newest passes" "$(check "$r")" "0"
 r="$(new_repo)"; add_on "$r" before 20261020000000_held.sql
 expect_eq "a migration before develop's newest fails" "$(check "$r")" "1"
 
+# #1395: the promotion names the release head without checking it out; the checkout stays on develop.
+r="$(new_repo)"; add_on "$r" before 20261020000000_held.sql; git -C "$r" switch -q develop
+expect_eq "MIGRATION_HEAD judges a head that is not checked out" \
+  "$(cd "$r" && MIGRATION_HEAD=before "$CI/check-migration-order.sh" develop >/dev/null 2>&1; echo $?)" "1"
+expect_eq "MIGRATION_HEAD naming no commit fails, never passes" \
+  "$(cd "$r" && MIGRATION_HEAD=no-such-ref "$CI/check-migration-order.sh" develop >/dev/null 2>&1; echo $?)" "1"
+
 r="$(new_repo)"; add_on "$r" same 20261027000000_same.sql
 expect_eq "a timestamp equal to develop's newest fails (strictly after)" "$(check "$r")" "1"
 

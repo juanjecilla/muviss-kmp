@@ -853,11 +853,13 @@ Limits, so nobody reads more into it than it checks:
   not require branches to be up to date (`strict_required_status_checks_policy:
   false`), so a PR can merge on a green run taken before a newer migration landed.
   The push check then fails develop's CI run, and the owner renames the file in a
-  new PR. Nothing stops a bad migration reaching production today: the release
-  PR's check is not required on main (#1396), and the automatic Sunday promotion
-  does not wait for it (#1395). The develop check only makes the drift visible
-  early. A strict ruleset would prevent the develop case, and this change does
-  not touch rulesets.
+  new PR. The release PR's check is not required on main (#1396). The automatic
+  Sunday promotion runs the same check against main before it merges or pushes,
+  and holds the version with the migrations it names (`Repo#migration_order`,
+  #1395), so a release cannot reach main or production unchecked. That hold
+  reads the check's own output and fails closed when the check cannot run. The
+  develop check only makes the drift visible early. A strict ruleset would
+  prevent the develop case, and this change does not touch rulesets.
 - **It judges file names, not contents or applied state.** It cannot tell that a
   migration was applied by hand to a hosted database. The pgTAP job checks the
   chain on a fresh database, not the order on a database that already ran the
@@ -876,10 +878,10 @@ Limits, so nobody reads more into it than it checks:
 - **A release PR into main is judged against main's tip when the check runs.** If
   main moves afterwards, the push to main is judged against its own previous tip,
   so the gap closes at merge time, after the fact.
-- **The automatic Sunday promotion does not run this check.**
-  `fastlane/release_promote.rb` checks the release branch head, then opens and
-  merges the release PR as the release App, which bypasses the approval. Neither
-  the PR status nor the push check is a precondition on that path (#1395).
+- **The automatic Sunday promotion runs this check as a precondition** (#1395):
+  `fastlane/release_promote.rb` judges the release head against main before it
+  opens or merges the release PR, and before a union push. The release App
+  bypasses the approval and main's ruleset, so the PR status is not a gate there.
 - **The main job and the supabase job can both run on a PR into main** (the
   supabase job only when its lane is on). The duplicate costs seconds and both
   compare with `origin/main`.

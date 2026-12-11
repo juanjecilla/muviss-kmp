@@ -137,6 +137,15 @@ class FakeGit
     @drift_paths || []
   end
 
+  # #1395: the migration-order check. :ok unless a reason is set; migration_order_error makes it unreadable.
+  attr_accessor :migration_order_reason, :migration_order_error
+
+  def migration_order(_main, _head)
+    raise @migration_order_error if @migration_order_error
+
+    @migration_order_reason || :ok
+  end
+
   # #712: the merge check. Clean unless a path is set in conflict_paths; the
   # merge commit is built (and so pushable) only when every path is allow-listed.
   attr_accessor :conflict_paths, :merge_sha, :conflicts_error, :push_error
@@ -580,6 +589,33 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :held, outcome.status
     assert_includes outcome.reasons.join, "could not be compared"
     assert_equal [], @play.calls
+  end
+
+  # #1395: a release whose migrations sort before main's newest must not reach main through the Sunday step.
+  def test_a_migration_that_sorts_before_mains_newest_holds_before_any_pr_is_opened
+    beta_1_1_0_gated
+    @git.migration_order_reason = "supabase/migrations/20261001000000_x.sql sorts before, or with, 20261002000000_y.sql"
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "20261001000000_x.sql"
+    refute @github.calls.any? { |c| c.first == :open_release_pr || c.first == :merge }
+    assert_equal [], @git.pushed
+    assert_equal [], @play.calls
+  end
+
+  def test_a_migration_order_check_that_cannot_run_holds_the_promotion
+    beta_1_1_0_gated
+    @git.migration_order_error = RuntimeError.new("git broke")
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "migration order could not be checked"
+    assert_equal [], @play.calls
+  end
+
+  def test_a_release_with_ordered_migrations_is_not_held_by_the_check
+    beta_1_1_0_gated
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    refute_equal :held, outcome.status, outcome.reasons.join("; ")
   end
 
   def test_a_conflict_outside_the_allow_list_holds_before_any_pr_is_opened

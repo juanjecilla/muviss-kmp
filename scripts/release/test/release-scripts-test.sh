@@ -1235,6 +1235,24 @@ expect_eq "a develop note the forward dropped instead of taking the picked side 
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
+echo "forward-fix.sh and forward-approve.sh share one set of release-notes rules (#1283)"
+# forward-approve.sh mirrors forward-fix.sh's rules by copy (it cannot source them: forward-fix runs from a copy and
+# switches the worktree). A drift is a held forward or an approved one forward-fix would not make, so this test
+# requires the copies to be the same text and to give the same answers on the same paths.
+rules_fixtures="fastlane/release-notes/v1.0.0/en-US.txt fastlane/release-notes/v1.1.0/x/y.txt fastlane/release-notes/vnext/a.txt docs/changelog/1.0.0.md docs/changelog/1.1.0.md docs/changelog/x/1.md docs/changelog/1.0.0.txt README.md other/docs/changelog/1.0.0.md"
+ff_re="$(sed -n "s/.*grep -E '\([^']*\)' | sort -u.*/\1/p" "$SCRIPTS/forward-fix.sh")"
+fa_re="$(sed -n "s/^notes_re='\(.*\)'\$/\1/p" "$SCRIPTS/forward-approve.sh")"
+expect_eq "the notes path rule is the same text in both scripts" "$fa_re" "$ff_re"
+ff_fn="$(sed -n '/^notes_version() {/,/^}/p' "$SCRIPTS/forward-fix.sh")"
+fa_fn="$(sed -n '/^notes_version() {/,/^}/p' "$SCRIPTS/forward-approve.sh")"
+expect_eq "notes_version is the same function in both scripts" "$fa_fn" "$ff_fn"
+rules_answers() { (eval "$1"; for p in $rules_fixtures; do echo "$p=$(notes_version "$p")"; done); }
+expect_eq "both name the same version for every fixture path" "$(rules_answers "$fa_fn")" "$(rules_answers "$ff_fn")"
+expect_eq "the delete/modify glob is the same in both scripts" \
+  "$(grep -cF 'fastlane/release-notes/*|docs/changelog/*.md)' "$SCRIPTS/forward-approve.sh")" "1"
+expect_eq "forward-fix.sh resolves the same globs" \
+  "$(grep -cF '[[ "$path" != fastlane/release-notes/* ]] && [[ "$path" != docs/changelog/*.md ]]' "$SCRIPTS/forward-fix.sh")" "1"
+
 echo "release-forward.yml runs the script from the base revision (ci hardening)"
 fwd="$REPO_ROOT/.github/workflows/release-forward.yml"
 expect_eq "the checkout is the base revision" "$(grep -c 'ref: ${{ github.event.pull_request.base.sha }}' "$fwd")" "1"
