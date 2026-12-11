@@ -46,8 +46,8 @@ struct WatchNextView: View {
         } else if entry.rows.allSatisfy({ $0.episodeId == nil && !$0.catalogLoaded }) && entry.justTicked == nil {
             // The upgrade case ADR 0015 accepts: titles are in progress but
             // their catalogs have not arrived, so no episode can be named.
-            // A loaded catalog with only specials left never reaches here: the
-            // shared use case drops that title.
+            // A loaded catalog with only specials left never reaches here: that
+            // row has catalogLoaded set, so it is not "not arrived" (#842).
             EmptyStateView(
                 title: "Open Muviss once",
                 message: "Episode details are downloaded the first time you open the app."
@@ -136,6 +136,7 @@ private struct WatchNextRowView: View {
             }
             return String(localized: "Marked seen")
         }
+        if row.specialsLeft { return String(localized: "Specials left to watch") }
         guard let label = row.episodeLabel else { return String(localized: "Open to load episodes") }
         guard let name = row.episodeName else { return label }
         return "\(label) · \(name)"

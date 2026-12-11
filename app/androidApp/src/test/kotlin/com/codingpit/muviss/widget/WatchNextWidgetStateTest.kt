@@ -240,8 +240,9 @@ class WatchNextWidgetStateTest {
     }
 
     /**
-     * #888. The last regular episode is ticked and only an aired special is left, so the shared list (which drops
-     * a title whose only unseen episodes are specials) no longer holds the show. The widget keeps its row.
+     * #888. The last regular episode is ticked and the show leaves WATCHING, so the shared list no longer holds it
+     * (with the specials setting off, a title whose regular episodes are all seen is no longer watching). The widget
+     * keeps its row.
      */
     @Test
     fun `the last regular tick keeps the title row with Undo when only an aired special is left`() {
@@ -306,6 +307,41 @@ class WatchNextWidgetStateTest {
         )
 
         assertEquals(WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS, ui)
+    }
+
+    /** #842. A title whose only unseen aired episodes are specials is a row with no episode, no tick, and the specials-left flag. */
+    @Test
+    fun `a specials-only title is a row in the specials-left state with nothing to tick`() {
+        val ui = watchNextWidgetUi(listOf(item(firefly, "Firefly", next = null, seen = 2, aired = 3)), WidgetSize.MEDIUM)
+
+        val row = (ui as WatchNextWidgetUi.Rows).rows.single()
+        assertEquals(firefly.toString(), row.mediaId)
+        assertEquals("Firefly", row.title)
+        assertEquals(true, row.specialsLeft)
+        assertNull(row.episodeLabel)
+        assertNull(row.tickable, "a special is ticked from Detail, never from the widget")
+        assertNull(row.undoable)
+    }
+
+    /** #842. A list made only of specials-left rows is rows, not the catalog-not-arrived empty: their catalogs are loaded. */
+    @Test
+    fun `a list of only specials-left rows is shown, not read as a missing catalog`() {
+        val ui = watchNextWidgetUi(
+            listOf(item(firefly, "Firefly", next = null, seen = 2, aired = 3), item(got, "Game of Thrones", next = null, seen = 9, aired = 10)),
+            WidgetSize.LARGE,
+        )
+
+        val rows = (ui as WatchNextWidgetUi.Rows).rows
+        assertEquals(2, rows.size)
+        assertEquals(listOf(true, true), rows.map { it.specialsLeft })
+    }
+
+    /** #842. A row with a next episode is not in the specials-left state. */
+    @Test
+    fun `a row with a next episode is not in the specials-left state`() {
+        val ui = watchNextWidgetUi(listOf(item(firefly, "Firefly")), WidgetSize.MEDIUM)
+
+        assertEquals(false, (ui as WatchNextWidgetUi.Rows).rows.single().specialsLeft)
     }
 
     /** #888. While the title is still listed, its own row carries Undo and nothing is duplicated. */

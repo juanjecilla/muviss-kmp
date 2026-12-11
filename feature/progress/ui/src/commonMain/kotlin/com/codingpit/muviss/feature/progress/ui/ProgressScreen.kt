@@ -106,6 +106,7 @@ import com.codingpit.muviss.feature.progress.ui.generated.resources.watch_next_c
 import com.codingpit.muviss.feature.progress.ui.generated.resources.watch_next_empty_body
 import com.codingpit.muviss.feature.progress.ui.generated.resources.watch_next_empty_title
 import com.codingpit.muviss.feature.progress.ui.generated.resources.watch_next_episode
+import com.codingpit.muviss.feature.progress.ui.generated.resources.watch_next_specials_left
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
@@ -452,7 +453,7 @@ private fun WatchNextRow(
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs)) {
                     Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    NextEpisodeLine(shownEpisode, animate)
+                    NextEpisodeLine(shownEpisode, specialsLeft = held == null && item.hasOnlySpecialsLeft, animate = animate)
                     shownProgress?.let { progress ->
                         // Fills to its new length instead of jumping there.
                         val shown by animateFloatAsState(progress, if (animate) tween(PROGRESS_MILLIS) else snap(), label = "watchNextProgress")
@@ -500,9 +501,9 @@ private data class HeldRow(val episode: Episode?, val progress: Float?)
 
 /** The "S1 E3 · Name" line; when the episode changes the old one leaves upward and the next comes up from below. */
 @Composable
-private fun NextEpisodeLine(episode: Episode?, animate: Boolean) {
+private fun NextEpisodeLine(episode: Episode?, specialsLeft: Boolean, animate: Boolean) {
     AnimatedContent(
-        targetState = episode,
+        targetState = episode to specialsLeft,
         transitionSpec = {
             if (animate) {
                 (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut()) using SizeTransform(clip = true)
@@ -511,12 +512,15 @@ private fun NextEpisodeLine(episode: Episode?, animate: Boolean) {
             }
         },
         label = "nextEpisode",
-    ) { shown ->
+    ) { (shown, onlySpecials) ->
         Text(
-            text = if (shown != null) {
-                stringResource(Res.string.watch_next_episode, shown.seasonNumber, shown.episodeNumber, shown.name)
-            } else {
-                stringResource(Res.string.watch_next_caught_up)
+            text = when {
+                shown != null -> stringResource(Res.string.watch_next_episode, shown.seasonNumber, shown.episodeNumber, shown.name)
+
+                // Only aired specials are left (#842): nothing to tick here, the row opens Detail.
+                onlySpecials -> stringResource(Res.string.watch_next_specials_left)
+
+                else -> stringResource(Res.string.watch_next_caught_up)
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
