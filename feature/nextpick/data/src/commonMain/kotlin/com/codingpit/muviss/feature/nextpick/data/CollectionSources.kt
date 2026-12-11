@@ -21,8 +21,9 @@ import kotlinx.coroutines.flow.first
 /**
  * The library's own titles as pick candidates (EPIC 51, ADR 0032). Nothing here reaches the network for
  * the titles themselves, so it answers offline. The engine filters by status and by Muted Genres; this
- * adapter narrows by the format the person asked for, which the engine does not look at, and maps each
- * stored genre name to its TMDB id (#547) so Muted Genres and mood matching reach library titles.
+ * adapter narrows by the format the person asked for, which the engine does not look at, and gives each
+ * title its TMDB genre ids (#565): the ids stored on the row, or for a row without them the ids its
+ * stored genre names map to (#547), so Muted Genres and mood matching reach library titles.
  */
 internal class CollectionBacklogCandidates(
     private val collection: () -> CollectionApi,
@@ -34,16 +35,16 @@ internal class CollectionBacklogCandidates(
         if (criteria.source == PickSource.SOMETHING_NEW) return emptyList()
         val summaries = collection().observeSummaries().first()
             .filter { criteria.type == null || it.mediaId.type == criteria.type }
-        val indexes = summaries.map { it.mediaId.type }.distinct().associateWith { genreIds.index(it, context.online) }
-        return summaries.map { it.toCandidate(indexes.getValue(it.mediaId.type)) }
+        val ids = summaries.genreIdsByTitle(genreIds, context.online)
+        return summaries.map { it.toCandidate(ids.getValue(it.mediaId)) }
     }
 
-    private fun CollectionSummary.toCandidate(index: GenreNameIndex): PickCandidate = PickCandidate(
+    private fun CollectionSummary.toCandidate(ids: List<String>): PickCandidate = PickCandidate(
         summary = MediaSummary(
             id = mediaId,
             title = title,
             posterUrl = posterUrl,
-            genreIds = index.idsOf(genres),
+            genreIds = ids,
         ),
         source = CandidateSource.BACKLOG,
         libraryStatus = status,
@@ -72,17 +73,17 @@ internal class CollectionHistoryReader(
         val library = collection().observeSummaries().first()
         val anchor = criteria.anchor?.let { wanted -> library.firstOrNull { it.mediaId == wanted.mediaId } }
         val rated = library.mapNotNull { summary -> summary.rating?.let { summary to it } }
-        val types = (rated.map { it.first.mediaId.type } + listOfNotNull(anchor?.mediaId?.type)).distinct()
-        val indexes = types.associateWith { genreIds.index(it, online) }
+        // Only the titles this read looks at: the rated ones and the anchor. Their ids come from the row when stored.
+        val ids = (rated.map { it.first } + listOfNotNull(anchor)).distinctBy { it.mediaId }.genreIdsByTitle(genreIds, online)
         val ratingsByGenre = rated
             .flatMap { (summary, rating) ->
-                indexes.getValue(summary.mediaId.type).idsOf(summary.genres).map { id -> id to rating.toDouble() }
+                ids.getValue(summary.mediaId).map { id -> id to rating.toDouble() }
             }
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, ratings) -> ratings.average() }
         return PickHistory(
             genreRatings = ratingsByGenre,
-            anchorGenreIds = anchor?.let { indexes.getValue(it.mediaId.type).idsOf(it.genres).toSet() }.orEmpty(),
+            anchorGenreIds = anchor?.let { ids.getValue(it.mediaId).toSet() }.orEmpty(),
             anchorTitle = anchor?.title,
             todayEpochDay = clock.localTodayEpochDay(),
         )

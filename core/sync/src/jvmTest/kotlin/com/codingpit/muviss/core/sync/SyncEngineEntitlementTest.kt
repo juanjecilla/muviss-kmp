@@ -507,6 +507,7 @@ class SyncEngineEntitlementTest {
             airedEpisodes = 0L,
             favorite = false,
             genres = "",
+            genreIds = "",
             runtimeMinutes = null,
             addedAtEpochMs = 500L,
             updatedAtEpochMs = 900L,

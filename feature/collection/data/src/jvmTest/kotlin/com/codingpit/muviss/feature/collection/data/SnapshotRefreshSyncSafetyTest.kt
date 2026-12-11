@@ -77,6 +77,7 @@ class SnapshotRefreshSyncSafetyTest {
             airedEpisodes = airedEpisodes,
             favorite = true,
             genres = "",
+            genreIds = "",
             runtimeMinutes = null,
             addedAtEpochMs = 500L,
             updatedAtEpochMs = updatedAt,
@@ -192,6 +193,7 @@ class SnapshotRefreshSyncSafetyTest {
                 totalEpisodes = case.incomingCount,
                 airedEpisodes = case.incomingCount,
                 genres = "",
+                genreIds = "",
                 runtimeMinutes = null,
                 mediaId = matrix.toString(),
             )
@@ -234,6 +236,38 @@ class SnapshotRefreshSyncSafetyTest {
         repository.refreshSnapshot(details())
 
         assertEquals(null, queries.selectById(matrix.toString()).executeAsOneOrNull())
+    }
+
+    /** #565: the ids a row was added without are filled by the next refresh, locally, and that is not a sync write. */
+    @Test
+    fun a_refresh_backfills_genre_ids_without_dirtying_or_restamping_the_row() = runTest {
+        seedSyncedRow()
+        val withIds = MediaDetails(
+            MediaSummary(matrix, "The Matrix", year = 1999, genreIds = listOf("878", "28")),
+            productionStatus = ProductionStatus.RELEASED,
+        )
+
+        repository.refreshSnapshot(withIds)
+
+        val after = row()
+        assertEquals("878,28", after.genreIds)
+        assertFalse(after.isDirty, "a backfill is not an edit, so it is not pushed")
+        assertEquals(2_000L, after.updatedAtEpochMs)
+    }
+
+    /** #565: an add is the one synced write that carries the ids, so it is stamped and dirty like any add. */
+    @Test
+    fun a_new_title_carries_its_genre_ids_and_is_dirty() = runTest {
+        repository.upsertSnapshot(
+            MediaDetails(
+                MediaSummary(matrix, "The Matrix", year = 1999, genreIds = listOf("878", "28")),
+                productionStatus = ProductionStatus.RELEASED,
+            ),
+        )
+
+        val after = row()
+        assertEquals("878,28", after.genreIds)
+        assertTrue(after.isDirty)
     }
 
     @Test
