@@ -38,9 +38,12 @@ import org.jetbrains.compose.resources.stringResource
  * round-trips through [AddToListViewModel] immediately, same as
  * [DetailScreen]'s favorite/mute buttons), plus an inline "create new list
  * and add" row so the user never has to leave this dialog to start one.
+ *
+ * [runWrite] runs each list write; Detail passes its edit runner so a write and the Undo release it causes are
+ * serialized with that Undo (#1212). Null runs the write in [AddToListViewModel]'s own scope.
  */
 @Composable
-fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, onChanged: () -> Unit = {}) {
+fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, runWrite: ((suspend () -> Unit) -> Unit)? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var newListName by remember { mutableStateOf("") }
 
@@ -54,7 +57,7 @@ fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, onChan
                         ListMembershipRow(
                             list = list,
                             checked = list.id in state.memberListIds,
-                            onToggle = { viewModel.toggle(list.id, onDone = onChanged) },
+                            onToggle = { viewModel.toggle(list.id, runWrite) },
                         )
                     }
                 }
@@ -69,7 +72,7 @@ fun AddToListDialog(viewModel: AddToListViewModel, onDismiss: () -> Unit, onChan
                     )
                     TextButton(
                         onClick = {
-                            viewModel.createAndAdd(newListName, onDone = onChanged)
+                            viewModel.createAndAdd(newListName, runWrite)
                             newListName = ""
                         },
                         enabled = newListName.isNotBlank(),

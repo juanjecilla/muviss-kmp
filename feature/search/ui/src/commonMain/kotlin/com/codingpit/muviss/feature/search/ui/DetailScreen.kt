@@ -366,7 +366,7 @@ fun DetailScreen(
     val detailsMediaId = state.details?.summary?.id
     if (showAddToList && detailsMediaId != null) {
         val addToListViewModel = koinViewModel<AddToListViewModel> { parametersOf(detailsMediaId) }
-        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false }, onChanged = viewModel::listsEdited)
+        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false }, runWrite = viewModel::editLists)
     }
 }
 

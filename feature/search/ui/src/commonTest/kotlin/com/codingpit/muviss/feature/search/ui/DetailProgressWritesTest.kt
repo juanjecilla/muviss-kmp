@@ -16,6 +16,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.Season
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -331,6 +332,8 @@ class DetailProgressWritesTest {
         val vm = viewModel(collectionApi = collection)
         vm.addToLibrary()
         vm.toggleFavorite()
+        vm.setRating(8)
+        val stamp = checkNotNull(collection.addedAt[mediaId])
         vm.removeFromLibrary()
 
         vm.addToLibrary()
@@ -338,6 +341,9 @@ class DetailProgressWritesTest {
         assertEquals(listOf(mediaId), collection.restored)
         assertEquals(listOf(mediaId), collection.added, "only the first Add creates a row")
         assertTrue(vm.state.value.favorite, "the favorite the removed entry held survives its restore")
+        assertEquals(8, collection.observeMembership(mediaId).first()?.rating, "and so does its rating")
+        assertEquals(stamp, collection.presence(mediaId).addedAtEpochMs, "the restored entry keeps its add stamp")
+        assertSame(details, collection.snapshots[mediaId], "and the Snapshot it was saved with")
     }
 
     @Test
@@ -397,9 +403,41 @@ class DetailProgressWritesTest {
         val vm = viewModel(collectionApi = collection)
         vm.markMovieWatched()
 
-        vm.listsEdited()
+        vm.editLists {}
 
         assertFalse(checkNotNull(vm.state.value.pendingUndo).createdEntry)
+    }
+
+    @Test
+    fun an_undo_tapped_while_a_list_write_is_in_flight_keeps_the_entry_that_write_edited() = runTest {
+        // #1212: the list write and its release are one step under the write lock, so Undo waits for both.
+        val collection = FakeCollectionApi()
+        val vm = viewModel(collectionApi = collection)
+        vm.markMovieWatched()
+        val shown = checkNotNull(vm.state.value.pendingUndo)
+        assertTrue(shown.createdEntry)
+        val listWrite = CompletableDeferred<Unit>()
+
+        vm.editLists { listWrite.await() }
+        vm.undoBulkMark(shown)
+        listWrite.complete(Unit)
+
+        assertTrue(collection.removed.isEmpty(), "the entry the list write edited is not removed")
+        assertNull(vm.state.value.pendingUndo)
+    }
+
+    @Test
+    fun a_failed_list_write_leaves_the_undo_owning_the_entry() = runTest {
+        val collection = FakeCollectionApi()
+        val vm = viewModel(collectionApi = collection)
+        vm.markMovieWatched()
+
+        vm.editLists { error("list write failed") }
+        val shown = checkNotNull(vm.state.value.pendingUndo)
+        assertTrue(shown.createdEntry, "a write that did not land releases nothing")
+        vm.undoBulkMark(shown)
+
+        assertEquals(listOf(mediaId), collection.removed)
     }
 
     @Test

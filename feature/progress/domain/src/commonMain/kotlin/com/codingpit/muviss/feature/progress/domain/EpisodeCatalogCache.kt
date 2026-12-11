@@ -79,12 +79,31 @@ class EpisodeCatalogCache(
      * Guarded like a fetch: a publish that lands after Delete all data is dropped. [requestedAt] is the count taken
      * before the write that displayed [seasons] began (see [publishRequest]): taking it here, after that write has
      * suspended, would let an erase that ran in between pass the guard with the old catalog.
+     *
+     * A publish only adds: every stored episode stays as stored, and only the seasons and episodes [seasons] has that
+     * the store lacks are added to it. A screen can hold its catalog for as long as it stays open, so a refresh may
+     * have stored a newer one since it loaded; replacing that would drop the episodes it added and What's next would
+     * name none of them. Changes to an episode already stored wait for the next fetch, which replaces the catalog
+     * whole. The read and the save run in one fence write, which every catalog write takes, so no fetch lands between.
      */
     suspend fun publish(mediaId: MediaId, seasons: List<Season>, requestedAt: DataEraseFence.Batch) {
         requestedAt.guardedFetch { seasons }.write {
-            store.save(mediaId, seasons)
-            _catalogs.update { it + (mediaId to seasons) }
+            val merged = addMissing(stored(mediaId), seasons)
+            store.save(mediaId, merged)
+            _catalogs.update { it + (mediaId to merged) }
         }
+    }
+
+    /** [stored] plus the seasons and episodes of [shown] it lacks, in show order. Never changes or drops a stored one. */
+    private fun addMissing(stored: List<Season>, shown: List<Season>): List<Season> {
+        val storedByNumber = stored.associateBy { it.number }
+        val merged = shown.map { season ->
+            val kept = storedByNumber[season.number] ?: return@map season
+            val storedIds = kept.episodes.mapTo(HashSet()) { it.id }
+            kept.copy(episodes = (kept.episodes + season.episodes.filterNot { it.id in storedIds }).sortedBy { it.episodeNumber })
+        }
+        val shownNumbers = shown.mapTo(HashSet()) { it.number }
+        return (merged + stored.filterNot { it.number in shownNumbers }).sortedBy { it.number }
     }
 
     /**

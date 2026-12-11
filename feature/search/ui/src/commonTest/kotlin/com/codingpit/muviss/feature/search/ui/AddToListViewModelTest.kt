@@ -9,6 +9,8 @@ import com.codingpit.muviss.models.MediaId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -52,6 +54,11 @@ private class FakeListsApi(lists: List<ListSummary> = emptyList(), memberIds: Se
 }
 
 class AddToListViewModelTest {
+
+    /** A runner shaped like Detail's: it runs the write and calls [onLanded] only when the write returned. */
+    private fun TestScope.reportingRunner(onLanded: () -> Unit): (suspend () -> Unit) -> Unit = { write ->
+        launch { if (runCatching { write() }.isSuccess) onLanded() }
+    }
 
     @BeforeTest
     fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -116,7 +123,7 @@ class AddToListViewModelTest {
         advanceUntilIdle()
         var reported = 0
 
-        vm.toggle("marathon") { reported++ }
+        vm.toggle("marathon", reportingRunner { reported++ })
         advanceUntilIdle()
 
         assertEquals(1, reported)
@@ -129,7 +136,7 @@ class AddToListViewModelTest {
         advanceUntilIdle()
         var reported = 0
 
-        vm.toggle("marathon") { reported++ }
+        vm.toggle("marathon", reportingRunner { reported++ })
         advanceUntilIdle()
 
         assertEquals(0, reported, "a write that did not land must not release the Undo behind it")
@@ -142,7 +149,7 @@ class AddToListViewModelTest {
         advanceUntilIdle()
         var reported = 0
 
-        vm.createAndAdd("Rewatches") { reported++ }
+        vm.createAndAdd("Rewatches", reportingRunner { reported++ })
         advanceUntilIdle()
 
         assertEquals(0, reported)

@@ -406,8 +406,12 @@ class DetailViewModel(
         releaseEntry()
     }
 
-    /** The person changed this title's lists while an Undo was pending: that Undo no longer owns the entry (#1212). */
-    fun listsEdited() = launchWrite { releaseEntry() }
+    /**
+     * Runs a list write from the Add to list dialog as an edit (#1212): the write and the release that follows it are one
+     * step under [writeLock], so an Undo tapped while the write is in flight waits for both and keeps the entry. A write
+     * that fails releases nothing.
+     */
+    fun editLists(write: suspend () -> Unit) = launchEdit(write)
 
     /**
      * Removes the title from the library and offers an Undo that brings the entry back exactly as it was

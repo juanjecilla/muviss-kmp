@@ -166,6 +166,39 @@ class TickAddingToLibraryCatalogTest {
     }
 
     @Test
+    fun a_tick_keeps_the_episodes_a_refresh_stored_after_the_screen_loaded() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(clock, library, NoNetwork)
+        // Detail loaded two episodes; a background refresh then stored three.
+        rig.store.save(show, listOf(season(3)))
+        rig.cache.loadMissing(listOf(show))
+
+        rig.tick(show, details(listOf(season(2))), LibraryTick.Single(EpisodeId(show, 1, 2)))
+
+        assertEquals(listOf(season(3)), rig.store.load(listOf(show))[show], "the older catalog on screen does not drop E3")
+        assertEquals(listOf(season(3)), rig.cache.catalogs.value[show], "What's next still reads E3")
+    }
+
+    @Test
+    fun a_tick_adds_what_the_screen_shows_and_keeps_every_stored_episode_as_stored() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(clock, library, NoNetwork)
+        val storedE2 = episode(2).copy(name = "Stored", airDateEpochDay = today - 1)
+        rig.store.save(show, listOf(Season(1, "S1", listOf(episode(1), storedE2))))
+        // On screen: an older copy of E2, a new E3, and a season the store does not have yet.
+        val shown = listOf(
+            season(3),
+            Season(2, "S2", listOf(Episode(EpisodeId(show, 2, 1), 2, 1, "S2E1", airDateEpochDay = today - 2))),
+        )
+
+        rig.tick(show, details(shown), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        val expected = listOf(Season(1, "S1", listOf(episode(1), storedE2, episode(3))), shown[1])
+        assertEquals(expected, rig.store.load(listOf(show))[show])
+        assertEquals(expected, rig.cache.catalogs.value[show])
+    }
+
+    @Test
     fun a_failed_catalog_publish_does_not_discard_the_committed_tick() = runTest {
         val library = StubLibrary(LibraryState.ABSENT)
         val rig = Rig(clock, library, NoNetwork, saveFails = true)

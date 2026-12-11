@@ -123,8 +123,15 @@ internal class FakeCollectionApi : CollectionApi {
         membership.value = (membership.value ?: CollectionMembership(mediaId, favorite = false)).copy(status = status)
     }
 
+    /** Each add's stamp and Snapshot, as the real `add` writes them; a restore leaves both as they were (ADR 0037). */
+    val addedAt = mutableMapOf<MediaId, Long>()
+    val snapshots = mutableMapOf<MediaId, MediaDetails>()
+    private var stamps = 0L
+
     override suspend fun add(details: MediaDetails) {
         added += details.summary.id
+        addedAt[details.summary.id] = ++stamps
+        snapshots[details.summary.id] = details
         membership.value = CollectionMembership(details.summary.id, favorite = false)
     }
 
@@ -138,8 +145,8 @@ internal class FakeCollectionApi : CollectionApi {
     }
 
     override suspend fun presence(mediaId: MediaId): LibraryPresence = when {
-        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = null)
-        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = null)
+        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = addedAt[mediaId])
+        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = addedAt[mediaId])
         else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
     }
 
