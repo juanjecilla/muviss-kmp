@@ -66,12 +66,12 @@ class CoreSyncRepositoryAutomaticTest {
             sessionState.value = null
         }
 
-        override suspend fun push(changes: SyncChangeSet): Result<Unit> {
+        override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> {
             pushes++
             return failure?.let { Result.failure(it) } ?: Result.success(Unit)
         }
 
-        override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = failure?.let { Result.failure(it) } ?: Result.success(Unit)
+        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = failure?.let { Result.failure(it) } ?: Result.success(Unit)
 
         override suspend fun syncGrantedUntil(): Long? = Long.MAX_VALUE
         override suspend fun refreshSession() = error("not used")

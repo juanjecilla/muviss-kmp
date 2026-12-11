@@ -300,8 +300,8 @@ class LocalDataEraserTest {
             signOuts++
             failure?.let { throw it }
         }
-        override suspend fun push(changes: SyncChangeSet): Result<Unit> = Result.success(Unit)
-        override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
+        override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> = Result.success(Unit)
+        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
         override suspend fun syncGrantedUntil(): Long? = null
         override suspend fun refreshSession(): Result<SyncSession> = Result.failure(UnsupportedOperationException())
         override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = Result.failure(UnsupportedOperationException())

@@ -66,8 +66,8 @@ private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant:
     override suspend fun beginOAuth(provider: OAuthProvider, redirectUri: String): Result<String> = error("not used by the syncer")
     override suspend fun completeOAuth(authCode: String): Result<SyncSession> = error("not used by the syncer")
     override suspend fun signOut() = Unit
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> = error("not used by the syncer")
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = error("not used by the syncer")
+    override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> = error("not used by the syncer")
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = error("not used by the syncer")
     override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = error("not used by the syncer")
     override suspend fun deleteAccount(accountId: String): Result<Unit> = error("not used by the syncer")
 }
