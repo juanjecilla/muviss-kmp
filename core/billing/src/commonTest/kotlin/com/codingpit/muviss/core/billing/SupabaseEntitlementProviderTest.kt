@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.billing
 import app.cash.turbine.test
 import com.codingpit.muviss.core.common.AppClock
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -33,6 +34,9 @@ class SupabaseEntitlementProviderTest {
         var refreshFailure: Throwable? = null
         var signOutOnRefreshFailure = false
         var fetchGate: CompletableDeferred<Unit>? = null
+
+        /** How long each read takes to answer, in virtual time: a slow or stalled server, not a row that is not there yet. */
+        var fetchDelayMs = 0L
         var onFetch: () -> Unit = {}
         val log = mutableListOf<String>()
 
@@ -41,6 +45,7 @@ class SupabaseEntitlementProviderTest {
         override suspend fun fetchRecord(): Result<EntitlementRecord?> {
             log += "fetch"
             onFetch()
+            if (fetchDelayMs > 0) delay(fetchDelayMs)
             fetchGate?.await()
             return records.removeFirstOrNull()?.also { lastRecord = it } ?: lastRecord
         }
@@ -186,6 +191,28 @@ class SupabaseEntitlementProviderTest {
         assertEquals(PurchasePolling().maxAttempts, source.log.count { it == "fetch" })
         assertTrue("refresh" !in source.log)
         assertEquals(1_000L + 2_000L + 4_000L + 8_000L * 4, currentTime, "bounded: about forty seconds")
+    }
+
+    @Test
+    fun slow_requests_cannot_stretch_the_wait_past_one_deadline() = runTest {
+        // #1360: the attempts and the backoff were bounded, the requests were not. Each read here takes
+        // 30 s, so eight of them would run for minutes. One deadline covers the requests and the backoff.
+        source.fetchDelayMs = 30_000L
+        source.lastRecord = Result.success(null)
+
+        assertEquals(Entitlement.Unknown, provider.refreshAfterPurchase(), "the row did not turn active in time")
+        assertTrue(currentTime <= PurchasePolling().deadlineMs, "gave up at the deadline, at $currentTime ms")
+        assertTrue(source.log.count { it == "fetch" } < PurchasePolling().maxAttempts)
+    }
+
+    @Test
+    fun a_purchase_confirmed_before_the_deadline_still_renews_and_reads_as_active() = runTest {
+        source.fetchDelayMs = 5_000L
+        source.records += Result.success(EntitlementRecord(active = true, expiresAtEpochMs = null))
+        source.grantAfterRefresh = NOW + 1
+
+        assertEquals(Entitlement.Active, provider.refreshAfterPurchase())
+        assertTrue(currentTime < PurchasePolling().deadlineMs)
     }
 
     @Test

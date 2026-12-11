@@ -29,6 +29,9 @@ import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.SupabaseCompanionBackend
 import com.codingpit.muviss.core.sync.newPkcePair
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.plugin
+import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +65,16 @@ internal class SupabaseSyncBackend(
     SupabaseTokenSource {
 
     override val id: SyncBackendId = SyncBackendId.SUPABASE
+
+    private val serverClock = ServerClockOffset(clock)
+
+    init {
+        // Every response of this client teaches the device the server's time (#1236). Installed on the shared client, so
+        // the companion backend's requests teach it too.
+        client.plugin(HttpSend).intercept { request ->
+            execute(request).also { call -> serverClock.observe(call.response.headers[HttpHeaders.Date]) }
+        }
+    }
 
     private val auth = SupabaseAuthClient(client, baseUrl, anonKey)
     private val postgrest = SupabasePostgrestClient(client, baseUrl, anonKey)
@@ -216,7 +229,10 @@ internal class SupabaseSyncBackend(
         onFailure = { Result.failure(it) },
     )
 
-    /** The token's `sync_until` claim (ADR 0019); see [syncUntilClaimEpochMs] for why reading it unverified is enough. */
+    /**
+     * The token's `sync_until` claim (ADR 0019), on this device's clock: the server's clock decides the grant, so the claim
+     * is read through [serverClock] (#1236). See [syncUntilClaimEpochMs] for why reading it unverified is enough.
+     */
     override suspend fun syncGrantedUntil(): Long? {
         ensureRestored()
         val current = sessionState.value ?: return null
@@ -224,9 +240,11 @@ internal class SupabaseSyncBackend(
         // reading the claim, and its renewal may carry none. Only actual expiry counts here, not the
         // renewal leeway: a token close to expiry is still honoured (the check after a pull relies on
         // that), and renewing early before a discard or merge is the engine's job.
+        // Device-relative by construction: toSession() stamps it from this device's clock plus the lifetime
+        // GoTrue gave, so it is compared with the device clock and not with the server's.
         val expiresAt = current.expiresAtEpochMs
         if (expiresAt != null && clock.nowEpochMs() >= expiresAt) return null
-        return syncUntilClaimEpochMs(current.accessToken)
+        return syncUntilClaimEpochMs(current.accessToken)?.let(serverClock::toDeviceClock)
     }
 
     override suspend fun refreshSession(): Result<SyncSession> = runCatching {

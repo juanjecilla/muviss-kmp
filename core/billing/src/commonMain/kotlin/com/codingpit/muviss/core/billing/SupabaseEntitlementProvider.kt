@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -74,6 +75,13 @@ class SupabaseEntitlementProvider(
         // say nothing about this purchase. Bound by account id, not credentials, so the same account
         // renewing its token is still the buyer.
         val buyer = source.account.first() ?: return Entitlement.Inactive
+        // One deadline over the reads, the backoff and the renewal (#1360): the attempts bound the count, not the time.
+        val confirmed = withTimeoutOrNull(purchasePolling.deadlineMs) { awaitPurchase(buyer) }
+        return confirmed ?: if (source.account.first() == null) Entitlement.Inactive else Entitlement.Unknown
+    }
+
+    /** Polls until the row is active and the renewal has been read, or null once the attempts run out. */
+    private suspend fun awaitPurchase(buyer: String): Entitlement? {
         var wait = purchasePolling.initialDelayMs
         repeat(purchasePolling.maxAttempts) { attempt ->
             if (attempt > 0) {
@@ -90,7 +98,7 @@ class SupabaseEntitlementProvider(
             stillTheBuyer(buyer)?.let { return it }
             if (record?.isActiveAt(clock.nowEpochMs()) == true) return renewAndRead(buyer)
         }
-        return if (source.account.first() == null) Entitlement.Inactive else Entitlement.Unknown
+        return null
     }
 
     /** Null while [buyer] is still the signed-in account; otherwise what to answer instead. */
@@ -128,11 +136,14 @@ class SupabaseEntitlementProvider(
 /**
  * How long [SupabaseEntitlementProvider.refreshAfterPurchase] waits for the
  * webhook. The defaults read the row 8 times, waiting 1, 2, 4, 8, 8, 8 and 8 s
- * in between — about 40 s in all, which covers RevenueCat's usual delivery with room to spare, without a
- * paywall spinning for minutes over a delivery that has failed.
+ * in between: 39 s of backoff alone, which covers RevenueCat's usual delivery
+ * with room to spare. The deadline is 60 s, so the reads' own time does not cut the last attempt short, and a
+ * paywall never spins for minutes over a delivery that has failed.
  */
 data class PurchasePolling(
     val initialDelayMs: Long = 1_000L,
     val maxDelayMs: Long = 8_000L,
     val maxAttempts: Int = 8,
+    /** The whole wait, requests and renewal included: past it the answer is [Entitlement.Unknown], whatever the server is doing. */
+    val deadlineMs: Long = 60_000L,
 )
