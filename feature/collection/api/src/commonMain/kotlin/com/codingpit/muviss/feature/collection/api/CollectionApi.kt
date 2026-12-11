@@ -48,7 +48,7 @@ interface CollectionApi {
 
     /**
      * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement: a
-     * remove and re-add of the title since the caller read the stamp leaves the new entry alone. Returns whether the
+     * remove and re-add of the title since the caller read the stamp leaves the new entry alone unless the re-add got the same stamp (same millisecond, or a clock stepped back; ADR 0037). Returns whether the
      * stamp matched when it was read; on web that is not proof this call removed it (see the repository's KDoc, #1213).
      * Defaulted to fail loudly, so a fake must say what it holds.
      */

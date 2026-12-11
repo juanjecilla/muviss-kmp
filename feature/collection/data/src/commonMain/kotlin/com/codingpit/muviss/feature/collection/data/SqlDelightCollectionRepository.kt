@@ -166,8 +166,10 @@ class SqlDelightCollectionRepository(
 
     /**
      * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
-     * that changed one (#1213). The guarded UPDATE still removes only a row with the stamp, so a re-added entry is never
-     * removed.
+     * that changed one (#1213). The guarded UPDATE removes only a row whose stamp is still [addedAtEpochMs]. A re-added
+     * entry with a different stamp is left alone. A re-add that gets the same stamp (same millisecond as the original
+     * add, or a clock stepped back to it: `upsertSnapshot` takes the wall clock and does not force a unique stamp) is
+     * indistinguishable from the original and is removed. Qualified in ADR 0037 (#1405).
      *
      * This opens no transaction: the read and the UPDATE are two statements, each atomic. A transaction here would add
      * an END await that a cancelled caller can leave unprotected on the web driver (#1406), for a removal that needs
