@@ -115,8 +115,11 @@ class RecordDecisionUseCase(
     private suspend fun writeVerdict(mediaId: MediaId, details: MediaDetails) {
         // Read live, under the lock. Gone means an Undo took the decision back, and writing anything would put the title back.
         val stored = repository.observeDecision(mediaId).first() ?: return
-        // The seen set is a Flow read, so it is taken before the transaction. Only episodes not seen are planned, so undo
-        // can never take back a viewing the person made; a viewing made in the gap is the one case this leaves open.
+        // The seen set is a Flow read, so it is taken before the transaction (accepted residual, #1184). Only episodes not
+        // seen are planned, so undo can take back only what the verdict wrote. A viewing of one of these episodes made in
+        // the gap is planned again and its id lands in the claim, but recordFirstPlays skips an episode that already has a
+        // viewing, so the id names no row and undo leaves the person's viewing alone. Only an equal-timestamp collision
+        // makes undo remove it.
         val seenBefore = progressApi.observeSeenEpisodes(mediaId).first()
         val specialsCounted = countSpecials.first()
         val now = clock.nowEpochMs()
@@ -249,22 +252,21 @@ class UndoDecisionUseCase(
         // Read before the restore soft-deletes the row. A missing row claims nothing, so nothing is removed.
         val stored = repository.observeDecision(mediaId).first()
         if (verdict.savesToCollection && stored != null) {
-            val ownsEntry = stored.createdEntry &&
-                stored.entryAddedAtEpochMs != null &&
-                currentAddedAt(mediaId) == stored.entryAddedAtEpochMs
             // Every path takes back the verdict's viewings and only those. The owned path used to clear the whole
             // title here, which also erased a rewatch the person made after the verdict.
             stored.tickedPlayIds.forEach { progressApi.removePlay(it) }
-            // Removed after the viewings, and only when the person has not watched the title since the decision.
-            if (ownsEntry && !watchedSince(mediaId, stored.decidedAtEpochMs)) collectionApi.remove(mediaId)
+            // Removed after the viewings, and only when the person has not watched the title since the decision. The
+            // stamp is compared inside the remove itself (#1213): a remove and re-add of the title since the decision
+            // carries a new stamp, so the conditional remove leaves the new entry alone, unless it got the same
+            // millisecond stamp (ADR 0037). The Boolean from `removeIfAddedAt` says only that the stamp matched when
+            // read, so this use case does not branch on it.
+            val addedAt = stored.entryAddedAtEpochMs
+            val ownsEntry = stored.createdEntry && addedAt != null
+            if (ownsEntry && !watchedSince(mediaId, stored.decidedAtEpochMs)) collectionApi.removeIfAddedAt(mediaId, addedAt)
         }
         // Tombstoning last: once soft-deleted, observeDecision reads null and the claim can no longer be read.
         repository.restore(mediaId)
     }
-
-    private suspend fun currentAddedAt(mediaId: MediaId): Long? = collectionApi.observeSummaries().first()
-        .firstOrNull { it.mediaId == mediaId }
-        ?.addedAtEpochMs
 
     /** Whether any live viewing of [mediaId] was made at or after [sinceEpochMs]. Read after the verdict's viewings are gone. */
     private suspend fun watchedSince(mediaId: MediaId, sinceEpochMs: Long): Boolean = progressApi.observePlayCounts(mediaId).first().keys.any { episodeId ->
