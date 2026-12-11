@@ -97,6 +97,14 @@ enum class SyncFailureReason {
 class SyncSessionExpiredException(cause: Throwable? = null) : RuntimeException("Sync session expired; sign in again${cause?.message?.let { " ($it)" }.orEmpty()}", cause)
 
 /**
+ * The server has deleted the account, and clearing the session on this device afterwards failed (#1254).
+ *
+ * Not a failed deletion: the account is gone, so the caller still erases the library, and reports that
+ * the device kept its session. [cause] is the local failure. Its message is never shown.
+ */
+class SyncDeletionCleanupException(cause: Throwable) : RuntimeException("The account was deleted, but this device's session was not cleared", cause)
+
+/**
  * The server's access policy refused a write — on Supabase, a row-level
  * security refusal (HTTP 403, SQLSTATE `42501`). Part of the [SyncBackend]
  * contract: `push` fails with this, carrying the backend's own exception as

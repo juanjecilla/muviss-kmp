@@ -148,6 +148,9 @@ interface SyncBackend {
      *
      * [accountId] is the account the person asked to delete. If another one is
      * signed in by the time a request would go out, nothing is sent and this fails.
+     *
+     * Once the server has confirmed, a failure is only ever [SyncDeletionCleanupException]: the account is
+     * gone, and the local session could not be cleared. Any other failure means the server did not confirm.
      */
     suspend fun deleteAccount(accountId: String): Result<Unit>
 }

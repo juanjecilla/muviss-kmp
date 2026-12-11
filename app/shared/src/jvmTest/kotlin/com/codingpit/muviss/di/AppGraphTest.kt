@@ -13,9 +13,9 @@ import com.codingpit.muviss.core.database.PersistenceStatus
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.sync.AccountLocalDataEraser
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
-import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncEngine
+import com.codingpit.muviss.core.sync.UnboundAccountLocalDataEraser
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.ListsApi
 import com.codingpit.muviss.feature.cowatch.api.CoWatchApi
@@ -120,7 +120,7 @@ class AppGraphTest {
         // did not bind it, the deletion would silently keep the library.
         // Not the no-op default: missing, or ordered before syncModule, the bridge would let an account
         // deletion report success while keeping the library.
-        assertNotSame<AccountLocalDataEraser>(NoOpAccountLocalDataEraser, koin.get<AccountLocalDataEraser>())
+        assertNotSame<AccountLocalDataEraser>(UnboundAccountLocalDataEraser, koin.get<AccountLocalDataEraser>())
         // Bound by `databaseModule` rather than by `MuvissApp`'s own module, so
         // that it exists on the platforms that start Koin before Compose — this
         // test's `startGraph` is the shape of those entry points, and it is the

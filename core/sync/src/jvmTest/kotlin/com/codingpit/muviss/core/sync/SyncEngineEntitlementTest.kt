@@ -270,6 +270,33 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun a_session_that_could_not_be_cleared_after_a_confirmed_deletion_still_erases_and_reports_it() = runTest {
+        // #1254: the account is gone on the server, so the library is erased and the outcome says the
+        // device kept its session, instead of reporting a failure that skips the erasure.
+        seedDirtyEntry()
+        assertIs<SyncOutcome.Success>(engine.syncNow())
+        backend.deleteCleanupFailure = IllegalStateException("disk full")
+
+        val outcome = engine.deleteAccount()
+
+        assertEquals(AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.Unknown), outcome)
+        assertEquals(1, erasures, "the erasure still ran")
+        assertEquals(0, database.collectionEntryQueries.selectAll().executeAsList().size)
+    }
+
+    @Test
+    fun an_engine_with_no_account_eraser_bound_does_not_report_a_deletion_that_left_the_library_behind() = runTest {
+        // #1360: the default used to erase nothing and still report Deleted.
+        seedDirtyEntry()
+        val bare = SyncEngine(backend, database, ImmediateDispatchers(UnconfinedTestDispatcher()), clock)
+
+        val outcome = bare.deleteAccount()
+
+        assertIs<AccountDeletionOutcome.DeletedLocalDataNotErased>(outcome)
+        assertEquals(1, database.collectionEntryQueries.selectAll().executeAsList().size, "nothing was erased")
+    }
+
+    @Test
     fun a_library_that_never_synced_is_owned_by_the_deleted_account_when_the_erasure_fails() = runTest {
         // No sync ever ran, so no owner was recorded; left null, the next sign-in would adopt and upload it.
         seedDirtyEntry()
