@@ -1,9 +1,9 @@
 package com.codingpit.muviss.core.common.widget
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.coroutineContext
 
 /**
  * Tells the platform's home-screen widgets that what they are showing has
@@ -38,11 +38,15 @@ class OpenTransaction : AbstractCoroutineContextElement(Key) {
  * Runs a write on [context], then refreshes the widgets, which is the one place a write that changes a widget gets
  * its refresh. Inside an [OpenTransaction] the refresh is skipped; the owner of that transaction refreshes after it
  * commits.
+ *
+ * The refresh runs inside the same block as the write, under [NonCancellable]: a caller cancelled between the commit
+ * and the hand-back would otherwise throw out of `withContext` with the change committed and never shown (#1375).
+ * A failed write throws before reaching the refresh, so a rollback still refreshes nothing.
  */
-suspend fun <T> WidgetRefresher.refreshingAfter(context: CoroutineContext, write: suspend () -> T): T {
-    val result = withContext(context) { write() }
-    if (coroutineContext[OpenTransaction] == null) refresh()
-    return result
+suspend fun <T> WidgetRefresher.refreshingAfter(context: CoroutineContext, write: suspend () -> T): T = withContext(context) {
+    val result = write()
+    if (coroutineContext[OpenTransaction] == null) withContext(NonCancellable) { refresh() }
+    result
 }
 
 /** The implementation on every target with no home screen to speak of — desktop and web. */
