@@ -172,7 +172,10 @@ jobs:
             echo "::error::verification-metadata.xml is ${size} bytes, over the 20 MiB ceiling"
             exit 1
           fi
-          if ! head -c 4096 verification-metadata.xml | grep -q '<verification-metadata'; then
+          # Read first, then match: `head | grep -q` under pipefail fails when grep exits early and
+          # head dies of SIGPIPE (#1267 review).
+          start=$(head -c 4096 verification-metadata.xml)
+          if ! grep -q '<verification-metadata' <<<"$start"; then
             echo "::error::the file is not Gradle's verification metadata"
             exit 1
           fi
@@ -296,17 +299,131 @@ jobs:
               echo "::error::$f is ${size} bytes, over the 1 MiB ceiling"
               exit 1
             fi
-            if ! head -n 3 "$f" | grep -qx '# yarn lockfile v1'; then
+            top=$(head -n 3 "$f")
+            if ! grep -qx '# yarn lockfile v1' <<<"$top"; then
               echo "::error::$f does not start with yarn's lockfile header"
               exit 1
             fi
             # A resolved URL off the npm registry would make the next install fetch from elsewhere.
-            if grep -E '^[[:space:]]+resolved "' "$f" | grep -qvE '^[[:space:]]+resolved "https://registry\.yarnpkg\.com/'; then
+            # No -q on the last grep: under pipefail, an early exit there kills the first grep with
+            # SIGPIPE and the `if` reads the pipeline as "no match" (#1267 review). The next step
+            # checks every line, not only `resolved`.
+            if grep -E '^[[:space:]]+resolved "' "$f" | grep -vE '^[[:space:]]+resolved "https://registry\.yarnpkg\.com/' >/dev/null; then
               echo "::error::$f resolves a package from outside https://registry.yarnpkg.com"
               exit 1
             fi
           done
           echo "ok: $want"
+
+      # Every line of each lock, not only `resolved`: yarn also takes a URL, a git remote, a GitHub
+      # shorthand or a file:/link:/portal:/workspace: path in an entry's key or a dependency's range,
+      # and the next install fetches from there (#1267 review). Only the lines yarn v1 writes for a
+      # registry package are accepted, with semver ranges; a line outside that grammar passes only if
+      # the checkout's own lock already holds it verbatim (the local SQL.js worker's file: entry).
+      - name: Accept only registry sources in the locks
+        env:
+          SRC: ${{ runner.temp }}/locks
+        run: |
+          python3 - "$SRC" <<'PY'
+          import re
+          import sys
+
+          src = sys.argv[1]
+          NAME = r"(?:@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*"
+          RANGE = r"[0-9A-Za-z.^~<>=|*+ -]+"
+          BARE_RANGE = r"[0-9A-Za-z.^~<>=|*+-]+"
+          SPEC = rf'(?:"{NAME}@{RANGE}"|{NAME}@{BARE_RANGE})'
+          HEADER = re.compile(rf"{SPEC}(?:, {SPEC})*:")
+          # Yarn quotes a value unless it starts with a letter and holds no space, colon, quote, comma
+          # or bracket (shouldWrapKey in its lockfile writer), so an integrity with more than one hash
+          # is quoted and a dist-tag range such as `latest` is bare. Any other form fails closed.
+          HASH = r"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}"
+          FIELD = {
+              "version": re.compile(r'  version "[0-9A-Za-z.+-]+"'),
+              "resolved": re.compile(rf'  resolved "https://registry\.yarnpkg\.com/{NAME}/-/[A-Za-z0-9._~-]+\.tgz#[0-9a-f]{{40}}"'),
+              "integrity": re.compile(rf'  integrity (?:{HASH}|"{HASH}(?: {HASH})+")'),
+              "block": re.compile(r"  (?:dependencies|optionalDependencies):"),
+          }
+          DEP = re.compile(rf'    (?:{NAME}|"{NAME}") (?:"{RANGE}"|[A-Za-z][A-Za-z0-9._-]*)')
+          COMMENT = re.compile(r"# [ -~]*")
+
+
+          def fail(path, number, line, why):
+              print(f"::error::{path}:{number}: {why}: {line[:200]!r}")
+              sys.exit(1)
+
+
+          # An entry's lines must also agree with each other: every spec in the header names one
+          # package, and `resolved` is that package's tarball for the entry's `version`. Without
+          # this a key such as left-pad@^1.0.0 could resolve to any other package on the registry.
+          SPEC_NAME = re.compile(rf'"?({NAME})@')
+          RESOLVED = re.compile(rf'  resolved "https://registry\.yarnpkg\.com/({NAME})/-/([A-Za-z0-9._~-]+)\.tgz#')
+          VERSION = re.compile(r'  version "([^"]*)"')
+
+
+          def check_entry(path, entry):
+              if entry is None or entry["known"]:
+                  return
+              number, header = entry["at"], entry["header"]
+              names = {m.group(1) for m in SPEC_NAME.finditer(header)}
+              if len(names) != 1:
+                  fail(path, number, header, "names more than one package in one entry, which yarn does not write")
+              name = names.pop()
+              if entry["version"] is None or entry["resolved"] is None:
+                  fail(path, number, header, "has no version or no resolved line, which yarn writes for every registry package")
+              resolved_name, tarball = entry["resolved"]
+              want = f"{name.rsplit('/', 1)[-1]}-{entry['version']}"
+              if resolved_name != name or tarball != want:
+                  fail(path, number, header, f"resolves to {resolved_name}/-/{tarball}.tgz, not {name}/-/{want}.tgz")
+
+
+          for path in ("kotlin-js-store/yarn.lock", "kotlin-js-store/wasm/yarn.lock"):
+              with open(f"{src}/{path}", "rb") as f:
+                  raw = f.read()
+              with open(path, "rb") as f:
+                  known = set(f.read().split(b"\n"))
+              state = "top"  # top: before any entry; entry: in one; deps: in its dependencies block
+              entry = None
+              for number, line_bytes in enumerate(raw.split(b"\n"), 1):
+                  try:
+                      line = line_bytes.decode("ascii")
+                  except UnicodeDecodeError:
+                      fail(path, number, repr(line_bytes), "a non-ASCII byte is not a line yarn writes")
+                  if re.search(r"[\x00-\x1f\x7f]", line):
+                      fail(path, number, line, "a control character is not a line yarn writes")
+                  if line == "":
+                      state = "top" if state == "top" else "gap"
+                      continue
+                  if state == "top" and COMMENT.fullmatch(line):
+                      continue
+                  if not line.startswith(" "):
+                      ok = HEADER.fullmatch(line) or line_bytes in known
+                      if ok and state in ("top", "gap"):
+                          check_entry(path, entry)
+                          entry = {"at": number, "header": line, "known": not HEADER.fullmatch(line),
+                                   "version": None, "resolved": None}
+                          state = "entry"
+                          continue
+                  elif state in ("entry", "deps") and line.startswith("    "):
+                      if state == "deps" and (DEP.fullmatch(line) or line_bytes in known):
+                          continue
+                  elif state in ("entry", "deps"):
+                      if FIELD["resolved"].fullmatch(line):
+                          m = RESOLVED.match(line)
+                          entry["resolved"] = (m.group(1), m.group(2))
+                          state = "entry"
+                          continue
+                      if line.startswith("  resolved "):
+                          fail(path, number, line, "resolves to something other than a https://registry.yarnpkg.com tarball with its sha1, which is not a line yarn writes for a registry package")
+                      if any(p.fullmatch(line) for p in FIELD.values()):
+                          if FIELD["version"].fullmatch(line):
+                              entry["version"] = VERSION.match(line).group(1)
+                          state = "deps" if FIELD["block"].fullmatch(line) else "entry"
+                          continue
+                  fail(path, number, line, "is not a line yarn writes for a registry package, nor one the checkout's lock already holds")
+              check_entry(path, entry)
+          print("ok: both locks hold registry packages only")
+          PY
 
       - name: Copy the locks into the checkout
         env:

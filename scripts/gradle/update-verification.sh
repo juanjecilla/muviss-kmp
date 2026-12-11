@@ -17,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # --prune drops the checksums Gradle wrote and keeps the hand-verified ones (cross-host
-# archives such as Binaryen's macOS x86_64, which no leg can resolve, #850). Deleting the
+# archives such as Linux aarch64's, which no leg resolves, #850). Deleting the
 # whole file dropped those too. Each host's lanes then write their own again. It also drops
 # the hand-verified ones for a version the pins do not list (#859), so a bump retires them.
 if [ "${1:-}" = "--prune" ]; then
@@ -92,16 +92,21 @@ status="${UPDATE_VERIFICATION_CLASSIFY_STATUS:-0}"
 run_gradle() {
   set +e
   local -a init=() tasks=()
+  # Both Yarn lock upgrades come first in each list. A store check on a stale lock fails the run
+  # (#1180), and the store checks are not only the ones named here: each webpack task depends on its
+  # store task (Kotlin 2.4's postInstallTasks), so a webpack task named before the upgrades pulls its
+  # store check ahead of them. Gradle runs requested tasks in the given order, each after its own
+  # dependencies, so upgrades named first run before any store check (`./gradlew -m` shows the order;
+  # #1267 review).
   if [ "$lanes" = wasm ]; then
-    # Both Yarn locks are upgraded before their store checks: Gradle runs requested tasks in the
-    # order given, and a store check on a stale lock fails the run (#1180). The Intel leg writes the
-    # lock too, so the JS lock must be current on that leg as well.
-    tasks=(kotlinNpmInstall kotlinWasmNpmInstall kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock
+    # The Intel leg writes the JS lock too, so the JS lock must be current on that leg as well.
+    tasks=(kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock kotlinNpmInstall kotlinWasmNpmInstall
       kotlinStoreYarnLock kotlinWasmStoreYarnLock
       kotlinWasmNodeJsSetup kotlinWasmBinaryenSetup :app:webApp:compileProductionExecutableKotlinWasmJsOptimize)
   else
     init=(--init-script scripts/gradle/resolve-all.init.gradle.kts)
-    tasks=(resolveAllDependencies
+    tasks=(kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock
+      resolveAllDependencies
       spotlessCheck detekt
       jvmTest :app:androidApp:testDebugUnitTest :app:desktopApp:test
       compileKotlinJs compileKotlinWasmJs allMetadataJar
@@ -113,8 +118,7 @@ run_gradle() {
       :app:androidApp:licenseeAndroidRelease :app:androidApp:verifyOssLicenses :app:androidApp:verifyReleaseExceptionClasses
       :app:desktopApp:packageDistributionForCurrentOS :app:desktopApp:verifyJlinkModules
       verifySqlDelightMigration koverHtmlReport
-      kotlinNpmInstall kotlinWasmNpmInstall kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock
-      kotlinStoreYarnLock kotlinWasmStoreYarnLock)
+      kotlinNpmInstall kotlinWasmNpmInstall kotlinStoreYarnLock kotlinWasmStoreYarnLock)
   fi
   # ${init[@]+...} and ${ios_tasks[@]+...} keep an empty array from tripping `set -u` on older bash.
   "${UPDATE_VERIFICATION_GRADLEW:-./gradlew}" ${init[@]+"${init[@]}"} \
@@ -126,10 +130,22 @@ run_gradle() {
   set -e
 }
 
-# Write mode keeps an existing checksum without comparing it: a wrong entry passes the write run
-# and stays in the file (checked with a throwaway project, #1157). So the Wasm lane's downloads are
-# verified again in a run without the write flag, which fails on any mismatch. That run is what
-# proves the hand-verified macOS x86_64 archives on the Intel leg.
+# Write mode does not fail on a download that differs from the entry already in the file: it keeps
+# the entry and adds the download's digest under it as <also-trust> (checked with a throwaway
+# project, #1157; scripts/gradle/test/verification-test.sh repeats it). A strict run after that
+# accepts either digest, so before trusting one, every existing pin must still trust exactly what it
+# did before the write run (#1267 review). New entries are what the write run is for.
+check_pins_kept() {
+  if ! python3 -I scripts/gradle/check-pins-kept.py "$before_write" gradle/verification-metadata.xml; then
+    echo "::error::the write run changed what an existing checksum trusts (an also-trust or a replaced value): a download does not match its pin; see the lines above"
+    failed_build=1
+    return 1
+  fi
+}
+
+# The Wasm lane's downloads are verified again in a run without the write flag, which fails on any
+# mismatch. With the pins checked first, that run is what proves the hand-verified macOS x86_64
+# archives on the Intel leg.
 verify_wasm_downloads() {
   echo "::group::strict verification of the Wasm lane's downloads"
   set +e
@@ -145,6 +161,12 @@ verify_wasm_downloads() {
 }
 
 if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
+  # What the file trusted before this run wrote to it (after --prune, which removes on purpose).
+  # A repository path, like every other path handed to python3 here: on the Windows leg python3 is
+  # a native program, and a POSIX /tmp path from mktemp would rely on MSYS rewriting it.
+  mkdir -p build
+  before_write=build/verification-metadata.before.xml
+  cp gradle/verification-metadata.xml "$before_write"
   run_gradle
   # A repository that answers 429 is disabled for the rest of the build, so whatever resolves next
   # fails (checkRuntime in run 47300851544, #1211). One more run after a pause; the second decides.
@@ -154,9 +176,11 @@ if [ -z "${UPDATE_VERIFICATION_CLASSIFY_ONLY:-}" ]; then
     sleep "$delay"
     run_gradle
   fi
-  if [ "$lanes" = wasm ]; then
+  # A changed pin makes the strict run meaningless, so it is skipped and the leg fails.
+  if check_pins_kept && [ "$lanes" = wasm ]; then
     verify_wasm_downloads
   fi
+  rm -f "$before_write"
 fi
 
 failures="$(classify_failures "$log")"
