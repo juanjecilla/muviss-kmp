@@ -39,9 +39,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Pinned (#1383): `latest` moved to a CLI that asked for --yes on `functions deploy`, and the deploy failed
+      # on every develop push until #1382. Bump this deliberately; Dependabot does not see it. 3.5.0 is the
+      # version the run after #1382 resolved `latest` to, and it applied migrations and deployed functions.
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
-          version: latest
+          version: 3.5.0
 
       - name: Link the dev project
         run: supabase link --project-ref "$PROJECT_REF"
@@ -56,8 +59,10 @@ jobs:
           echo "::add-mask::$pw"
           echo "DB_URL=postgresql://postgres.$PROJECT_REF:$pw@$POOLER_HOST:5432/postgres" >> "$GITHUB_ENV"
 
+      # --yes: as with functions deploy, a CI step has no terminal, and `db push` stops at a confirmation
+      # ("This run can't ask because stdout is not a terminal") when there is a migration to apply (#1234).
       - name: Migrations
-        run: supabase db push --db-url "$DB_URL"
+        run: supabase db push --yes --db-url "$DB_URL"
 
       - name: Edge Functions
         run: |
