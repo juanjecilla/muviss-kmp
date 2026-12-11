@@ -106,6 +106,7 @@ class SyncEngine(
     private val widgetRefresher: WidgetRefresher = AppWidgets,
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
+    private val preparations: List<SyncPreparation> = emptyList(),
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -280,6 +281,7 @@ class SyncEngine(
             owner == null -> adoptAccount(userId)
             owner != userId -> return SyncOutcome.AccountChanged(previousAccountId = owner, currentAccountId = userId)
         }
+        preparations.forEach { it.prepare() }
         beforePush()
         database.appSettingsQueries.ensureRow()
 

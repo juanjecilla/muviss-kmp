@@ -5,6 +5,7 @@ import com.codingpit.muviss.core.common.review.ReviewLedger
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MutableMetadataLocale
+import com.codingpit.muviss.core.sync.SyncPreparation
 import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
@@ -82,7 +83,9 @@ import org.koin.dsl.module
  */
 val settingsDataModule: Module = module {
     single { get<MuvissDatabase>().appSettingsQueries }
-    single<SettingsRepository> {
+    // One instance, bound twice: the sync engine runs its legacy Muted Genres conversion first (#812), and it must
+    // share the repository's lock with the settings flow.
+    single<SqlDelightSettingsRepository> {
         SqlDelightSettingsRepository(
             get(),
             ExportQueries(get<MuvissDatabase>()),
@@ -94,6 +97,8 @@ val settingsDataModule: Module = module {
             get(),
         )
     }
+    single<SettingsRepository> { get<SqlDelightSettingsRepository>() }
+    single<SyncPreparation> { get<SqlDelightSettingsRepository>() }
     single { DeviceBackupWrites() }
     // The store-review counters (#410): per device, the same appSettings row as the switches above.
     single<ReviewLedger> { SqlDelightReviewLedger(get(), get(), get()) }

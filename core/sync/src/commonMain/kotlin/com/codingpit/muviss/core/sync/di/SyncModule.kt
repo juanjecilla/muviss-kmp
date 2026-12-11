@@ -96,6 +96,7 @@ val syncModule: Module = module {
             entitlementGate = get(),
             automatic = get(),
             titleRefresher = get(),
+            preparations = getAll(),
         )
     }
     single<SyncRunner> { get<SyncEngine>() }

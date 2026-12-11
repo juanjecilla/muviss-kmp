@@ -23,6 +23,7 @@ import com.codingpit.muviss.core.database.ProfileQueries
 import com.codingpit.muviss.core.database.TasteProfileQueries
 import com.codingpit.muviss.core.database.TriageDecisionQueries
 import com.codingpit.muviss.core.database.TriageSnoozeQueries
+import com.codingpit.muviss.core.sync.SyncPreparation
 import com.codingpit.muviss.feature.settings.domain.AppSettings
 import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
@@ -80,7 +81,8 @@ class SqlDelightSettingsRepository(
     private val database: MuvissDatabase,
     remoteConfig: RemoteConfig,
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
-) : SettingsRepository {
+) : SettingsRepository,
+    SyncPreparation {
 
     // Seeds a fresh row's Next Pick result mode from Remote Config (#556); see AppSettingsRowSeeder.
     private val rowSeeder = AppSettingsRowSeeder(settingsQueries, remoteConfig, dispatchers)
@@ -201,6 +203,12 @@ class SqlDelightSettingsRepository(
     }
 
     private suspend fun ensureRow() = rowSeeder.ensureRow()
+
+    /**
+     * Runs before every sync cycle (#812): a pulled marker must not reach a device that has not converted its own
+     * legacy string yet, or the conversion becomes a no-op and the custom list is lost.
+     */
+    override suspend fun prepare() = convertLegacyMutedGenres()
 
     /** Converts this device's legacy Muted Genres string once (ADR 0036). Idempotent, so every entry point may call it. */
     private suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {

@@ -79,6 +79,7 @@ internal class TestDevice(
     startMillis: Long = 1_000L,
     wrapDriver: (SqlDriver) -> SqlDriver = { it },
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
+    private val preparations: List<SyncPreparation> = emptyList(),
 ) {
     val clock = FakeClock(startMillis)
     var sessionStore = InMemorySessionStore(sessionFor(userId).also { server.signUp(userId) })
@@ -98,7 +99,14 @@ internal class TestDevice(
         clock = clock,
     )
 
-    private fun newEngine() = SyncEngine(backend, database, ImmediateDispatchers(UnconfinedTestDispatcher()), clock, titleRefresher = titleRefresher)
+    private fun newEngine() = SyncEngine(
+        backend,
+        database,
+        ImmediateDispatchers(UnconfinedTestDispatcher()),
+        clock,
+        titleRefresher = titleRefresher,
+        preparations = preparations,
+    )
 
     /**
      * Signs the person out and a different one in on this same installation:
