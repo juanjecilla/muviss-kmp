@@ -323,7 +323,7 @@ interface ProgressApi {
     suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick, catalog: CatalogToken? = null): LibraryTickResult? = throw UnsupportedOperationException("tickAddingToLibrary")
 
     /** The catalog token for [mediaId], taken now. A screen takes it before its details load and passes it to [tickAddingToLibrary]. */
-    fun catalogToken(mediaId: MediaId): CatalogToken = throw UnsupportedOperationException("catalogToken")
+    fun catalogToken(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures = 0L, revision = UNKNOWN_REVISION)
 
     /**
      * Runs [block] as one database transaction that the progress writes inside it join (ADR 0010, #1076). The triage

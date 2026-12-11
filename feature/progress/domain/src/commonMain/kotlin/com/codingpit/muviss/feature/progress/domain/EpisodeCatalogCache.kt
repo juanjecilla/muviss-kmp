@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.progress.domain
 import com.codingpit.muviss.core.common.concurrency.mapBounded
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.feature.progress.api.CatalogToken
+import com.codingpit.muviss.feature.progress.api.UNKNOWN_REVISION
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +37,9 @@ class EpisodeCatalogCache(
 
     private val _catalogs = MutableStateFlow<Map<MediaId, List<Season>>>(emptyMap())
     val catalogs: StateFlow<Map<MediaId, List<Season>>> = _catalogs
+
+    /** How many catalog writes each title has had in this process; a [CatalogToken] is current while its count holds. */
+    private val revisions = MutableStateFlow<Map<MediaId, Long>>(emptyMap())
 
     /**
      * Makes every id in [mediaIds] available in [catalogs], cheapest source
@@ -71,32 +75,45 @@ class EpisodeCatalogCache(
      */
     suspend fun stored(mediaId: MediaId): List<Season> = store.load(listOf(mediaId))[mediaId].orEmpty()
 
-    /** The erase count a publish of a catalog displayed now is requested under. Take it before the displaying write suspends. */
-    fun publishRequest(): DataEraseFence.Batch = erasures.batch()
+    /**
+     * The token a screen takes before its details load (see [CatalogToken]). Taken before the load suspends, so a catalog
+     * written or an erase run while the details load makes the token stale.
+     */
+    fun token(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures.request(), revisionOf(mediaId))
 
-    /** The token a screen takes before its details load (see [CatalogToken]). */
-    fun token(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures.request(), 0L)
+    /**
+     * A token for details whose load time is unknown. No catalog write has that revision, so a publish under it only adds
+     * (see [publish]), and the erase count is the one taken now.
+     */
+    fun unknownLoad(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures.request(), UNKNOWN_REVISION)
 
     /**
      * Publishes [seasons] as [mediaId]'s catalog, to the stored copy and to [catalogs] in one step (ADR 0037). A catalog
      * a screen displayed reaches What's next too, so a show What's next already loaded does not keep the older one.
-     * Guarded like a fetch: a publish that lands after Delete all data is dropped. [requestedAt] is the count taken
-     * before the write that displayed [seasons] began (see [publishRequest]): taking it here, after that write has
-     * suspended, would let an erase that ran in between pass the guard with the old catalog.
+     * [token] is taken before the screen's details loaded (see [token]); the publish is dropped if Delete all data has
+     * run since, and the check runs under the fence lock, so an erase cannot interleave with it.
      *
-     * A publish only adds: every stored episode stays as stored, and only the seasons and episodes [seasons] has that
-     * the store lacks are added to it. A screen can hold its catalog for as long as it stays open, so a refresh may
-     * have stored a newer one since it loaded; replacing that would drop the episodes it added and What's next would
-     * name none of them. Changes to an episode already stored wait for the next fetch, which replaces the catalog
-     * whole. The read and the save run in one fence write, which every catalog write takes, so no fetch lands between.
+     * While [token] is current, nothing has been written to the title's catalog since the screen loaded, so [seasons]
+     * is the newest answer there is and replaces the stored catalog whole. That is how an episode stored undated, or
+     * one TMDB has since removed, is corrected (#1409). Once any catalog write has happened since the load, a publish
+     * only adds: every stored episode stays as stored, and only the seasons and episodes [seasons] has that the store
+     * lacks are added. A refresh may have stored a newer catalog while the screen was open, and replacing that with
+     * the older one would drop the episodes it added. The read and the save run in one fence write, which every catalog
+     * write takes, so no fetch lands between.
      */
-    suspend fun publish(mediaId: MediaId, seasons: List<Season>, requestedAt: DataEraseFence.Batch) {
-        requestedAt.guardedFetch { seasons }.write {
-            val merged = addMissing(stored(mediaId), seasons)
+    suspend fun publish(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
+        erasures.write(token.erasures) {
+            val current = revisionOf(mediaId) == token.revision
+            val merged = if (current) seasons else addMissing(stored(mediaId), seasons)
             store.save(mediaId, merged)
             _catalogs.update { it + (mediaId to merged) }
+            bumpRevision(mediaId)
         }
     }
+
+    private fun revisionOf(mediaId: MediaId): Long = revisions.value[mediaId] ?: 0L
+
+    private fun bumpRevision(mediaId: MediaId) = revisions.update { it + (mediaId to revisionOf(mediaId) + 1) }
 
     /** [stored] plus the seasons and episodes of [shown] it lacks, in show order. Never changes or drops a stored one. */
     private fun addMissing(stored: List<Season>, shown: List<Season>): List<Season> {
@@ -128,6 +145,7 @@ class EpisodeCatalogCache(
                 fetched.write {
                     store.save(id, seasons)
                     _catalogs.update { it + (id to seasons) }
+                    bumpRevision(id)
                 }
             }.exceptionOrNull()
         }.filterNotNull()

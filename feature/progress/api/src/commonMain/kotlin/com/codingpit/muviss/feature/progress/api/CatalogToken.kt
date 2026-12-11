@@ -9,3 +9,6 @@ import com.codingpit.muviss.models.MediaId
  * title had by then.
  */
 data class CatalogToken(val mediaId: MediaId, val erasures: Long, val revision: Long)
+
+/** The [CatalogToken.revision] of a load whose time is unknown: no catalog write carries it, so a publish only adds. */
+const val UNKNOWN_REVISION = -1L
