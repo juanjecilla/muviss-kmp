@@ -94,6 +94,20 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
         summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
     }
 
+    /** Runs before [removeIfAddedAt] checks the stamp, so a test can change the entry between the decision and the remove (#1213). */
+    var beforeConditionalRemove: (suspend () -> Unit)? = null
+
+    /** Mirrors the single-statement conditional delete: the live entry is removed only when its stamp still matches. */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+        beforeConditionalRemove?.invoke()
+        val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
+        if (current.addedAtEpochMs != addedAtEpochMs) return false
+        failRemove?.let { throw it }
+        removed += mediaId
+        summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
+        return true
+    }
+
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
 
     override suspend fun setNotificationsMuted(mediaId: MediaId, muted: Boolean) = Unit

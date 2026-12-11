@@ -55,6 +55,9 @@ class TickAddingToLibraryUseCase(
         // be written back after it (see EpisodeCatalogCache.publish).
         val publication = catalog.publishRequest()
         val library = collectionApi()
+        // Accepted residual (#1184, ADR 0037): the pre-tick status the Completion detector reads is taken before the
+        // transaction, because it wraps the write (CompletionDetector.around). A write from another path in that gap can
+        // make one Completion misjudged. The write itself re-reads presence inside the transaction, so no data is wrong.
         val before = library.presence(mediaId).state
         if (before == LibraryState.ABSENT && details == null) return null
         // The catalog on screen can be newer than the stored one, so the tick raises the snapshot to it too (#1125).
