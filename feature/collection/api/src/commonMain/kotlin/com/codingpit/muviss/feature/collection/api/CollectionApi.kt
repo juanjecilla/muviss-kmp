@@ -48,8 +48,9 @@ interface CollectionApi {
 
     /**
      * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement: a
-     * remove and re-add of the title since the caller read the stamp leaves the new entry alone. Returns whether
-     * it removed anything. Defaulted to fail loudly, so a fake must say what it holds.
+     * remove and re-add of the title since the caller read the stamp leaves the new entry alone. Returns whether the
+     * stamp matched when it was read; on web that is not proof this call removed it (see the repository's KDoc, #1213).
+     * Defaulted to fail loudly, so a fake must say what it holds.
      */
     suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
 

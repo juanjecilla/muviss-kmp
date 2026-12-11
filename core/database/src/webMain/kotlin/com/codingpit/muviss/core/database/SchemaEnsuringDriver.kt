@@ -77,7 +77,11 @@ internal class SchemaEnsuringDriver(private val delegate: SqlDriver) : SqlDriver
      */
     override fun newTransaction(): QueryResult<Transacter.Transaction> = QueryResult.AsyncValue {
         ensureSchema()
-        delegate.newTransaction().await()
+        // NonCancellable for the same reason as ensureSchema: once the worker has received BEGIN it has set
+        // `inTransaction`, so the caller must get the transaction back to end it. A caller cancelled while the reply is
+        // pending would otherwise drop it, and every later export would wait for a transaction nothing will end (#1027).
+        // Cancellation still lands at the caller's next suspension inside the transaction body.
+        withContext(NonCancellable) { delegate.newTransaction().await() }
     }
 
     private suspend fun ensureSchema() {

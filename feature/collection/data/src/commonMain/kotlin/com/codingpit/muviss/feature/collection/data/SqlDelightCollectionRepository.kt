@@ -166,8 +166,14 @@ class SqlDelightCollectionRepository(
 
     /**
      * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
-     * that changed one (#1213). The read and the guarded UPDATE share a transaction, so the UPDATE removes exactly the
-     * row the read matched.
+     * that changed one (#1213). The guarded UPDATE still removes only a row with the stamp, so a re-added entry is never
+     * removed.
+     *
+     * The return value is `true` when the row matched when it was read. It is not proof that this call removed it. On
+     * the web driver every statement shares one connection, and an exec message carries no transaction id, so another
+     * coroutine's statement can run between the read and the UPDATE even inside this transaction. A remove and re-add in
+     * that window leaves the new entry alone and still returns `true`. Callers must not rely on the answer for anything but "the stamp matched when read".
+     * Excluding other statements for the whole sequence needs a driver seam that does not exist yet (follow-up issue).
      */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
         val id = mediaId.toString()
