@@ -181,7 +181,7 @@ class ReleasePromotion
       end
       unless @apply
         if step == :production && facts[:conflicts]&.any?
-          @out.puts "would self-resolve #{state['version']}: #{facts[:conflicts].join(', ')} as a union of both sides"
+          @out.puts union_dry_run(state["version"], facts)
         else
           @out.puts "would #{step} #{state['version']}"
         end
@@ -479,6 +479,24 @@ class ReleasePromotion
     "main moved while release/#{version} was being merged; nothing was pushed, and the step is retried next Sunday"
   rescue StandardError => e
     failure("push the merged main", e)
+  end
+
+  # #1333: the dry run builds and verifies the union the apply would push, so a hold the apply would take shows here
+  # too. ReleaseMerge.verified_union only writes objects; nothing is pushed.
+  def union_dry_run(version, facts)
+    paths = facts[:conflicts].join(", ")
+    return "would self-resolve #{version}: #{paths} as a union of both sides (not verified: no main or head to build from)" unless facts[:main] && facts[:head]
+
+    built = safe("union of release/#{version}") do
+      ReleaseMerge.verified_union(@git, main: facts[:main], head: facts[:head], message: "Merge release/#{version} into main")
+    end
+    case built&.fetch(:status)
+    when :ok then "would self-resolve #{version}: #{paths} as a union of both sides, verified"
+    when :clean then "would merge #{version}: git merges it, so no union is needed"
+    when :blocked then "would hold #{version}: #{built[:conflicts].join(', ')} conflict and only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved"
+    when :unverified then "would hold #{version}: the union is not main's side plus CHANGELOG.md (#854): #{built[:reason]}"
+    else "would self-resolve #{version}: #{paths} as a union of both sides (not verified: the union could not be built)"
+    end
   end
 
   def merge_message(version, pr)

@@ -718,7 +718,7 @@ expect_eq "a PR into main is not a back-merge" \
 expect_eq "another branch is not a back-merge" \
   "$(decide feat/back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "an unset App login approves nothing" \
-  "$(cd "$bm" && HEAD_REF=back-merge/v1.4.0 BASE_REF=develop AUTHOR= SAME_REPO=true HEAD_SHA="$bm_tag" TESTED_SHA="$bm_tag" APP_LOGIN= "$SCRIPTS/back-merge.sh" decide | cut -d: -f1)" "ignore"
+  "$(cd "$bm" && HEAD_REF=back-merge/v1.4.0 BASE_REF=develop AUTHOR='' SAME_REPO=true HEAD_SHA="$bm_tag" TESTED_SHA="$bm_tag" APP_LOGIN='' "$SCRIPTS/back-merge.sh" decide | cut -d: -f1)" "ignore"
 # notify and stale, against a fake gh.
 bmbin="$(mktemp -d)"
 # The fake gh logs every call. BM_FAIL=<text> makes any call whose arguments
@@ -744,7 +744,7 @@ expect_eq "and that notify exits 0" "$st" "0"
 : >"$BM_GH_LOG"; BM_ISSUE=698 BM_COMMENTS='<!-- back-merge:held-887 -->' bmrun notify 1.4.0 held-887 "needs a person"; st=$?
 expect_eq "the same hold is not commented twice" "$(commented)" "0"
 expect_eq "a notice already posted exits 0" "$st" "0"
-: >"$BM_GH_LOG"; BM_ISSUE= bmrun notify 1.4.0 held-887 "needs a person" 2>/dev/null; st=$?
+: >"$BM_GH_LOG"; BM_ISSUE='' bmrun notify 1.4.0 held-887 "needs a person" 2>/dev/null; st=$?
 expect_eq "no release issue, no comment" "$(commented)" "0"
 expect_eq "no release issue exits 0" "$st" "0"
 : >"$BM_GH_LOG"; BM_ISSUE=698 BM_FAIL="issue view" bmrun notify 1.4.0 held-887 "needs a person" 2>/dev/null; st=$?
