@@ -25,9 +25,9 @@ class SyncIdleLockTest {
         val release: CompletableDeferred<Unit>,
         private val onPulled: () -> Unit,
     ) : SyncBackend by inner {
-        override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
+        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
             release.await()
-            return inner.pull(after, onPage).also { onPulled() }
+            return inner.pull(after, accountId, onPage).also { onPulled() }
         }
     }
 
