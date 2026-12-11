@@ -127,12 +127,22 @@ final class MuvissSmokeUITests: XCTestCase {
     private func isVisibleAboveBottomBar(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         guard isOnScreen(element, in: app) else { return false }
         let frame = element.frame
-        let settings = app.element(labelled: "Settings")
-        // The Settings tab sits in the bottom bar; its top edge is where the bar starts. Without a laid-out
-        // tab, the window bottom is the only limit.
+        // Without a bottom bar, the window bottom is the only limit.
         var bottom = app.frame.maxY
-        if settings.exists, settings.frame.height > 0 { bottom = min(bottom, settings.frame.minY) }
+        if let barTop = bottomBarTop(in: app) { bottom = min(bottom, barTop) }
         return frame.minY >= app.frame.minY && frame.maxY <= bottom
+    }
+
+    /// The top edge of the bottom tab bar, or nil when there is none. A compact width (every iPhone) draws
+    /// the tabs along the bottom edge, so the Settings tab sits low on the screen. A wider window (an iPad)
+    /// draws a rail down the left side instead, which lays content beside it rather than over it, so
+    /// nothing needs to stay clear of it. The rail's Settings item sits high on the left, so its position
+    /// tells the two apart. Without a laid-out tab, the answer is nil.
+    private func bottomBarTop(in app: XCUIApplication) -> CGFloat? {
+        let settings = app.element(labelled: "Settings")
+        guard settings.exists, settings.frame.height > 0 else { return nil }
+        guard settings.frame.minY > app.frame.maxY * 0.75 else { return nil }
+        return settings.frame.minY
     }
 
     /// Taps by coordinate inside the element's frame. Unlike `tap()`, this does not ask for a hit point

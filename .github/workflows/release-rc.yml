@@ -248,9 +248,11 @@ jobs:
 
       # The Xcode build runs embedAndSignAppleFrameworkForXcode, a Kotlin/Native
       # link that is the expensive part; the cache is ci.yml's, keyed the same way.
-      - name: Cache Kotlin/Native toolchain and compiler caches
+      # Restore only (#1148): an RC runs on its release/* branch, so a save would be
+      # a second ~530 MB entry only that branch can read. Develop's entry is restored.
+      - name: Restore Kotlin/Native toolchain and compiler caches
         if: steps.ready.outputs.ok == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
