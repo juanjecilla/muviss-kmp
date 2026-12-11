@@ -82,7 +82,7 @@ export const es: Dictionary = {
       { title: "Sin conexión", body: "Todo lo que has guardado funciona sin internet." },
       { title: "Sin registro", body: "Instálala y empieza. No hay nada que rellenar." },
       { title: "Sin redes", body: "Sin feeds, sin seguidores, sin comentarios, sin perfil público." },
-      { title: "Sin anuncios ni analítica", body: "Solo informes de errores opcionales y, en escritorio, una comprobación opcional de versiones nuevas. Desactiva lo que no quieras en Ajustes." },
+      { title: "Sin anuncios ni analítica", body: "Solo informes de errores opcionales y, en escritorio, una comprobación opcional de versiones nuevas. Cuando hay una, una franja en la parte superior de la app lo indica hasta que la descartes. Desactiva lo que no quieras en Ajustes." },
     ],
     link: "Lee la política de privacidad (en inglés)",
   },

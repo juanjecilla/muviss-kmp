@@ -59,3 +59,21 @@ the pain (a user who does not know a version exists) for the cost of one JSON re
   from GitHub directly, as today.
 - `releases/latest` is unauthenticated and rate-limited per IP by GitHub (60 requests an hour).
   At one request per install per day that limit is not a concern.
+
+## Amendment: a banner, dismissed for the session (#1348)
+
+The notice's placement is decided here, so the consequences above no longer say "not a global banner".
+
+- **Placement.** The same notice also shows as a one-line banner at the top of the app, above every screen, on desktop
+  only. It is composed by the app shell only where `platformCanCheckForUpdates` holds, and its view model reads that
+  flag too, so no other platform creates it or shows it. The Settings row stays as it was.
+- **Dismissal.** The banner has a dismiss control. Dismissing a version hides the banner for that version until the
+  process ends. The dismissal is **not stored**: a relaunch shows the banner again while the version is still newer.
+  Keeping it across launches needs a per-device column, which is left as an open question (see #1348) rather than
+  added without a migration number.
+- **The check is unchanged.** It still runs only when Settings opens, or when the switch is turned on, at most once a
+  day. So the banner can only show a version that a Settings visit has already found. A person who turned the switch on
+  once and never opens Settings again is not told about a newer release. Checking at launch would change when the app
+  makes a request, which is a product and privacy decision, so it is not made here.
+- **Privacy.** The request and what it sends are as before. `docs/PRIVACY.md` item 4 names the banner as a place the
+  result shows.

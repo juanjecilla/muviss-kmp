@@ -47,6 +47,7 @@ import com.codingpit.muviss.app.shared.generated.resources.persistence_write_fai
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.core.database.PersistenceState
 import com.codingpit.muviss.core.database.PersistenceStatus
@@ -85,6 +86,8 @@ import com.codingpit.muviss.feature.settings.api.ThemeMode
 import com.codingpit.muviss.feature.settings.ui.ImportRoute
 import com.codingpit.muviss.feature.settings.ui.LocalSystemNotificationSettings
 import com.codingpit.muviss.feature.settings.ui.SettingsRoute
+import com.codingpit.muviss.feature.settings.ui.UpdateBanner
+import com.codingpit.muviss.feature.settings.ui.UpdateBannerViewModel
 import com.codingpit.muviss.feature.settings.ui.settingsSection
 import com.codingpit.muviss.feature.triage.api.TriageDeckSeeds
 import com.codingpit.muviss.feature.triage.ui.SeededDeckRoute
@@ -463,6 +466,9 @@ private fun MuvissScaffold(
                     actionLabel = warning?.actionLabel,
                     onAction = persistence::reloadPage,
                 )
+                // The desktop update notice (#1348): app-wide, so a person who never opens Settings still hears of a new version.
+                // Composed only where the platform checks; the view model is not even created anywhere else.
+                if (platformCanCheckForUpdates) UpdateBanner(koinViewModel<UpdateBannerViewModel>())
                 // The "What's next?" sheet (EPIC 51, #400) is hosted here rather than on a screen: its
                 // trigger is a hot flow, so it must be collecting when a tick finishes a title.
                 CompletionSheetHost(
