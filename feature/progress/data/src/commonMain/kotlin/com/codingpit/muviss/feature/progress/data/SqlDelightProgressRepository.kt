@@ -200,7 +200,9 @@ class SqlDelightProgressRepository(
 
     /** The write is one transaction; the refresh is made by [mutate] after it commits, not by the writes inside it (#1375). */
     override suspend fun <T> inTransaction(block: suspend () -> T): T = mutate {
-        queries.transactionWithResult { withContext(OpenTransaction()) { block() } }
+        val transaction: suspend () -> T = { queries.transactionWithResult { withContext(OpenTransaction()) { block() } } }
+        // Pinned to one thread, so a cancellation that resumes the body cannot end the transaction on another one (#1406).
+        dispatchers.transactions?.runInTransaction(transaction) ?: transaction()
     }
 
     /**
