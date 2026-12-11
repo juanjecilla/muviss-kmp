@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
@@ -44,10 +44,27 @@ class SupabaseEntitlementProvider(
 
     private val rechecks = MutableStateFlow(0)
 
+    /**
+     * Latest, not map: a sign-out (or any new credentials) cancels a read still in flight for the old ones,
+     * which could otherwise land afterwards and report the signed-out account as Active.
+     *
+     * An Active reading that knows when it ends waits for that moment and reads again, so a grant that
+     * lapses while a collector is open (the Profile screen) reads Locked without a credentials change, a
+     * refresh or a foreground (#1324). The wait is cancelled the same way a read is.
+     */
     override val entitlement: Flow<Entitlement> = combine(source.credentials.distinctUntilChanged(), rechecks) { credentials, _ -> credentials }
-        // Latest, not map: a sign-out (or any new credentials) cancels a read still in flight for the
-        // old ones, which could otherwise land afterwards and report the signed-out account as Active.
-        .mapLatest { credentials -> if (credentials == null) Entitlement.Inactive else evaluate() }
+        .transformLatest { credentials ->
+            if (credentials == null) {
+                emit(Entitlement.Inactive)
+                return@transformLatest
+            }
+            while (true) {
+                val reading = evaluate()
+                emit(reading.entitlement)
+                val endsAt = reading.endsAtEpochMs ?: return@transformLatest
+                delay(endsAt - clock.nowEpochMs())
+            }
+        }
         .distinctUntilChanged()
 
     /** Re-reads, for every collector, on demand (the paywall opening). */
@@ -121,13 +138,21 @@ class SupabaseEntitlementProvider(
         return if (granted) Entitlement.Active else Entitlement.Unknown
     }
 
-    private suspend fun evaluate(): Entitlement {
-        if (grantIsLive()) return Entitlement.Active
+    /** A reading, and when an Active one stops being true, if it ever does (null for no end, or for a reading that is not Active). */
+    private class Reading(val entitlement: Entitlement, val endsAtEpochMs: Long? = null)
+
+    private suspend fun evaluate(): Reading {
+        val now = clock.nowEpochMs()
+        source.credentialsGrantUntil()?.takeIf { it > now }?.let { return Reading(Entitlement.Active, endsAtEpochMs = it) }
         val record = source.fetchRecord().getOrElse { failure ->
             if (failure is CancellationException) throw failure
-            return Entitlement.Unknown
+            return Reading(Entitlement.Unknown)
         }
-        return if (record?.isActiveAt(clock.nowEpochMs()) == true) Entitlement.Active else Entitlement.Inactive
+        return if (record?.isActiveAt(now) == true) {
+            Reading(Entitlement.Active, endsAtEpochMs = record.expiresAtEpochMs)
+        } else {
+            Reading(Entitlement.Inactive)
+        }
     }
 
     private suspend fun grantIsLive(): Boolean = source.credentialsGrantUntil()?.let { it > clock.nowEpochMs() } ?: false

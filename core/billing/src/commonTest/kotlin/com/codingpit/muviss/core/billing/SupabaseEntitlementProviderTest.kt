@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -164,6 +166,39 @@ class SupabaseEntitlementProviderTest {
             provider.refresh()
             assertEquals(Entitlement.Active, awaitItem())
         }
+    }
+
+    /** A clock that moves with the test's virtual time, so a grant can end while a collector is waiting. */
+    private fun TestScope.virtualClock() = object : AppClock {
+        override fun nowEpochMs(): Long = NOW + testScheduler.currentTime
+    }
+
+    @Test
+    fun an_active_row_that_ends_reads_inactive_once_the_clock_passes_it_with_no_other_trigger() = runTest {
+        val timed = SupabaseEntitlementProvider(source, virtualClock())
+        source.lastRecord = Result.success(EntitlementRecord(active = true, expiresAtEpochMs = NOW + 5_000))
+
+        timed.entitlement.test {
+            assertEquals(Entitlement.Active, awaitItem())
+            advanceTimeBy(5_000)
+            runCurrent()
+            assertEquals(Entitlement.Inactive, awaitItem())
+        }
+    }
+
+    @Test
+    fun a_live_claim_that_ends_is_read_again_against_the_row_when_it_passes() = runTest {
+        val timed = SupabaseEntitlementProvider(source, virtualClock())
+        source.grantUntil = NOW + 3_000
+        source.lastRecord = Result.success(EntitlementRecord(active = false, expiresAtEpochMs = null))
+
+        timed.entitlement.test {
+            assertEquals(Entitlement.Active, awaitItem())
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertEquals(Entitlement.Inactive, awaitItem())
+        }
+        assertEquals(listOf("fetch"), source.log, "the fast path cost nothing; the expiry asked the row once")
     }
 
     // --- After a purchase ----------------------------------------------------

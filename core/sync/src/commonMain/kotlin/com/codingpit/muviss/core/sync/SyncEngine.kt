@@ -356,9 +356,9 @@ class SyncEngine(
         val pushed = changeLog.pushDirty { backend.push(it, accountId = userId) }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
         // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
-        // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
-        // automatic sync turns off (ADR 0021). Its cursors are not saved, so the next completed pull
-        // re-applies those pages and reconciles them.
+        // a pull can still stop part-way: a failure, or the coordinator cancelling a change-triggered run when
+        // automatic sync turns off (ADR 0021). Foreground, resume and timer runs are not cancelled by it.
+        // Its cursors are not saved, so the next completed pull re-applies those pages and reconciles them.
         if (!syncSwitch.isOn()) return SyncOutcome.Disabled
 
         var cursors = changeLog.loadCursors()

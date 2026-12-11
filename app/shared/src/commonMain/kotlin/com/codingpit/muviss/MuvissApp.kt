@@ -46,6 +46,7 @@ import com.codingpit.muviss.app.shared.generated.resources.persistence_read_only
 import com.codingpit.muviss.app.shared.generated.resources.persistence_reload_to_save
 import com.codingpit.muviss.app.shared.generated.resources.persistence_stale
 import com.codingpit.muviss.app.shared.generated.resources.persistence_write_failed
+import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
@@ -99,6 +100,7 @@ import com.codingpit.muviss.review.ReviewPromptOnCompletion
 import com.codingpit.muviss.sync.PlatformSyncTriggers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -178,7 +180,7 @@ fun MuvissApp(
         }
         AutoSyncOnForeground()
         AskForReviewAfterCompletion()
-        RefreshRemoteConfigOnForeground()
+        RefreshEntitlementOnForeground()
         CompleteOAuthOnRedirect(oauthCode, onOAuthCodeConsumed)
         MuvissTheme(darkTheme = darkTheme) {
             CompositionLocalProvider(
@@ -219,10 +221,27 @@ fun MuvissApp(
 @Composable
 private fun AutoSyncOnForeground() {
     val coordinator = koinInject<SyncCoordinator>()
+    val remoteConfig = koinInject<RemoteConfig>()
+    val io = koinInject<AppDispatchers>().io
     LaunchedEffect(coordinator) { coordinator.start() }
     PlatformSyncTriggers(coordinator)
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { coordinator.onForeground() }
+    // ON_START refreshes Remote Config (EPIC 45, ADR 0026), and the coordinator runs that refresh before the sync run
+    // reads the remote switch (#1244). ON_RESUME does not: a return within the hour reads the stored copy, as before.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { coordinator.onForeground(refresh = { withContext(io) { remoteConfig.refreshIfStale() } }) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { coordinator.onForeground() }
+}
+
+/**
+ * Re-reads the entitlement whenever the app comes to the foreground, so a purchase or a revocation made on another
+ * device reaches a Profile screen that stayed open (#1238). A cached Active grant costs nothing to re-read; a
+ * signed-in account without one costs a single row read. Launched, never awaited, like the other foreground hooks.
+ */
+@Composable
+private fun RefreshEntitlementOnForeground() {
+    val entitlement = koinInject<EntitlementProvider>()
+    val io = koinInject<AppDispatchers>().io
+    val scope = rememberCoroutineScope()
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { scope.launch(io) { entitlement.refresh() } }
 }
 
 /**
@@ -235,27 +254,6 @@ private fun AutoSyncOnForeground() {
 private fun AskForReviewAfterCompletion() {
     val listener = koinInject<ReviewPromptOnCompletion>()
     LaunchedEffect(listener) { listener.start(this) }
-}
-
-/**
- * Asks Remote Config for a fresh copy whenever the app comes to the foreground
- * (EPIC 45, ADR 0026). [RemoteConfig.refreshIfStale] decides whether an hour has
- * passed, so `ON_START` on every return costs nothing in the common case, and a
- * defaults-only build makes no request at all.
- *
- * Off the main thread and launched, never awaited: a slow CDN must not delay the
- * first frame or any screen. Background paths (the WorkManager and BGTask
- * workers, the desktop timer) never go through here, so they read whatever was
- * stored at the last foreground.
- */
-@Composable
-private fun RefreshRemoteConfigOnForeground() {
-    val remoteConfig = koinInject<RemoteConfig>()
-    val io = koinInject<AppDispatchers>().io
-    val scope = rememberCoroutineScope()
-    LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        scope.launch(io) { remoteConfig.refreshIfStale() }
-    }
 }
 
 /**
