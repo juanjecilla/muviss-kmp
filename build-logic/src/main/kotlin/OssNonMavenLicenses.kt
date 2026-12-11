@@ -58,7 +58,7 @@ object OssNonMavenLicenses {
     }
 
     private val tailEntryRegex = Regex(
-        """(?m)^[ \t]*OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
+        """OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
     )
 
     /** The npm packages every target runs, deduplicated, sorted. First-party `file:` links are not third-party code. */
@@ -99,11 +99,15 @@ object OssNonMavenLicenses {
         add("$COCOA_GROUP:$COCOA_ARTIFACT@$cocoaVersion")
     }
 
-    /** The entries of the hand-written tail that this check owns: the npm and Sentry Cocoa groups, in file order. */
+    /**
+     * The entries of the hand-written tail that this check owns: the npm and Sentry Cocoa groups, in file order. Only
+     * what Kotlin compiles counts: the tail starts at the first [TAIL_HEADER] line comment that is live code, and
+     * commented-out entries are not listed (see [withoutComments]).
+     */
     fun listed(source: String): List<Listed> {
-        require(TAIL_HEADER in source) { "OssLicenses.kt lost its hand-written tail marker ($TAIL_HEADER)" }
-        val tail = source.substring(source.indexOf(TAIL_HEADER))
-        return tailEntryRegex.findAll(tail.replace(Regex("""/\*[\s\S]*?\*/"""), "")).map { match ->
+        val (code, marker) = withoutComments(source)
+        require(marker >= 0) { "OssLicenses.kt lost its hand-written tail marker ($TAIL_HEADER), or it is commented out" }
+        return tailEntryRegex.findAll(code.substring(marker)).map { match ->
             val values = match.groupValues.drop(1).map { kotlinLiteralValue(it) }
             Listed(key = "${values[0]}:${values[1]}", licence = values[3])
         }.filter { it.key.substringBefore(':') in setOf(NPM_GROUP, COCOA_GROUP) }.toList()
@@ -232,6 +236,50 @@ object OssNonMavenLicenses {
             draft.keys.forEach { byKey[it] = entry }
         }
         return byKey
+    }
+
+    /**
+     * [source] with every comment blanked to spaces (newlines and offsets kept), and the offset of the first line comment
+     * that starts with [TAIL_HEADER], or -1. One pass with four states: code, `"…"` string (a `\` escapes the next
+     * character), `//` comment, and `/* … */` comment, which nests as Kotlin's does. Comment delimiters inside a string
+     * are text, quotes inside a comment are text.
+     *
+     * This is a licence-coverage guard, not a Kotlin lexer. It does not understand raw `"""` strings, char literals
+     * (`'"'`) or templates with quotes inside (`"${"x"}"`); `OssLicenses.kt` uses none of them, and one that appeared
+     * would most likely make an entry unmatched, which the check reports as missing.
+     */
+    private fun withoutComments(source: String): Pair<String, Int> {
+        val out = StringBuilder(source)
+        var marker = -1
+        var inString = false
+        var blockDepth = 0
+        var i = 0
+        while (i < source.length) {
+            val pair = source.substring(i, minOf(i + 2, source.length))
+            // How many characters this step consumes, and whether they are comment text to blank.
+            var step = 1
+            var comment = false
+            when {
+                inString -> {
+                    if (source[i] == '\\') step = 2 else if (source[i] == '"') inString = false
+                }
+                blockDepth > 0 || pair == "/*" -> {
+                    comment = true
+                    if (pair == "/*") blockDepth++ else if (pair == "*/") blockDepth--
+                    if (pair == "/*" || pair == "*/") step = 2
+                }
+                pair == "//" -> {
+                    if (marker < 0 && source.startsWith(TAIL_HEADER, i)) marker = i
+                    comment = true
+                    step = source.indexOf('\n', i).let { if (it < 0) source.length else it } - i
+                }
+                source[i] == '"' -> inString = true
+            }
+            val end = minOf(i + step, source.length)
+            if (comment) (i until end).filter { out[it] != '\n' }.forEach { out[it] = ' ' }
+            i = end
+        }
+        return out.toString() to marker
     }
 
     /** The value of a quoted Kotlin string literal as it is written in the file (`\"` is one quote). */

@@ -241,6 +241,90 @@ class OssNonMavenLicensesTest {
         assertEquals(emptyList<String>(), drift.stale)
     }
 
+    // A source whose tail is just the marker comment followed by [entries].
+    private fun tailWithEntries(vararg entries: String): String = listOf(
+        "package com.example",
+        "val ossLicenses: List<OssLicense> = listOf(",
+        "    // Not a Maven dependency: the app-wide type family.",
+        *entries,
+        ")",
+        "",
+    ).joinToString("\n")
+
+    private val matchingEntries = listOf(
+        npmEntry("npm", "@js-joda/core@3.2.0", "BSD 3-Clause \"New\" or \"Revised\" License"),
+        npmEntry("npm", "sql.js@1.17.0", "MIT"),
+        npmEntry("npm", "ws@8.23.0", "MIT"),
+        npmEntry("npm", "@scope/peer@1.2.0", "MIT"),
+        npmEntry("npm", "bufferutil@4.0.9", "MIT"),
+        npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
+        npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
+        npmEntry("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "MIT"),
+    )
+
+    @Test
+    fun red_a_tail_whose_marker_is_inside_a_block_comment_is_refused() {
+        // `/*` just before the marker and `*/` after the last entry: Kotlin drops the whole tail.
+        val source = listOf(
+            "package com.example",
+            "val ossLicenses: List<OssLicense> = listOf(",
+            "    /*",
+            "    // Not a Maven dependency: the app-wide type family.",
+            *matchingEntries.toTypedArray(),
+            "    */",
+            ")",
+        ).joinToString("\n")
+        val error = assertFailsWith<IllegalArgumentException> { OssNonMavenLicenses.drift(expected, source) }
+        assertContains(error.message.orEmpty(), "Not a Maven dependency")
+    }
+
+    @Test
+    fun red_an_entry_inside_a_nested_block_comment_is_missing() {
+        // Kotlin block comments nest: the first `*/` closes the inner one, so sql.js is still commented out.
+        val source = tailWithEntries(
+            matchingEntries[0],
+            "    /* outer",
+            "    /* inner */",
+            matchingEntries[1],
+            "    */",
+            *matchingEntries.drop(2).toTypedArray(),
+        )
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertEquals(listOf("npm:sql.js@1.17.0"), drift.missing)
+        assertEquals(emptyList<String>(), drift.stale)
+    }
+
+    @Test
+    fun comment_delimiters_inside_string_literals_are_text() {
+        // `/*` and `*/` in a URL or name are not a comment, so nothing between them is dropped.
+        val withDelimiters = matchingEntries.toMutableList()
+        withDelimiters[0] = withDelimiters[0].replace("https://opensource.org/license/mit", "https://example.org/a/*b")
+        withDelimiters[3] = withDelimiters[3].replace("https://opensource.org/license/mit", "https://example.org/c*/d")
+        val drift = OssNonMavenLicenses.drift(expected, tailWithEntries(*withDelimiters.toTypedArray()))
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
+    fun an_escaped_quote_does_not_end_the_string() {
+        // Were `\"` read as the end of the name, the `//` of the URL after it would look like a line comment.
+        val entries = matchingEntries.toMutableList()
+        entries[1] = """    OssLicense("npm", "sql.js@1.17.0", "sql.js \"wasm", "MIT", "https://opensource.org/license/mit"),"""
+        val drift = OssNonMavenLicenses.drift(expected, tailWithEntries(*entries.toTypedArray()))
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
+    fun the_marker_inside_kdoc_or_a_string_is_not_the_tail() {
+        val source = listOf(
+            "/** // Not a Maven dependency, in KDoc. */",
+            "val note = \"// Not a Maven dependency, in a string\"",
+            npmEntry("npm", "left-behind@1.0.0", "MIT"),
+            tailWithEntries(*matchingEntries.toTypedArray()),
+        ).joinToString("\n")
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
     @Test
     fun a_project_with_no_native_package_manager_files_has_nothing_unattributed() {
         val ios = createTempDirectory("ios").toFile()
