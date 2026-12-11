@@ -710,15 +710,19 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   /functions/v1/delete-account` with that account's token; if another account
   has signed in by then, nothing is sent. On 200 the session is cleared
   **locally** if it is still that account's (no `/logout`: the user is gone), and then this
-  device's library is **erased**, whoever owns it (it can be another account's,
-  signed in over and not yet resolved; what that account uploaded stays on the
-  server for it), through `AccountLocalDataEraser` — the same
+  device's library is **erased** if it belongs to the account being deleted. If it
+  belongs to another account (signed in over and not yet resolved), nothing local
+  is erased and the library keeps its owner (`DeletedOtherAccountsLibraryKept`):
+  that account can still sync and its unsent edits are not lost (#1372). The
+  erase goes through `AccountLocalDataEraser` — the same
   erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
   `accountDeletionBridgeModule` in `:app:shared`, the same join as
   `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the
   library, the sync cursors and the `syncState` row, so the next sign-in is a
   first sync with nothing to ask about. The person must be told before this
-  runs: the confirmation copy is the calling UI's (none exists yet).
+  runs, and the confirmation must say whether the library on this device is
+  theirs (erased) or another account's (kept): the copy is the calling UI's
+  (none exists yet). Tracked for the UI in a follow-up issue.
   Before the request goes out, a library that never synced is adopted by the
   account that asked (owner recorded, every row marked for upload: what its
   first sync would do), so the library has an owner on disk whatever happens
@@ -733,7 +737,8 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   library keeps its owner: any other account that signs in next gets
   `AccountChanged` and chooses; it never adopts and uploads the leftover
   library unasked. The outcome is `AccountDeletionOutcome`: `Deleted`,
-  `DeletedLocalDataNotErased(reason)`, `NotSignedIn`, `AccountChanged` (another
+  `DeletedLocalDataNotErased(reason)`, `DeletedOtherAccountsLibraryKept`,
+  `NotSignedIn`, `AccountChanged` (another
   account signed in before the deletion could start; nothing was deleted, so
   ask again for the account now signed in) or `Failed(reason)`. None carries
   text to show.
