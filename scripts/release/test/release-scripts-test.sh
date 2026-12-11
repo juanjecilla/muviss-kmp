@@ -1242,6 +1242,97 @@ expect_eq "no checkout is the merged commit" "$(grep -c 'ref: .*merge_commit_sha
 expect_eq "the checkout persists no credential" "$(grep -c 'persist-credentials: false' "$fwd")" "1"
 expect_eq "the checkout takes no token" "$(grep -c '^ *token: ' "$fwd")" "0"
 
+# The Yarn locks are upgraded before their store checks (#1180). The Intel macOS leg runs only the Wasm
+# lane (#1157), then verifies its downloads in a second run without the write flag, because write mode
+# keeps a wrong existing checksum without failing.
+argsfake="$(mktemp)"; args="$(mktemp)"
+cat >"$argsfake" <<'FAKE'
+#!/usr/bin/env bash
+{ echo "--- call"; printf '%s\n' "$@"; } >>"$FAKE_ARGS"
+case " $* " in *" --write-verification-metadata "*) exit 0 ;; esac
+exit "${FAKE_VERIFY_STATUS:-0}"
+FAKE
+chmod +x "$argsfake"
+run_lanes() { # <lanes> [verify status] -> the arguments of each gradle call, in "$args"
+  : >"$args"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$argsfake" FAKE_ARGS="$args" FAKE_VERIFY_STATUS="${2:-0}" UPDATE_VERIFICATION_LANES="$1" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+}
+# The upgrades must be the first tasks named, not only ahead of the store tasks: a webpack or optimize
+# task depends on its store check (Kotlin 2.4's postInstallTasks), so any task that consumes a lock
+# named before the upgrades pulls a store check ahead of them (#1267 review; `./gradlew -m` shows it).
+upgrades_first() { # -> "yes" when, in the first call, both upgrades precede every task that reads a lock
+  awk '/--- call/{n++} n==1' "$args" | awk '
+    /^(kotlinUpgradeYarnLock|kotlinWasmUpgradeYarnLock)$/ { up++; next }
+    /(Webpack|Optimize|NpmInstall|StoreYarnLock|Distribution|BinaryenSetup|NodeJsSetup|resolveAllDependencies|^jvmTest|^compileKotlin)$/ { if (up < 2) bad = 1 }
+    END { print (up == 2 && !bad) ? "yes" : "no" }'
+}
+run_lanes all
+expect_eq "the full lanes exit cleanly on the fake gradle" "$status" "0"
+expect_eq "the full lanes make one gradle call" "$(grep -c -- '--- call' "$args")" "1"
+up=$(grep -n -x kotlinWasmUpgradeYarnLock "$args" | cut -d: -f1); st=$(grep -n -x kotlinWasmStoreYarnLock "$args" | cut -d: -f1)
+expect_eq "the Wasm lock is upgraded before its store check" "$([ -n "$up" ] && [ -n "$st" ] && [ "$up" -lt "$st" ] && echo yes)" "yes"
+up=$(grep -n -x kotlinUpgradeYarnLock "$args" | cut -d: -f1); st=$(grep -n -x kotlinStoreYarnLock "$args" | cut -d: -f1)
+expect_eq "the JS lock is upgraded before its store check" "$([ -n "$up" ] && [ -n "$st" ] && [ "$up" -lt "$st" ] && echo yes)" "yes"
+expect_eq "the full lanes upgrade both locks before any task that reads one (webpack too)" "$(upgrades_first)" "yes"
+expect_eq "the full lanes keep the resolve-all init script" "$(grep -c resolve-all "$args")" "1"
+run_lanes wasm
+expect_eq "the wasm lane exits cleanly on the fake gradle" "$status" "0"
+expect_eq "the wasm lane makes a write run and a verify run" "$(grep -c -- '--- call' "$args")" "2"
+expect_eq "the verify run has no write flag" "$(awk '/--- call/{n++} n==2' "$args" | grep -c -x -- --write-verification-metadata)" "0"
+expect_eq "the verify run checks the Binaryen archive" "$(awk '/--- call/{n++} n==2' "$args" | grep -c -x kotlinWasmBinaryenSetup)" "1"
+expect_eq "the write run names the Binaryen setup" "$(awk '/--- call/{n++} n==1' "$args" | grep -c -x kotlinWasmBinaryenSetup)" "1"
+expect_eq "the wasm lane runs the optimize task" "$(grep -c -x ':app:webApp:compileProductionExecutableKotlinWasmJsOptimize' "$args")" "1"
+expect_eq "the wasm lane skips resolveAllDependencies" "$(grep -c -x resolveAllDependencies "$args")" "0"
+expect_eq "the wasm lane runs without the resolve-all init script" "$(grep -c resolve-all "$args")" "0"
+expect_eq "the wasm lane still upgrades both locks" "$(grep -c -x -e kotlinUpgradeYarnLock -e kotlinWasmUpgradeYarnLock "$args")" "2"
+expect_eq "the wasm lane upgrades both locks before any task that reads one" "$(upgrades_first)" "yes"
+run_lanes wasm 1
+expect_eq "a failed strict verification fails the wasm leg" "$status" "1"
+expect_eq "and says the downloads failed verification" "$(grep -c '::error::strict verification of the Wasm lane' <<<"$out")" "1"
+out="$(UPDATE_VERIFICATION_GRADLEW="$argsfake" FAKE_ARGS="$args" UPDATE_VERIFICATION_LANES=bogus "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "an unknown lane is refused" "$status" "2"
+rm -f "$argsfake" "$args"
+
+# A write run that adds an also-trust to an existing pin fails the leg before the strict run trusts it
+# (#1267 review). The script runs from a copy of the files it reads, so the fake can rewrite the
+# metadata without touching the repository's.
+pins_tree="$(mktemp -d)"; pins_args="$(mktemp)"
+mkdir -p "$pins_tree/scripts" "$pins_tree/gradle"
+cp -R "$REPO_ROOT/scripts/gradle" "$pins_tree/scripts/gradle"
+cp "$REPO_ROOT/gradle/verification-metadata.xml" "$REPO_ROOT/gradle/libs.versions.toml" "$pins_tree/gradle/"
+pinsfake="$(mktemp)"
+cat >"$pinsfake" <<'FAKE'
+#!/usr/bin/env bash
+{ echo "--- call"; printf '%s\n' "$@"; } >>"$FAKE_ARGS"
+case " $* " in
+  *" --write-verification-metadata "*)
+    # Gradle's answer to a download that differs from its pin: keep the pin, add an also-trust.
+    [ -z "$FAKE_ALSO_TRUST" ] || python3 -I - gradle/verification-metadata.xml <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s, n = re.subn(r'(<artifact name="binaryen-130-x86_64-macos\.tar\.gz">\s*<sha256 value="[0-9a-f]{64}"[^>]*?)/>',
+               r'\1>\n               <also-trust value="' + "f" * 64 + r'"/>\n            </sha256>', s, count=1)
+assert n == 1, "no Binaryen macOS x86_64 pin to plant an also-trust on"
+open(p, "w", encoding="utf-8").write(s)
+PY
+    ;;
+esac
+exit 0
+FAKE
+chmod +x "$pinsfake"
+run_pins() { # <also-trust: 1 or empty>
+  : >"$pins_args"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$pinsfake" FAKE_ARGS="$pins_args" FAKE_ALSO_TRUST="$1" UPDATE_VERIFICATION_LANES=wasm "$pins_tree/scripts/gradle/update-verification.sh" 2>&1)"; status=$?
+}
+run_pins ""
+expect_eq "a write run that keeps every pin passes" "$status" "0"
+run_pins 1
+expect_eq "a write run that adds an also-trust to a pin fails the leg" "$status" "1"
+expect_eq "and names the pin that changed" "$(grep -c '::error::com.github.webassembly:binaryen:130 binaryen-130-x86_64-macos.tar.gz sha256: the pin changed' <<<"$out")" "1"
+expect_eq "and skips the strict run, which would accept the also-trust" "$(grep -c -- '--- call' "$pins_args")" "1"
+rm -rf "$pins_tree" "$pinsfake" "$pins_args"
+
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
 
