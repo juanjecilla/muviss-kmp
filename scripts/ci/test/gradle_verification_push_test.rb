@@ -316,6 +316,21 @@ class GradleVerificationPushTest < Minitest::Test
     assert_lock_refused(big, OFF_REGISTRY, "an early off-registry entry in a big lock")
   end
 
+  # #1267 review round 2: a key with one long letter-only range passes HEADER. Searching the header
+  # for `name@` tried a name at every range character and read to the end of the letters each time,
+  # so 120,000 letters took minutes (8,000 already took 0.4 s). Reading the name from each spec's
+  # start is linear and this takes about as long as any other run. The bound is generous on purpose.
+  def test_a_long_range_in_a_key_is_refused_quickly
+    range = "a" * 120_000
+    entry = registry_entry("left-pad", "1.0.0").sub(%("left-pad@^1.0.0":), %(left-pad@#{range}, "left-pad@#{range}":))
+    text = lock(entry.sub(/^  resolved .*\n/, ""))
+    assert_operator text.bytesize, :<, 1024 * 1024
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_lock_refused(text, "has no version or no resolved line", "a key with a long range")
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    assert_operator elapsed, :<, 20, "the lock check took #{elapsed.round(1)} s on one long key"
+  end
+
   # #1267 review: a dependency can be named by URL in a dependency line or in an entry's key, not only
   # in `resolved`; the next `yarn install` would fetch it. Every protocol yarn v1 or later accepts
   # instead of a semver range is refused, wherever it appears.

@@ -365,7 +365,10 @@ jobs:
               if entry is None or entry["known"]:
                   return
               number, header = entry["at"], entry["header"]
-              names = {m.group(1) for m in SPEC_NAME.finditer(header)}
+              # The header already matched HEADER, where a range holds no comma, so it splits on ", "
+              # into its specs. Each name is read from its spec's start: searching the whole header
+              # tried a name at every range character, quadratic in a long range (#1267 review).
+              names = {SPEC_NAME.match(spec).group(1) for spec in header[:-1].split(", ")}
               if len(names) != 1:
                   fail(path, number, header, "names more than one package in one entry, which yarn does not write")
               name = names.pop()
