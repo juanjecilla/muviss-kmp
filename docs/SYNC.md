@@ -314,6 +314,7 @@ create table triage_decision (
   resolved boolean not null default true,
   updated_at_epoch_ms bigint not null,
   deleted boolean not null default false,
+  created_entry boolean not null default true,  -- #767: undo removes the library entry only when true
   primary key (user_id, media_id)
 );
 
@@ -420,14 +421,14 @@ Notes:
   group of `appSettings` as **one row per account**, primary key `user_id`:
   the ten members, one `updated_at_epoch_ms` stamp for the group, and no
   `deleted` column, since the group is never removed. Device switches are not in
-  it. Migration `20261113000000_display_preferences_sync.sql`; pgTAP in
+  it. Migration `20261201000000_display_preferences_sync.sql`; pgTAP in
   `supabase/tests/database/display_preferences_rls.test.sql`.
 - `muted_genre_choice` and `muted_genre` (EPIC 51, ADR 0036, #644) are the Muted
   Genres marker and decisions. The marker is one row per account with no
   `deleted`: it is never removed, only written again. A decision is keyed by
   `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
   travel as a row, because a plain delete leaves no timestamp for the other device to
-  lose to. Migration `20261113000100_muted_genres_sync.sql`; pgTAP in
+  lose to. Migration `20261201000100_muted_genres_sync.sql`; pgTAP in
   `supabase/tests/database/muted_genres_rls.test.sql`. The effective set is computed on
   the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
   marker.defaults)`.

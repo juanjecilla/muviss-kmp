@@ -9,6 +9,7 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.database.AppSettingsQueries
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.core.database.DeviceBackupExclusion
@@ -69,7 +70,7 @@ import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
  * [database] is here for the Muted Genres writes, which must run in one transaction with the marker they gate
  * (ADR 0036, #644), and for the settings flow, which combines the marker and the decisions with the row.
  */
-@Suppress("LongParameterList") // a composition root for the settings table and its export: each query group is a named input
+@Suppress("LongParameterList") // a composition root: the settings table, its export, Muted Genres, and the Remote Config seed for a fresh row (#556)
 class SqlDelightSettingsRepository(
     private val settingsQueries: AppSettingsQueries,
     private val exportQueries: ExportQueries,
@@ -77,9 +78,12 @@ class SqlDelightSettingsRepository(
     private val clock: AppClock,
     private val appVersion: AppVersion,
     private val database: MuvissDatabase,
+    remoteConfig: RemoteConfig,
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
 ) : SettingsRepository {
 
+    // Seeds a fresh row's Next Pick result mode from Remote Config (#556); see AppSettingsRowSeeder.
+    private val rowSeeder = AppSettingsRowSeeder(settingsQueries, remoteConfig, dispatchers)
     private val json = Json { prettyPrint = true }
     private val mutedGenresLock = Mutex()
     private val mutedGenres = MutedGenresStore(database)
@@ -196,7 +200,7 @@ class SqlDelightSettingsRepository(
         json.encodeToString(export)
     }
 
-    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
+    private suspend fun ensureRow() = rowSeeder.ensureRow()
 
     /** Converts this device's legacy Muted Genres string once (ADR 0036). Idempotent, so every entry point may call it. */
     private suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {
@@ -249,6 +253,7 @@ class SqlDelightSettingsRepository(
         decidedAtEpochMs = decidedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
         resolved = resolved,
+        createdEntry = createdEntry,
     )
 
     private fun EpisodeProgressRow.toExport(): EpisodeProgressExport = EpisodeProgressExport(

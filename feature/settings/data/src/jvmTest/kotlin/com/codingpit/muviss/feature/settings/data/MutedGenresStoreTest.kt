@@ -3,6 +3,8 @@ package com.codingpit.muviss.feature.settings.data
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -49,6 +51,7 @@ class MutedGenresStoreTest {
         FakeClock(1_000L),
         AppVersion("1", 1L),
         database,
+        DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
     )
 
     @Test
