@@ -25,6 +25,8 @@ class SharedSingletonsTest {
 
     @Test
     fun dropping_the_shared_singletons_gives_the_next_graph_its_own_database() {
+        // An earlier test may have left a cached database behind; this test must start from none.
+        dropSharedSingletons()
         val first = graph(createTempDirectory("muviss-shared-a").toFile()).get<MuvissDatabase>()
 
         dropSharedSingletons()
@@ -35,6 +37,8 @@ class SharedSingletonsTest {
 
     @Test
     fun without_the_drop_a_later_graph_reuses_an_earlier_graphs_database() {
+        // Start from no cached singletons, so `first` is built here and not inherited from an earlier test.
+        dropSharedSingletons()
         val first = graph(createTempDirectory("muviss-shared-c").toFile()).get<MuvissDatabase>()
 
         val second = graph(createTempDirectory("muviss-shared-d").toFile()).get<MuvissDatabase>()
