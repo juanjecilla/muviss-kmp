@@ -267,7 +267,7 @@ internal class FakeCollectionApi : CollectionApi {
     }
 
     /** Mirrors the real conditional delete (#1213): removes the live entry only while its added-at stamp still matches. */
-    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean {
         val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
         if (current.addedAtEpochMs != addedAtEpochMs) return false
         remove(mediaId)

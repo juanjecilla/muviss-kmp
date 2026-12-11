@@ -262,7 +262,7 @@ class UndoDecisionUseCase(
             // read, so this use case does not branch on it.
             val addedAt = stored.entryAddedAtEpochMs
             val ownsEntry = stored.createdEntry && addedAt != null
-            if (ownsEntry && !watchedSince(mediaId, stored.decidedAtEpochMs)) collectionApi.removeIfAddedAt(mediaId, addedAt)
+            if (ownsEntry && !watchedSince(mediaId, stored.decidedAtEpochMs)) collectionApi.removeIfAddedAt(mediaId, addedAt, stored.decidedAtEpochMs)
         }
         // Tombstoning last: once soft-deleted, observeDecision reads null and the claim can no longer be read.
         repository.restore(mediaId)

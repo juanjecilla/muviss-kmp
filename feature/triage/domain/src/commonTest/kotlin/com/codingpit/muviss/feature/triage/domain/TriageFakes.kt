@@ -98,7 +98,7 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
     var beforeConditionalRemove: (suspend () -> Unit)? = null
 
     /** Mirrors the single-statement conditional delete: the live entry is removed only when its stamp still matches. */
-    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean {
         beforeConditionalRemove?.invoke()
         val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
         if (current.addedAtEpochMs != addedAtEpochMs) return false

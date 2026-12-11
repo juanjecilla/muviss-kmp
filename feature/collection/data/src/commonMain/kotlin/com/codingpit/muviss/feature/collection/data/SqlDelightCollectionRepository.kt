@@ -193,7 +193,7 @@ class SqlDelightCollectionRepository(
      * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
      * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
      */
-    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean = withContext(dispatchers.io) {
         val id = mediaId.toString()
         val live = queries.selectById(id).awaitAsOneOrNull()
             ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
