@@ -90,6 +90,28 @@ class RecordDecisionUseCaseTest {
         )
     }
 
+    /**
+     * #1273: the catalog the verdict fetched is saved with its ticks, so a special it counted is in the catalog the library
+     * reads. Without it, the seen count drops the special until the person opens the show's Detail.
+     */
+    @Test
+    fun caught_up_publishes_the_catalog_it_fetched_so_its_counted_specials_are_in_it() = runTest {
+        val h = specialsHarness(countSpecials = true)
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(specialsDetails.seasons, h.progress.publishedCatalogs[withSpecials.id])
+    }
+
+    @Test
+    fun a_skip_publishes_no_catalog() = runTest {
+        val h = specialsHarness(countSpecials = true)
+
+        h.useCase(withSpecials, TriageVerdict.SKIP).getOrThrow()
+
+        assertEquals(emptyMap(), h.progress.publishedCatalogs)
+    }
+
     @Test
     fun caught_up_with_specials_counted_never_ticks_an_undated_special() = runTest {
         // S0E2 has no air date yet, so it is not aired; ticking it would push seen past aired (ADR 0005).

@@ -49,6 +49,9 @@ class TickAddingToLibraryUseCase(
     /** The token a screen takes before its details load, to pass to [invoke] with those details. */
     fun catalogToken(mediaId: MediaId): CatalogToken = catalog.token(mediaId)
 
+    /** Publishes a catalog a screen or a verdict displayed; see [ProgressApi.publishCatalog]. */
+    suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) = catalog.publish(mediaId, seasons, token)
+
     /**
      * [details] is what the screen has loaded. It may be null only when the title is saved or removed, because the
      * library then already holds everything the tick needs. An absent title with null details is refused: returns null

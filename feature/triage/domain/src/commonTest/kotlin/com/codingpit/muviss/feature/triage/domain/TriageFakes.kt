@@ -6,6 +6,7 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.LibraryPresence
 import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -126,6 +127,13 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
 internal class FakeProgressApi : ProgressApi {
     /** How many transactions the verdict opened; the fake has no database, so it only counts them (#1076). */
     var transactions = 0
+
+    /** Each catalog a verdict published, by title (#1273). */
+    val publishedCatalogs = mutableMapOf<MediaId, List<Season>>()
+
+    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
+        publishedCatalogs[mediaId] = seasons
+    }
 
     override suspend fun <T> inTransaction(block: suspend () -> T): T {
         transactions++
