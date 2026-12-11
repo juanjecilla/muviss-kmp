@@ -341,6 +341,7 @@ the schedule, the gates and where a fix goes.
 | `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
+| `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand) |
@@ -408,7 +409,9 @@ the schedule, the gates and where a fix goes.
   with a plain push (never forced), then records the merge as usual. A main that
   moved in the meantime holds the step, and the next Sunday retries. Any other
   conflict holds before a PR is opened, and the hold names the paths
-  (`fastlane/release_merge.rb`, #712). A dry run says `would self-resolve`.
+  (`fastlane/release_merge.rb`, #712), with the pointer to **A release branch
+  conflicts with main** (a person merges main into the branch by hand, #882).
+  A dry run says `would self-resolve`; the union is verified (#854) when it is built.
 - **The nightly check finds a conflict before the Sunday.** The `mergeability` job
   of `release-train.yml` merges every live release branch onto main, in version
   order, each one on top of the merges before it. It does this in memory and
@@ -434,31 +437,165 @@ the schedule, the gates and where a fix goes.
   Scheduled runs read their workflow files and scripts from the default branch,
   which is `develop`, so a change to them takes effect on the first scheduled run
   after it merges there.
-- **Ship release settles a `CHANGELOG.md`-only conflict by merging main into the
-  release branch (#717, #882).** Before it waits, `ship-release.yml` runs
-  `fastlane/release_merge.rb sync BRANCH` in the branch's checkout. When main and
-  the branch conflict only in `CHANGELOG.md`, it merges main in (that file resolved
-  as the union of both sides) and pushes the merge to the branch as the App, with a
-  plain push that refuses a branch that moved. A conflict in any other path holds,
-  naming it, and pushes nothing. A branch that merges cleanly is left alone, since
-  GitHub merges it. Only `ship` pushes; `merge` holds on a conflicting PR and says
-  to run `ship`.
-  **The approval contract.** Every push to a release branch is a new release
-  candidate (`vX.Y.Z-rcN`, built and uploaded to internal). Production gets the
-  newest candidate, so a merge is only allowed when that candidate is built from
-  the approved head (`release_merge.rb rc`). A sync push therefore stops the run:
-  the new candidate has to be tested on internal, and then ship is run again. The
-  approval is given on the head that is then merged; an approval given before a
-  sync does not carry over, because the head has moved. The push gives the PR a new head: its checks run there, and the
-  run waits for an approval of that new head, then merges with GitHub's own merge
-  pinned to it (`--match-head-commit`). Nothing is pushed to main by this job, so
-  there is no ruleset bypass. A merge that fails leaves the checkout clean and pushes
-  nothing. The script it runs is this run's own commit's copy, not the release
-  branch's. The Sunday step still judges the branch head's runs, a gap tracked in #854.
+- **A slot's cut is recorded, not inferred (#1249, #1178, #1250).** The train
+  cuts for a slot (its scheduled date) and records that slot in two places: the
+  release issue's marker (`"slot"`) and a `Muviss-Release-Slot:` trailer on the
+  branch's first commit (`start-release.sh --slot`). An issue is the slot's cut
+  only when its `slot` is that date and it is not marked `"adopted": true`. A
+  branch that records the slot is the slot's cut even with no issue, which is
+  what a retry after a failed issue creation finds: the retry creates the
+  missing issue and exits, instead of adopting its own branch and reporting a
+  stagger hold. An adopted issue (a hand-made branch, or one the train found
+  without its issue, `release-issue.sh adopt`) is never a slot's cut, so its
+  hold is reported again on the next run. A `cut_on` no longer decides the slot
+  for a new issue. Limits: an issue written before the `slot` field (and a branch
+  cut before the trailer) keeps the old `cut_on`-on-or-after rule, and nothing
+  backfills it, so an adopted issue of that age can still read as a cut; a
+  `slot` that is not a real date reads as no match and is not named by the
+  unreadable-date hold; a branch with no trailer is adopted as before.
+- **Ship release never pushes to a release branch (#882), and resolves a
+  CHANGELOG.md-only conflict the Sunday way (#717, #854).** A release PR that
+  conflicts with main gets no PR-only checks (GitHub runs none on a PR it cannot
+  merge). For `ship`, when the only conflict is `CHANGELOG.md`, the run waits for
+  the head's approval, an `APPROVED` review decision, every required context green
+  on that head and the newest RC built from it, then pushes the verified union (`release_merge.rb union`, the same
+  `verify_union` check as the Sunday step) to main as the release App. Any other
+  conflict holds at once with its paths, and nothing is pushed. A PR that conflicted
+  before its PR-only checks ran on the head never gets them, so ship holds on it
+  every time: merge main into the branch by hand. `merge` never
+  resolves a conflict. `release_merge.rb sync` and its push to the release branch
+  stay gone. See **A release branch conflicts with main** below.
+- **The Sunday union is checked before it is pushed (#854).** When the only
+  conflict is `CHANGELOG.md`, the Sunday step builds the union merge and reads it
+  back before pushing it to main as the release App (`ReleaseMerge::Repo#verify_union`,
+  also run by `rehearse`). The commit must have the parents `[main, head]` in that
+  order and one merge base; every path other than `CHANGELOG.md` must equal the
+  three-way clean result (main's change where only main changed, the head's where
+  only the head changed, and a path both changed differently holds, even when git
+  merged it cleanly); and `CHANGELOG.md` must be the union of both sides,
+  recomputed. Any difference holds with the path named on the release issue, and
+  nothing is pushed. A main that moved since the build holds too (no force).
+  Main's own changes since the merge base (for example a hotfix the release
+  branch does not contain) pass this check, because they are exactly main's side.
+  They were checked when they merged into main, not together with this head, and
+  `release.yml` promotes the RC built from the branch head, which does not contain
+  them. That gap is tracked in a follow-up issue; nothing here gates it.
+
+### A release branch conflicts with main
+
+**Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
+`action=ship`, a conflict whose only path is `CHANGELOG.md` is resolved without a
+hand edit, once the head is approved, the PR's review decision is `APPROVED` (a
+request for changes holds it), every context the rules require is green on
+that head, and the newest RC is built from it. The run builds the union of both sides (the same
+`ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
+(parents `[main, head]`, every other path the clean three-way result, the
+changelog recomputed), and pushes it to **main** as the release App with a plain
+push that holds if main moved, or if the release branch is no longer at the
+approved head when the push starts. It never pushes to the release branch. GitHub then
+marks the PR merged, and `release.yml` should tag the merge commit (not yet run
+live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
+run's summary asks for the tag to be checked). The required contexts are read
+on the head the PR had before the conflict, not on the union, and a context that
+has not reported on that head holds the run. The union commit itself gets no
+checks: the PR-only contexts never ran on it (#882), so, as on the Sunday step
+(#854), nothing reads it. Any other conflict holds at once, with its paths.
+`action=merge` never resolves a conflict.
+
+When a `release/X.Y.Z` PR cannot merge into main by that route, a person merges
+main into the branch by hand. Nothing else does it. That is the case when:
+
+- ship holds on a path outside `CHANGELOG.md`;
+- `merge` says `conflicts with main`, or the Sunday step holds on a conflict
+  outside `CHANGELOG.md`;
+- ship holds on a required context that never reported on the head because the
+  PR conflicted before its PR-only checks ran (for example `Release tooling
+  tests`): GitHub runs no `pull_request` checks on a conflicted PR, so a retry
+  against the same head never clears it. The context stays required; the hand
+  merge gives the PR a new head that merges cleanly, and the checks run on it.
+
+The same runbook clears a drift hold (main carries a change the candidate was
+not built from; see the section after this one). A drift hold needs no conflict.
+When `git merge origin/main` in step 1 finishes cleanly, git has already made the
+merge commit: skip step 2 and the `git add`/`git commit --no-edit` of step 3, and
+continue with step 3's checks and push, then steps 4 to 6 (new RC, beta
+promotion, approval).
+
+1. In a worktree of the release branch: `git fetch origin && git switch release/X.Y.Z && git merge origin/main`.
+2. Resolve each conflict. For `CHANGELOG.md`, keep one `## X.Y.Z — date` section
+   per version, each once, newest first, under main's header (the same rule as
+   `ChangelogUnion`). Any other conflict is resolved by reading both sides; if the
+   two sides cannot be reconciled, stop and say so on the release issue.
+3. Stage each resolved file and complete the merge: `git add <resolved paths>`
+   then `git commit --no-edit` (after a clean merge there is nothing to commit;
+   skip to the checks). Run the checks you can locally that CI would run for
+   the files you touched, then `git push origin release/X.Y.Z`. The push sends the
+   merge commit; without the commit the ref does not move and no new CI run or RC
+   starts. The release branches are checks-only
+   rulesets (no approval, no PR), so the owner's push is allowed; the push is not
+   a PR, so `release-forward.yml` does not run for it, and the merge needs no
+   forward (main's changes reach develop through the back-merge).
+4. The push starts CI on the new head and `release-rc.yml` builds a new RC
+   (`vX.Y.Z-rcN+1`) that goes to the internal track. Wait for both to be green.
+5. If the version is already on beta, production needs the beta track to carry the
+   new RC (`beta_has_rc`). Nothing moves a new RC onto beta by itself: the Sunday
+   beta step runs only while the version is internal. Promote the new RC from
+   internal to beta by hand (Play Console, or `bundle exec fastlane android beta
+   version_code:N`) before the Sunday step, or it holds on the beta track.
+6. Approve the new head (`ship` requires an approval of the head it merges), then run
+   `ship-release.yml` (`action=ship`). Nothing from before the push carries over:
+   an approval of the old head does not count.
+
+**Limits of the manual merge (#882, #717).** A hand merge has no bot in the loop,
+so: its merge commit is not checked by the union guard (the `ship` union is, the
+Sunday one is too); nothing enforces that the hand resolution is the union; the new
+head is not compared with what was approved before, so a bad resolution is
+caught only by tests and review; a missed beta promotion is caught only by the
+Sunday hold on `beta_has_rc`, not by the manual run; and it depends on one
+person remembering all six steps. Possible later improvements, to revisit:
+(a) a bot merge through `release_merge.rb` with the union guard and a release
+candidate gate on the result, which #882 ruled out for now; (b) running the
+release guards on `push` to `release/**` and `hotfix/**` (the option #882 left
+open), so a hand push is judged before it is tagged; (c) a `ship` step that
+checks the beta track before it waits, so the missed promotion fails early.
+
 - **Rehearse the Sunday merge without moving main (#732).** Dispatch
   `release-promote.yml` with `rehearse` and `version` (`rehearse_push` also puts the
   merge commit on `rehearsal/X.Y.Z` as the App, then deletes it). It prints the
   verdict, the tree and the paths the merge changes; main does not move.
+- **A production run replaced before it started (#885).** The Sunday step and the
+  daily ramp share one concurrency group, `play-promote`. GitHub keeps one pending run
+  per group, so a newer run that queues cancels an older one that has not started,
+  without running a job, and nothing else says so. Both schedules stay: the ramp runs
+  daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
+  `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
+  that were cancelled before any job began, and posts one comment per run on every open
+  "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
+  and its link. **Nothing re-dispatches it:** a person decides whether the step is still
+  due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
+  Sunday step (`dry_run` defaults to true, so a bare dispatch only evaluates; run that
+  first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp.
+  A dry run records nothing, and is never reported as missed: the API lists no dispatch
+  inputs, so `release-promote.yml`'s `run-name` puts the mode in the run's title (`Release
+  promote` for the schedule, `: dispatch`, `: dry run`, `: rehearsal`), and only a
+  schedule, an acting dispatch or a ramp run counts. A run whose `promote` job was
+  skipped (a rehearsal) never counts either. A run that finds nothing is silent; a read or
+  write that fails is a `::warning::` and never holds a release.
+  - **What it cannot detect:** a replaced run when no production run starts afterwards
+    (the record waits for the next run, and a last run never records anything); a
+    manual cancel, which reads the same as a replacement; a replaced run older than the
+    three-day window; anything but the two production workflows; a `release-promote.yml`
+    dispatch from before the `run-name` existed (its mode is unknown, so it is not
+    reported). It also cannot say whether the replaced step was still due, which is the
+    person's call.
+  - **Before it can be trusted:** the `actions: read` and `issues: write` the record uses
+    come from the workflow's own token. A live run (a replaced run in a real queue) is
+    the only proof that the listing sees a cancelled-before-start run as one; the tests
+    use recorded API shapes.
+  - **Possible later improvements:** a daily watchdog job that records without waiting
+    for the next production run; removing the overlap (the ramp skips the Sunday, so
+    the two never queue together); or a record in a channel the owner reads, not only the
+    release issue.
 - **Brakes.** `gh workflow run play-promote.yml -f action=halt` stops a production
   rollout (the ramp leaves a halted release alone until `resume`). A
   `release-blocker` issue or PR in the milestone holds the next Sunday step. The
@@ -480,9 +617,10 @@ the schedule, the gates and where a fix goes.
   target may receive it (develop, or that version's own line). Another version's
   notes never conflict: the target keeps its copy and nothing is forwarded (below).
   **CodeRabbit does not review a forward PR** (the App authored it, and it skips
-  App-authored PRs), so its approval has to come from a person: approve it, or
-  for a conflicting one resolve it and merge it by hand, as #528 did for #527
-  (#573).
+  App-authored PRs). `forward-auto.yml` approves and merges one only when it is
+  provably the fix already merged (see **Forward PRs** below). Every other forward
+  PR, a conflicting one included, stays open for a person: approve it, or resolve
+  it on its branch and merge it, as #528 did for #527. Its job summary says why.
 - **The marker is written by several workflows.** The release RC job's TestFlight
   record (`release_promote.rb record-testflight`), the Sunday step, the ramp, the
   brake and the manual merge (`record-production`) all rewrite the issue body. Each
@@ -501,6 +639,55 @@ the schedule, the gates and where a fix goes.
   refused (the step then holds, with that reason). A self-resolved merge (#712)
   is a direct push to `main` rather than a merge, so that bypass has to cover
   pushes as well. Not verified against the live ruleset yet (#716).
+
+### main carries what the release candidate lacks (#1332)
+
+The Sunday step and `ship-release.yml` hold a merge into main that would ship a
+change the release candidate was not built from. The check compares the tree of
+the merge result with the newest candidate's commit
+(`ReleaseMerge::Repo#drift`, `release_merge.rb drift BRANCH SHA`; the Sunday step
+runs the same method, and `rehearse` prints the verdict). Anything that differs
+holds, with the paths named, and points at the runbook above. Two kinds are exempt,
+and only these:
+
+- `CHANGELOG.md`, which the union resolves.
+- Another version's release metadata, matched exactly: `docs/changelog/<V>.md`
+  and `fastlane/release-notes/v<V>/<file>` (one level, a canonical `X.Y.Z`), with
+  `V` not the version being shipped. No prefix matching (`1.0.01`, `1.0.0x`), no
+  nested paths.
+
+Why the exemption is needed: ADR 0030 cuts the next release while the previous one
+is in beta, so its branch starts without the previous version's notes and changelog
+section (`start-release.sh` writes them on the branch start commit, and forwards do
+not carry them). The back-merge that brings them to develop lands after that cut.
+Without the exemption every staggered release would hold. A simulation (real git,
+throwaway repos) confirms it: a normal staggered 1.1.0 passes; a hotfix merged to
+main that the branch lacks holds with `app/hotfix.txt` named. A fix that was
+forwarded to the branch has equal content, so it does not hold.
+
+**The fix is the runbook above** (merge main into the branch by hand, approve the new
+head, a new RC is built). A hold on the metadata paths of an earlier version is the
+same fix; it is not a sign that the release is wrong.
+
+**Limits and gaps (for later):**
+
+- **A manual merge in the GitHub UI is not gated.** Only `ship-release.yml` and the
+  Sunday step judge before merging. A PR merged by hand goes through `release.yml`,
+  whose tag job only *warns* when the branch moved after the newest RC
+  (`rc-is-branch-head.sh`), after the merge, and promotes the newest RC regardless.
+  Nothing holds it.
+- The Sunday step and ship hold on a branch head that is not the newest RC
+  (`head_is_rc`, `release_merge.rb rc`); `release.yml` only warns. The two checks
+  agree, so the hold covers the same cases the warning does.
+- The check runs when the merge is judged. A commit that lands on main after that is
+  not re-judged; the Sunday push is refused only if main moved (expected-sha push),
+  and `ship-release.yml` merges the PR without re-reading main.
+- Exemptions are by path, not content. A stray edit to another version's notes on
+  main passes silently, and a file under those directories with another name holds.
+- `rehearse` compares against the branch head, not the newest RC. They are equal
+  whenever the head gate holds, and the rehearsal says nothing about a moved branch.
+- Tested with throwaway repos and the CLI; the live Sunday run and a live `ship`
+  have not been exercised against GitHub for this change.
 
 ### iOS in the train
 
@@ -631,6 +818,102 @@ it approves once every comment it made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
 
+### Migration order (#727, #1281)
+
+`scripts/ci/check-migration-order.sh` fails a change that adds a migration to
+`supabase/migrations` with a timestamp at or before the newest one on its base.
+Supabase applies the files in name order, so such a migration is applied out of
+order on any database that already has the newer one.
+
+It runs in three places, each with its own base:
+
+- **A pull request** (ci.yml's `supabase` job, on the supabase lane): the base is
+  `origin/<base_ref>`, so develop, `release/*` and `hotfix/*` each compare with
+  their own tip.
+- **A pull request into main** (pr-guards.yml's `migration-order` job, always on
+  for `main`): the release PR is checked against `origin/main` on its own, rather
+  than only when the supabase lane happens to run. This is a status, not a
+  required check: main's ruleset does not list it, so a release PR whose check
+  fails can still be merged (#1396).
+- **A push** to develop, main, `release/*` or `hotfix/*` (ci.yml, `--push`): the
+  base is the branch's tip before the push (`github.event.before`), so every
+  commit in a multi-commit push is judged against what the branch had. A new
+  branch (all-zero before) is judged against `origin/develop`, the branch it is
+  cut from. Comparing a push with its own tip adds nothing and passes, which is
+  what the check did on develop before #1281.
+
+Every path fails closed: a base that is not a commit in the checkout (a
+force-pushed tip that was garbage-collected, a missing fetch depth) is an error,
+never an empty comparison. `scripts/ci/test/migration-order-test.sh` proves the
+red and green cases on throwaway repositories, including the race below.
+
+Limits, so nobody reads more into it than it checks:
+
+- **It is a signal after a develop merge, not a block.** develop's ruleset does
+  not require branches to be up to date (`strict_required_status_checks_policy:
+  false`), so a PR can merge on a green run taken before a newer migration landed.
+  The push check then fails develop's CI run, and the owner renames the file in a
+  new PR. Nothing stops a bad migration reaching production today: the release
+  PR's check is not required on main (#1396), and the automatic Sunday promotion
+  does not wait for it (#1395). The develop check only makes the drift visible
+  early. A strict ruleset would prevent the develop case, and this change does
+  not touch rulesets.
+- **It judges file names, not contents or applied state.** It cannot tell that a
+  migration was applied by hand to a hosted database. The pgTAP job checks the
+  chain on a fresh database, not the order on a database that already ran the
+  newer one.
+- **Migrations in one push are judged against the base, not against each other.**
+  A push lands atomically on develop, so no database sees one of them without the
+  others.
+- **A force-push that rewrites develop** removes the previous tip from the new
+  push, and the check has two outcomes. If the checkout does not have that commit,
+  the check errors. If another ref still holds it, the check judges the migrations
+  added since the common ancestor and does not error.
+- **A later push never cancels an earlier one.** ci.yml cancels only pull-request
+  runs, and each push has its own concurrency group. A push run that a newer push
+  cancelled before its migration step ran would be judged against the wrong base,
+  or not at all, so the push check would be lost.
+- **A release PR into main is judged against main's tip when the check runs.** If
+  main moves afterwards, the push to main is judged against its own previous tip,
+  so the gap closes at merge time, after the fact.
+- **The automatic Sunday promotion does not run this check.**
+  `fastlane/release_promote.rb` checks the release branch head, then opens and
+  merges the release PR as the release App, which bypasses the approval. Neither
+  the PR status nor the push check is a precondition on that path (#1395).
+- **The main job and the supabase job can both run on a PR into main** (the
+  supabase job only when its lane is on). The duplicate costs seconds and both
+  compare with `origin/main`.
+
+### Renaming a migration
+
+A migration's version is its timestamp prefix, and the database records that
+version when it applies the file. So renaming a file changes the version the
+history holds. `supabase db push` applies pending files in name order, and a
+failed run can leave the older file recorded and the newer one not, so the first
+step is always to read every database's history before the file moves.
+
+1. **List each database's history.** `supabase migration list --linked` shows
+   the linked project; `supabase migration list --db-url <url>` shows any other
+   database (the URL carries the password: percent-encode it and never paste it
+   into a log, a comment or the shell history). A version with a Local entry and
+   an empty Remote column is not applied on that database.
+2. **Find the old version** in the Remote column of every database a migration
+   can reach. A database that cannot be listed counts as applied until it is
+   listed.
+3. **Take the case that matches.**
+
+| State of the old version X | Rename X? | What to do |
+|---|---|---|
+| Not applied on any database (a held migration that never deployed) | yes | Rename it to a timestamp after the newest migration, commit. No history changes; `db push` applies it in the new order. |
+| Applied on some database, not on others (for example develop ran X, then the newer migration N failed, so X is recorded and N is not) | no | Keep X's name. Renaming it leaves X's version recorded with no file, and later `db push` runs fail on that mismatch. Fix forward: put any remaining change in a new migration with a timestamp after N, and leave X where it is. |
+| Applied on every database | no | Never rename it. Any later change goes in a new migration. |
+| Applied, and its effects are reverted by hand on that database | yes, on that database only | Run `supabase migration repair --status reverted X` (it changes the history table and runs no SQL), rename, then `db push` applies the new version. This runs X's SQL again under the new name, so it is valid only if the SQL is idempotent or the effects are verifiably gone. |
+| Effects already present, the new name must be recorded without rerunning SQL | yes, after the rename | Confirm by hand that every effect is present, then `supabase migration repair --status applied <new-version>` on that database. Never repair a version whose effects you have not checked. |
+
+When in doubt, do not rename. An applied migration is never moved; a
+correction is a new migration, and the order check (above) judges that new
+file against the newest migration on its base.
+
 ### Back-merges (#890)
 
 `release.yml` opens `back-merge/vX.Y.Z → develop` as the release App. `develop`
@@ -662,10 +945,61 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   `pull-requests: write` could approve its own PR, which makes `develop`'s one
   approval self-service. Leave it off.
 - **A push after the approval does not dismiss it on develop yet (#986).** The
-  merge is pinned to the approved commit, and a failed merge dismisses the
-  approval; a person merging a moved head by hand is the open case.
-- **Forward PRs are not covered.** They carry a fix into other branches, which
-  is code a person should read (#573).
+  merge is pinned to the approved commit, and a failed merge tries to dismiss
+  the approval (if that call fails, the run says so and the approval must be
+  dismissed by hand); a person merging a moved head by hand is the open case.
+- **The same App approves green Dependabot PRs** (`dependabot-approve.yml`,
+  from the same environment). It runs when CI or PR guards completes, and
+  approves only a PR Dependabot opened whose required checks are green on the
+  commit it is pinned to. It does not wait for the other workflow: a required
+  check that has not reported yet is not waited for (#1385). Merging is still
+  gated by the required checks, and it never merges.
+  A Dependabot branch that a bot commit changed (checksums, worker lockfiles)
+  waits for a person. Not yet run on a real bump.
+- **Forward PRs are covered only when they are the same change.** See
+  **Forward PRs** below (#573).
+
+### Forward PRs (#573)
+
+`release-forward.yml` opens `forward/pr-N-to-TARGET` as the release App, the
+fix #N cherry-picked into `develop` or a newer `release/X.Y.Z`. `forward-auto.yml`
+approves and merges one as the approver App and the release App, under the same
+`back-merge` environment (`develop` only) and the same approver key as the back-merge.
+It approves a forward PR only when all of these hold
+(`scripts/release/forward-approve.sh decide`, checked against git objects, never
+the PR's title, body or commit messages):
+
+- the PR is into the base its branch names (`develop`, or `release/X.Y.Z` for
+  `release-X.Y.Z`), from this repository, opened by the release App;
+- its head is still the commit CI ran on;
+- the original #N is merged into a `release/*` or `hotfix/*` branch, was not
+  opened by a bot, and has a standing approval from the repository owner or
+  CodeRabbit (matched by exact login and bot type). A later changes-request or a
+  dismissal by that reviewer voids it. An approval from anyone else holds the PR
+  for a person;
+- the head is one commit on top of the base, committed by the release App;
+- git's cherry-pick of the original's change onto that commit's parent gives
+  exactly that commit's tree. A conflict, a person's edit or extra commit, and a
+  release-notes file the forward left out (a fix into a newer line, whose notes
+  belong to their own line) all fail this, and the PR stays open for a person.
+
+The required checks must be green on that commit. The approval is pinned to it
+(`commit_id`), and the merge is `--match-head-commit` with a merge commit, so the
+verified commit is what lands; a head a person pushed to after the approval is
+refused, and the workflow tries to dismiss the approval. If that dismissal call
+fails, the approval stays standing and the run's error says so; the recovery is
+to dismiss the approval by hand from the PR's Reviews before merging anything
+else. A push after the approval and before the merge is the open case of #986:
+develop does not dismiss the approval itself. A forward into `release/*` needs
+no approval (that ruleset has none), so the approval there only records the
+check.
+
+Owner decision (2026-12-03): no ruleset, secret, environment or App permission
+changed. The approver App already has Pull requests write on this repository.
+The approval rests on the original's review by the owner or CodeRabbit only. A
+`release/*` fix needs no approval to merge (that ruleset asks for checks only),
+so an original that merged without either review holds here. Until a live
+forward PR has run, nothing here is verified end to end (#573).
 
 ### The release App
 
@@ -753,16 +1087,27 @@ ivy repository, so it is an ordinary artifact to Gradle).
   | Host | Binaryen | Node |
   |---|---|---|
   | macOS arm64 | hand-verified (#849), also resolved by the macOS leg | the macOS leg |
-  | macOS x86_64 | hand-verified (#850) | hand-verified (#850) |
+  | macOS x86_64 | hand-verified (#850); Wasm distribution built under Rosetta (#859); the Intel macOS leg resolves it (#1157) | 26.2.0: hand-verified (#850), Wasm distribution built under Rosetta (#859); 24.16.0: hand-verified (#850), JS lane run under Rosetta (#859) |
   | Linux x86_64 | official release asset (#836), also resolved by the Linux leg | the Linux leg |
-  | Linux aarch64 | hand-verified (#850) | hand-verified (#850) |
+  | Linux aarch64 | hand-verified (#850); downloaded and verified by a Wasm distribution run in a linux/arm64 container, optimizer not executed (#859) | 26.2.0: hand-verified (#850), downloaded and verified by the same run (#859); 24.16.0: hand-verified (#850), JS lane run in a linux/arm64 container (#859) |
   | Windows x86_64 | official release asset (#836), also resolved by the Windows leg | the Windows leg |
 
-  Two things are recorded here and they are different. **Provenance:** an entry whose origin says "Hand-verified" or "Official … release" was computed from the downloaded archive and matched to GitHub's asset digest (Binaryen) or the release's `SHASUMS256.txt` (Node). `--prune` keeps it, and Gradle does not rewrite an entry that is already in the file. Once an entry is removed, a leg writes a replacement from whatever it downloads, without comparing it to anything, so never remove one without re-verifying it. **Coverage:** a host is exercised only when a leg resolves its archive and CI runs the build on it. Every leg runs the Binaryen optimize task, so the macOS arm64 and Linux and Windows x86_64 Binaryen entries are both retained and resolved by CI. macOS x86_64 and Linux aarch64 are not CI hosts, so nothing has built on them yet and they are unproven (#859).
+  "Leg" here is one of the regeneration legs of `gradle-verification.yml` (macOS arm64, Linux x86_64, Windows x86_64, and the Intel macOS Wasm lane, #1157), which run only on a Dependabot Gradle PR or a dispatch. Two things are recorded here and they are different.
+
+  **Provenance:** `scripts/gradle/check-hand-verified.py` counts every checksum whose origin is not `Generated by Gradle` as hand-verified, whatever its group. Today those are the Binaryen entries (origin `Official GitHub release asset version_130, …`, matched to GitHub's asset digest) and the Node entries (origin `Official nodejs.org tarball, …`, matched to the release's `SHASUMS256.txt`), each computed from the downloaded archive. `--prune` keeps a hand-verified entry only while `scripts/gradle/hand-verified-pins.txt` lists its component's version; once the version leaves the pins, `--prune` removes it. When Gradle writes the metadata and a downloaded archive's digest differs from the entry already in the file, it keeps the entry and adds the downloaded digest under it as `<also-trust>` instead of failing (observed with a Maven artifact). `update-verification.sh` fails when its write run changed what an existing entry trusts, an added `also-trust` or a replaced value, and names the entry (`scripts/gradle/check-pins-kept.py`, #1402). The push job of `gradle-verification.yml` also refuses any `also-trust`. Once an entry is removed, a leg that resolves that archive writes a replacement from whatever it downloads, without comparing it to anything. For macOS x86_64 that leg is the Intel macOS leg (#1157), whose Binaryen and Node setup runs with checksum writing on. Its strict run afterwards only checks the archive against the entry the same leg just wrote from that download, so a written entry says nothing about provenance until it is compared with the publisher's digest (the block below). For Linux aarch64 nothing writes one at all. Never remove one without re-verifying it.
+
+  **Coverage:** CI's `web-distribution` job builds the production Wasm on Linux x86_64 only. Each leg runs the Binaryen optimize task, so the legs resolve the macOS arm64, Linux x86_64 and Windows x86_64 Binaryen archives. macOS x86_64 is a CI host only for the Intel macOS leg (#1157), which runs the Wasm lane alone (`UPDATE_VERIFICATION_LANES=wasm`) and verifies its downloads in a run without `--write-verification-metadata`. Linux aarch64 is not a CI host. On each, two runs were made once by hand, with strict verification from an empty Gradle home (#859). The first was `:app:webApp:wasmJsBrowserDistribution`, which downloaded and verified Binaryen 130 and Node 26.2.0. On macOS x86_64 (an x86_64 JDK under Rosetta) it built the distribution. In the linux/arm64 container the distribution task was up to date from an earlier run in the same build directory, so that run verified both downloads but did not execute the optimizer. The second was `:kotlinNodeJsSetup :kotlinNpmInstall :app:webApp:jsBrowserDevelopmentWebpack`, which downloaded and verified Node 24.16.0, ran npm install and built the JS bundle. The extracted binary reports `v24.16.0` on each host. No test or lint task ran on either host. The manual block below only compares digests with the publisher's and does not build with them.
+
+  **Pins:** `scripts/gradle/hand-verified-pins.txt` records the Kotlin version and the tool versions those checksums were checked against. `check-hand-verified.py` runs in CI (`scripts/gradle/test/verification-test.sh`) and at the end of `update-verification.sh`. It fails when the pins' `kotlin` line differs from `gradle/libs.versions.toml`, or when a hand-verified checksum's version is not in the pins. It compares version strings only. It does not check that the pinned versions are the ones the plugin downloads, or that a pinned version has entries for the hosts outside CI (#1401).
+
+  **Host requirement:** a bare Linux image needs `libatomic1` (apt) for Node 26.2.0's Wasm tooling, on both aarch64 and x86_64. Without it the checksum passes and the run fails at execution (`libatomic.so.1`, #870, #874). GitHub's ubuntu runners have it.
 
   **Unsupported:** Windows on ARM. The plugin asks for `binaryen-130-aarch64-windows.tar.gz`, but the release publishes `arm64-windows`, so the download 404s (#860). 32-bit x86 hosts map to a name no release publishes (`x86_86`).
-- **After a Binaryen or Node version bump,** add the macOS x86_64 and Linux aarch64
-  entries by hand, because no leg writes them (#859). Set the versions once, then run
+- **After a Binaryen or Node version bump,** add the Linux aarch64 entries by hand,
+  because no leg writes them (#859), and check the macOS x86_64 ones the same way. The
+  Intel macOS leg (#1157) writes those from its own download when they are missing, and
+  a written entry only proves Gradle saw that archive, not that the publisher shipped
+  it. Add them by hand too if you run no leg. Set the versions once, then run
   this block. It downloads the four archives into a fresh directory outside the repo,
   and prints each one's SHA-256 beside the value the publisher lists for it:
 
@@ -788,7 +1133,7 @@ ivy repository, so it is an ordinary artifact to Gradle).
   `node-$NODE-linux-arm64.tar.gz`. Compare the computed value with the entry the file
   already holds, if there is one, for example
   `grep -A1 "<artifact name=\"binaryen-$BINARYEN-x86_64-macos.tar.gz\">" gradle/verification-metadata.xml`.
-  A missing entry goes in its component, in the same CRLF file, as:
+  A missing entry goes in its component, in the same LF file, as:
 
   ```xml
   <artifact name="binaryen-130-x86_64-macos.tar.gz">
@@ -804,30 +1149,82 @@ ivy repository, so it is an ordinary artifact to Gradle).
   `kotlin-js-store/yarn.lock`, which CI already checks is current), the JDK and
   Gradle wrapper (the wrapper has its own SHA-256 in `gradle-wrapper.properties`),
   and GitHub Actions (pinned to commit SHAs).
+- **After a Kotlin bump** (a Dependabot toolchain patch included), the pins decide what
+  `check-hand-verified.py` accepts, so verify before you edit them. First, with the new
+  `kotlin` in `gradle/libs.versions.toml`, ask the plugin which versions it will
+  download:
+
+  ```sh
+  ./gradlew -q --no-configuration-cache --dependency-verification=lenient \
+    --init-script scripts/gradle/print-tool-versions.init.gradle help
+  ```
+
+  It reads `:app:webApp`'s `kotlinWasmBinaryenSpec`, `kotlinNodeJsSpec` and
+  `kotlinWasmNodeJsSpec` after configuration; it downloads no Binaryen or Node archive and
+  writes nothing to `gradle/verification-metadata.xml`. With Kotlin 2.4.21
+  it prints `com.github.webassembly:binaryen 130`, `org.nodejs:node 24.16.0` (JS lanes)
+  and `org.nodejs:node 26.2.0` (Wasm lanes), then Gradle's `help` text; with the
+  catalog set to 2.4.0 it printed 125, 24.10.0 and 25.0.0. `lenient` is needed because
+  the new plugin's own jars have no checksums yet (strict, configuration fails with
+  "Dependency verification failed"); it runs that plugin unverified, as a regeneration
+  does. Do not read the versions off a regeneration's diff: a version whose checksum is
+  already in the file adds no line. If the three versions are the ones the pins list,
+  change only the `kotlin` line. If one moved, replace that line in the pins, add the
+  new version's macOS x86_64 and Linux aarch64 entries with the block above, and change
+  the `kotlin` line last. Then the old version's entries fail the check until a
+  `--prune` removes them. Changing only the `kotlin` line makes the check pass with the
+  old tool pins even when the defaults moved, and leaves the new version with no entry
+  for those two hosts (#1401). Run on 2026-12-10: the command above at 2.4.21 and 2.4.0,
+  the block above for Binaryen 130 and Node 24.16.0 and 26.2.0 (every computed digest
+  equals the published one and the file's entry), and the checker against each pins
+  edit. Not run: a full Kotlin bump through the three regeneration legs.
+- **Pins before any `--prune`:** `check-hand-verified.py --prune` removes every
+  hand-verified checksum whose version the pins do not list, so an entry added for a
+  version not yet pinned is lost. It prunes even when the `kotlin` line does not match,
+  then fails, and `update-verification.sh --prune` stops there, before stripping or
+  running Gradle. Without `--prune` an unpinned entry fails the check instead. Once the
+  pins drop a version, its old hand-verified entries fail the check until a `--prune`
+  removes them.
 - **Regenerating:** `scripts/gradle/update-verification.sh` resolves every
   configuration (`scripts/gradle/resolve-all.init.gradle.kts`) and runs every CI lane.
-  Run it on **all three** hosts in turn, macOS, then Linux, then Windows, each starting
+  Run it on **all three** hosts in turn, macOS, then Linux, then Windows, and then the Intel macOS Wasm lane (#1157), each starting
   from the file the previous one wrote: some artifacts are chosen by the host (aapt2,
   Skiko's runtime, the Kotlin/Native toolchain), and the iOS lanes only resolve on
-  macOS. It only adds. `--prune` drops the checksums Gradle wrote (through
-  `scripts/gradle/strip-generated-checksums.py`) and keeps the hand-verified ones, so
-  the three-host order is mandatory after a prune: a macOS-only prune drops the Linux and
-  Windows checksums and fails those lanes. Hand-verified entries are not expired by a
-  version bump; remove them by hand (#859). By hand, the easy way is
-  `gh workflow run gradle-verification.yml --ref <feature-branch>`, which runs the three
+  macOS. It only adds, and it fails, naming the entry, when its write run changed what an
+  existing checksum trusts (an `also-trust` added or a value replaced, #1402). `--prune` first removes the hand-verified checksums whose version
+  the pins do not list (`check-hand-verified.py --prune`), then drops every checksum
+  Gradle wrote (through `scripts/gradle/strip-generated-checksums.py`). It keeps only the
+  hand-verified entries for pinned versions, so the host order is mandatory after a
+  prune: a macOS-only prune drops the Linux and Windows checksums and fails those lanes.
+  A version bump removes nothing by itself: the old version's hand-verified entries stay
+  until a `--prune` runs after the pins drop it (#859). By hand, the easy way is
+  `gh workflow run gradle-verification.yml --ref <feature-branch>`, which runs the four
   legs; it refuses `develop`, `main`, `release/*` and `hotfix/*`, because the push job's
   App can bypass those branches' rulesets. Fix their checksums through a PR. It is also
   how a Dependabot PR that a maintainer reopened is regenerated: the automatic run
   starts only for Dependabot's own events. A lane CI adds that resolves something new belongs
   in that script, or CI fails on a missing checksum.
-- **A Dependabot bump** regenerates the file by itself:
+- **A Dependabot bump** regenerates the file by itself, unless it moves Kotlin:
   `.github/workflows/gradle-verification.yml` runs the script on `dependabot/gradle/*`
   PRs and pushes the new checksums as a commit, so a reviewer reads the added lines.
+  A bump that moves Kotlin fails the macOS leg at the script's final check, after
+  Gradle has written the checksums but before the upload, so nothing is pushed and CI's
+  `verification-test.sh` fails too. Follow "After a Kotlin bump" on its branch, then
+  regenerate with a dispatch (#1401).
   The legs that run the build hold no secrets; a separate job with an App token
   scoped to `contents: write` commits the result and runs no repository code. It
   commits only checksum **additions**: the `<configuration>` block (the verification
   policy) must be unchanged, every existing checksum kept, and each new entry shaped
   as Gradle writes it, so a build that tried to write a trust-all rule fails the job.
+  The regeneration also runs `kotlinUpgradeYarnLock` and `kotlinWasmUpgradeYarnLock` before
+  any task that reads a lock (a webpack task depends on its store check), and the push commits the two `kotlin-js-store` Yarn locks they rewrite
+  with the checksums, so a Dependabot bump that moves an npm lock arrives green (#1180).
+  The job accepts a lock only if every line is one yarn v1 writes for a registry package:
+  semver ranges or dist tags in keys and dependencies (no URL, git remote, GitHub shorthand
+  or `file:`/`link:`/`portal:`/`workspace:`/`npm:` source), and a `resolved` tarball on
+  `https://registry.yarnpkg.com` that is the entry's own package at its own `version`. A
+  line outside that passes only if the checked-in lock already holds it verbatim (the
+  local SQL.js worker's `file:` entry). Any other form fails the job, closed.
   Removing stale entries is a person's job (`--prune`, by hand, in a reviewed PR).
   **Owner setup, once:** copy `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` into
   Settings → Secrets and variables → **Dependabot** (Dependabot-triggered runs cannot
@@ -889,8 +1286,9 @@ The decisions behind it:
   release permission on `com.codingpit.muviss`).
 - The Play account is a personal one created before November 2023, so the
   12-tester / 14-day closed-test requirement does not apply.
-- v1 is **local-only** (ADR 0024): sync stays compiled out, as the comment in
-  `android-release-build.yml` already insists.
+- v1 is **local-only** (ADR 0024). Release builds carry sync since #1158, but it
+  stays switched off remotely, and unconfigured while the Supabase secrets are
+  unset (§12).
 
 ### The GitHub Release (issue #45)
 
@@ -911,8 +1309,8 @@ workflow-artifact limit.
   than a partial one.
 
 The notes say plainly that the desktop installers are unsigned (#39, #179),
-that the `.aab` is not directly installable, and that sync is compiled out of
-release builds (ADR 0018).
+that the `.aab` is not directly installable, and that sync and co-watch are
+switched off (ADR 0018).
 
 ## 6. OSS attribution / license report
 
@@ -973,6 +1371,16 @@ generation, so the build stops and asks for a decision rather than widening the
 screen. `Apache-2.0` alongside `LGPL-2.1-or-later` (JNA, dual-licensed, #826) is
 the case that uses the second record today.
 
+**JNA licence choice (the owner's decision, 2026-12-04, #826).** The desktop
+runtime uses `net.java.dev.jna:jna` and `net.java.dev.jna:jna-platform` under
+the **Apache-2.0** election of their dual licence. The Licenses screen keeps
+showing both records (Apache-2.0 and LGPL-2.1-or-later), so the attribution is
+complete either way. Nothing else changes: JNA stays in the desktop runtime, and
+the list stays as it is. If JNA is ever dropped, regenerate the list
+(`./gradlew :app:androidApp:regenerateOssLicenses`) so its entries go with it,
+run `verifyOssLicenses` to confirm the list matches the reports, and remove this
+paragraph in the same PR. The verifier itself needs no change.
+
 To refresh the list after a dependency change:
 
 ```bash
@@ -981,8 +1389,8 @@ git diff feature/settings/domain/src/commonMain/kotlin/com/codingpit/muviss/feat
 ```
 
 If the regeneration also changes `gradle/verification-metadata.xml` (a new
-artifact on some target), keep the file's CRLF line endings: Gradle writes LF,
-and a whole-file diff hides the real change.
+artifact on some target), the file stays LF whatever host wrote it (`.gitattributes`,
+#861), so the diff shows only the real change.
 
 Commit the rewritten file with the dependency change. The generated entries
 come from the reports' names and licences exactly as licensee gives them; the
@@ -1743,8 +2151,10 @@ PR. What CI cannot show is behaviour on a signed device, so expect to adjust:
 
 ## 12. Remote config (ConfigCat) — EPIC 45 / issue #297
 
-Remote Config (ADR 0026) serves two values without a release: `byokEnabled`
-and `tmdbFallbackReadToken`. It is **off until you create the product**: a
+Remote Config (ADR 0026) serves values without a release. The full set is
+`RemoteValues` in `:core:common`: among them `byokEnabled`,
+`tmdbFallbackReadToken`, and the sync switches `syncEnabled` and
+`coWatchEnabled` (booleans, default `false`, #1158). It is **off until you create the product**: a
 build with a blank `CONFIGCAT_SDK_KEY` binds a defaults-only implementation
 that never makes a request, which is what every local, CI and current release
 build does.
@@ -1779,6 +2189,14 @@ secret than the one in the APK — the point is rotation, not secrecy. Set it ba
 `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` already describe the request
 (it exposes the device IP to ConfigCat and sends nothing about the user), so
 setting the secret needs no further copy change.
+
+**Sync switches** (#1158): `syncEnabled` and `coWatchEnabled`. Release builds
+read them as off until the config serves `true`. An install fetches the config
+only on a foreground at least an hour after its previous attempt, so a change
+can take longer than an hour to reach a device, and longer still if a fetch
+fails; background workers use the stored copy and never fetch. Release builds only contain sync when the
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets are set, and those are added only
+after `docs/PRIVACY.md` and `docs/store/DATA_SAFETY.md` describe sync.
 
 ## 13. Feature Request form (Tally) — EPIC 53 / issue #447
 

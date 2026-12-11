@@ -205,11 +205,14 @@ jobs:
           # cut is the answer, not a hold, and nothing is cut twice.
           SLOT_CUT="$(scripts/release/release-issue.sh cut-in-slot "$SCHED")"
           if [ -n "$SLOT_CUT" ]; then
+            # A retry after a failed issue creation (#1250) finds its own branch here with no issue: that issue is made
+            # now. ensure does nothing when the issue already exists.
+            scripts/release/release-issue.sh ensure "$SLOT_CUT" "$(scripts/release/release-issue.sh cut-date "$SLOT_CUT")" "$SCHED"
             echo "Release train $(date -u +%F): the $SCHED slot already cut release/$SLOT_CUT; nothing to do." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          # Adopt an open release branch that has no release issue yet, unless it
+          # Adopt an open release branch that has no release issue yet (its issue is marked adopted, #1178), unless it
           # was cut before staged releases: its RCs carry commit-count
           # versionCodes and its own release.yml promotes internal → production
           # behind the approval, so the Sunday step cannot walk it. It ships by
@@ -222,7 +225,7 @@ jobs:
               LEGACY="$LEGACY $v"
               continue
             fi
-            scripts/release/release-issue.sh ensure "$v" "$(scripts/release/release-issue.sh cut-date "$v")"
+            scripts/release/release-issue.sh adopt "$v"
           done
 
           # The stagger rule (ADR 0030): a version still in internal holds the cut.
@@ -254,8 +257,8 @@ jobs:
 
           # --stagger-checked: the hold above is the stagger rule; start-release.sh
           # would otherwise refuse while any release branch is open.
-          scripts/release/start-release.sh "$VERSION" --stagger-checked
-          scripts/release/release-issue.sh ensure "$VERSION"
+          scripts/release/start-release.sh "$VERSION" --stagger-checked --slot "$SCHED"
+          scripts/release/release-issue.sh ensure "$VERSION" "" "$SCHED"
           echo "Release train $(date -u +%F): cut \`release/$VERSION\`, milestone and issue created." >> "$GITHUB_STEP_SUMMARY"
 
           # A blocked-train issue is resolved once a train runs again.
