@@ -1,3 +1,5 @@
+import java.io.File
+
 /**
  * The runtime dependencies licensee cannot see (#825): the npm packages the web bundle ships and the iOS native SDK the
  * app links. licensee reads Maven artifacts only, so `OssLicenses.kt`'s generated section never names them.
@@ -12,7 +14,8 @@
  *   SQLDelight version `gradle/libs.versions.toml` pins, so that upstream's Apache-2.0 entry is listed too.
  * - **iOS**: Sentry Cocoa, the only native SDK, fetched by `:app:shared`'s `sentryCocoa` configuration at the version
  *   `gradle/libs.versions.toml` pins. The app has no Swift Package Manager or CocoaPods dependencies (checked in
- *   `app/iosApp`'s project file and the absence of a Podfile).
+ *   `app/iosApp`'s project file and the absence of a Podfile); [unattributedNativePackages] fails the build if either
+ *   appears.
  *
  * Each expected package is an entry in the hand-written tail of `OssLicenses.kt` with its version in the artifact id
  * (`npm:sql.js@1.17.0`), so a version bump is a drift to re-verify, the way a regenerated Maven report is. The licence
@@ -55,7 +58,7 @@ object OssNonMavenLicenses {
     }
 
     private val tailEntryRegex = Regex(
-        """OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
+        """(?m)^[ \t]*OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
     )
 
     /** The npm packages every target runs, deduplicated, sorted. First-party `file:` links are not third-party code. */
@@ -135,6 +138,36 @@ object OssNonMavenLicenses {
         return "About > Licenses does not cover the npm and iOS runtime dependencies: ${parts.joinToString("; ")}. " +
             "Add or correct the entries in the hand-written tail of OssLicenses.kt, verifying each licence from the " +
             "package itself (docs/RELEASING.md item 6)."
+    }
+
+    /** The files that declare a native package manager (SwiftPM, CocoaPods, Carthage) under the iOS project directory. */
+    private val NATIVE_PACKAGE_FILE_NAMES = setOf("Package.resolved", "Podfile", "Podfile.lock", "Cartfile", "Cartfile.resolved")
+
+    /** The `project.pbxproj` markers of a Swift package reference or product dependency. */
+    private val SWIFT_PACKAGE_MARKERS = listOf("XCRemoteSwiftPackageReference", "XCLocalSwiftPackageReference", "XCSwiftPackageProductDependency")
+
+    /**
+     * Native package-manager declarations under [iosDir], as paths relative to it. The iOS app's native SDKs are fetched
+     * by Gradle, so this list must stay empty: a SwiftPM or CocoaPods dependency would ship code that [expectedKeys]
+     * does not name, and the check would pass it silently. Build output is skipped.
+     */
+    fun unattributedNativePackages(iosDir: File): List<String> {
+        if (!iosDir.isDirectory) return emptyList()
+        val findings = mutableListOf<String>()
+        iosDir.walkTopDown()
+            .onEnter { it.name != "DerivedData" && it.name != "build" }
+            .filter { it.isFile }
+            .forEach { file ->
+                val relative = file.relativeTo(iosDir).invariantSeparatorsPath
+                when {
+                    file.name in NATIVE_PACKAGE_FILE_NAMES -> findings += relative
+                    file.name == "project.pbxproj" -> {
+                        val text = file.readText()
+                        SWIFT_PACKAGE_MARKERS.filter { it in text }.forEach { findings += "$relative ($it)" }
+                    }
+                }
+            }
+        return findings.sorted()
     }
 
     /** `sqldelight` from the version catalogue: the version the vendored worker was taken from (`sqldelightVersion`). */

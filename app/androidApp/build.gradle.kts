@@ -195,6 +195,7 @@ val webNpmTargets = listOf(
 val sentryBrowserSdkSource =
     rootProject.file("core/common/src/webMain/kotlin/com/codingpit/muviss/core/common/crash/WebCrashBackend.kt")
 val versionCatalog = rootProject.file("gradle/libs.versions.toml")
+val iosProjectDir = rootProject.file("app/iosApp")
 
 val verifyOssLicenses = tasks.register("verifyOssLicenses") {
     group = "verification"
@@ -211,12 +212,14 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
     }
     inputs.file(sentryBrowserSdkSource)
     inputs.file(versionCatalog)
+    inputs.dir(iosProjectDir)
     inputs.file(ossLicensesSource)
     val reports = ossLicenseReportFiles
     val source = ossLicensesSource.asFile
     val npmTargets = webNpmTargets.map { Triple(it.label, it.generatedPackageJson, it.yarnLock) }
     val sentryBrowserSource = sentryBrowserSdkSource
     val catalog = versionCatalog
+    val iosDir = iosProjectDir
     doLast {
         val drift = OssLicensesList.drift(reports.map { (label, file) -> OssLicensesList.Report(label, file.readText()) }, source.readText())
         check(drift.isEmpty) { OssLicensesList.failureMessage(drift) }
@@ -233,6 +236,11 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
             sqlDelightVersion = OssNonMavenLicenses.sqlDelightVersion(catalog.readText()),
             cocoaVersion = OssNonMavenLicenses.cocoaVersion(catalog.readText()),
         )
+        val nativePackages = OssNonMavenLicenses.unattributedNativePackages(iosDir)
+        check(nativePackages.isEmpty()) {
+            "The iOS project declares native package-manager dependencies that About > Licenses cannot attribute yet " +
+                "(#825): ${nativePackages.joinToString()}. Remove them, or extend OssNonMavenLicenses first."
+        }
         val nonMaven = OssNonMavenLicenses.drift(expected, source.readText())
         check(nonMaven.isEmpty) { OssNonMavenLicenses.failureMessage(nonMaven) }
         logger.lifecycle("About > Licenses covers ${expected.size} npm and iOS runtime packages (#825)")

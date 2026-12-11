@@ -1,3 +1,5 @@
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -219,5 +221,65 @@ class OssNonMavenLicensesTest {
         assertEquals("9.29.2", OssNonMavenLicenses.cocoaVersion("[versions]\nsentryKmp = \"0.30.0\"\nsentryCocoa = \"9.29.2\"\n"))
         assertEquals("2.4.1", OssNonMavenLicenses.sqlDelightVersion("[versions]\nsqldelight = \"2.4.1\"\n"))
         assertEquals("11.1.0", OssNonMavenLicenses.sentryBrowserVersion("internal const val SENTRY_BROWSER_SDK_VERSION = \"11.1.0\""))
+    }
+
+    @Test
+    fun red_an_entry_commented_out_with_a_line_comment_is_missing() {
+        // Kotlin drops a `//` line from the Licenses screen, so the check must not count it as covered.
+        val commentedOut = tail(
+            npmEntry("npm", "@js-joda/core@3.2.0", "BSD 3-Clause \"New\" or \"Revised\" License"),
+            "//" + npmEntry("npm", "sql.js@1.17.0", "MIT"),
+            npmEntry("npm", "ws@8.23.0", "MIT"),
+            npmEntry("npm", "@scope/peer@1.2.0", "MIT"),
+            npmEntry("npm", "bufferutil@4.0.9", "MIT"),
+            npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
+            npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
+            npmEntry("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "MIT"),
+        )
+        val drift = OssNonMavenLicenses.drift(expected, commentedOut)
+        assertEquals(listOf("npm:sql.js@1.17.0"), drift.missing)
+        assertEquals(emptyList<String>(), drift.stale)
+    }
+
+    @Test
+    fun a_project_with_no_native_package_manager_files_has_nothing_unattributed() {
+        val ios = createTempDirectory("ios").toFile()
+        try {
+            File(ios, "iosApp.xcodeproj").mkdirs()
+            File(ios, "iosApp.xcodeproj/project.pbxproj").writeText("// !\$*UTF8*\$!\n{ objects = { }; }\n")
+            assertEquals(emptyList<String>(), OssNonMavenLicenses.unattributedNativePackages(ios))
+        } finally {
+            ios.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun red_a_swift_package_added_to_the_ios_project_is_reported() {
+        val ios = createTempDirectory("ios").toFile()
+        try {
+            File(ios, "iosApp.xcodeproj").mkdirs()
+            File(ios, "iosApp.xcodeproj/project.pbxproj").writeText(
+                "{ objects = { 1 = { isa = XCRemoteSwiftPackageReference; }; }; }",
+            )
+            val resolved = File(ios, "iosApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+            resolved.parentFile.mkdirs()
+            resolved.writeText("{}")
+            val findings = OssNonMavenLicenses.unattributedNativePackages(ios)
+            assertContains(findings, "iosApp.xcodeproj/project.pbxproj (XCRemoteSwiftPackageReference)")
+            assertContains(findings, "iosApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+        } finally {
+            ios.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun red_a_cocoapods_podfile_is_reported() {
+        val ios = createTempDirectory("ios").toFile()
+        try {
+            File(ios, "Podfile").writeText("pod 'Something'\n")
+            assertEquals(listOf("Podfile"), OssNonMavenLicenses.unattributedNativePackages(ios))
+        } finally {
+            ios.deleteRecursively()
+        }
     }
 }
