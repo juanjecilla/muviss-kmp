@@ -51,6 +51,9 @@ class TickAddingToLibraryUseCase(
      * and writes nothing (#1183), so the caller can say why nothing happened.
      */
     suspend operator fun invoke(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+        // Before the first suspension: Delete all data may finish during the tick, and the catalog displayed now must not
+        // be written back after it (see EpisodeCatalogCache.publish).
+        val publication = catalog.publishRequest()
         val library = collectionApi()
         val before = library.presence(mediaId).state
         if (before == LibraryState.ABSENT && details == null) return null
@@ -85,7 +88,7 @@ class TickAddingToLibraryUseCase(
             // The tick is committed by now, so a failed publish is reported and dropped: it must not discard the result
             // Detail's Undo is built from.
             if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) {
-                runCatching { catalog.publish(mediaId, details.seasons) }.reportFailure()
+                runCatching { catalog.publish(mediaId, details.seasons, publication) }.reportFailure()
             }
         }
         // A title that is not saved has no stored status, so detection judges it as incomplete when the tick has work to do.

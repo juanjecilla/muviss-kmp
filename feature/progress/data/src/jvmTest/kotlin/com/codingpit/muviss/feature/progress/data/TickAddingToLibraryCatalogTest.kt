@@ -5,6 +5,7 @@ package com.codingpit.muviss.feature.progress.data
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.collection.api.CollectionApi
@@ -103,17 +104,24 @@ class TickAddingToLibraryCatalogTest {
         override suspend fun save(mediaId: MediaId, seasons: List<Season>) = error("catalog write failed")
     }
 
-    private class Rig(clock: FakeClock, library: StubLibrary, source: EpisodeCatalogSource, saveFails: Boolean = false) {
+    private class Rig(
+        clock: FakeClock,
+        library: StubLibrary,
+        source: EpisodeCatalogSource,
+        saveFails: Boolean = false,
+        erasures: DataEraseFence = DataEraseFence(),
+        refresher: WidgetRefresher = NoOpWidgetRefresher,
+    ) {
         val database = inMemoryDatabase()
         val repository = SqlDelightProgressRepository(
             database.episodeProgressQueries,
             database.episodePlayQueries,
             TickImmediate(UnconfinedTestDispatcher()),
             clock,
-            NoOpWidgetRefresher,
+            refresher,
         )
         val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, TickImmediate(UnconfinedTestDispatcher()), clock)
-        val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), if (saveFails) SaveFailsStore(store) else store, DataEraseFence())
+        val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), if (saveFails) SaveFailsStore(store) else store, erasures)
         val tick = TickAddingToLibraryUseCase(
             repository,
             { library },
@@ -169,6 +177,20 @@ class TickAddingToLibraryCatalogTest {
         assertEquals(listOf(tick), result.written)
         assertEquals(listOf(show), library.added)
         assertEquals(setOf(tick), rig.repository.observeForMedia(show).first().filter { it.seen }.map { it.episodeId }.toSet(), "the tick is committed")
+    }
+
+    @Test
+    fun an_erase_between_the_tick_commit_and_its_publish_does_not_recreate_the_catalog() = runTest {
+        val library = StubLibrary(LibraryState.ABSENT)
+        val erasures = DataEraseFence()
+        // The widget refresh runs after the commit and before the publish, so Delete all data can land in that gap.
+        val rig = Rig(clock, library, NoNetwork, erasures = erasures, refresher = WidgetRefresher { erasures.erase { } })
+
+        val result = checkNotNull(rig.tick(show, details(listOf(season(3))), LibraryTick.Single(EpisodeId(show, 1, 2)))) { "the tick committed" }
+
+        assertEquals(listOf(EpisodeId(show, 1, 2)), result.written, "the tick itself committed before the erase")
+        assertNull(rig.store.load(listOf(show))[show], "the erase's catalog is not written back once the erase has run")
+        assertNull(rig.cache.catalogs.value[show], "and it is not published to the in-memory catalog either")
     }
 
     @Test

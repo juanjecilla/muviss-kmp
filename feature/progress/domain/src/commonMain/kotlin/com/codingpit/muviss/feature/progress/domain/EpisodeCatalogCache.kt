@@ -70,13 +70,18 @@ class EpisodeCatalogCache(
      */
     suspend fun stored(mediaId: MediaId): List<Season> = store.load(listOf(mediaId))[mediaId].orEmpty()
 
+    /** The erase count a publish of a catalog displayed now is requested under. Take it before the displaying write suspends. */
+    fun publishRequest(): DataEraseFence.Batch = erasures.batch()
+
     /**
      * Publishes [seasons] as [mediaId]'s catalog, to the stored copy and to [catalogs] in one step (ADR 0037). A catalog
      * a screen displayed reaches What's next too, so a show What's next already loaded does not keep the older one.
-     * Guarded like a fetch: a publish that lands after Delete all data is dropped.
+     * Guarded like a fetch: a publish that lands after Delete all data is dropped. [requestedAt] is the count taken
+     * before the write that displayed [seasons] began (see [publishRequest]): taking it here, after that write has
+     * suspended, would let an erase that ran in between pass the guard with the old catalog.
      */
-    suspend fun publish(mediaId: MediaId, seasons: List<Season>) {
-        erasures.guardedFetch { seasons }.write {
+    suspend fun publish(mediaId: MediaId, seasons: List<Season>, requestedAt: DataEraseFence.Batch) {
+        requestedAt.guardedFetch { seasons }.write {
             store.save(mediaId, seasons)
             _catalogs.update { it + (mediaId to seasons) }
         }
