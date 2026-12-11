@@ -38,6 +38,8 @@ data class IosWidgetRow(
     val airedCount: Int,
     /** False while the title's catalog has not arrived: the widget then says "open the app" rather than "nothing". */
     val catalogLoaded: Boolean,
+    /** Only aired specials are left (#842): no episode to tick, and the row opens the title. */
+    val specialsLeft: Boolean,
 )
 
 /**
@@ -143,6 +145,7 @@ object IosWidgetBridge : KoinComponent {
                 seenCount = item.seenCount,
                 airedCount = item.airedCount,
                 catalogLoaded = item.catalogLoaded,
+                specialsLeft = item.hasOnlySpecialsLeft,
             )
         }
         return (listOfNotNull(retainedTickRow(items, ticked, title)) + rows).take(limit)
@@ -164,6 +167,7 @@ object IosWidgetBridge : KoinComponent {
             seenCount = 0,
             airedCount = 0,
             catalogLoaded = true,
+            specialsLeft = false,
         )
     }
 
