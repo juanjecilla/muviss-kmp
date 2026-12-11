@@ -24,6 +24,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -79,6 +80,8 @@ class RecordDecisionUseCase(
     private val progressApi: ProgressApi,
     private val detailsSource: TriageDetailsSource,
     private val clock: AppClock,
+    /** The device's "Count specials toward progress" setting (ADR 0037), read once per verdict. Off unless wired. */
+    private val countSpecials: Flow<Boolean> = flowOf(false),
 ) {
     suspend operator fun invoke(summary: MediaSummary, verdict: TriageVerdict): Result<Unit> {
         require(verdict in TriageVerdict.availableFor(summary.type)) {
@@ -118,6 +121,7 @@ class RecordDecisionUseCase(
         // viewing, so the id names no row and undo leaves the person's viewing alone. Only an equal-timestamp collision
         // makes undo remove it.
         val seenBefore = progressApi.observeSeenEpisodes(mediaId).first()
+        val specialsCounted = countSpecials.first()
         val now = clock.nowEpochMs()
         // The add, the claim and the ticks are one transaction (#1076, #1154): a crash or a failure at any point leaves
         // none of them, so there is no entry without its claim and no claim without its ticks. The presence read is inside
@@ -149,8 +153,9 @@ class RecordDecisionUseCase(
                 else -> null
             }
             // SKIP and LATER plan nothing; WATCHING ticks the first aired episode, so the show derives Watching; a movie's
-            // Caught up ticks the film; a show's Caught up ticks every aired episode (ProgressApi.markAllAiredSeen's set).
-            val planned = plannedTicks(details, stored.verdict, seenBefore, clock.todayEpochDay())
+            // Caught up ticks the film; a show's Caught up ticks every aired episode, specials included only when the
+            // setting counts them (#948). Both sets are aired-only, so no unaired episode is ever ticked.
+            val planned = plannedTicks(details, stored.verdict, seenBefore, clock.todayEpochDay(), specialsCounted)
             // The viewings the ticks will carry are named now, so the claim holds the ids the ticks write (EpisodePlay.idOf).
             repository.record(
                 stored.copy(
@@ -179,7 +184,13 @@ class RecordDecisionUseCase(
      * The episodes a verdict is about to tick, minus those already seen. Mirrors what [apply] writes: the first
      * aired episode for Watching, the movie tick, or every aired episode for a show's Caught up.
      */
-    private fun plannedTicks(details: MediaDetails, verdict: TriageVerdict, seenBefore: Set<EpisodeId>, today: Long): List<EpisodeId> {
+    private fun plannedTicks(
+        details: MediaDetails,
+        verdict: TriageVerdict,
+        seenBefore: Set<EpisodeId>,
+        today: Long,
+        specialsCounted: Boolean,
+    ): List<EpisodeId> {
         val candidates = when (verdict) {
             TriageVerdict.SKIP, TriageVerdict.LATER -> emptyList()
 
@@ -188,8 +199,9 @@ class RecordDecisionUseCase(
             TriageVerdict.CAUGHT_UP -> when (details.type) {
                 MediaType.MOVIE -> listOf(EpisodeId.forMovie(details.id))
 
-                // Regular seasons only, so a caught-up verdict never ticks a special (ADR 0038). #948 owns whether it should.
-                MediaType.TV -> EpisodeOrdering.airedBy(details.regularSeasons(), today)
+                // Regular seasons, plus specials when the setting counts them (#948). EpisodeOrdering.airedBy drops an
+                // undated episode, so an undated special is never ticked. Setting off leaves specials unseen (ADR 0038).
+                MediaType.TV -> EpisodeOrdering.airedBy(if (specialsCounted) details.seasons else details.regularSeasons(), today)
             }
         }
         return candidates.filterNot { it in seenBefore }
