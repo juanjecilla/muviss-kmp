@@ -202,7 +202,9 @@ class SqlDelightProgressRepository(
     override suspend fun <T> inTransaction(block: suspend () -> T): T = mutate {
         val transaction: suspend () -> T = { queries.transactionWithResult { withContext(OpenTransaction()) { block() } } }
         // Pinned to one thread, so a cancellation that resumes the body cannot end the transaction on another one (#1406).
-        dispatchers.transactions?.runInTransaction(transaction) ?: transaction()
+        // Not `?:`: a body may legitimately return null, and the fallback would then run it a second time.
+        val pinned = dispatchers.transactions
+        if (pinned == null) transaction() else pinned.runInTransaction(transaction)
     }
 
     /**
