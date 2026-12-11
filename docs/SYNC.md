@@ -720,7 +720,9 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the
   library, the sync cursors and the `syncState` row, so the next sign-in is a
   first sync with nothing to ask about. The person must be told before this
-  runs: the confirmation copy is the calling UI's (none exists yet).
+  runs, and the confirmation must say whether the library on this device is
+  theirs (erased) or another account's (kept): the copy is the calling UI's
+  (none exists yet). Tracked for the UI in a follow-up issue.
   Before the request goes out, a library that never synced is adopted by the
   account that asked (owner recorded, every row marked for upload: what its
   first sync would do), so the library has an owner on disk whatever happens

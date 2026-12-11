@@ -121,8 +121,8 @@ failed call leaves the library's data alone (it can still sign the device out,
 if renewing the session finds the refresh token rejected). A library that never
 synced is adopted by the account before the call, as its first sync would be,
 so a process killed after the server confirms cannot leave a library with no
-owner for the next sign-in to take. The confirmation says so before the
-call. If the server confirmed and the erase then fails, the account is still
+owner for the next sign-in to take. The confirmation says which library the
+call erases, before it is made. If the server confirmed and the erase then fails, the account is still
 gone, so the outcome says that (`DeletedLocalDataNotErased`) rather than
 reporting a failure the person would retry against an account that no longer
 exists. Cancelling the caller once the server has confirmed does not stop the

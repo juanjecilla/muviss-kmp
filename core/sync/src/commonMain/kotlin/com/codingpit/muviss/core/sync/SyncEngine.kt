@@ -443,9 +443,10 @@ class SyncEngine(
      * push can race it into a 409 on the vanished user.
      *
      * When the library belongs to the deleted account, it is **erased**, and the
-     * person is told so before this is called (the confirmation copy belongs to
-     * the UI that calls it). The erasure is the injected [AccountLocalDataEraser],
-     * which is Settings' "Delete all data", so the two cannot drift apart.
+     * person must be told before this is called, and the confirmation must say
+     * which library it erases (the confirmation copy belongs to the UI that
+     * calls it). The erasure is the injected [AccountLocalDataEraser], which is
+     * Settings' "Delete all data", so the two cannot drift apart.
      *
      * When the library belongs to a different account (signed in over it and
      * not yet resolved), nothing local is erased and the library keeps its
