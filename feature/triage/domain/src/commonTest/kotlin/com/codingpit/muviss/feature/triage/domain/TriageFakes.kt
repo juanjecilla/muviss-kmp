@@ -97,12 +97,19 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
     /** Runs before [removeIfAddedAt] checks the stamp, so a test can change the entry between the decision and the remove (#1213). */
     var beforeConditionalRemove: (suspend () -> Unit)? = null
 
-    /** Mirrors the single-statement conditional delete: the live entry is removed only when its stamp still matches. */
+    /** Whether the person has a live viewing of [mediaId] at or after the given time; the real statement reads the play table. */
+    var viewedSince: (suspend (MediaId, Long) -> Boolean)? = null
+
+    /**
+     * Mirrors the single-statement conditional delete: the live entry is removed only when its stamp still matches and no
+     * viewing is at or after [unlessWatchedSinceEpochMs]. Like the real one, it answers `true` when the stamp matched.
+     */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean {
         beforeConditionalRemove?.invoke()
         val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
         if (current.addedAtEpochMs != addedAtEpochMs) return false
         failRemove?.let { throw it }
+        if (viewedSince?.invoke(mediaId, unlessWatchedSinceEpochMs) == true) return true
         removed += mediaId
         summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
         return true

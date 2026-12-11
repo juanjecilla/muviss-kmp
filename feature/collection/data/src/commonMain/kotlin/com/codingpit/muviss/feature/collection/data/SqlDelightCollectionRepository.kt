@@ -192,12 +192,22 @@ class SqlDelightCollectionRepository(
      * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
      * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
      * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
+     *
+     * A live viewing of the title at or after [unlessWatchedSinceEpochMs] keeps the entry. That check is in the same
+     * UPDATE as the remove (#1252), so a viewing landing after the read is still seen; the return value does not report it.
      */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean = withContext(dispatchers.io) {
         val id = mediaId.toString()
         val live = queries.selectById(id).awaitAsOneOrNull()
             ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
-        if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
+        if (live) {
+            queries.softDeleteIfAddedAt(
+                now = clock.nowEpochMs(),
+                mediaId = id,
+                addedAtEpochMs = addedAtEpochMs,
+                unlessWatchedSinceEpochMs = unlessWatchedSinceEpochMs,
+            )
+        }
         live
     }
 
