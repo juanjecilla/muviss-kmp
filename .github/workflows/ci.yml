@@ -110,9 +110,10 @@ jobs:
             scripts/ci/check-migration-order.sh --push "$BEFORE_SHA"
           fi
 
+      # Pinned like supabase-dev.yml (#1383): bump it deliberately.
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
-          version: latest
+          version: 3.5.0
 
       # A fresh start applies supabase/migrations in order, so this is also
       # the check that the migration chain runs on an empty database.
