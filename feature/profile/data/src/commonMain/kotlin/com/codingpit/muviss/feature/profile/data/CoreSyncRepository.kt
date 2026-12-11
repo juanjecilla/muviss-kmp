@@ -12,6 +12,7 @@ import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncFailureReason
 import com.codingpit.muviss.core.sync.SyncOutcome
+import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.belongsToAnotherAccountThan
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
 import com.codingpit.muviss.feature.profile.domain.AutomaticSyncMode
@@ -22,9 +23,12 @@ import com.codingpit.muviss.feature.profile.domain.SyncOutcomeSummary
 import com.codingpit.muviss.feature.profile.domain.SyncProvider
 import com.codingpit.muviss.feature.profile.domain.SyncRepository
 import com.codingpit.muviss.feature.profile.domain.SyncStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 /**
@@ -46,6 +50,7 @@ class CoreSyncRepository(
     private val flags: FeatureFlags,
     private val coordinator: SyncCoordinator,
     override val automaticSyncMode: AutomaticSyncMode = platformAutomaticSyncMode(),
+    private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) : SyncRepository {
 
     override val isAvailable: Boolean get() = availability.isConfigured()
@@ -63,14 +68,18 @@ class CoreSyncRepository(
      * never a paywall with no way past it. Locked is for a signed-in account
      * without a grant, and carries its email so signing out stays reachable.
      */
-    override fun observeAccount(): Flow<SyncAccountState> = combine(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeAccount(): Flow<SyncAccountState> = syncSwitch.enabled.flatMapLatest { on ->
+        // Off, the entitlement is not even collected: learning it asks the server (#1158).
+        if (isAvailable && on) observeAvailableAccount() else flowOf(SyncAccountState.Unavailable)
+    }.distinctUntilChanged()
+
+    private fun observeAvailableAccount(): Flow<SyncAccountState> = combine(
         backend.session,
         entitlements.entitlement,
         engine.observeStatus(),
     ) { session, entitlement, status ->
         when {
-            !isAvailable -> SyncAccountState.Unavailable
-
             // A dead session is a sign-out nobody chose. The failure it left
             // behind is what tells the two apart; an explicit sign-out clears it.
             session == null && status.lastFailure == SyncFailureReason.Unauthorised -> SyncAccountState.SessionExpired
@@ -81,7 +90,7 @@ class CoreSyncRepository(
 
             else -> SyncAccountState.SignedIn(session.email)
         }
-    }.distinctUntilChanged()
+    }
 
     override fun observeAutomaticSync(): Flow<Boolean> = flags.syncAutomatically
 
@@ -100,12 +109,12 @@ class CoreSyncRepository(
         }
     }
 
-    override fun observeSyncStatus(): Flow<SyncStatus> = combine(engine.observeStatus(), backend.session) { snapshot, session ->
+    override fun observeSyncStatus(): Flow<SyncStatus> = combine(engine.observeStatus(), backend.session, syncSwitch.enabled) { snapshot, session, on ->
         SyncStatus(
             lastSyncedAtEpochMs = snapshot.lastSyncedAtEpochMs,
             pendingChanges = snapshot.pendingChanges,
             lastFailure = snapshot.lastFailure?.toDomain(),
-            accountChanged = snapshot.belongsToAnotherAccountThan(session),
+            accountChanged = on && snapshot.belongsToAnotherAccountThan(session),
         )
     }.distinctUntilChanged()
 
