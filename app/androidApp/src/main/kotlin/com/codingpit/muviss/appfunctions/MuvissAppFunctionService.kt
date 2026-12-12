@@ -5,6 +5,7 @@ import androidx.appfunctions.AppFunctionDeclaration
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -29,7 +30,10 @@ abstract class BaseMuvissAppFunctionService :
     private val collection: CollectionApi by inject()
     private val providers: MetadataProviderRegistry by inject()
     private val clock: AppClock by inject()
-    private val library: AppFunctionLibrary by lazy { AppFunctionLibrary(progress, collection, providers, clock) }
+    private val featureFlags: FeatureFlags by inject()
+    private val library: AppFunctionLibrary by lazy {
+        AppFunctionLibrary(progress, collection, providers, clock, featureFlags.specialsLeftInAssistant)
+    }
 
     /**
      * Lists the titles the user is part-way through, each with its next unseen aired episode, in the order

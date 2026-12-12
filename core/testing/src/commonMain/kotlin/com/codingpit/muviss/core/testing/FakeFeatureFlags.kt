@@ -24,6 +24,8 @@ class FakeFeatureFlags(byokEnabled: Boolean = false) : FeatureFlags {
     override val triageSnoozePlacement = MutableStateFlow(SnoozePlacement.DEFAULT)
     override val completionPromptEnabled = MutableStateFlow(true)
     override val countSpecialsTowardProgress = MutableStateFlow(false)
+    override val showSpecialsLeft = MutableStateFlow(true)
+    override val specialsLeftInAssistant = MutableStateFlow(false)
 
     override suspend fun setTriageControlScheme(scheme: TriageControlScheme) {
         triageControlScheme.value = scheme
@@ -59,5 +61,13 @@ class FakeFeatureFlags(byokEnabled: Boolean = false) : FeatureFlags {
 
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) {
         countSpecialsTowardProgress.value = enabled
+    }
+
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) {
+        showSpecialsLeft.value = enabled
+    }
+
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) {
+        specialsLeftInAssistant.value = enabled
     }
 }

@@ -54,6 +54,10 @@ data class SettingsUiState(
     val tickAnimations: Boolean = true,
     /** Whether an aired special counts toward a show's progress on this device (#938, ADR 0037). Off by default. */
     val countSpecialsTowardProgress: Boolean = false,
+    /** Whether a title whose only unseen aired episodes are specials keeps its Watch Next row (#842). On by default. */
+    val showSpecialsLeft: Boolean = true,
+    /** Whether the assistant's Watch Next list includes those titles (#1459). Off by default. */
+    val specialsLeftInAssistant: Boolean = false,
     /** The user just asked for notifications and the OS said no (EPIC 47); the blocked note explains the snapped-back switch. */
     val notificationsDenied: Boolean = false,
     /** Where the Feature Request row opens (ADR 0035), hidden fields included; null hides the row. */
@@ -117,6 +121,12 @@ class SettingsViewModel(
         featureFlags.countSpecialsTowardProgress
             .onEach { enabled -> _state.update { it.copy(countSpecialsTowardProgress = enabled) } }
             .launchInReporting(viewModelScope)
+        featureFlags.showSpecialsLeft
+            .onEach { enabled -> _state.update { it.copy(showSpecialsLeft = enabled) } }
+            .launchInReporting(viewModelScope)
+        featureFlags.specialsLeftInAssistant
+            .onEach { enabled -> _state.update { it.copy(specialsLeftInAssistant = enabled) } }
+            .launchInReporting(viewModelScope)
 
         // The links read Remote Config and the device locale, never the settings, so a settings failure
         // does not end them and [retry] has nothing to restart.
@@ -167,6 +177,14 @@ class SettingsViewModel(
 
     fun onCountSpecialsToggled(enabled: Boolean) {
         viewModelScope.launchReporting { featureFlags.setCountSpecialsTowardProgress(enabled) }
+    }
+
+    fun onShowSpecialsLeftToggled(enabled: Boolean) {
+        viewModelScope.launchReporting { featureFlags.setShowSpecialsLeft(enabled) }
+    }
+
+    fun onSpecialsLeftInAssistantToggled(enabled: Boolean) {
+        viewModelScope.launchReporting { featureFlags.setSpecialsLeftInAssistant(enabled) }
     }
 
     fun onThemeSelected(theme: AppTheme) {

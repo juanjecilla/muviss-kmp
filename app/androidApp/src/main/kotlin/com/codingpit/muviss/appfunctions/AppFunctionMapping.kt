@@ -18,6 +18,7 @@ internal fun WatchNextItem.toEntry(): WatchNextEntry = WatchNextEntry(
     catalogLoaded = catalogLoaded,
     seenCount = seenCount,
     airedCount = airedCount,
+    specialsLeft = hasOnlySpecialsLeft,
 )
 
 internal fun MediaSummary.toHit(): TitleHit = TitleHit(

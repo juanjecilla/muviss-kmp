@@ -19,6 +19,11 @@ data class WatchNextEntry(
     val seenCount: Int,
     /** How many episodes of this title have aired so far. */
     val airedCount: Int,
+    /**
+     * True when the only unseen aired episodes are specials. nextEpisodeId is then null by design, not because the title
+     * is caught up. Only present when the person has chosen to include such titles.
+     */
+    val specialsLeft: Boolean = false,
 )
 
 /** One search result from the movie database. */

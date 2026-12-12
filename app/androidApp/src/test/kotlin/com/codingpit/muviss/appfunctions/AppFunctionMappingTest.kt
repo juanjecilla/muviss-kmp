@@ -7,7 +7,9 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AppFunctionMappingTest {
 
@@ -27,6 +29,13 @@ class AppFunctionMappingTest {
         assertNull(entry.nextEpisodeId)
         assertNull(entry.nextEpisodeLabel)
         assertEquals(3, entry.seenCount)
+    }
+
+    @Test
+    fun a_specials_left_title_is_marked_so_an_agent_does_not_read_it_as_caught_up() {
+        val item = WatchNextItem(mediaId = show, title = "Game of Thrones", posterUrl = null, nextEpisode = null, seenCount = 4, airedCount = 5, catalogLoaded = true)
+        assertTrue(item.toEntry().specialsLeft)
+        assertFalse(item.copy(seenCount = 5, airedCount = 5).toEntry().specialsLeft)
     }
 
     @Test
