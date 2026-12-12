@@ -4,6 +4,7 @@ import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.progress.api.Completion
@@ -71,6 +72,8 @@ class AtomicTickTest {
 
     @BeforeTest
     fun startGraph() {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
         directory = createTempDirectory("muviss-atomic-tick").toFile()
         val koin = startKoin {
             modules(
