@@ -236,11 +236,24 @@ class DetailViewModel(
     }
 
     /**
-     * The refresh notice a saved title shows when its refresh fails, kept from the failed load of a removed snapshot
-     * so that Add can show the same message a saved-offline title would (#1256). Declared before [init]: the first
-     * load can fail synchronously there, and a later initializer would reset the value it stored.
+     * The notice the latest refresh left, or null while no refresh is failing. It is kept whatever the screen shows, so
+     * the notice over a copy can be recomputed when membership changes (see [withNotice]) (#1256). Declared before [init]:
+     * the first load can fail synchronously there, and a later initializer would reset the value it stored.
      */
-    private var removedRefreshNotice: UiText = UiText.Resource(Res.string.refresh_failed)
+    private var refreshNotice: UiText? = null
+
+    /**
+     * The notice a state shows, derived from the state itself rather than accumulated: the removal notice while a
+     * removed snapshot is on screen, else the latest refresh failure over a copy, else none. Every write that changes
+     * the copy or membership runs through here, so no write can leave a notice from an earlier state (#1256).
+     */
+    private fun DetailUiState.withNotice(): DetailUiState = copy(
+        staleNotice = when {
+            removedSnapshot -> UiText.Resource(Res.string.removed_offline)
+            details != null -> refreshNotice
+            else -> null
+        },
+    )
 
     init {
         load()
@@ -285,11 +298,12 @@ class DetailViewModel(
      */
     fun load() {
         viewModelScope.launchReporting {
+            refreshNotice = null
             if (_state.value.details == null) {
                 val local = savedCopy()
-                _state.update { it.copy(loading = local == null, details = local, error = null, staleNotice = null) }
+                _state.update { it.copy(loading = local == null, details = local, error = null).withNotice() }
             } else {
-                _state.update { it.copy(error = null, staleNotice = null) }
+                _state.update { it.copy(error = null).withNotice() }
             }
             // The library and progress observers are restarted after the clearing above, never before it: a read
             // that fails before its first emission sets the error page, and that must not be wiped by this reload.
@@ -297,27 +311,22 @@ class DetailViewModel(
             observeMembership()
             observeProgress()
             loadDetail(mediaId).fold(
-                onSuccess = { d -> _state.update { it.copy(loading = false, details = d, staleNotice = null, removedSnapshot = false) } },
+                onSuccess = { d -> _state.update { it.copy(loading = false, details = d, removedSnapshot = false).withNotice() } },
                 onFailure = { e ->
                     // A removed title has no saved copy, so it would fall through to the error page. Its snapshot is
-                    // on the device: show it read-only instead, and say so (#1256).
+                    // on the device: show it read-only instead, and say so (#1256). Every failure is recorded, not only
+                    // the first, so a Retry that fails differently is the notice a later Add shows.
                     val removed = if (_state.value.details == null) removedCopy() else null
-                    if (removed != null) removedRefreshNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed))
+                    refreshNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed))
                     _state.update {
+                        // Decided from the current membership: a restore that landed while the copy was read is saved, so
+                        // it comes up as a saved title over its copy, never as a removed one.
                         when {
-                            removed != null -> it.copy(
-                                loading = false,
-                                details = removed,
-                                removedSnapshot = true,
-                                staleNotice = UiText.Resource(Res.string.removed_offline),
-                            )
-
-                            it.removedSnapshot -> it.copy(loading = false, staleNotice = UiText.Resource(Res.string.removed_offline))
-
-                            it.details != null -> it.copy(loading = false, staleNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed)))
-
+                            removed != null -> it.copy(loading = false, details = removed, removedSnapshot = !it.saved)
+                            it.removedSnapshot -> it.copy(loading = false)
+                            it.details != null -> it.copy(loading = false)
                             else -> it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic)))
-                        }
+                        }.withNotice()
                     }
                 },
             )
@@ -334,19 +343,11 @@ class DetailViewModel(
         membershipObservation = collectionApi.observeMembership(mediaId)
             .onEach { membership ->
                 _state.update {
-                    // Saved again (Add) from a removed snapshot: it is writable now, so the "removed, read-only" notice
-                    // is wrong. Swap it for the notice a saved title gets when its refresh fails (#1256).
-                    val restoredFromRemoval = it.removedSnapshot && membership != null
                     it.copy(
                         membershipLoaded = true,
                         saved = membership != null,
                         // Saved again (Add): the snapshot is the library's now, and a later removal must not inherit it.
                         removedSnapshot = it.removedSnapshot && membership == null,
-                        staleNotice = if (restoredFromRemoval && it.staleNotice == UiText.Resource(Res.string.removed_offline)) {
-                            removedRefreshNotice
-                        } else {
-                            it.staleNotice
-                        },
                         favorite = membership?.favorite ?: false,
                         notificationsMuted = membership?.notificationsMuted ?: false,
                         rating = membership?.rating,
@@ -355,7 +356,7 @@ class DetailViewModel(
                         // Derived by the library for this one title (ADR 0005), in the same read as membership.
                         // Null for a title not in the library, so only a saved, completed title offers "What's next?".
                         watchStatus = membership?.status,
-                    )
+                    ).withNotice()
                 }
             }
             .catch { e ->

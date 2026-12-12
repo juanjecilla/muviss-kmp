@@ -4,6 +4,7 @@ package com.codingpit.muviss.feature.search.ui
 
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.designsystem.text.UiText
+import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.MoreLikeThisUseCase
@@ -11,12 +12,14 @@ import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
 import com.codingpit.muviss.feature.search.domain.SimilarMediaUseCase
 import com.codingpit.muviss.feature.search.domain.WatchProvidersUseCase
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
+import com.codingpit.muviss.feature.search.ui.generated.resources.refresh_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.removed_offline
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.ProductionStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -73,6 +76,18 @@ class DetailRemovedSnapshotTest {
             flowOf(true),
         )
     }
+
+    /** The same wiring as [viewModel], over a repository the test keeps, so it can change what the network answers. */
+    private fun viewModelOver(repo: FakeDetailRepo, collection: FakeCollectionApi, progress: FakeProgressApi): DetailViewModel = DetailViewModel(
+        movie,
+        MediaDetailUseCase(repo),
+        DetailPeers(collection, progress, FakeTriageApi(), FakeMutingApi()),
+        WatchProvidersUseCase(repo),
+        MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
+        FakeClock(20L * 86_400_000L),
+        ConnectivityMonitor.AlwaysOnline,
+        flowOf(true),
+    )
 
     /** A movie the person removed, offline: the snapshot is the only copy on the device. */
     private suspend fun removedOffline(): Pair<FakeCollectionApi, FakeProgressApi> {
@@ -166,6 +181,52 @@ class DetailRemovedSnapshotTest {
         assertFalse(vm.state.value.readOnly)
         // The same message a saved title offline gets (see a_saved_title_offline_keeps_its_refresh_notice).
         assertEquals(MetadataError.Offline().userMessage, vm.state.value.staleNotice.text())
+    }
+
+    @Test
+    fun a_retry_that_fails_differently_is_the_notice_add_keeps() = runTest {
+        // The first refresh fails offline, then Retry fails rate-limited: Add must show the latest failure (#1256).
+        val (collection, progress) = removedOffline()
+        val repo = FakeDetailRepo(snapshot, detailsFailure = MetadataError.Offline())
+        val vm = viewModelOver(repo, collection, progress)
+        advanceUntilIdle()
+
+        repo.detailsFailure = MetadataError.RateLimited(retryAfterSeconds = 12)
+        vm.load()
+        advanceUntilIdle()
+        assertEquals(UiText.Resource(Res.string.removed_offline), vm.state.value.staleNotice)
+
+        vm.addToLibrary()
+        advanceUntilIdle()
+
+        assertEquals(MetadataError.RateLimited(retryAfterSeconds = 12).toUiText(UiText.Resource(Res.string.refresh_failed)), vm.state.value.staleNotice)
+    }
+
+    @Test
+    fun a_restore_that_lands_while_the_removed_copy_is_read_is_not_shown_as_removed() = runTest {
+        // The library says saved before the fallback commits: the title is writable, so it must not come up removed.
+        val collection = FakeCollectionApi().apply { removedSnapshot = snapshot }
+        collection.add(snapshot)
+        collection.remove(movie)
+        // The read suspends after the restore lands, so the library's report reaches the screen before the fallback commits.
+        val readGate = CompletableDeferred<Unit>()
+        collection.onRemovedDetailsAnswered = {
+            collection.add(snapshot)
+            readGate.await()
+        }
+
+        val vm = viewModel(collection, detailsFailure = MetadataError.Offline())
+        advanceUntilIdle()
+        assertTrue(vm.state.value.saved, "fixture: the library's saved report must land while the read is held")
+
+        readGate.complete(Unit)
+        advanceUntilIdle()
+
+        val state = vm.state.value
+        assertTrue(state.saved)
+        assertFalse(state.removedSnapshot)
+        assertFalse(state.readOnly)
+        assertEquals(MetadataError.Offline().userMessage, state.staleNotice.text())
     }
 
     @Test
