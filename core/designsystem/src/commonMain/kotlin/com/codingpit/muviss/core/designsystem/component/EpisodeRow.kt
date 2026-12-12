@@ -71,6 +71,8 @@ fun EpisodeRow(
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
     animate: Boolean = true,
+    /** False when the row is read-only: the seen toggle is shown disabled instead of as a control that does nothing. */
+    toggleEnabled: Boolean = true,
 ) {
     val ruleColor = MaterialTheme.colorScheme.primary
     val flashColor = MaterialTheme.colorScheme.tertiaryContainer
@@ -134,7 +136,7 @@ fun EpisodeRow(
                 Text(secondaryActionLabel, style = MaterialTheme.typography.labelMedium)
             }
         }
-        SeenToggle(seen = seen, onToggle = onToggle, label = "$title $subtitle", animate = animate)
+        SeenToggle(seen = seen, onToggle = onToggle, label = "$title $subtitle", animate = animate, enabled = toggleEnabled)
     }
 }
 
@@ -144,6 +146,7 @@ private fun SeenToggle(
     onToggle: () -> Unit,
     label: String,
     animate: Boolean,
+    enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -174,6 +177,7 @@ private fun SeenToggle(
     val description = stringResource(if (seen) Res.string.a11y_mark_unwatched else Res.string.a11y_mark_watched, label)
     IconButton(
         onClick = onToggle,
+        enabled = enabled,
         modifier = modifier.semantics {
             contentDescription = description
         },

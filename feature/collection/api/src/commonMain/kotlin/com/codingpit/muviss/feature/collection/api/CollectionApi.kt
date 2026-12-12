@@ -37,6 +37,13 @@ interface CollectionApi {
      */
     suspend fun savedDetails(mediaId: MediaId): MediaDetails? = null
 
+    /**
+     * The snapshot of a title the person removed (its soft-deleted row), as [MediaDetails], or null when [mediaId] is
+     * not removed. Offline Detail (#1256) shows it read-only when the network cannot answer, and Add restores the title.
+     * [savedDetails] keeps hiding removed rows: a removed title is not in the library for any other surface.
+     */
+    suspend fun removedDetails(mediaId: MediaId): MediaDetails? = null
+
     /** Soft-deletes the entry; a no-op if it was never saved. */
     suspend fun remove(mediaId: MediaId)
 

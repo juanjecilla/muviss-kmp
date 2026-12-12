@@ -104,6 +104,21 @@ internal class FakeCollectionApi : CollectionApi {
 
     override suspend fun savedDetails(mediaId: MediaId): MediaDetails? = saved
 
+    /** The snapshot of a removed title, which offline Detail shows read-only (#1256). */
+    var removedSnapshot: MediaDetails? = null
+
+    /**
+     * Runs after [removedDetails] has answered, as a remote restore can land while the screen is still reading the
+     * removed copy (#1256): the answer already taken is the removed snapshot, and the library now says saved.
+     */
+    var onRemovedDetailsAnswered: (suspend () -> Unit)? = null
+
+    override suspend fun removedDetails(mediaId: MediaId): MediaDetails? {
+        val answer = removedSnapshot.takeIf { membership.value == null && mediaId in removed }
+        onRemovedDetailsAnswered?.invoke()
+        return answer
+    }
+
     /** When set, the next membership collection fails before emitting, as a broken library read would. */
     var failNextMembershipObservation = false
 
