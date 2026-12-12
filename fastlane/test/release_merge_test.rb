@@ -119,6 +119,55 @@ class ReleaseMergePushTest < Minitest::Test
     assert_equal @base, git_in(@origin, "rev-parse", "refs/heads/main")
   end
 
+  # #1393: the read before the push can be stale by the time the push lands. The first read is stubbed to what
+  # the caller saw; the push itself must refuse, and the refusal must name the guard that moved.
+  def test_a_main_that_moves_after_the_read_is_refused_by_the_lease
+    write("a.txt", "theirs\n")
+    git("commit", "-q", "-am", "someone else's merge")
+    theirs = git("rev-parse", "HEAD")
+    git("push", "-q", "origin", "main")
+    git("reset", "-q", "--hard", @base)
+    write("a.txt", "mine\n")
+    git("commit", "-q", "-am", "ours")
+    ours = git("rev-parse", "HEAD")
+    r = repo
+    stale_once(r, { "refs/heads/main" => @base })
+    assert_raises(ReleaseMerge::MainMoved) { r.push_main(ours, expected: @base) }
+    assert_equal theirs, git_in(@origin, "rev-parse", "refs/heads/main"), "the lease refused the update"
+  end
+
+  # The release-branch guard is in the same atomic push as main: a branch that moved after the read refuses the
+  # main update too, so main never takes a union of a head that is no longer the approved one.
+  def test_a_branch_that_moves_after_the_read_refuses_the_main_update_too
+    write("a.txt", "r1\n")
+    git("commit", "-q", "-am", "r1")
+    h1 = git("rev-parse", "HEAD")
+    git("push", "-q", "origin", "HEAD:refs/heads/release/1.0.0")
+    write("a.txt", "r2\n")
+    git("commit", "-q", "-am", "r2")
+    git("push", "-q", "origin", "HEAD:refs/heads/release/1.0.0")
+    git("reset", "-q", "--hard", @base)
+    write("a.txt", "union\n")
+    git("commit", "-q", "-am", "union")
+    union = git("rev-parse", "HEAD")
+    r = repo
+    stale_once(r, { "refs/heads/main" => @base, "refs/heads/release/1.0.0" => h1 })
+    error = assert_raises(ReleaseMerge::BranchMoved) do
+      r.push_main(union, expected: @base, branch: "release/1.0.0", head: h1)
+    end
+    assert_match(/release\/1\.0\.0 is at/, error.message)
+    assert_equal @base, git_in(@origin, "rev-parse", "refs/heads/main"), "the atomic push moved neither ref"
+  end
+
+  # Makes the next read of origin's heads return `seen`; later reads are the real ones.
+  def stale_once(repo, seen)
+    calls = 0
+    repo.define_singleton_method(:remote_heads) do |refs|
+      calls += 1
+      calls == 1 ? seen : super(refs)
+    end
+  end
+
   private
 
   def write(path, text)
