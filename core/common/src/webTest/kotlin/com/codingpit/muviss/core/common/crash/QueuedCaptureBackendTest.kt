@@ -24,12 +24,19 @@ class QueuedCaptureBackendTest {
         var initCalls = 0
         val captured = mutableListOf<Triple<String, String, String>>()
         val crumbs = mutableListOf<Pair<String, String>>()
+        val order = mutableListOf<String>()
 
         fun backend() = QueuedCaptureBackend(
             load = { _, callback -> onLoad = callback },
             init = { _, _, _, _, _, _ -> initCalls++ },
-            captureException = { type, message, stack -> captured += Triple(type, message, stack) },
-            sendBreadcrumb = { category, message -> crumbs += category to message },
+            captureException = { type, message, stack ->
+                captured += Triple(type, message, stack)
+                order += "error:$type"
+            },
+            sendBreadcrumb = { category, message ->
+                crumbs += category to message
+                order += "crumb:$message"
+            },
         )
     }
 
@@ -107,6 +114,23 @@ class QueuedCaptureBackendTest {
         recorder.onLoad!!.invoke()
 
         assertEquals(listOf("navigation" to "SearchRoute"), recorder.crumbs)
+    }
+
+    @Test
+    fun a_handled_exception_between_two_navigations_is_sent_between_them_once_the_script_loads() {
+        val recorder = Recorder()
+        val backend = recorder.backend()
+        backend.start(config, CrashReportGate())
+
+        backend.addBreadcrumb("navigation", "SearchRoute")
+        backend.capture(IllegalStateException("boom"))
+        backend.addBreadcrumb("navigation", "DetailRoute")
+        recorder.onLoad!!.invoke()
+
+        assertEquals(
+            listOf("crumb:SearchRoute", "error:IllegalStateException", "crumb:DetailRoute"),
+            recorder.order,
+        )
     }
 
     @Test
