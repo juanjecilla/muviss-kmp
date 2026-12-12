@@ -293,4 +293,54 @@ class TickAddingToLibraryCatalogTest {
         assertEquals(1, library.restores)
         assertTrue(library.added.isEmpty())
     }
+
+    /**
+     * #1409: a tick whose details were loaded after the last catalog write replaces the stored catalog, so an episode the
+     * store has undated shows its air date, and What's next stops treating it as unaired.
+     */
+    @Test
+    fun a_tick_with_details_loaded_after_the_last_catalog_write_corrects_a_stored_episode() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(library, NoNetwork)
+        val undated = episode(1).copy(airDateEpochDay = null)
+        rig.store.save(show, listOf(Season(1, "S1", listOf(undated, episode(2)))))
+        val token = rig.tick.catalogToken(show)
+
+        rig.tick(show, details(listOf(season(2))), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        assertEquals(listOf(season(2)), rig.store.load(listOf(show))[show], "the dated episode replaces the undated one stored before the screen loaded")
+        assertEquals(listOf(season(2)), rig.cache.catalogs.value[show])
+    }
+
+    /** #1409: a catalog a refresh stored after the screen loaded is not replaced by the older one on screen. */
+    @Test
+    fun a_tick_with_details_loaded_before_a_refresh_keeps_every_episode_the_refresh_stored() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val refreshed = object : EpisodeCatalogSource {
+            override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = Result.success(listOf(season(3)))
+        }
+        val rig = Rig(library, refreshed)
+        val token = rig.tick.catalogToken(show)
+        rig.cache.refresh(listOf(show))
+
+        rig.tick(show, details(listOf(season(2))), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        assertEquals(listOf(season(3)), rig.store.load(listOf(show))[show], "E3, stored by the refresh, survives the older catalog on screen")
+        assertEquals(listOf(season(3)), rig.cache.catalogs.value[show])
+    }
+
+    /** #1408: details loaded before Delete all data must not publish a catalog after it, even when the tick starts after. */
+    @Test
+    fun a_tick_with_details_loaded_before_delete_all_data_publishes_nothing_after_it() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val erasures = DataEraseFence()
+        val rig = Rig(library, NoNetwork, erasures = erasures)
+        val token = rig.tick.catalogToken(show)
+        erasures.erase { }
+
+        rig.tick(show, details(listOf(season(3))), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        assertNull(rig.store.load(listOf(show))[show], "the erase's rows stay absent: the catalog was loaded before the erase")
+        assertNull(rig.cache.catalogs.value[show])
+    }
 }
