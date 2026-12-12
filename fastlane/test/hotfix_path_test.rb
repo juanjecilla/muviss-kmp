@@ -96,6 +96,8 @@ class HotfixPathTest < Minitest::Test
     # The release the hotfix took over is closed as superseded, not left stale (#1521).
     assert_includes script, "REPLACED_RESULT_FILE="
     assert_includes script, "record-superseded"
+    # The file holds the tag; read it before stripping the prefix (a path is not the tag).
+    assert_includes script, %(TAGGED="$(cat "$REPLACED")")
     refute_includes script, "rollout:0.2" # the fraction is the track check's, not the step's
     assert_includes script, "record-production"
     refute_includes script, "allow_internal"
@@ -152,6 +154,10 @@ class HotfixPathTest < Minitest::Test
     assert_includes run, "gh run download"
     assert_includes run, "gh release download"
     assert_includes run, "muviss-android-$TAG"
+    # Fastlane lanes run under fastlane/: the AAB is absolute (#1518 review).
+    assert_includes run, %(aabs=("$PWD"/artifacts/*.aab))
+    refute_includes run, "aabs=(artifacts/*.aab)"
+    assert_includes run, "record-superseded"
   end
 
   def test_the_promote_and_beta_lanes_are_idempotent

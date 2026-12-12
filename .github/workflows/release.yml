@@ -176,7 +176,8 @@ jobs:
           ruby fastlane/release_promote.rb record-production "$VERSION"
           # The release this hotfix took over (if any) has its own issue; close it as superseded (#1521).
           if [ -s "$REPLACED" ]; then
-            ruby fastlane/release_promote.rb record-superseded "$(sed 's/^v//' "$REPLACED")" "$VERSION"
+            TAGGED="$(cat "$REPLACED")"
+            ruby fastlane/release_promote.rb record-superseded "${TAGGED#v}" "$VERSION"
           fi
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
