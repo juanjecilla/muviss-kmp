@@ -538,6 +538,34 @@ The branch needs this change before its next candidate: a branch cut earlier
 keeps the old `release-rc.yml`, which still uploads to internal. Merge the change
 into `hotfix/X.Y.Z` (a PR into that branch) so the next candidate is built with it.
 
+### Release PR approval (#1521)
+
+A release or hotfix PR into `main` is approved by the approver App, not by the
+release App (which authored it and cannot approve it), when every commit on it is
+one of two things:
+
+- a fix merged into the branch through an **approved** PR (its base is the
+  branch, and it has an approving review);
+- a **bot notes commit**: authored by `github-actions[bot]` or the release App,
+  touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
+  or `CHANGELOG.md` for that branch's own version, and nothing else.
+
+Anything else is refused, and the job summary names the commit. Approval is for
+the head SHA only, so a new push is judged again; GitHub still requires the
+checks before a merge. `release-pr-approve.yml` runs the judgement
+(`fastlane/release_approval.rb check`) on each PR into `main` and approves only
+when it passes. It reads the script from the base branch, so the script must be
+on `main` before the first approval; until it is, the job fails and the PR stays
+with a person.
+
+**Owner steps** (not done by this change):
+1. Create the `release-approval` environment, and give it the existing approver
+   App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same
+   secrets `back-merge` uses, restricted to this environment.
+2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
+   its notes commits are recognised as bot commits.
+3. Let the change reach `main` with the next release (the script is read from it).
+
 ### A release branch conflicts with main
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With

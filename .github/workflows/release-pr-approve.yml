@@ -1,0 +1,108 @@
+name: Approve a release PR
+
+# Approves a release/* or hotfix/* PR into main, as the approver App, when every
+# commit on it is an approved fix merged into the branch or a bot notes commit
+# (#1521, fastlane/release_approval.rb). Anything else is left open for a person,
+# and the refused commits are named in the job summary.
+#
+# The approval is for the head SHA only, so a new push needs a new decision, and
+# GitHub still asks for the required checks before any merge. The release App
+# cannot approve its own PR, which is why the approver App does it, as back-merge-auto.yml
+# does for develop.
+on:
+  pull_request:
+    branches: [ main ]
+    types: [ opened, reopened, synchronize, ready_for_review ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    if: >-
+      !github.event.pull_request.draft &&
+      (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The approver App's key is an environment secret, restricted to this environment
+    # (scripts/release/owner-setup.sh, docs/RELEASING.md "Release PR approval").
+    environment: release-approval
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check for the approver App
+        id: ready
+        env:
+          APPROVER_ID: ${{ secrets.APPROVER_APP_ID }}
+        run: |
+          if [ -z "$APPROVER_ID" ]; then
+            echo "::notice title=Not approved::The release-approval environment has no APPROVER_APP_ID; the PR stays open for a person."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint an approver App token
+        id: approver
+        if: steps.ready.outputs.ok == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APPROVER_APP_ID }}
+          private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ready.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+          # The rule script is read from the base branch, never from the PR's head.
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Judge the commits
+        id: judge
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set +e
+          ruby fastlane/release_approval.rb check "$PR" 2> refusals.txt
+          status=$?
+          set -e
+          {
+            echo "### Release PR #$PR"
+            if [ "$status" -eq 0 ]; then
+              echo "Every commit is an approved fix or a bot notes commit."
+            else
+              echo "Not approved. A person judges these commits:"
+              echo
+              sed 's/^/- /' refusals.txt
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "approvable=$([ "$status" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      # Approves the head SHA the judgement ran on. An approval already there is kept.
+      - name: Approve the head as the approver App
+        if: steps.ready.outputs.ok == 'true' && steps.judge.outputs.approvable == 'true'
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
+        run: |
+          if gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews" \
+               --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA) | .id' \
+               | grep -q .; then
+            echo "#$PR is already approved on $HEAD_SHA"
+            exit 0
+          fi
+          gh api -X POST "repos/$GH_REPO/pulls/$PR/reviews" \
+            -f commit_id="$HEAD_SHA" -f event=APPROVE \
+            -f body="Approved: every commit is an approved fix merged into the release branch or a bot notes commit (#1521)."

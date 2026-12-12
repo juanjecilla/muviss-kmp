@@ -139,4 +139,29 @@ class HotfixPathTest < Minitest::Test
     assert_includes promote, "PlayTarget.already_on?"
     assert_includes promote, 'track: "production"'
   end
+
+  def test_the_release_pr_is_approved_by_the_approver_app_for_the_judged_head_only
+    wf = workflow("release-pr-approve.yml")
+    job = wf.dig("jobs", "approve")
+    assert_equal "release-approval", job["environment"]
+    names = steps(job).map { |st| st["name"] }
+    judge = step_named(steps(job), "Judge the commits")
+    assert_includes judge["run"], "release_approval.rb check"
+    approve = step_named(steps(job), "Approve the head")
+    assert_includes approve["run"], "event=APPROVE"
+    assert_includes approve["run"], "commit_id=\"$HEAD_SHA\""
+    assert_equal "${{ github.event.pull_request.head.sha }}", approve["env"]["HEAD_SHA"]
+    assert_equal "${{ steps.approver.outputs.token }}", approve["env"]["GH_TOKEN"]
+    # The judgement reads the script from the base branch, never from the PR head.
+    checkout = steps(job).find { |st| st["uses"].to_s.start_with?("actions/checkout") }
+    assert_equal "${{ github.event.pull_request.base.sha }}", checkout["with"]["ref"]
+    refute_includes names.join(" "), "pull_request_target"
+  end
+
+  def test_a_release_pr_is_judged_only_for_release_or_hotfix_branches
+    job = workflow("release-pr-approve.yml").dig("jobs", "approve")
+    assert_includes job["if"], "startsWith(github.head_ref, 'release/')"
+    assert_includes job["if"], "startsWith(github.head_ref, 'hotfix/')"
+    assert_includes job["if"], "!github.event.pull_request.draft"
+  end
 end

@@ -375,6 +375,20 @@ git -C "$f" push -q origin release/1.4.0; git -C "$f" switch -q develop
 ff() { (cd "$f" && PATH="$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" "$@"); }
 expect_eq "a hotfix forwards to every newer release line, then develop" "$(ff targets hotfix/1.0.1 | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
 expect_eq "a release forwards only to newer ones and develop" "$(ff targets release/1.2.0 | tr '\n' ' ')" "release/1.3.0 release/1.4.0 develop "
+# The propagation matrix by stage (ADR 0030, 2026-12-12): a fix made on a stage reaches
+# the newer stages and develop, and never an older one. Stage order is version order,
+# because one version is in each stage at a time (hotfix/1.7.1 is in production).
+m="$(new_repo)"; mkdir -p "$m/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$m/scripts/release/"
+echo base >"$m/a.txt"; git -C "$m" add -A; commit "$m" "chore: init"
+mo="$(mktemp -d)"; git -C "$mo" init -q --bare -b develop; git -C "$m" remote add origin "$mo"
+git -C "$m" push -q origin develop
+for b in hotfix/1.7.1 release/1.8.0 release/1.9.0; do
+  git -C "$m" switch -q -c "$b" develop; git -C "$m" push -q origin "$b"; git -C "$m" switch -q develop
+done
+mt() { (cd "$m" && PATH="$ffbin:$PATH" "$m/scripts/release/forward-fix.sh" targets "$1" | tr '\n' ' '); }
+expect_eq "a production fix (hotfix) reaches beta, internal and develop" "$(mt hotfix/1.7.1)" "release/1.8.0 release/1.9.0 develop "
+expect_eq "a beta fix reaches internal and develop, not production" "$(mt release/1.8.0)" "release/1.9.0 develop "
+expect_eq "an internal fix reaches develop only, never an older stage" "$(mt release/1.9.0)" "develop "
 : >"$FAKE_GH_LOG"; expect_eq "a clean cherry-pick opens its PR" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: opened (clean)"
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
