@@ -48,10 +48,6 @@ select is(split_part(pg_temp.stored(), '|', 2), 'tv:10767:Talk', 'a later choice
 select is(split_part(pg_temp.stored(), '|', 1), '1000', 'nor re-stamp it');
 select ok(split_part(pg_temp.stored(), '|', 3) = current_setting('test.seq'), 'a discarded write keeps the old server_seq');
 
--- A legacy conversion (stamp 0) is undated, so it yields to the dated choice already stored.
-select pg_temp.push_choice('tv:10800:Legacy', 0);
-select is(split_part(pg_temp.stored(), '|', 2), 'tv:10767:Talk', 'an undated legacy marker yields to a dated choice');
-
 -- Equal stamps break on the snapshot's bytes: "tv:10763:News" sorts before "tv:10767:Talk" under the C collation.
 select pg_temp.push_choice('tv:10763:News', 1000);
 select is(split_part(pg_temp.stored(), '|', 2), 'tv:10763:News', 'on a tie the smaller snapshot wins');
@@ -66,6 +62,10 @@ select ok(
     and split_part(pg_temp.stored(), '|', 3)::bigint > current_setting('test.seq')::bigint,
   'an accepted earlier write takes a new server_seq'
 );
+
+-- A legacy conversion (stamp 0) is older than any dated choice, so it is the earliest and replaces the stored one.
+select pg_temp.push_choice('tv:10800:Legacy', 0);
+select is(split_part(pg_temp.stored(), '|', 2), 'tv:10800:Legacy', 'a legacy marker stamped 0 is the earliest choice');
 
 reset role;
 select * from finish();

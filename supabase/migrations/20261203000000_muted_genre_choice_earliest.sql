@@ -5,8 +5,8 @@
 -- snapshot an earlier device chose under, and then the earlier device's untouched genres would follow the newer
 -- defaults. The device that chose first keeps its snapshot, so the discard keeps the row with the earlier stamp.
 --
--- A stamp of 0 is a legacy conversion, a choice made before sync whose time is unknown. It is not dated, so it
--- yields to any dated choice, as it did under last-write-wins; the key below sorts it after every real stamp.
+-- A stamp of 0 is a legacy conversion, a choice made before sync. It is older than any dated choice, so it sorts
+-- first and wins, which is the device-that-chose-first rule applied to a choice made before the stamps existed.
 --
 -- Ties (two legacy conversions, both stamped 0) break on `defaults_at_choice` compared under the "C" collation,
 -- which orders by the bytes of the UTF-8 text. The client compares the same bytes (MutedGenreChoiceOrder), so the
@@ -22,17 +22,14 @@ set search_path = ''
 as $$
 declare
   ceiling bigint := (extract(epoch from pg_catalog.clock_timestamp()) * 1000)::bigint + 60000;
-  new_key bigint;
-  old_key bigint;
 begin
   if new.updated_at_epoch_ms > ceiling then
     new.updated_at_epoch_ms := ceiling;
   end if;
-  new_key := case when new.updated_at_epoch_ms = 0 then 9223372036854775807 else new.updated_at_epoch_ms end;
-  old_key := case when old.updated_at_epoch_ms = 0 then 9223372036854775807 else old.updated_at_epoch_ms end;
   if tg_op = 'UPDATE' and (
-       new_key > old_key
-    or (new_key = old_key and new.defaults_at_choice collate "C" > old.defaults_at_choice collate "C")
+       new.updated_at_epoch_ms > old.updated_at_epoch_ms
+    or (new.updated_at_epoch_ms = old.updated_at_epoch_ms
+        and new.defaults_at_choice collate "C" > old.defaults_at_choice collate "C")
   ) then
     return old;
   end if;

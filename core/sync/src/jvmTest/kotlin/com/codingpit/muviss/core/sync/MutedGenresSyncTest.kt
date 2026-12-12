@@ -110,17 +110,37 @@ class MutedGenresSyncTest {
     }
 
     @Test
-    fun `a_converted_marker_is_replaced_by_the_account_marker_never_pushed_over_it`() = runTest {
+    fun `a_converted_marker_is_older_than_a_dated_choice_and_replaces_it`() = runTest {
+        // A legacy conversion (stamp 0) is a choice made before sync, so it is the earliest and keeps its snapshot.
         val a = device()
         a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
         a.sync()
 
         val b = device()
-        b.convertedMarker()
+        b.convertedMarker(defaults = DEFAULTS_NEWER)
+        b.sync()
+        a.sync()
+
+        assertEquals(DEFAULTS_NEWER, accountMarker()?.text("defaults_at_choice"))
+        assertEquals(0L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertEquals(DEFAULTS_NEWER, a.marker()?.defaultsAtChoice, "A adopts the older legacy snapshot")
+    }
+
+    @Test
+    fun `a_dirty_earlier_marker_is_kept_and_pushed_over_a_later_account_marker`() = runTest {
+        // The account holds a later marker. A's earlier one is unsent, so it must survive the pull and reach the server.
+        val b = device()
+        b.chooseUnder(DEFAULTS_NEWER, at = 2_000L)
+        b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
         b.sync()
 
-        assertEquals(1_000L, b.database.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs)
+        val a = device()
+        a.chooseUnder(DEFAULTS, at = 1_000L)
+        a.sync()
+
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
         assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertFalse(a.marker()?.isDirty ?: true, "the push cleared A's marker")
     }
 
     @Test
