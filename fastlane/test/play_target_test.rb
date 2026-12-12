@@ -32,15 +32,15 @@ class PlayTargetTest < Minitest::Test
     assert_includes r[:reason], "below internal's newest 1090001"
   end
 
-  def test_a_hotfix_goes_to_production_staged
+  def test_a_hotfix_goes_to_production_at_100_when_nothing_is_staged
     r = decide(candidate: 1070102, branch: "hotfix")
     assert_equal ["production", :upload], [r[:track], r[:action]]
-    assert_includes r[:reason], "at 0.2"
+    assert_equal 1.0, r[:fraction]
   end
 
-  def test_a_hotfix_can_fraction_differ
+  def test_the_fraction_argument_does_not_override_a_hotfix_with_nothing_staged
     r = decide(candidate: 1070102, branch: "hotfix", fraction: 0.5)
-    assert_includes r[:reason], "at 0.5"
+    assert_equal 1.0, r[:fraction]
   end
 
   def test_a_hotfix_overridden_to_a_shadowed_track_is_refused_with_a_named_reason
@@ -93,5 +93,49 @@ class PlayTargetTest < Minitest::Test
     # 1080001 is on beta; internal's newest is 1090001, so beta is open to 1080001 only as a noop
     r = decide(candidate: 1080001, branch: "release", stage: "beta")
     assert_equal :noop, r[:action]
+  end
+
+  def test_a_hotfix_with_no_staged_production_release_ships_at_100
+    r = decide(candidate: 1070102, branch: "hotfix")
+    assert_equal 1.0, r[:fraction]
+    assert_includes r[:reason], "100%"
+  end
+
+  def test_a_hotfix_replaces_a_staged_production_release_and_takes_its_fraction
+    r = decide(candidate: 1070102, branch: "hotfix", production_staged: 0.5)
+    assert_equal ["production", :upload], [r[:track], r[:action]]
+    assert_equal 0.5, r[:fraction]
+    assert_includes r[:reason], "replacing the staged release at 0.5"
+  end
+
+  def test_1_8_1_arriving_during_1_8_0_at_50_percent_goes_out_at_50_percent
+    codes = { "production" => [1080000], "beta" => [], "internal" => [] }
+    r = PlayTarget.decide(candidate: 1080101, branch: "hotfix", track_codes: codes, production_staged: 0.5)
+    assert_equal :upload, r[:action]
+    assert_equal 0.5, r[:fraction]
+  end
+
+  def test_a_halted_staged_release_hands_its_fraction_to_the_hotfix
+    r = decide(candidate: 1070102, branch: "hotfix", production_staged: 0.2)
+    assert_equal 0.2, r[:fraction]
+  end
+
+  def test_a_hotfix_below_a_staged_production_release_is_still_refused
+    codes = { "production" => [1080000], "beta" => [], "internal" => [] }
+    r = PlayTarget.decide(candidate: 1070102, branch: "hotfix", track_codes: codes, production_staged: 0.5)
+    assert_equal :refuse, r[:action]
+  end
+
+  def test_a_release_promoted_to_production_keeps_the_ramp_fraction
+    codes = { "production" => [1070000], "beta" => [1080001], "internal" => [] }
+    r = PlayTarget.decide(candidate: 1080001, branch: "release", stage: "beta", track_codes: codes)
+    assert_equal :noop, r[:action]
+    r = PlayTarget.decide(candidate: 1080001, branch: "release", stage: "production", track_codes: codes, fraction: 0.2)
+    assert_equal 0.2, r[:fraction]
+  end
+
+  def test_a_beta_upload_sets_no_fraction
+    r = decide(candidate: 1080002, branch: "release", stage: "beta")
+    assert_nil r[:fraction]
   end
 end

@@ -23,11 +23,17 @@ module PlayTarget
   #        ignored for a hotfix.
   # track_codes: { "internal" => [codes], "beta" => [...], "production" => [...] }.
   # override: nil/"auto", or an explicit track name.
+  # production_staged: the user fraction of production's release that is staged
+  #        (inProgress or halted) right now, or nil when none is. A hotfix to
+  #        production replaces that release and takes its fraction; with none
+  #        staged it ships at 100% (owner decision, 2026-12-12).
   #
-  # Returns { track:, action: :upload | :noop | :refuse, reason: }.
+  # Returns { track:, action: :upload | :noop | :refuse, reason:, fraction: }.
+  #   fraction is the user fraction to upload at; nil means a completed release
+  #   (or a non-production track), so no rollout is set.
   #   :noop    the track already holds this exact code: nothing to upload.
   #   :refuse  the track's newest code is above the candidate: Play would refuse it.
-  def decide(candidate:, branch:, stage: nil, track_codes: {}, override: nil, fraction: 0.2)
+  def decide(candidate:, branch:, stage: nil, track_codes: {}, override: nil, fraction: 0.2, production_staged: nil)
     code = Integer(candidate)
     track = resolve_track(branch: branch, stage: stage, override: override)
     codes = Array(track_codes[track]).map { |c| Integer(c) }
@@ -40,7 +46,17 @@ module PlayTarget
                     "versionCode #{code} is below #{track}'s newest #{newest}; Play refuses a lower code on #{track}")
     end
 
-    result(track, :upload, "uploading #{code} to #{track}#{fraction_note(track, fraction)}")
+    if track == "production" && branch == "hotfix"
+      if production_staged
+        return result(track, :upload,
+                      "uploading #{code} to production, replacing the staged release at #{production_staged}",
+                      production_staged)
+      end
+      return result(track, :upload, "uploading #{code} to production at 100%: no release is staged", 1.0)
+    end
+
+    result(track, :upload, "uploading #{code} to #{track}#{fraction_note(track, fraction)}",
+           track == "production" ? fraction : nil)
   end
 
   def resolve_track(branch:, stage:, override:)
@@ -58,7 +74,7 @@ module PlayTarget
     track == "production" ? " at #{fraction}" : ""
   end
 
-  def result(track, action, reason)
-    { track: track, action: action, reason: reason }
+  def result(track, action, reason, fraction = nil)
+    { track: track, action: action, reason: reason, fraction: fraction }
   end
 end

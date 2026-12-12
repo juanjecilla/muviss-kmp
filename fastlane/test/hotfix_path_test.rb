@@ -78,6 +78,7 @@ class HotfixPathTest < Minitest::Test
     assert_includes lane, "UI.user_error!(decision[:reason])"
     assert_includes lane, "skip_upload_metadata: !listing"
     assert_includes lane, "stage_changelogs!(code)"
+    assert_includes lane, "staged_production_fraction"
   end
 
   def test_the_internal_lane_still_owns_listing_and_screenshots

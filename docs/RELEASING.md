@@ -501,6 +501,15 @@ so a hotfix cut now could never reach users through internal.
 - **Other tracks.** `fastlane android upload track:<internal|beta>` places a
   candidate on any track, with the same check. Overriding to a track that a
   newer code shadows fails with the named track and code, not Play's error.
+- **The fraction** (owner decision, 2026-12-12). If production has a release
+  staged (in progress or halted), the hotfix replaces it and goes out at that
+  release's fraction, so 1.8.1 arriving during 1.8.0 at 50% goes out at 50%.
+  With nothing staged, it ships at 100%. A hotfix whose code is below the
+  newest on production is refused whatever is staged. The fraction argument
+  of `upload` applies to release promotions only.
+- **A fix on beta does not reset the beta week.** A fix RC uploaded to beta
+  by `upload track:beta` writes nothing to the release issue, so the Sunday
+  step still counts production from the original beta step.
 - **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
   `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
   `release_promote.rb` records nothing for it.

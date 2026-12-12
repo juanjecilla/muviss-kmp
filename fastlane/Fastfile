@@ -224,7 +224,8 @@ platform :android do
              end]
     end
     decision = PlayTarget.decide(candidate: code, branch: options[:branch] || "release",
-                                 track_codes: track_codes, override: track, fraction: rollout)
+                                 track_codes: track_codes, override: track, fraction: rollout,
+                                 production_staged: staged_production_fraction)
     case decision[:action]
     when :refuse then UI.user_error!(decision[:reason])
     when :noop then UI.important(decision[:reason])
@@ -232,15 +233,15 @@ platform :android do
       UI.message(decision[:reason])
       stage_changelogs!(code)
       draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
-      staged = track == "production" && !draft && rollout < 1
+      fraction = decision[:fraction]
       listing = options[:listing].to_s == "true"
       upload_to_play_store(
         track: track,
         aab: File.expand_path(aab),
-        rollout: track == "production" && !draft ? rollout.to_s : nil,
+        rollout: fraction && !draft && fraction < 1 ? fraction.to_s : nil,
         release_status: if draft
                           PlayRollout::DRAFT
-                        elsif staged
+                        elsif fraction && fraction < 1
                           PlayRollout::IN_PROGRESS
                         else
                           PlayRollout::COMPLETED
@@ -350,6 +351,23 @@ platform :android do
     # this is what retries a close that failed after Play committed.
     finished = ramped_to_full ? tag : PlayRollout.tag_for(completed_production_code)
     File.write(ENV["RAMP_RESULT_FILE"], "#{finished.delete_prefix('v')}\n") if finished && ENV["RAMP_RESULT_FILE"]
+  end
+
+  # The user fraction of production's staged release (inProgress or halted), or nil.
+  # Read-only: the edit is opened and aborted, so nothing changes on Play.
+  def staged_production_fraction
+    require "supply"
+    Supply.config = FastlaneCore::Configuration.create(
+      Supply::Options.available_options,
+      package_name: CredentialsManager::AppfileConfig.try_fetch_value(:package_name),
+      json_key_data: json_key_data,
+    )
+    client = Supply::Client.make_from_config
+    client.begin_edit(package_name: Supply.config[:package_name])
+    track = client.get_edit_track("production")
+    client.abort_current_edit
+    staged = Array(track&.releases).find { |r| [PlayRollout::IN_PROGRESS, PlayRollout::HALTED].include?(r.status) }
+    staged&.user_fraction
   end
 
   # The versionCode of the completed (100%) production release, or nil.
