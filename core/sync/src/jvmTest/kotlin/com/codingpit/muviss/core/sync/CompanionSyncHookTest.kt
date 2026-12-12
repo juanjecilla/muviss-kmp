@@ -110,13 +110,31 @@ class CompanionSyncHookTest {
     }
 
     @Test
-    fun a_failed_library_cycle_does_not_run_the_companion() = runTest {
+    fun a_failed_library_cycle_still_runs_the_companion() = runTest {
         backend.pullFailure = IllegalStateException("the server is unreachable")
 
         val outcome = engine().syncNow(SyncTrigger.Manual)
 
-        assertTrue(outcome is SyncOutcome.Failed, "expected a failure, got $outcome")
-        assertEquals(0, hook.runs)
+        assertTrue(outcome is SyncOutcome.Failed, "the library failure is the library's, got $outcome")
+        assertEquals(1, hook.runs, "co-watch runs after any cycle that passed the gates, even when the library part failed")
+    }
+
+    @Test
+    fun a_companion_failure_never_changes_the_library_outcome() = runTest {
+        val failing = RecordingCompanionSync(onRun = { error("co-watch exploded") })
+        val subject = engine(failing)
+
+        assertEquals(SyncOutcome.Success::class, subject.syncNow(SyncTrigger.Manual)::class, "a companion failure is co-watch's own")
+        assertEquals(1, failing.runs)
+    }
+
+    @Test
+    fun a_library_failure_never_changes_the_companion_run() = runTest {
+        // The other direction: the library fails, and co-watch still gets its cycle with a clean outcome of its own.
+        backend.pullFailure = IllegalStateException("the server is unreachable")
+
+        assertTrue(engine().syncNow(SyncTrigger.Manual) is SyncOutcome.Failed)
+        assertEquals(1, hook.runs)
     }
 
     @Test

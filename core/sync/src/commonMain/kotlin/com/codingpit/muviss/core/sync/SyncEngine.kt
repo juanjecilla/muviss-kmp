@@ -173,11 +173,18 @@ class SyncEngine(
      */
     override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome {
         val outcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
-        // After serialised has released syncMutex, never inside it (CompanionSync). Success only: it proves the gates
-        // above passed and the server answered. The build gate is checked here too, since a manual run skips the
-        // automatic switch and the build flag and would otherwise reach co-watch in a build with no sync.
-        if (outcome is SyncOutcome.Success && availability.isConfigured()) companion().afterLibraryCycle()
+        // Any cycle that got past the policy gates: the library may still have failed (Failed), and co-watch runs anyway.
+        // Its own failures never reach the outcome, and the library's never reach it. It runs after serialised has
+        // released syncMutex, never inside it (CompanionSync). The build gate is checked here too, since a manual run
+        // skips the automatic switch and the build flag and would otherwise reach co-watch in a build with no sync.
+        val gatesPassed = outcome is SyncOutcome.Success || outcome is SyncOutcome.Failed
+        if (gatesPassed && availability.isConfigured()) runCompanionCycle()
         return outcome
+    }
+
+    /** Co-watch's own cycle. A failure here is co-watch's, not the library's: it is swallowed, and cancellation still propagates. */
+    private suspend fun runCompanionCycle() {
+        runCatching { companion().afterLibraryCycle() }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**

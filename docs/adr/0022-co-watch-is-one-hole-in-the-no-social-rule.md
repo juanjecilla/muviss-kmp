@@ -44,3 +44,11 @@ Two accounts may link, by mutual consent, and each may publish a **Watch Pool** 
 **A co-owned shared list.** What "shared list" sounds like, and what a first pass at this design chose. Rejected on reflection: whole-row last-write-wins means one person's reorder silently discards the other's, and it would have been the only co-owned state in the product.
 
 **Cross-ticking "we watched this together".** Genuinely useful, and the obvious next request. Excluded by invariant 1 — RLS forbids writing another user's rows anyway, so it would have to be a signal their device applies, and the first version of this feature does not get to move the source of truth.
+
+## Amendment (2026-12-12): switched-off co-watch keeps local writes (#1439)
+
+Co-watch's remote switch (`CoWatchSwitch`, #1158) turns the feature off without signing anyone out, and this amendment records what it does and does not stop. Switched off, co-watch **keeps its local writes**: inviting, accepting, confirming, editing the pool and unlinking still write rows on the device. **Nothing is sent until the switch returns.** The switch is enforced at the network edge (`CompanionSyncer`, which checks it before renewal, push and pull), not in the repository. When the switch comes back on, the waiting rows go out on the next companion cycle, and an unlink reaches the server as a tombstone then. The screens are closed while the switch is off (#1245), but the rows and the unlink are not refused.
+
+The alternative, refusing writes with a `Disabled` result, was considered and not chosen: a person's edit would be lost or blocked by a switch they cannot see, where keeping it means it simply waits. Pinned by `CoWatchSwitchedOffLocalWritesTest`.
+
+Companion sync runs after any library cycle that passed the engine's gates, including one whose library part failed, and its failures never change the library's outcome (and the reverse). See #1437.
