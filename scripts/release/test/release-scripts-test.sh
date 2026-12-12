@@ -1242,11 +1242,17 @@ echo "forward-fix.sh and forward-approve.sh share one set of release-notes rules
 rules_fixtures="fastlane/release-notes/v1.0.0/en-US.txt fastlane/release-notes/v1.1.0/x/y.txt fastlane/release-notes/vnext/a.txt docs/changelog/1.0.0.md docs/changelog/1.1.0.md docs/changelog/x/1.md docs/changelog/1.0.0.txt README.md other/docs/changelog/1.0.0.md"
 ff_re="$(sed -n "s/.*grep -E '\([^']*\)' | sort -u.*/\1/p" "$SCRIPTS/forward-fix.sh")"
 fa_re="$(sed -n "s/^notes_re='\(.*\)'\$/\1/p" "$SCRIPTS/forward-approve.sh")"
+# An empty extraction equals another empty one, so the sameness checks below would pass on nothing: each
+# extraction must have found its text first (a renamed variable or a moved function fails here).
+expect_eq "the notes path rule is read from forward-approve.sh" "$([ -n "$fa_re" ] && echo found || echo empty)" "found"
+expect_eq "the notes path rule is read from forward-fix.sh" "$([ -n "$ff_re" ] && echo found || echo empty)" "found"
 expect_eq "the notes path rule is the same text in both scripts" "$fa_re" "$ff_re"
 ff_fn="$(sed -n '/^notes_version() {/,/^}/p' "$SCRIPTS/forward-fix.sh")"
 fa_fn="$(sed -n '/^notes_version() {/,/^}/p' "$SCRIPTS/forward-approve.sh")"
+expect_eq "notes_version is read from both scripts" "$([ -n "$fa_fn" ] && [ -n "$ff_fn" ] && echo found || echo empty)" "found"
 expect_eq "notes_version is the same function in both scripts" "$fa_fn" "$ff_fn"
 rules_answers() { (eval "$1"; for p in $rules_fixtures; do echo "$p=$(notes_version "$p")"; done); }
+expect_eq "the rules name a version for some fixture path" "$([ "$(rules_answers "$fa_fn" | grep -c '=.')" -gt 0 ] && echo found || echo empty)" "found"
 expect_eq "both name the same version for every fixture path" "$(rules_answers "$fa_fn")" "$(rules_answers "$ff_fn")"
 expect_eq "the delete/modify glob is the same in both scripts" \
   "$(grep -cF 'fastlane/release-notes/*|docs/changelog/*.md)' "$SCRIPTS/forward-approve.sh")" "1"
