@@ -629,6 +629,15 @@ test("a write that returns rows keeps the rows it returns", () => {
   );
 });
 
+test("a single write with a semicolon inside a string literal keeps the empty answer, never a guessed count", () => {
+  // isSingleRowWrite treats any `;` followed by text as a second statement, so a literal that holds one is
+  // refused the count. That is the fail-safe direction: the driver reads 0 rows, but no wrong count is reported
+  // and the write is still saved, because it is a write that changed a row.
+  const sqlite = fakeSqlite();
+  assert.deepEqual(execReplies(sqlite, "INSERT INTO collectionEntry VALUES ('a;b')"), { id: 7, results: { values: [] } });
+  assert.equal(sqlite.changes, 1, "the row was still written");
+});
+
 test("a batch of several statements keeps its empty answer, as its count is not one statement's", () => {
   const sqlite = fakeSqlite();
   assert.deepEqual(execReplies(sqlite, "UPDATE a SET b = 1; UPDATE a SET b = 2"), { id: 7, results: { values: [] } });
