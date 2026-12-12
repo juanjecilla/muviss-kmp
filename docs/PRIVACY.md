@@ -1,6 +1,6 @@
 # Privacy Policy — Muviss
 
-_Last updated: 2026-12-03._
+_Last updated: 2026-12-12._
 
 Muviss is a personal, offline-first tracker for movies and TV shows. There are
 no user accounts, no social features, and no analytics/advertising SDKs. This
@@ -124,8 +124,10 @@ copy is yours, not Muviss's.
 4. **GitHub (update notice, desktop only)** — optional, off by default. On the
    desktop app, **Settings → About → Check for updates** asks GitHub's Releases
    API for the latest stable release, at most once a day, and only while the
-   switch is on. When a newer version exists, Settings shows a notice that links
-   to its download page; the app does not download or install anything. The
+   switch is on. When a newer version exists, Settings and a banner at the top
+   of the app show a notice that links to its download page (the banner stays
+   until you dismiss it, and the dismissal lasts for this session only);
+   the app does not download or install anything. The
    request carries no identifier, no library and no settings: only a generic
    `Muviss` user agent, the same as any HTTP client. It does expose your **IP
    address** to GitHub, as any request to a server does, and GitHub's own

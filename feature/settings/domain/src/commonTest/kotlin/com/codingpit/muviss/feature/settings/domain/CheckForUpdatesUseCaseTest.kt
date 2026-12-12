@@ -121,4 +121,15 @@ class CheckForUpdatesUseCaseTest {
         assertNull(ObserveUpdateNoticeUseCase(dev, AppVersion(versionName = "dev", versionCode = 0))().first().availableVersion)
         assertEquals("1.7.0", ObserveUpdateNoticeUseCase(dev, version)().first().availableVersion)
     }
+
+    @Test
+    fun a_switched_off_notice_announces_no_version_even_one_an_earlier_check_stored() = runTest {
+        val version = AppVersion(versionName = "1.6.0", versionCode = 1)
+        val off = StoreFake(UpdateNoticeState(enabled = false, latestVersion = "1.7.0"))
+
+        val notice = ObserveUpdateNoticeUseCase(off, version)().first()
+
+        assertEquals(false, notice.enabled)
+        assertNull(notice.availableVersion)
+    }
 }
