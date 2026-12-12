@@ -6,6 +6,7 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.LibraryPresence
 import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -16,6 +17,7 @@ import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -126,6 +128,21 @@ internal class FakeCollectionApi(initial: List<CollectionSummary> = emptyList())
 internal class FakeProgressApi : ProgressApi {
     /** How many transactions the verdict opened; the fake has no database, so it only counts them (#1076). */
     var transactions = 0
+
+    /** Each catalog a verdict published, by title (#1273). */
+    val publishedCatalogs = mutableMapOf<MediaId, List<Season>>()
+
+    /** When set, [publishCatalog] throws it instead of saving (#1273). */
+    var publishFailure: Throwable? = null
+
+    /** When true, [publishCatalog] suspends until its caller is cancelled, as a real write would wait on the database. */
+    var publishSuspends = false
+
+    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
+        publishFailure?.let { throw it }
+        if (publishSuspends) awaitCancellation()
+        publishedCatalogs[mediaId] = seasons
+    }
 
     override suspend fun <T> inTransaction(block: suspend () -> T): T {
         transactions++

@@ -12,6 +12,7 @@ import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -88,6 +89,56 @@ class RecordDecisionUseCaseTest {
             setOf(EpisodeId(withSpecials.id, 0, 1), EpisodeId(withSpecials.id, 1, 1), EpisodeId(withSpecials.id, 1, 2)),
             h.progress.seen.value,
         )
+    }
+
+    /**
+     * #1273: the catalog the verdict fetched is saved with its ticks, so a special it counted is in the catalog the library
+     * reads. Without it, the seen count drops the special until the person opens the show's Detail.
+     */
+    @Test
+    fun caught_up_publishes_the_catalog_it_fetched_so_its_counted_specials_are_in_it() = runTest {
+        val h = specialsHarness(countSpecials = true)
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(specialsDetails.seasons, h.progress.publishedCatalogs[withSpecials.id])
+    }
+
+    /**
+     * The catalog publish runs after the verdict has committed, and a failure there is reported and dropped (#1273). A
+     * cancellation is not a failure to drop: the person left the screen, so the verdict must end cancelled.
+     */
+    @Test
+    fun cancelling_a_caught_up_while_its_catalog_publishes_cancels_it_rather_than_succeeding() = runTest {
+        val h = specialsHarness(countSpecials = true)
+        h.progress.publishSuspends = true
+
+        val job = launch { h.useCase(withSpecials, TriageVerdict.CAUGHT_UP) }
+        runCurrent()
+        job.cancelAndJoin()
+
+        assertTrue(job.isCancelled, "a cancelled verdict must not report success")
+        assertEquals(emptyMap(), h.progress.publishedCatalogs)
+    }
+
+    @Test
+    fun a_failed_catalog_publish_is_dropped_and_the_caught_up_still_succeeds() = runTest {
+        val h = specialsHarness(countSpecials = true)
+        h.progress.publishFailure = IllegalStateException("disk full")
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(emptyMap(), h.progress.publishedCatalogs)
+        assertEquals(setOf(EpisodeId(withSpecials.id, 0, 1), EpisodeId(withSpecials.id, 1, 1), EpisodeId(withSpecials.id, 1, 2)), h.progress.seen.value)
+    }
+
+    @Test
+    fun a_skip_publishes_no_catalog() = runTest {
+        val h = specialsHarness(countSpecials = true)
+
+        h.useCase(withSpecials, TriageVerdict.SKIP).getOrThrow()
+
+        assertEquals(emptyMap(), h.progress.publishedCatalogs)
     }
 
     @Test

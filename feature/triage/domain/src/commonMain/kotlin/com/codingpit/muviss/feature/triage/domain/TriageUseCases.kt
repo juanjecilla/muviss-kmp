@@ -1,12 +1,14 @@
 package com.codingpit.muviss.feature.triage.domain
 
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.crash.reportFailure
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.localTodayEpochDay
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.LibraryState
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -106,13 +108,16 @@ class RecordDecisionUseCase(
     suspend fun retry(decision: TriageDecision): Result<Unit> = apply(decision.mediaId)
 
     private suspend fun apply(mediaId: MediaId): Result<Unit> = runSuspendCatchingUnlessCancelled {
+        // Taken before the fetch, as a screen takes it before its details load: the catalog this verdict publishes is only
+        // as new as the catalog at this point (#1273, #1408).
+        val token = progressApi.catalogToken(mediaId)
         // The fetch runs outside the lock, so an Undo that arrives while it is pending is not held up by it. That Undo
         // restores the decision at once, and the critical section below sees the decision gone and writes nothing (#792).
         val details = detailsSource.fetch(mediaId).getOrThrow()
-        TriageTitleLocks.withTitle(mediaId) { writeVerdict(mediaId, details) }
+        TriageTitleLocks.withTitle(mediaId) { writeVerdict(mediaId, details, token) }
     }
 
-    private suspend fun writeVerdict(mediaId: MediaId, details: MediaDetails) {
+    private suspend fun writeVerdict(mediaId: MediaId, details: MediaDetails, token: CatalogToken) {
         // Read live, under the lock. Gone means an Undo took the decision back, and writing anything would put the title back.
         val stored = repository.observeDecision(mediaId).first() ?: return
         // The seen set is a Flow read, so it is taken before the transaction (accepted residual, #1184). Only episodes not
@@ -168,6 +173,12 @@ class RecordDecisionUseCase(
             // carry the ids recorded above.
             if (planned.isNotEmpty()) progressApi.recordFirstPlays(planned, watchedAtEpochMs = now)
             repository.markResolved(mediaId, resolved = true)
+        }
+        // The catalog this verdict fetched is saved too, after the commit, as a tick's is (ADR 0037). Without it, a special
+        // the verdict counted is missing from the catalog the library's seen count reads, until Detail is opened (#1273).
+        // The verdict has committed by now, so a failed publish is reported and dropped rather than failing the verdict.
+        if (details.type == MediaType.TV && details.seasons.isNotEmpty()) {
+            runSuspendCatchingUnlessCancelled { progressApi.publishCatalog(mediaId, details.seasons, token) }.reportFailure()
         }
     }
 
