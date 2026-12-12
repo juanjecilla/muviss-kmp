@@ -94,8 +94,8 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | `verifyJlinkModules` | Tested: `build-logic/src/test/kotlin/JlinkVerdictTest.kt` (#518) |
 | `verifyMigrations` / `verifySqlDelightMigration` | Tested: `scripts/ci/test/verify-migrations-red-test.sh` in `red-fixtures.yml` (#1299). A `.sq` change with no `.sqm` fails; the `*MigrationTest`s prove data survives, not this |
 | Detekt custom rules (`ForbiddenViewModelScopeLaunch`, `HardcodedUiCopy`) | Tested: `scripts/ci/test/detekt-custom-rules-red-test.sh` in `red-fixtures.yml` (#1299), through the shipped `config/detekt/detekt.yml` |
-| Detekt (stock rules) | Neither. The fixture above shows the Detekt task fails on a finding, not that any stock rule is active (#1301) |
-| Android Lint, a11y = error | Tested: `scripts/ci/test/android-lint-a11y-red-test.sh` in `red-fixtures.yml` (#1299). `ContentDescription` as error fails an unlabelled `ImageView`, with the app's whole `lint { }` block and `lint-baseline.xml` spliced in verbatim |
+| Detekt (stock rules) | Tested: the same script, through the shipped `config/detekt/detekt.yml` with the stock defaults built upon as the root build does. `UnusedPrivateMember`, `FunctionNaming` and `LongParameterList` each have a red case and a control, the last two covering the `@Composable` exemption the config sets (#1301). Other stock rules the config relies on are not yet covered |
+| Android Lint, a11y = error | Tested: `scripts/ci/test/android-lint-a11y-red-test.sh` in `red-fixtures.yml` (#1299). `ContentDescription` as error fails an unlabelled `ImageView`, with the app's whole `lint { }` block and `lint-baseline.xml` spliced in verbatim. The baseline is read: once lint writes one that lists the finding, the same `ImageView` passes (#1307) |
 | `supabase` lane (pgTAP, Deno) | Neither (#1300) |
 | Build-logic tests, metadata klibs, web compile | Neither |
 | `web-tests` | Not blocking: switched off (`if: false`), see EPICS.md "Web is deferred" |
