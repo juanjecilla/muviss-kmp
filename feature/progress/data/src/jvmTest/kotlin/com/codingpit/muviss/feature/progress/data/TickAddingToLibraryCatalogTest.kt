@@ -301,7 +301,7 @@ class TickAddingToLibraryCatalogTest {
     @Test
     fun a_tick_with_details_loaded_after_the_last_catalog_write_corrects_a_stored_episode() = runTest {
         val library = StubLibrary(LibraryState.SAVED)
-        val rig = Rig(clock, library, NoNetwork)
+        val rig = Rig(library, NoNetwork)
         val undated = episode(1).copy(airDateEpochDay = null)
         rig.store.save(show, listOf(Season(1, "S1", listOf(undated, episode(2)))))
         val token = rig.tick.catalogToken(show)
@@ -319,7 +319,7 @@ class TickAddingToLibraryCatalogTest {
         val refreshed = object : EpisodeCatalogSource {
             override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = Result.success(listOf(season(3)))
         }
-        val rig = Rig(clock, library, refreshed)
+        val rig = Rig(library, refreshed)
         val token = rig.tick.catalogToken(show)
         rig.cache.refresh(listOf(show))
 
@@ -334,7 +334,7 @@ class TickAddingToLibraryCatalogTest {
     fun a_tick_with_details_loaded_before_delete_all_data_publishes_nothing_after_it() = runTest {
         val library = StubLibrary(LibraryState.SAVED)
         val erasures = DataEraseFence()
-        val rig = Rig(clock, library, NoNetwork, erasures = erasures)
+        val rig = Rig(library, NoNetwork, erasures = erasures)
         val token = rig.tick.catalogToken(show)
         erasures.erase { }
 
