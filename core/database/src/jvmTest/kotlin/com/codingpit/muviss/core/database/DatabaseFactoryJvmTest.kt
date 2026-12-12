@@ -203,6 +203,22 @@ class DatabaseFactoryJvmTest {
     }
 
     @Test
+    fun `MUVISS_DATA_DIR moves the whole data directory, so a smoke launch cannot reach the real one`() {
+        val scratch = createTempDirectory("muviss-data-dir").toFile()
+        try {
+            assertEquals(scratch, appDataDirectory { if (it == DATA_DIR_ENV) scratch.path else null })
+        } finally {
+            scratch.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a blank MUVISS_DATA_DIR is ignored`() {
+        val fallback = appDataDirectory { null }
+        assertEquals(fallback, appDataDirectory { if (it == DATA_DIR_ENV) "   " else null })
+    }
+
+    @Test
     fun `create stamps PRAGMA user_version so reopening does not re-run migrate`() {
         val directory = createTempDirectory("muviss-db-test").toFile()
 

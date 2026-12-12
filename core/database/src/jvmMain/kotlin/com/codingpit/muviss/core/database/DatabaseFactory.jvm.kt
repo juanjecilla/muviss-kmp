@@ -137,13 +137,25 @@ private fun SqlDriver.setUserVersion(version: Long) {
 }
 
 /**
- * The OS-appropriate per-user application-data directory for Muviss, created
- * on demand. Mirrors the conventions each desktop OS expects:
+ * Environment variable that moves the whole data directory (the database) somewhere else. Set it to a
+ * scratch directory to run the packaged app without touching the developer's library: `scripts/build-all.sh
+ * --desktop-smoke` does, so its first-frame launch cannot migrate a real database (#1398). Unset or blank, the
+ * per-user directory below is used. It is read on every launch, so a user who sets it by accident is told
+ * nothing; it is documented here and in the build script rather than in the app.
+ */
+internal const val DATA_DIR_ENV = "MUVISS_DATA_DIR"
+
+/**
+ * The directory the database lives in: [DATA_DIR_ENV] when set, else the OS-appropriate per-user
+ * application-data directory, created on demand. The per-user conventions each desktop OS expects:
  * - macOS: `~/Library/Application Support/Muviss`
  * - Windows: `%APPDATA%\Muviss` (falls back to the user home if unset)
  * - Linux/other: `$XDG_DATA_HOME/Muviss`, or `~/.local/share/Muviss`
+ *
+ * [env] is the environment lookup, a parameter so a test can drive it without changing the process's environment.
  */
-internal fun appDataDirectory(): File {
+internal fun appDataDirectory(env: (String) -> String? = System::getenv): File {
+    env(DATA_DIR_ENV)?.takeIf { it.isNotBlank() }?.let { return File(it) }
     val userHome = System.getProperty("user.home")
     val osName = System.getProperty("os.name")?.lowercase().orEmpty()
     val baseDir = when {
@@ -151,10 +163,10 @@ internal fun appDataDirectory(): File {
             File(userHome, "Library/Application Support")
 
         osName.contains("win") ->
-            File(System.getenv("APPDATA") ?: userHome)
+            File(env("APPDATA") ?: userHome)
 
         else ->
-            File(System.getenv("XDG_DATA_HOME") ?: "$userHome/.local/share")
+            File(env("XDG_DATA_HOME") ?: "$userHome/.local/share")
     }
     return File(baseDir, "Muviss")
 }
