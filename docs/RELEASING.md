@@ -1029,6 +1029,9 @@ cannot run Gradle, so the two `kotlin-js-store` locks stayed stale and every
 bump failed `kotlinStoreYarnLock` (#631). `.github/workflows/dependabot-worker-locks.yml`
 regenerates them (`./gradlew kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock`)
 and pushes the result onto the Dependabot branch, so the bump arrives green.
+The regeneration must use the `muviss.webTests` value the store check uses (`gradle.properties`,
+false while web is deferred). With the tests on, Kotlin writes the karma tree into the lock, so a
+bare regeneration under the tests-off build and one under the tests-on build do not agree (#1320).
 
 It is two jobs, split by secrets:
 
