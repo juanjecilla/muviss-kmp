@@ -10,6 +10,9 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.epochMsAtStartOfDay
 import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.todayEpochDay
+import com.codingpit.muviss.core.common.widget.AppWidgets
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.feature.collection.domain.CollectionEntry
 import com.codingpit.muviss.feature.collection.domain.CollectionRepository
@@ -50,7 +53,12 @@ class SqlDelightCollectionRepository(
     private val queries: CollectionEntryQueries,
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
+    // Membership changes (add, remove, restore) change what "Watch next" shows, so each wakes the widgets (#1375).
+    private val widgetRefresher: WidgetRefresher = AppWidgets,
 ) : CollectionRepository {
+
+    /** The membership writes go through here, so the widget refresh has one place to live (#1375). */
+    private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
 
     // The day an episode counts as aired for the specials counts (#938). Fixed per subscription, as the aired counts are
     // fixed at write time; the Flow re-runs on every table this query reads, so a tick or a setting change refreshes it.
@@ -89,14 +97,18 @@ class SqlDelightCollectionRepository(
         }
     }
 
-    override suspend fun upsertSnapshot(details: MediaDetails) = withContext(dispatchers.io) {
+    /**
+     * A re-save of a live title refreshes the widgets too: it is an idempotent add, rare on a user path, and cheaper to
+     * refresh than to split the branch around the transaction seam.
+     */
+    override suspend fun upsertSnapshot(details: MediaDetails) = mutate {
         val id = details.summary.id.toString()
         val existing = queries.selectById(id).awaitAsOneOrNull()
         // A title that is already in the library changes nothing the user said
         // by being "saved" again, so it takes the refresh path and is not synced.
         if (existing != null && !existing.deleted) {
             updateSnapshot(id, details)
-            return@withContext
+            return@mutate
         }
         val now = clock.nowEpochMs()
         // A removed title keeps its ticks, so the counts it comes back with are floored at them, as
@@ -159,9 +171,34 @@ class SqlDelightCollectionRepository(
         )
     }
 
-    override suspend fun remove(mediaId: MediaId) = withContext(dispatchers.io) {
+    override suspend fun remove(mediaId: MediaId) = mutate {
         queries.softDelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
+    }
+
+    /**
+     * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
+     * that changed one (#1213). The guarded UPDATE removes only a row whose stamp is still [addedAtEpochMs]. A re-added
+     * entry with a different stamp is left alone. A re-add that gets the same stamp (same millisecond as the original
+     * add, or a clock stepped back to it: `upsertSnapshot` takes the wall clock and does not force a unique stamp) is
+     * indistinguishable from the original and is removed. Qualified in ADR 0037 (#1405).
+     *
+     * This opens no transaction: the read and the UPDATE are two statements, each atomic. A transaction here would add
+     * an END await that a cancelled caller can leave unprotected on the web driver (#1406), for a removal that needs
+     * none. Between the read and the UPDATE a remove and re-add gives the entry a new stamp, so the UPDATE matches
+     * nothing and the new entry is left alone, but the return value still says `true`.
+     *
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
+     */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
+        val id = mediaId.toString()
+        val live = queries.selectById(id).awaitAsOneOrNull()
+            ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
+        if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
+        live
     }
 
     override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {
@@ -174,7 +211,7 @@ class SqlDelightCollectionRepository(
         }
     }
 
-    override suspend fun restore(mediaId: MediaId) = withContext(dispatchers.io) {
+    override suspend fun restore(mediaId: MediaId) = mutate {
         queries.undelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
     }

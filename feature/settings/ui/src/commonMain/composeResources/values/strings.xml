@@ -195,4 +195,25 @@
     <string name="taste_company_alone">Alone</string>
     <string name="taste_company_partner">Partner</string>
     <string name="taste_company_family">Family</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_check_body">At most once a day, asks GitHub whether a newer version is out. No identifier is sent. Off by default.</string>
+    <string name="update_available">Muviss %1$s is available</string>
+    <!-- About > Licenses (#1219): search, license filter and sort over the bundled dependency list. -->
+    <string name="licenses_search_label">Search libraries</string>
+    <string name="licenses_filter_all">All</string>
+    <plurals name="licenses_results">
+        <item quantity="one">%1$d result</item>
+        <item quantity="other">%1$d results</item>
+    </plurals>
+    <string name="licenses_sort_name_asc">Name, A to Z</string>
+    <string name="licenses_sort_name_desc">Name, Z to A</string>
+    <string name="licenses_sort_license_asc">License, A to Z</string>
+    <string name="licenses_sort_license_desc">License, Z to A</string>
+    <string name="licenses_filter_button">Filter licenses, current: %1$s</string>
+    <string name="licenses_sort_button">Sort licenses, current: %1$s</string>
+    <string name="licenses_filter_sheet_title">Filter by license</string>
+    <string name="licenses_sort_sheet_title">Sort licenses</string>
+    <string name="licenses_empty">No license matches these filters</string>
+    <string name="licenses_clear">Clear</string>
+    <string name="licenses_clear_all">Clear search and filters</string>
 </resources>

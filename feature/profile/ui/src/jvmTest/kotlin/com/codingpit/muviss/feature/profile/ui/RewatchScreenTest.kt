@@ -3,8 +3,12 @@
 package com.codingpit.muviss.feature.profile.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -65,6 +69,20 @@ internal fun RewatchUnderTest(state: RewatchUiState, onWindowSelected: (RewatchW
  * matcher finds two nodes per row.
  */
 class RewatchScreenTest {
+
+    @Test
+    fun the_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                RewatchScreenContent(RewatchUiState(loading = false, stats = RewatchStats(ranking = populatedRanking)), onWindowSelected = {}, onBack = { backs++ })
+            }
+        }
+
+        onNode(hasText("Most rewatched") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
+    }
 
     @Test
     fun lists_every_ranked_title_across_both_lists() = runComposeUiTest {

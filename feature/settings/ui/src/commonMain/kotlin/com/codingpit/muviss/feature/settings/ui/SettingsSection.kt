@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.ui
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
 import org.koin.compose.viewmodel.koinViewModel
 
 /** Registers this feature's destinations into the app NavGraphBuilder. */
@@ -27,19 +28,21 @@ fun NavGraphBuilder.settingsSection(
             onReplayIntroduction = onReplayIntroduction,
             tmdbKey = koinViewModel<TmdbKeyViewModel>(),
             nextPick = koinViewModel<NextPickSettingsViewModel>(),
+            // Desktop only (#82, ADR 0041): elsewhere the view model is never built, so it never runs a check.
+            updates = if (platformCanCheckForUpdates) koinViewModel<UpdateNoticeViewModel>() else null,
         )
     }
     composable<LicensesRoute> {
-        LicensesScreen()
+        LicensesScreen(koinViewModel<LicensesViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<MutedGenresRoute> {
-        MutedGenresScreen(koinViewModel<MutedGenresViewModel>())
+        MutedGenresScreen(koinViewModel<MutedGenresViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<TasteProfileRoute> {
-        TasteProfileScreen(koinViewModel<TasteProfileViewModel>())
+        TasteProfileScreen(koinViewModel<TasteProfileViewModel>(), onBack = { navController.popBackStack() })
     }
     composable<ImportRoute> {
         val viewModel = koinViewModel<ImportViewModel>()
-        ImportScreen(viewModel, onDone = { navController.popBackStack() })
+        ImportScreen(viewModel, onBack = { navController.popBackStack() }, onDone = { navController.popBackStack() })
     }
 }

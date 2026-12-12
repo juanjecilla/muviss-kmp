@@ -173,7 +173,10 @@ CREATE TABLE appSettings (
     reviewLastAskedVersion TEXT,
     displayPreferencesUpdatedAtEpochMs INTEGER,
     displayPreferencesDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
-    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    updateCheckEnabled INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    updateCheckedAtEpochMs INTEGER,
+    updateLatestVersion TEXT
 );
 
 selectSettings:
@@ -276,6 +279,25 @@ UPDATE appSettings SET countSpecialsTowardProgress = :countSpecialsTowardProgres
 
 updateDeviceBackupEnabled:
 UPDATE appSettings SET deviceBackupEnabled = :deviceBackupEnabled WHERE id = 0;
+
+-- The desktop update notice (#82, ADR 0041), `34.sqm`. Per device, not synced, not exported; Delete all data drops the row,
+-- so the defaults (off, never checked, no version) come back with it.
+selectUpdateNotice:
+SELECT updateCheckEnabled, updateCheckedAtEpochMs, updateLatestVersion FROM appSettings WHERE id = 0;
+
+updateUpdateCheckEnabled:
+UPDATE appSettings SET updateCheckEnabled = :enabled WHERE id = 0;
+
+-- Stamps the attempt before the request is judged, so a failing or offline machine is not asked again until the next day.
+-- COALESCE keeps the last version GitHub answered with when this attempt got no answer (null).
+recordUpdateCheckAttempt:
+UPDATE appSettings
+SET updateCheckedAtEpochMs = :checkedAtEpochMs,
+    updateLatestVersion = COALESCE(:latestVersion, updateLatestVersion)
+WHERE id = 0;
+
+recordUpdateLatestVersion:
+UPDATE appSettings SET updateLatestVersion = :latestVersion WHERE id = 0;
 
 -- `completionPromptShownAtEpochMs` was added in `22.sqm` (Next Pick, EPIC 51 #400). The last time the
 -- "What's next?" sheet was shown on this device; null means never. Per device, not synced, not exported.
