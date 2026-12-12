@@ -277,6 +277,7 @@ internal fun settingsViewModel(
     flags,
     DeleteAllDataUseCase(object : LocalDataEraser {
         override suspend fun deleteAllData() = onDeleteAll()
+        override suspend fun eraseAfterAccountDeletion() = Unit
     }),
     FakeClock(0L),
 )

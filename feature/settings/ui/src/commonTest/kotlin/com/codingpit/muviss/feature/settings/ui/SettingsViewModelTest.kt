@@ -95,6 +95,8 @@ private class FakeEraser : LocalDataEraser {
     override suspend fun deleteAllData() {
         calls++
     }
+
+    override suspend fun eraseAfterAccountDeletion() = Unit
 }
 
 private class FakePermission(var answer: Boolean = true) : NotificationPermissionRequester {
