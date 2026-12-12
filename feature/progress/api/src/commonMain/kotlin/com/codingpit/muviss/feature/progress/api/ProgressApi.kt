@@ -330,7 +330,6 @@ interface ProgressApi {
     suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken): Unit = throw UnsupportedOperationException("publishCatalog")
 
     /** The catalog token for [mediaId], taken now. A screen takes it before its details load and passes it to [tickAddingToLibrary]. */
-
     fun catalogToken(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures = 0L, revision = UNKNOWN_REVISION)
 
     /**

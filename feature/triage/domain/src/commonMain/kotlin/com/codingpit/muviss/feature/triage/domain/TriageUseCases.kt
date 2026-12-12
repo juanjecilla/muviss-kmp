@@ -178,7 +178,7 @@ class RecordDecisionUseCase(
         // the verdict counted is missing from the catalog the library's seen count reads, until Detail is opened (#1273).
         // The verdict has committed by now, so a failed publish is reported and dropped rather than failing the verdict.
         if (details.type == MediaType.TV && details.seasons.isNotEmpty()) {
-            runCatching { progressApi.publishCatalog(mediaId, details.seasons, token) }.reportFailure()
+            runSuspendCatchingUnlessCancelled { progressApi.publishCatalog(mediaId, details.seasons, token) }.reportFailure()
         }
     }
 
