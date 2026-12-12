@@ -252,6 +252,13 @@ fun DetailScreen(
         if (result == SnackbarResult.ActionPerformed) viewModel.undoBulkMark(undo) else viewModel.dismissUndo(undo)
     }
 
+    // A write that did nothing says why (#1183). Shown without an action: there is nothing to undo.
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice.resolveAsync(), duration = SnackbarDuration.Short)
+        viewModel.consumeNotice()
+    }
+
     // The screen extends up into the band ScreenInsets padded, in every state, so its placement never changes
     // during a navigation transition. Only the details branch has artwork under the status bar, and its artwork
     // reports itself (trackImmersiveArtwork); loading and error report nothing, so they keep the theme's icons.
@@ -359,7 +366,7 @@ fun DetailScreen(
     val detailsMediaId = state.details?.summary?.id
     if (showAddToList && detailsMediaId != null) {
         val addToListViewModel = koinViewModel<AddToListViewModel> { parametersOf(detailsMediaId) }
-        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false })
+        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false }, runWrite = viewModel::editLists)
     }
 }
 
