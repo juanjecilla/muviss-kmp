@@ -12,6 +12,8 @@ import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.NextEpisodes
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
@@ -23,7 +25,9 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.movie_marked_w
 import com.codingpit.muviss.feature.search.ui.generated.resources.refresh_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.removed_from_library
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_caught_up
+import com.codingpit.muviss.feature.search.ui.generated.resources.tick_needs_details
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_next_seen
+import com.codingpit.muviss.feature.search.ui.generated.resources.undo_caught_up_through
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_season_seen
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_show_seen
 import com.codingpit.muviss.feature.settings.api.SettingsApi
@@ -84,6 +88,11 @@ data class DetailUiState(
     val revisitWillingness: Boolean? = null,
     /** Seen episode ids (movies use the single id from [EpisodeId.forMovie]) — drives checkmarks, season bars, and the movie toggle. */
     val seenEpisodes: Set<EpisodeId> = emptySet(),
+    /**
+     * Whether the per-device "Count specials toward progress" setting is on (#938, ADR 0037). Off by default; while off,
+     * an unseen aired special leaves the primary action on "Caught up" rather than "Special unseen".
+     */
+    val specialsCounted: Boolean = false,
     /** Null while loading; an empty [WatchProviders] once loaded means "hide the section" — no failure surfaced, it's a nice-to-have. */
     val watchProviders: WatchProviders? = null,
     /** "More like this" row (EPIC 16): recommendations, falling back to similar titles when TMDB has no recommendations for this title. Empty hides the row. */
@@ -102,6 +111,8 @@ data class DetailUiState(
     val animateTicks: Boolean = true,
     /** Set by the tick that leaves nothing aired unseen, so the screen can burst once; cleared by `consumeCelebration()`. */
     val celebration: Celebration? = null,
+    /** Why a write did nothing, shown once and cleared by `consumeNotice()` (#1183). */
+    val notice: UiText? = null,
 ) {
     fun isSeen(episodeId: EpisodeId): Boolean = episodeId in seenEpisodes
 
@@ -139,6 +150,11 @@ data class BulkMarkUndo(
     val createdEntry: Boolean = false,
     /** This is the undo of a removal from the library (#721): Undo brings the entry back as it was. */
     val removedFromLibrary: Boolean = false,
+    /**
+     * Names this offer across the copies an ownership release makes of it (#1212). Undo acts on the offer still pending
+     * with the same id, so a tap queued behind an edit still takes back what it was offered for.
+     */
+    val id: Int = 0,
 )
 
 /**
@@ -158,6 +174,8 @@ class DetailViewModel(
     private val clock: AppClock,
     connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
     animateTicks: Flow<Boolean> = flowOf(true),
+    /** The per-device "Count specials toward progress" setting (#938); the primary action reads it. Off by default. */
+    countSpecials: Flow<Boolean> = flowOf(false),
 ) : ViewModel() {
 
     private val collectionApi: CollectionApi get() = peers.collection
@@ -196,13 +214,16 @@ class DetailViewModel(
     internal fun primaryAction(state: DetailUiState): PrimaryAction {
         val seasons = state.details?.seasons.orEmpty()
         val next = if (seasons.isEmpty()) NextEpisodes.NONE else progressApi.nextEpisodes(seasons, state.seenEpisodes, todayEpochDay)
-        return primaryActionFor(state, todayEpochDay, next)
+        return primaryActionFor(state, next)
     }
 
     init {
         load()
         animateTicks
             .onEach { animate -> _state.update { it.copy(animateTicks = animate) } }
+            .launchInReporting(viewModelScope)
+        countSpecials
+            .onEach { counted -> _state.update { it.copy(specialsCounted = counted) } }
             .launchInReporting(viewModelScope)
         triageApi.observeDecision(mediaId)
             .onEach { decision -> _state.update { it.copy(skipped = decision?.verdict == TriageVerdict.SKIP) } }
@@ -367,11 +388,30 @@ class DetailViewModel(
 
     /** Adds the loaded title to the library, or removes it if already saved. */
     fun toggleSaved() {
-        val details = _state.value.details ?: return
         viewModelScope.launchReporting {
-            if (_state.value.saved) collectionApi.remove(mediaId) else collectionApi.add(details)
+            if (_state.value.saved) collectionApi.remove(mediaId) else addIfAbsent()
         }
     }
+
+    /** Acknowledges [DetailUiState.notice] once it has been shown. */
+    fun consumeNotice() = _state.update { it.copy(notice = null) }
+
+    /**
+     * Runs [block] as a write that releases the Undo's entry afterwards (ADR 0037): a favorite, rating, note, mute,
+     * revisit answer or list edit made after a tick is one a removal Undo must not take back (#1212). Serialized with the
+     * ticks, so an edit cannot land between a tick's write and the Undo it publishes and be lost.
+     */
+    private fun launchEdit(block: suspend () -> Unit) = launchWrite {
+        block()
+        releaseEntry()
+    }
+
+    /**
+     * Runs a list write from the Add to list dialog as an edit (#1212): the write and the release that follows it are one
+     * step under [writeLock], so an Undo tapped while the write is in flight waits for both and keeps the entry. A write
+     * that fails releases nothing.
+     */
+    fun editLists(write: suspend () -> Unit) = launchEdit(write)
 
     /**
      * Removes the title from the library and offers an Undo that brings the entry back exactly as it was
@@ -383,25 +423,31 @@ class DetailViewModel(
         launchWrite {
             collectionApi.remove(mediaId)
             _state.update {
-                it.copy(pendingUndo = BulkMarkUndo(emptyList(), UiText.Resource(Res.string.removed_from_library), removedFromLibrary = true))
+                it.copy(pendingUndo = BulkMarkUndo(emptyList(), UiText.Resource(Res.string.removed_from_library), removedFromLibrary = true, id = ++undoOffers))
             }
         }
     }
 
     /**
+     * Applies [tick], bringing the title into the library first when it is absent, or back when it was removed, in one
+     * transaction (ADR 0037). The loaded details may be null: a saved or removed title has what the tick needs in its
+     * row, so a removed title restores offline (#1183). An absent title without details is refused, and says so.
+     */
+    private suspend fun tickAdding(tick: LibraryTick): LibraryTickResult? = membershipLock.withLock {
+        val result = progressApi.tickAddingToLibrary(mediaId, _state.value.details, tick)
+        if (result == null) _state.update { it.copy(notice = UiText.Resource(Res.string.tick_needs_details)) }
+        result
+    }
+
+    /**
      * Puts the loaded title in the library before a tick saves progress for it (ADR 0037): a tick the user
      * makes on an unsaved title must not leave progress the library cannot show. Returns true when this call
-     * created the entry, so the Undo that follows can take it back. Never adds a title already saved.
+     * created or restored the entry, so the Undo that follows can take it back. Never changes a title already saved.
      *
-     * The membership check and the add run under [membershipLock]: both suspend, so two taps in a row could
-     * otherwise both see "absent" and both claim the entry, and the second Undo would then remove it.
+     * Goes through the same add-or-restore as a tick, under [membershipLock]: the check and the write both suspend,
+     * so two taps in a row could otherwise both see "absent" and both claim the entry.
      */
-    private suspend fun addIfAbsent(): Boolean = membershipLock.withLock {
-        val details = _state.value.details ?: return@withLock false
-        if (collectionApi.observeMembership(mediaId).first() != null) return@withLock false
-        collectionApi.add(details)
-        true
-    }
+    private suspend fun addIfAbsent(): Boolean = tickAdding(LibraryTick.Add)?.addedEntry ?: false
 
     /** Adds the loaded title to the library without ever removing it: the Add button's action, safe to tap twice. */
     fun addToLibrary() {
@@ -434,28 +480,28 @@ class DetailViewModel(
     }
 
     fun toggleFavorite() {
-        viewModelScope.launchReporting { collectionApi.setFavorite(mediaId, !_state.value.favorite) }
+        launchEdit { collectionApi.setFavorite(mediaId, !_state.value.favorite) }
     }
 
     /** Mutes/un-mutes this show's new-episode notifications (EPIC 5), independent of the global Settings toggle. */
     fun toggleNotificationsMuted() {
-        viewModelScope.launchReporting { collectionApi.setNotificationsMuted(mediaId, !_state.value.notificationsMuted) }
+        launchEdit { collectionApi.setNotificationsMuted(mediaId, !_state.value.notificationsMuted) }
     }
 
     /** Sets the personal rating (1-10), or clears it (EPIC 15) if [rating] is the one already set — tapping the same star twice un-rates. */
     fun setRating(rating: Int) {
         val next = if (_state.value.rating == rating) null else rating
-        viewModelScope.launchReporting { collectionApi.setRating(mediaId, next) }
+        launchEdit { collectionApi.setRating(mediaId, next) }
     }
 
     /** Explicitly clears the personal rating (EPIC 15). */
     fun clearRating() {
-        viewModelScope.launchReporting { collectionApi.setRating(mediaId, null) }
+        launchEdit { collectionApi.setRating(mediaId, null) }
     }
 
     /** Persists the personal note (EPIC 15); collection's `:api` normalizes a blank note to null. */
     fun setNote(note: String) {
-        viewModelScope.launchReporting { collectionApi.setNote(mediaId, note) }
+        launchEdit { collectionApi.setNote(mediaId, note) }
     }
 
     /**
@@ -469,11 +515,14 @@ class DetailViewModel(
             true -> false
             false -> null
         }
-        viewModelScope.launchReporting { collectionApi.setRevisitWillingness(mediaId, next) }
+        launchEdit { collectionApi.setRevisitWillingness(mediaId, next) }
     }
 
     /** Numbers each [Celebration], so a second one with the same label still restarts the burst. */
     private var celebrations = 0
+
+    /** Numbers each [BulkMarkUndo] offer, see [BulkMarkUndo.id]. */
+    private var undoOffers = 0
 
     /**
      * Ticks a single episode's checkmark, and offers the same Undo a primary tick does (#751: a checkmark tap used
@@ -492,8 +541,7 @@ class DetailViewModel(
             ?.let { UiText.Resource(Res.string.tick_caught_up, it.summary.title) }
         launchWrite {
             if (episodeId in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
-            val created = addIfAbsent()
-            progressApi.tickEpisode(episodeId, true)
+            val created = tickAdding(LibraryTick.Single(episodeId))?.addedEntry ?: return@launchWrite
             if (caughtUp != null) _state.update { it.copy(celebration = Celebration(caughtUp, ++celebrations)) }
             offerUndo(
                 listOf(episodeId),
@@ -518,8 +566,7 @@ class DetailViewModel(
             ?.let { UiText.Resource(Res.string.tick_caught_up, it.summary.title) }
         launchWrite {
             if (episode in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
-            val created = addIfAbsent()
-            progressApi.tickEpisode(episode, true)
+            val created = tickAdding(LibraryTick.Single(episode))?.addedEntry ?: return@launchWrite
             if (caughtUp != null) _state.update { it.copy(celebration = Celebration(caughtUp, ++celebrations)) }
             offerUndo(listOf(episode), UiText.Resource(Res.string.tick_next_seen, episode.seasonNumber, episode.episodeNumber), createdEntry = created)
         }
@@ -528,10 +575,11 @@ class DetailViewModel(
     /** The primary action's tick for a movie that is not watched yet (#721). Offers an Undo unless it was already watched. */
     fun markMovieWatched() {
         launchWrite {
+            // Before any write: a TV id would be rejected by the tick (#777), but only after the entry was added (#787).
+            if (mediaId.type != MediaType.MOVIE) return@launchWrite
             val id = EpisodeId.forMovie(mediaId)
             if (id in progressApi.observeSeenEpisodes(mediaId).first()) return@launchWrite
-            val created = addIfAbsent()
-            progressApi.tickMovie(mediaId, true)
+            val created = tickAdding(LibraryTick.Movie)?.addedEntry ?: return@launchWrite
             offerUndo(listOf(id), UiText.Resource(Res.string.movie_marked_watched), createdEntry = created)
         }
     }
@@ -549,9 +597,8 @@ class DetailViewModel(
     fun markSeasonSeen(season: Season) {
         launchWrite {
             if (airedUnseen(listOf(season)).isEmpty()) return@launchWrite
-            val created = addIfAbsent()
-            val written = progressApi.markSeasonAiredSeen(season, clock.todayEpochDay())
-            offerUndo(written, UiText.Resource(Res.string.undo_season_seen, season.name), createdEntry = created)
+            val result = tickAdding(LibraryTick.SeasonAired(season, clock.todayEpochDay())) ?: return@launchWrite
+            offerUndo(result.written, UiText.Resource(Res.string.undo_season_seen, season.name), createdEntry = result.addedEntry)
         }
     }
 
@@ -568,9 +615,8 @@ class DetailViewModel(
         val seasons = _state.value.details?.seasons ?: return
         launchWrite {
             if (airedUnseen(seasons).isEmpty()) return@launchWrite
-            val created = addIfAbsent()
-            val written = progressApi.markShowAiredSeen(seasons, clock.todayEpochDay())
-            offerUndo(written, UiText.Resource(Res.string.undo_show_seen), createdEntry = created)
+            val result = tickAdding(LibraryTick.ShowAired(seasons, clock.todayEpochDay())) ?: return@launchWrite
+            offerUndo(result.written, UiText.Resource(Res.string.undo_show_seen), createdEntry = result.addedEntry)
         }
     }
 
@@ -591,10 +637,13 @@ class DetailViewModel(
         // Bound to the Undo the person tapped, not whatever is pending once the lock is free: a write queued ahead
         // of this tap may have replaced it, and undoing that one would reverse an action this tap never saw.
         launchWrite {
-            if (_state.value.pendingUndo !== shown) return@launchWrite
-            if (shown.episodeIds.isNotEmpty()) progressApi.undoBulkMark(shown.episodeIds)
-            if (shown.removedFromLibrary) collectionApi.restore(mediaId)
-            if (shown.createdEntry) collectionApi.remove(mediaId)
+            // The offer still pending, read under the lock: an edit that released its entry copied it, so its flags and
+            // ids are the latest. Matched by id, so a copy of the tapped offer still counts as the same one.
+            val pending = _state.value.pendingUndo ?: return@launchWrite
+            if (pending.id != shown.id) return@launchWrite
+            if (pending.episodeIds.isNotEmpty()) progressApi.undoBulkMark(pending.episodeIds)
+            if (pending.removedFromLibrary) collectionApi.restore(mediaId)
+            if (pending.createdEntry) collectionApi.remove(mediaId)
             _state.update { it.copy(pendingUndo = null) }
         }
     }
@@ -604,14 +653,13 @@ class DetailViewModel(
      * pending Undo: a snackbar that timed out after a newer Undo was offered must not clear that one.
      */
     fun dismissUndo(shown: BulkMarkUndo) {
-        _state.update { if (it.pendingUndo === shown) it.copy(pendingUndo = null) else it }
+        _state.update { if (it.pendingUndo?.id == shown.id) it.copy(pendingUndo = null) else it }
     }
 
     /** "I watched this again": records another viewing, leaving earlier ones intact. */
     fun recordRewatch(episodeId: EpisodeId) {
         launchWrite {
-            addIfAbsent()
-            progressApi.recordPlay(episodeId)
+            tickAdding(LibraryTick.Rewatch(episodeId)) ?: return@launchWrite
             releaseUndoFor(episodeId)
         }
     }
@@ -642,10 +690,14 @@ class DetailViewModel(
         return EpisodeOrdering.airedBy(seasons, clock.todayEpochDay()).filterNot { it in seen }
     }
 
-    /** A bulk mark that ticked nothing (already caught up) has nothing to undo, so it offers none. */
+    /**
+     * A bulk mark that ticked nothing has no Undo of its own, so it offers none. Nothing ticked after its seen read
+     * means another progress write landed in between, so the Undo already on screen no longer owns the library entry
+     * (#721): it keeps its own ticks, and taking the entry back would remove what that write depends on.
+     */
     private fun offerUndo(written: List<EpisodeId>, message: UiText, createdEntry: Boolean = false) {
-        if (written.isEmpty()) return
-        _state.update { it.copy(pendingUndo = BulkMarkUndo(written, message, createdEntry = createdEntry)) }
+        if (written.isEmpty()) return releaseEntry()
+        _state.update { it.copy(pendingUndo = BulkMarkUndo(written, message, createdEntry = createdEntry, id = ++undoOffers)) }
     }
 
     /**
@@ -658,24 +710,14 @@ class DetailViewModel(
         val seasons = _state.value.details?.seasons ?: return
         launchWrite {
             val today = clock.todayEpochDay()
-            val aired = seasons.map { season -> season.copy(episodes = season.episodes.filter { it.hasAired(today) }) }
+            val aired = seasons.map { season -> season.copy(episodes = season.episodes.filter { EpisodeOrdering.hasAired(it, today) }) }
             if (aired.none { season -> season.episodes.any { it.id == episodeId } }) return@launchWrite
             // Already seen through here: nothing would be ticked, so the title is not saved for it (ADR 0037).
             val seen = progressApi.observeSeenEpisodes(mediaId).first()
             if (EpisodeOrdering.upToInclusive(aired, episodeId).all { it in seen }) return@launchWrite
-            addIfAbsent()
-            progressApi.markPreviousSeen(aired, episodeId)
-            releaseEntry()
-        }
-    }
-
-    /** Toggles a movie's watched flag. */
-    fun toggleMovieWatched() {
-        launchWrite {
-            val watched = _state.value.movieWatched
-            if (!watched) addIfAbsent()
-            progressApi.tickMovie(mediaId, !watched)
-            releaseEntry()
+            val result = tickAdding(LibraryTick.UpTo(aired, episodeId)) ?: return@launchWrite
+            // Nothing ticked here releases the Undo already on screen's library entry (see offerUndo).
+            offerUndo(result.written, UiText.Resource(Res.string.undo_caught_up_through, episodeId.seasonNumber, episodeId.episodeNumber), createdEntry = result.addedEntry)
         }
     }
 }

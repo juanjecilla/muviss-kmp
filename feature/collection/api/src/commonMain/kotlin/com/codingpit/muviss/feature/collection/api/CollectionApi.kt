@@ -22,7 +22,11 @@ interface CollectionApi {
      */
     fun observeSummaries(): Flow<List<CollectionSummary>>
 
-    /** Saves [details] to the library, or refreshes its snapshot if already saved. */
+    /**
+     * Saves [details] to the library, or refreshes its snapshot if already saved. A removed title comes back with a new
+     * add date and a rebuilt Snapshot, but keeps its favorite, rating, note, revisit answer and co-watch pin; [restore]
+     * is the undo that brings back the row exactly as stored.
+     */
     suspend fun add(details: MediaDetails)
 
     /**
@@ -37,9 +41,26 @@ interface CollectionApi {
     suspend fun remove(mediaId: MediaId)
 
     /**
-     * Undoes a [remove] (#721): the entry comes back with its favorite, rating, note, add date and stored
-     * Snapshot, which a plain [add] would reset. A no-op for a title that is not removed. Defaulted so
-     * fakes that never undo a removal keep compiling.
+     * Whether [mediaId] is saved, removed (its soft-deleted row still there) or absent, read in one step without a Flow,
+     * so a transaction may call it (ADR 0010, #1076). Defaulted to fail loudly: a fake must say what it holds.
+     */
+    suspend fun presence(mediaId: MediaId): LibraryPresence = throw UnsupportedOperationException("presence")
+
+    /**
+     * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement.
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405). Defaulted to fail loudly, so a
+     * fake must say what it holds.
+     */
+    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
+
+    /**
+     * Undoes a [remove] (#721): brings the soft-deleted row back as it was stored, with its favorite, rating,
+     * note, revisit answer, co-watch pin, add date and Snapshot counts. It does not rebuild the Snapshot from
+     * the details on screen, and it keeps the add date, which [add] does not. A no-op for a title that is not
+     * removed. Defaulted so fakes that never undo a removal keep compiling.
      */
     suspend fun restore(mediaId: MediaId) = Unit
 

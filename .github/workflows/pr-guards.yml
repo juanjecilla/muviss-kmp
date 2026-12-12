@@ -62,6 +62,22 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: scripts/release/check-release-notes.sh "${HEAD_REF#*/}" --final
 
+  # The release PR into main is the last gate before production (#1281). A push to
+  # develop is checked after the fact (the ruleset is not strict, so a stale green PR
+  # can land); this one runs before anything reaches main. It is cheap: git only.
+  migration-order:
+    name: Migrations sort after main's newest
+    if: github.base_ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Migrations this PR adds sort after main's newest
+        run: scripts/ci/check-migration-order.sh origin/main
+
   # Every free, user-visible feature reaches the landing (website/) in the PR
   # that ships it. The landing deploys from `main` only, so muvissapp.com then
   # goes live with exactly what a release ships. A `feat` PR that changes a
@@ -84,6 +100,32 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/release/landing-guard.sh
+
+  # A migration number this change adds must not be claimed by another open PR
+  # (#1186). The claim is checked against every open PR, whatever its base, so
+  # this runs on every base. A PR that adds no .sqm makes no API call. It reads
+  # pull requests only, and runs on pull_request, so a fork's read-only token is
+  # enough.
+  sqm-collision:
+    name: Migration numbers are unclaimed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Migration numbers are not claimed by another open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci/check-sqm-collision.sh --repo "$REPO" --pr "$PR_NUMBER" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
 
   # actionlint (#581) over every workflow. A workflow typo or a shellcheck
   # finding in a `run:` block is otherwise found only when that workflow runs,
@@ -169,6 +211,10 @@ jobs:
         run: ruby scripts/ci/test/check_workflow_permissions_test.rb && ruby scripts/ci/check-workflow-permissions.rb
       - name: Release scripts
         run: scripts/release/test/release-scripts-test.sh
+      # The device scripts refuse the local stack before any call, and a failed
+      # session or cleanup fails closed; stubs stand in for adb, supabase and curl (#940, #936).
+      - name: Sync scripts test
+        run: scripts/sync/test/sync-scripts-test.sh
       # The worktree setup script copies local.properties without overwriting it (#857).
       - name: Worktree setup script
         run: scripts/dev/test/worktree-setup-test.sh
@@ -178,9 +224,15 @@ jobs:
       # The R8 mapping assertion in ci.yml, proved red on generated fixtures (#486).
       - name: CI check scripts go red on bad input
         run: scripts/ci/test/check-r8-output-test.sh
+      # The migration-number collision check (#1186), proved red and green on a fake gh.
+      - name: Migration-number collision check (#1186)
+        run: scripts/ci/test/sqm-collision-test.sh
       # ci.yml's lane filter must fail open (#490): proved on throwaway repositories.
       - name: CI lane filter fails open
         run: scripts/ci/test/decide-lanes-test.sh
+      # Review-bot threads become issues on merge (#1202, #1362): fixtures and a fake gh, never a real PR.
+      - name: Review threads to issues
+        run: scripts/ci/test/review-bridge-test.sh
       # Play's field limits (title 30, short 80, full 4000 characters) on every
       # listing locale, on the PR that edits the copy rather than at the next
       # release cut (#76).
@@ -210,3 +262,7 @@ jobs:
       # token job free of repository code. That split is the workflow's shape.
       - name: Dependabot worker-lock workflow keeps its secret split (#638)
         run: ruby scripts/ci/test/dependabot_worker_locks_test.rb
+      # The checksum push job commits exactly the bytes it checked, and refuses whitespace or
+      # control characters an XML parser would fold into another coordinate (#871).
+      - name: Gradle checksum push commits only what it checked (#871)
+        run: ruby scripts/ci/test/gradle_verification_push_test.rb

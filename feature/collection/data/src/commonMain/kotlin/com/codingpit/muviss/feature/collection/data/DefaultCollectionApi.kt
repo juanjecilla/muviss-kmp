@@ -3,10 +3,13 @@ package com.codingpit.muviss.feature.collection.data
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.collection.domain.AddToCollectionUseCase
 import com.codingpit.muviss.feature.collection.domain.CollectionRepository
 import com.codingpit.muviss.feature.collection.domain.CollectionToggles
+import com.codingpit.muviss.feature.collection.domain.MembershipState
 import com.codingpit.muviss.feature.collection.domain.ObserveCollectionEntryUseCase
 import com.codingpit.muviss.feature.collection.domain.ObserveCollectionUseCase
 import com.codingpit.muviss.feature.collection.domain.RefreshAndFindNewEpisodesUseCase
@@ -70,6 +73,19 @@ internal class DefaultCollectionApi(
     override suspend fun remove(mediaId: MediaId) = removeFromCollection(mediaId)
 
     override suspend fun restore(mediaId: MediaId) = repository.restore(mediaId)
+
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = repository.removeIfAddedAt(mediaId, addedAtEpochMs)
+
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = repository.presence(mediaId).let { p ->
+        LibraryPresence(
+            state = when (p.state) {
+                MembershipState.SAVED -> LibraryState.SAVED
+                MembershipState.REMOVED -> LibraryState.REMOVED
+                MembershipState.ABSENT -> LibraryState.ABSENT
+            },
+            addedAtEpochMs = p.addedAtEpochMs,
+        )
+    }
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = toggles.setFavorite(mediaId, favorite)
 

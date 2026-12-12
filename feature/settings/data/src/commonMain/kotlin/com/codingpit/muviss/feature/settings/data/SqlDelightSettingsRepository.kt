@@ -9,7 +9,6 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
-import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.database.AppSettingsQueries
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.core.database.DeviceBackupExclusion
@@ -71,7 +70,7 @@ import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
  * [database] is here for the Muted Genres writes, which must run in one transaction with the marker they gate
  * (ADR 0036, #644), and for the settings flow, which combines the marker and the decisions with the row.
  */
-@Suppress("LongParameterList") // a composition root: the settings table, its export, Muted Genres, and the Remote Config seed for a fresh row (#556)
+@Suppress("LongParameterList") // a composition root: the settings table, its export, and Muted Genres
 class SqlDelightSettingsRepository(
     private val settingsQueries: AppSettingsQueries,
     private val exportQueries: ExportQueries,
@@ -79,13 +78,10 @@ class SqlDelightSettingsRepository(
     private val clock: AppClock,
     private val appVersion: AppVersion,
     private val database: MuvissDatabase,
-    remoteConfig: RemoteConfig,
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
 ) : SettingsRepository,
     SyncPreparation {
 
-    // Seeds a fresh row's Next Pick result mode from Remote Config (#556); see AppSettingsRowSeeder.
-    private val rowSeeder = AppSettingsRowSeeder(settingsQueries, remoteConfig, dispatchers)
     private val json = Json { prettyPrint = true }
     private val mutedGenresLock = Mutex()
     private val mutedGenres = MutedGenresStore(database)
@@ -186,23 +182,25 @@ class SqlDelightSettingsRepository(
             formatVersion = MuvissDataExport.CURRENT_FORMAT_VERSION,
             appVersion = appVersion.versionName,
             exportedAtEpochMs = clock.nowEpochMs(),
-            collection = exportQueries.collection.selectAll().awaitAsList().map { it.toExport() },
+            collection = exportQueries.collection.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
             progress = exportQueries.progress.selectAll().awaitAsList().map { it.toExport() },
-            triage = exportQueries.triage.selectAll().awaitAsList().map { it.toExport() },
-            plays = exportQueries.plays.selectAll().awaitAsList().map { it.toExport() },
-            snoozes = exportQueries.snoozes.selectAll().awaitAsList().map { it.toExport() },
+            triage = exportQueries.triage.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
+            plays = exportQueries.plays.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
+            snoozes = exportQueries.snoozes.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
             lists = exportQueries.lists.selectAllListsForExport().awaitAsList().map { it.toExport() },
             listEntries = exportQueries.lists.selectAllEntriesForExport().awaitAsList().map { it.toExport() },
             profile = exportQueries.profile.selectProfile().awaitAsOneOrNull()?.toExport(),
             settings = settingsQueries.selectSettings().awaitAsOneOrNull()?.toExport(effective),
-            tasteProfile = exportQueries.tasteProfile.selectAll().awaitAsList().map { it.toExport() },
+            tasteProfile = exportQueries.tasteProfile.selectAllIncludingDeleted().awaitAsList().map { it.toExport() },
             mutedGenreChoice = exportQueries.mutedGenreChoice.select().awaitAsOneOrNull()?.toExport(),
             mutedGenres = exportQueries.mutedGenres.selectAll().awaitAsList().map { it.toExport() },
         )
         json.encodeToString(export)
     }
 
-    private suspend fun ensureRow() = rowSeeder.ensureRow()
+    // `observeSettings()` calls this from `onStart`, which runs in the collector's context. A main-dispatcher
+    // collector therefore needs the IO boundary here, not only on the upstream query.
+    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
 
     /**
      * Runs before every sync cycle (#812): a pulled marker must not reach a device that has not converted its own
@@ -250,6 +248,7 @@ class SqlDelightSettingsRepository(
         notificationsMuted = notificationsMuted,
         rating = rating?.toInt(),
         note = note,
+        deleted = deleted,
     )
 
     private fun TriageDecisionRow.toExport(): TriageDecisionExport = TriageDecisionExport(
@@ -262,6 +261,9 @@ class SqlDelightSettingsRepository(
         updatedAtEpochMs = updatedAtEpochMs,
         resolved = resolved,
         createdEntry = createdEntry,
+        entryAddedAtEpochMs = entryAddedAtEpochMs,
+        tickedEpisodeIds = tickedEpisodeIds,
+        deleted = deleted,
     )
 
     private fun EpisodeProgressRow.toExport(): EpisodeProgressExport = EpisodeProgressExport(
@@ -279,6 +281,7 @@ class SqlDelightSettingsRepository(
         value = itemValue,
         label = label,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun EpisodePlayRow.toExport(): EpisodePlayExport = EpisodePlayExport(
@@ -286,6 +289,7 @@ class SqlDelightSettingsRepository(
         mediaId = mediaId,
         watchedAtEpochMs = watchedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun TriageSnoozeRow.toExport(): TriageSnoozeExport = TriageSnoozeExport(
@@ -298,6 +302,7 @@ class SqlDelightSettingsRepository(
         snoozedAtEpochMs = snoozedAtEpochMs,
         dueAtEpochDay = dueAtEpochDay,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun MediaListRow.toExport(): MediaListExport = MediaListExport(
@@ -305,6 +310,7 @@ class SqlDelightSettingsRepository(
         name = name,
         createdAtEpochMs = createdAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     private fun ListEntryRow.toExport(): ListEntryExport = ListEntryExport(
@@ -312,6 +318,7 @@ class SqlDelightSettingsRepository(
         mediaId = mediaId,
         addedAtEpochMs = addedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        deleted = deleted,
     )
 
     /** The legacy string a build without decisions reads, derived from the effective set (ADR 0036): the column itself is dead. */
