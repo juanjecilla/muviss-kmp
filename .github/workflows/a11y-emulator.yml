@@ -1,8 +1,9 @@
 name: Accessibility (emulator)
 
 # The Accessibility Test Framework (#460) over the screens a reader meets first: Search,
-# Detail (feature/search/ui) and the Triage deck (feature/triage/ui). Their device tests
-# (`androidDeviceTest`) run on an x86_64 emulator, because the framework is Android-only;
+# Detail and the Image Viewer (feature/search/ui), and the Triage deck, Skipped and Snoozed
+# (feature/triage/ui). Settings, Progress, Library, Profile and Next Pick are tracked in #1483.
+# Their device tests (`androidDeviceTest`) run on an x86_64 emulator, because the framework is Android-only;
 # lint and the JVM Compose tests cannot see labels, contrast or touch targets at runtime.
 #
 # NOT a required check. Nothing here is in a ruleset, and a red run is a finding to act on,
