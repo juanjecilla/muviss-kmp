@@ -96,14 +96,9 @@ jobs:
               # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
               aabs=("$PWD"/artifacts/*.aab)
               [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$TAG has ${#aabs[@]} AABs to upload; expected one"; exit 1; }
-              REPLACED="$RUNNER_TEMP/replaced-tag"
-              rm -f "$REPLACED"
-              REPLACED_RESULT_FILE="$REPLACED" RELEASE_TAG="$TAG" bundle exec fastlane android upload "track:$TRACK" "aab:${aabs[0]}" "rollout:$FRACTION" "branch:$BRANCH" listing:false
-              # The release a production upload took over is closed as superseded (#1521, #1518 review).
-              if [ "$TRACK" = production ] && [ -s "$REPLACED" ]; then
-                TAGGED="$(cat "$REPLACED")"
-                BY="${TAG%-rc*}"
-                ruby fastlane/release_promote.rb record-superseded "${TAGGED#v}" "${BY#v}"
-              fi
+              # The lane records the release a production upload displaces before the upload, and
+              # finalizes it after (#1521): a rerun from any point finishes the supersede.
+              BY="${TAG%-rc*}"
+              RELEASE_TAG="$TAG" bundle exec fastlane android upload "track:$TRACK" "aab:${aabs[0]}" "rollout:$FRACTION" "branch:$BRANCH" "by:${BY#v}" listing:false
               ;;
           esac
