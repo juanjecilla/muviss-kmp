@@ -165,6 +165,14 @@ class ReleaseStagesTest < Minitest::Test
     assert_empty plan["unreadable"], "the marker parses: only its date does not read"
   end
 
+  def test_a_date_both_tracks_read_is_named_once
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "beta")
+    state["beta_on"] = "2026-13-01"
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    hold = ReleaseStages.plan(open: ["1.1.0"], issues: issues)["hold"]
+    assert_equal 1, hold.scan('beta_on "2026-13-01"').size
+  end
+
   def test_a_play_date_in_flight_is_named_too
     state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "production", "beta_done_on" => "2026-13-01")
     issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]

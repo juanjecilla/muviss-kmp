@@ -356,20 +356,21 @@ module ReleaseStages
     # #1251: a version past internal whose marker has a date that does not read is held by its own promote step
     # (unreadable_dates_reason), which nothing else reports. The train names it here, with the issue and the field,
     # so the stagger plan shows why nothing ships. A version still in internal is already named by the hold above.
-    unreadable_dates = []
+    dated_versions = []
     open.each do |version|
       next unless stages[version] && stages[version] != INTERNAL
 
-      fields = unreadable_dates(states[version], PLAY_DATE_KEYS + IOS_DATE_KEYS)
+      # beta_on is read by both tracks, so the keys are listed once: a date is named once.
+      fields = unreadable_dates(states[version], (PLAY_DATE_KEYS + IOS_DATE_KEYS).uniq)
       next if fields.empty?
 
-      unreadable_dates << version
+      dated_versions << version
       reasons << "the marker in issue \"#{title(version)}\" has a date that is not a real YYYY-MM-DD: #{fields.join(', ')}: " \
                  "fix it so the train knows when #{version} is due"
     end
     hold = reasons.empty? ? nil : reasons.join("; ")
     { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable + unreadable_slots,
-      "unreadable_dates" => unreadable_dates }
+      "unreadable_dates" => dated_versions }
   end
 
   # A `slot` that is set (not nil) and does not read as a date. An absent or null slot is not unreadable: it is
