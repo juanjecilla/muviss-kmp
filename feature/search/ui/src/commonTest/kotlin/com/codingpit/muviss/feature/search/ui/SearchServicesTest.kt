@@ -36,6 +36,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** "On my services" (#1136): the chip, the Discover shelf and the browse grid, all narrowed to the Taste Profile's services. */
@@ -62,7 +63,18 @@ class SearchServicesTest {
         }
     }
 
-    private fun viewModel(repo: SearchRepository, muted: MutedGenres = MutedGenres(), tasteItems: List<TasteItem>) = SearchViewModel(
+    /** A connection the test switches: [online] is its current state, and changes arrive as the test sets it. */
+    private class FakeConnectivity(initial: Boolean) : ConnectivityMonitor {
+        val online = MutableStateFlow(initial)
+        override val isOnline: Flow<Boolean> get() = online
+    }
+
+    private fun viewModel(
+        repo: SearchRepository,
+        muted: MutedGenres = MutedGenres(),
+        tasteItems: List<TasteItem>,
+        connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
+    ) = SearchViewModel(
         SearchMediaUseCase(repo),
         DiscoverMediaUseCase(repo),
         RecommendationsUseCase(repo),
@@ -70,7 +82,7 @@ class SearchServicesTest {
         FakeTriageApi(),
         FakeMutingApi(configured = muted),
         DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
-        ConnectivityMonitor.AlwaysOnline,
+        connectivity,
         flowOf(false),
         flowOf(tasteItems),
     )
@@ -95,6 +107,37 @@ class SearchServicesTest {
         assertTrue(vm.state.value.servicesAvailable)
         assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
         assertEquals(setOf(8), repo.requests.first().second)
+    }
+
+    @Test
+    fun offline_there_is_no_chip_no_shelf_and_no_request_for_either() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val vm = viewModel(repo, tasteItems = listOf(netflix), connectivity = FakeConnectivity(initial = false))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.servicesAvailable)
+        assertTrue(vm.state.value.serviceShelf.isEmpty())
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertTrue(repo.requests.isEmpty())
+        assertNull(vm.state.value.error, "the chip must not surface an error offline")
+    }
+
+    @Test
+    fun coming_back_online_offers_the_chip_and_fills_the_shelf() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        val connectivity = FakeConnectivity(initial = false)
+        val vm = viewModel(repo, tasteItems = listOf(netflix), connectivity = connectivity)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.servicesAvailable)
+
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.servicesAvailable)
+        assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
     }
 
     @Test

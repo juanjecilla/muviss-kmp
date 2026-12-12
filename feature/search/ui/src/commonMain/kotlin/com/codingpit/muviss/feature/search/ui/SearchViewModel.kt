@@ -222,6 +222,12 @@ class SearchViewModel(
     /** The first muting has arrived. The shelf waits for it, so it is never loaded unmuted (see [reloadServiceShelf]). */
     private var mutingKnown = false
 
+    /**
+     * The device has a network (#249). Offline there is no "On my services": no chip, no shelf, no request (#1136). Starts
+     * false, so neither the chip nor the shelf appears before the monitor's first answer.
+     */
+    private var online = false
+
     /** The shelf's request in flight; a newer one cancels it, so a late answer never replaces a newer shelf. */
     private var shelfJob: Job? = null
 
@@ -260,7 +266,7 @@ class SearchViewModel(
             .distinctUntilChanged()
             .onEach { ids ->
                 services = ids
-                _state.update { it.copy(servicesAvailable = ids.isNotEmpty()) }
+                _state.update { it.copy(servicesAvailable = ids.isNotEmpty() && online) }
                 reloadServiceShelf()
             }
             .launchInReporting(viewModelScope)
@@ -297,14 +303,23 @@ class SearchViewModel(
         animateSkeleton
             .onEach { animate -> _state.update { it.copy(animateSkeleton = animate) } }
             .launchInReporting(viewModelScope)
+        // "On my services" is online only (#1136): the chip is offered and the shelf loaded while the device is online.
+        // Every change of connectivity refreshes the shelf, so a connection that comes back fills it even when Discover
+        // shows no failure. The ViewModel's own reconnection below does not need to do it again.
+        connectivity.isOnline
+            .distinctUntilChanged()
+            .onEach { isOnline ->
+                online = isOnline
+                _state.update { it.copy(servicesAvailable = services.isNotEmpty() && isOnline) }
+                reloadServiceShelf()
+            }
+            .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection
         // comes back, rather than waiting for a tap on Retry (#249).
         connectivity.reconnections()
             .onEach {
                 reconnections++
                 if (showsFailure()) reload() else reconnectedBeforeFailure = true
-                // The shelf is online only: a connection that comes back fills it, even when Discover shows no failure.
-                reloadServiceShelf()
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
                 if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
             }
@@ -382,7 +397,7 @@ class SearchViewModel(
     /** "On my services" for one [type] (#1136): switches to [SearchMode.SERVICE_BROWSE] and loads its first page. */
     fun selectServices(type: MediaType) {
         val ids = services
-        if (ids.isEmpty()) return
+        if (ids.isEmpty() || !online) return
         loadJob?.cancel()
         restartPaging()
         loadJob = viewModelScope.launchReporting {
@@ -401,13 +416,13 @@ class SearchViewModel(
 
     /**
      * Loads the "On my services" shelf on Discover: the first page of movies, then of shows, on the person's services.
-     * Online only and not stored, so it is empty offline. A failed request leaves the shelf empty without an error: the
+     * Online only and not stored: offline it is empty and nothing is requested. A failed request leaves the shelf empty without an error: the
      * shelf is an extra row, and the rest of Discover already says what is wrong.
      */
     private fun reloadServiceShelf() {
         val ids = services
         shelfJob?.cancel()
-        if (ids.isEmpty()) {
+        if (ids.isEmpty() || !online) {
             _state.update { it.copy(serviceShelf = emptyList()) }
             return
         }
