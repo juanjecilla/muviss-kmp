@@ -1093,4 +1093,44 @@ class ReleasePromotionTest < Minitest::Test
     refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
     refute_includes outcome.reasons.join(" "), "ios."
   end
+
+  # ---- a hotfix that took over a staged release (CodeRabbit, #1518) --------
+
+  def supersede(version, by, today: Date.new(2026, 10, 12))
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: today, apply: true, out: @out).record_superseded(version, by)
+  end
+
+  def test_a_hotfix_that_replaces_1_8_0_closes_its_issue_as_superseded
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    supersede("1.8.0", "1.8.1")
+    issue = issue_for("1.8.0")
+    assert issue["closed"], "the replaced release is no longer rolled out, so its issue closes"
+    assert_equal "done", ReleaseStages.stage_of(issue["body"])
+    assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseded_by"]
+    assert(@github.calls.any? { |kind, _n, body| kind == :close_issue && body.include?("superseded in production by 1.8.1") })
+  end
+
+  def test_superseding_keeps_the_issue_open_while_ios_is_still_ramping
+    @github.issues.clear
+    ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08", "ios" => ios)
+    supersede("1.8.0", "1.8.1")
+    refute issue_for("1.8.0")["closed"], "iOS keeps its own track, as complete does"
+    assert_equal "done", ReleaseStages.stage_of(issue_for("1.8.0")["body"])
+  end
+
+  def test_superseding_a_release_already_done_records_nothing
+    @github.issues.clear
+    add_version("1.8.0", "done", "completed_on" => "2026-10-20")
+    supersede("1.8.0", "1.8.1")
+    assert_includes @out.string, "already done"
+    assert_empty @github.calls.select { |c| c.first == :close_issue }
+  end
+
+  def test_superseding_a_version_with_no_issue_records_nothing
+    supersede("9.9.9", "9.9.10")
+    assert_includes @out.string, "no release issue for 9.9.9"
+  end
 end

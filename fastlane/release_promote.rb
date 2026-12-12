@@ -6,6 +6,7 @@
 #   ruby fastlane/release_promote.rb run                       DRY_RUN=false acts; anything else only prints
 #   ruby fastlane/release_promote.rb complete X.Y.Z            the ramp reached 100%: close the release issue
 #   ruby fastlane/release_promote.rb record-production X.Y.Z   release.yml promoted it (the manual path)
+#   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #
@@ -194,6 +195,25 @@ class ReleasePromotion
       end
       Outcome.new(state["version"], step, :done, [])
     end.compact
+  end
+
+  # A hotfix took over the staged production rollout of this version (the upload lane
+  # reports it). Play no longer rolls it out, so its issue is done: it closes, or it
+  # waits for iOS exactly as `complete` does. A hotfix has no issue of its own, so this
+  # is the only record of the release it replaced.
+  def record_superseded(version, by)
+    issue, state = find(version)
+    return @out.puts("no release issue for #{version}; nothing to record") unless issue && state
+    return @out.puts("#{version} is already done; nothing to record") if state["stage"] == ReleaseStages::DONE
+
+    state = state.merge("stage" => ReleaseStages::DONE, "superseded_by" => by, "holds" => [])
+    if ios_still_ramping?(state)
+      @github.comment(issue["number"], "#{version} was superseded in production by #{by}: Play no longer rolls it out. The iOS phased release is still on its own track; this issue closes when it finishes.")
+      ReleaseStages.save(@github, issue, state)
+    else
+      ReleaseStages.save(@github, issue, state)
+      @github.close_issue(issue["number"], "#{version} was superseded in production by #{by}. Closed.")
+    end
   end
 
   # The ramp reached 100%: the version is finished and its issue closes.
@@ -762,16 +782,17 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc"
+  when "complete", "record-production", "record-testflight", "record-rc", "record-superseded"
     promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true)
     case command
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
+    when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
     when "record-rc" then promotion.record_rc(args.fetch(0))
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | record-superseded X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN"
     exit 2
   end
 end
