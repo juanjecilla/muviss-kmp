@@ -117,4 +117,26 @@ class HotfixPathTest < Minitest::Test
     assert_includes lane, 'track: "internal"'
     assert_includes lane, "check-listing"
   end
+
+  def test_play_promote_has_an_upload_action_that_goes_through_the_upload_lane
+    dispatch = workflow("play-promote.yml").dig(true, "workflow_dispatch", "inputs")
+    assert_includes dispatch["action"]["options"], "upload"
+    assert_equal %w[internal beta production], dispatch["track"]["options"]
+    assert_equal "", dispatch["run_id"]["default"]
+    run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote")), "Run fastlane")["run"]
+    assert_includes run, "fastlane android upload \"track:$TRACK\""
+    assert_includes run, "gh run download"
+    assert_includes run, "gh release download"
+    assert_includes run, "muviss-android-$TAG"
+  end
+
+  def test_the_promote_and_beta_lanes_are_idempotent
+    fastfile = File.read(File.join(REPO, "fastlane/Fastfile"))
+    beta = fastfile[/  lane :beta do \|options\|.*?\n  end\n/m]
+    promote = fastfile[/  lane :promote do \|options\|.*?\n  end\n/m]
+    assert_includes beta, "PlayTarget.already_on?"
+    assert_includes beta, "nothing to promote"
+    assert_includes promote, "PlayTarget.already_on?"
+    assert_includes promote, 'track: "production"'
+  end
 end

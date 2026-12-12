@@ -138,4 +138,19 @@ class PlayTargetTest < Minitest::Test
     r = decide(candidate: 1080002, branch: "release", stage: "beta")
     assert_nil r[:fraction]
   end
+
+  def test_already_on_is_true_only_for_the_exact_code_on_that_track
+    codes = { "beta" => [1080001, 1080002], "production" => [1070000] }
+    assert PlayTarget.already_on?(track_codes: codes, track: "beta", code: 1080002)
+    assert PlayTarget.already_on?(track_codes: codes, track: "beta", code: "1080001")
+    refute PlayTarget.already_on?(track_codes: codes, track: "beta", code: 1080003)
+    refute PlayTarget.already_on?(track_codes: codes, track: "production", code: 1080002)
+    refute PlayTarget.already_on?(track_codes: {}, track: "internal", code: 1080002)
+  end
+
+  def test_a_second_upload_of_an_on_track_code_is_a_noop_not_an_upload
+    codes = { "production" => [1070102], "beta" => [], "internal" => [] }
+    r = PlayTarget.decide(candidate: 1070102, branch: "hotfix", track_codes: codes)
+    assert_equal :noop, r[:action]
+  end
 end
