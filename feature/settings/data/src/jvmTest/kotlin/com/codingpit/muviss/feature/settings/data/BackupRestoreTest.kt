@@ -325,7 +325,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `the choice marker is taken when the device has none, and the newer stamp wins otherwise`() = runTest {
+    fun `the choice marker is taken when the device has none, and the earlier choice wins otherwise`() = runTest {
         val source = newDatabase()
         source.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "tv:10767:Talk", updatedAtEpochMs = 5_000L, isDirty = false)
         val backup = exporter(source).exportData()
@@ -336,10 +336,17 @@ class BackupRestoreTest {
         assertEquals("tv:10767:Talk", taken.defaultsAtChoice)
         assertEquals(true, taken.isDirty, "the restored marker is dirty with the backup's stamp")
 
-        val newer = newDatabase()
-        newer.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 9_000L, isDirty = false)
-        restorer(newer).restore(backup)
-        assertEquals("", newer.mutedGenreChoiceQueries.select().awaitAsOne().defaultsAtChoice, "the local marker is newer, so it stays")
+        // ADR 0036, #813: the device that chose first keeps its snapshot. The backup's 5_000 is earlier than 9_000, so it wins...
+        val later = newDatabase()
+        later.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 9_000L, isDirty = false)
+        restorer(later).restore(backup)
+        assertEquals("tv:10767:Talk", later.mutedGenreChoiceQueries.select().awaitAsOne().defaultsAtChoice, "the backup's earlier choice replaces a later local one")
+
+        // ...and an earlier local choice stays, whatever the backup's stamp is.
+        val earlier = newDatabase()
+        earlier.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "", updatedAtEpochMs = 1_000L, isDirty = false)
+        restorer(earlier).restore(backup)
+        assertEquals("", earlier.mutedGenreChoiceQueries.select().awaitAsOne().defaultsAtChoice, "the local marker is the earlier choice, so it stays")
     }
 
     @Test

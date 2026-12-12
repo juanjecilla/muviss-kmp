@@ -336,13 +336,14 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
     }
 
     /**
-     * The Muted Genres marker (ADR 0036, #644). It is a snapshot, not a set to merge, so the plain rule applies: a
-     * clean local marker takes the account's, and a dirty one is kept unless the account's stamp is newer.
+     * The Muted Genres marker (ADR 0036, #644, #813). It is a snapshot, not a set to merge, and the earliest choice
+     * wins: the pulled marker replaces the local one only when it is the earlier choice, dirty or clean. A dirty
+     * local marker that is earlier is kept, and is pushed, where the server keeps it for the same reason.
      */
     private suspend fun applyMutedGenreChoice(change: MutedGenreChoiceChange) {
         val queries = database.mutedGenreChoiceQueries
         val local = queries.select().awaitAsOneOrNull()
-        if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) return
+        if (local != null && !MutedGenreChoiceOrder.isEarlier(change.updatedAtEpochMs, change.defaultsAtChoice, local.updatedAtEpochMs, local.defaultsAtChoice)) return
         queries.upsert(defaultsAtChoice = change.defaultsAtChoice, updatedAtEpochMs = change.updatedAtEpochMs, isDirty = false)
     }
 
