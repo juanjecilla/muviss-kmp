@@ -577,3 +577,68 @@ test("a transaction that commits a change is still saved", async () => {
   await run("flush()");
   assert.equal(indexedDB.puts.length, 1, "a committed change is saved");
 });
+
+// The web driver reads a write's row count from the first cell of the first result
+// row, and a statement with no result set answers empty values (#1404). The worker
+// answers a single row write with its own count in that shape, and nothing else.
+function execReplies(sqlite, sql) {
+  const { run } = loadWorker(sqlite);
+  run("globalThis.__replies = []; postMessage = (m) => __replies.push(m);");
+  run(`onModuleReady.call({ data: { action: "exec", sql: ${JSON.stringify(sql)}, id: 7 } })`);
+  // Copied on this side: an object made in the worker's realm has that realm's prototypes (see loadWorker).
+  return JSON.parse(JSON.stringify(run("__replies")[0]));
+}
+
+test("an UPDATE that changed rows answers the count the web driver reads (#1404)", () => {
+  const sqlite = fakeSqlite();
+  sqlite.exec("INSERT seed");
+  sqlite.exec("INSERT seed");
+  const reply = execReplies(sqlite, "UPDATE collectionEntry SET deleted = 1");
+  assert.deepEqual(reply, { id: 7, results: { values: [[1]], columns: ["changes"] } });
+});
+
+test("an INSERT OR IGNORE that changed nothing answers 0", () => {
+  const sqlite = fakeSqlite();
+  const realExec = sqlite.exec;
+  // SQLite changes no row for an ignored insert, so total_changes() does not move.
+  sqlite.exec = (sql) => (/^INSERT/.test(sql) ? [] : realExec(sql));
+  assert.deepEqual(execReplies(sqlite, "INSERT OR IGNORE INTO appSettings VALUES (1)"), { id: 7, results: { values: [[0]], columns: ["changes"] } });
+});
+
+test("a read with no rows is not given a phantom count row", () => {
+  const sqlite = fakeSqlite();
+  const realExec = sqlite.exec;
+  sqlite.exec = (sql) => (/^SELECT/i.test(sql) && !/total_changes/.test(sql) ? [] : realExec(sql));
+  assert.deepEqual(execReplies(sqlite, "SELECT * FROM collectionEntry WHERE mediaId = 'x'"), { id: 7, results: { values: [] } });
+});
+
+test("a WITH that only reads is not given a count row", () => {
+  const sqlite = fakeSqlite();
+  const realExec = sqlite.exec;
+  sqlite.exec = (sql) => (/^WITH/i.test(sql) ? [] : realExec(sql));
+  assert.deepEqual(execReplies(sqlite, "WITH c AS (SELECT 1 AS n) SELECT n FROM c"), { id: 7, results: { values: [] } });
+});
+
+test("a write that returns rows keeps the rows it returns", () => {
+  const sqlite = fakeSqlite();
+  const realExec = sqlite.exec;
+  sqlite.exec = (sql) => (/RETURNING/i.test(sql) ? [{ columns: ["mediaId"], values: [["show-1"]] }] : realExec(sql));
+  assert.deepEqual(
+    execReplies(sqlite, "UPDATE collectionEntry SET deleted = 1 RETURNING mediaId"),
+    { id: 7, results: { columns: ["mediaId"], values: [["show-1"]] } },
+  );
+});
+
+test("a single write with a semicolon inside a string literal keeps the empty answer, never a guessed count", () => {
+  // isSingleRowWrite treats any `;` followed by text as a second statement, so a literal that holds one is
+  // refused the count. That is the fail-safe direction: the driver reads 0 rows, but no wrong count is reported
+  // and the write is still saved, because it is a write that changed a row.
+  const sqlite = fakeSqlite();
+  assert.deepEqual(execReplies(sqlite, "INSERT INTO collectionEntry VALUES ('a;b')"), { id: 7, results: { values: [] } });
+  assert.equal(sqlite.changes, 1, "the row was still written");
+});
+
+test("a batch of several statements keeps its empty answer, as its count is not one statement's", () => {
+  const sqlite = fakeSqlite();
+  assert.deepEqual(execReplies(sqlite, "UPDATE a SET b = 1; UPDATE a SET b = 2"), { id: 7, results: { values: [] } });
+});
