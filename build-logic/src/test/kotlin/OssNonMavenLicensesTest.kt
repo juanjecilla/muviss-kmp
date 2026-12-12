@@ -336,6 +336,68 @@ class OssNonMavenLicensesTest {
         assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
     }
 
+    // matchingEntries with sql.js (index 1) written as [entry].
+    private fun withSqlJs(entry: String): String =
+        tailWithEntries(*matchingEntries.toMutableList().also { it[1] = entry }.toTypedArray())
+
+    @Test
+    fun an_entry_with_a_second_licence_record_is_listed() {
+        val source = withSqlJs(
+            """    OssLicense("npm", "sql.js@1.17.0", "sql.js", "MIT", "https://opensource.org/license/mit", "Apache License 2.0", "https://www.apache.org/licenses/LICENSE-2.0"),""",
+        )
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
+    fun red_a_second_licence_outside_the_allow_list_is_refused() {
+        val source = withSqlJs(
+            """    OssLicense("npm", "sql.js@1.17.0", "sql.js", "MIT", "https://opensource.org/license/mit", "GPL-3.0-only", null),""",
+        )
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertEquals(listOf("npm:sql.js@1.17.0 (GPL-3.0-only)"), drift.disallowed)
+    }
+
+    @Test
+    fun named_arguments_in_any_order_over_several_lines_with_a_trailing_comma_are_read() {
+        val source = withSqlJs(
+            listOf(
+                "    OssLicense(",
+                "        licenseName = \"MIT\",",
+                "        artifactId = \"sql.js@1.17.0\",",
+                "        groupId = \"npm\",",
+                "        name = \"sql.js\",",
+                "        licenseUrl = null,",
+                "    ),",
+            ).joinToString("\n"),
+        )
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
+    fun commas_and_parentheses_inside_a_string_argument_are_text() {
+        val source = withSqlJs(
+            """    OssLicense("npm", "sql.js@1.17.0", "sql.js (SQLite engine, web worker)", "MIT", "https://opensource.org/license/mit"),""",
+        )
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
+    fun the_call_name_inside_a_string_is_not_an_entry() {
+        val source = tailWithEntries(*matchingEntries.toTypedArray()) + "val note = \"spelled OssLicense(npm) in prose\"\n"
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
+    fun red_an_argument_that_is_not_a_string_literal_fails_loudly() {
+        val source = withSqlJs("""    OssLicense("npm", SQL_JS_ARTIFACT, "sql.js", "MIT", null),""")
+        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.drift(expected, source) }
+        assertContains(error.message.orEmpty(), "SQL_JS_ARTIFACT")
+    }
+
     @Test
     fun an_escaped_quote_does_not_end_the_string() {
         // Were `\"` read as the end of the name, the `//` of the URL after it would look like a line comment.

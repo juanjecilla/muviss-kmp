@@ -41,8 +41,8 @@ object OssNonMavenLicenses {
     /** One web target: the `dependencies` of its generated package.json, and the checked-in yarn lock it installs from. */
     class WebTarget(val label: String, val generatedPackageJson: String, val yarnLock: String)
 
-    /** One entry in the hand-written tail that this check compares, in the file's own spelling. */
-    data class Listed(val key: String, val licence: String)
+    /** One entry in the hand-written tail that this check compares, in the file's own spelling: its key and every licence. */
+    data class Listed(val key: String, val licences: List<String>)
 
     /**
      * What the tail must say, and what it says. [missing] and [stale] are `group:artifact` keys; [disallowed] names the
@@ -57,9 +57,13 @@ object OssNonMavenLicenses {
         val isEmpty: Boolean get() = missing.isEmpty() && stale.isEmpty() && duplicated.isEmpty() && disallowed.isEmpty()
     }
 
-    private val tailEntryRegex = Regex(
-        """OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
-    )
+    /** `OssLicense`'s constructor parameters in declaration order: what a positional argument binds to. */
+    private val OSS_LICENSE_PARAMETERS =
+        listOf("groupId", "artifactId", "name", "licenseName", "licenseUrl", "secondLicenseName", "secondLicenseUrl")
+
+    private const val OSS_LICENSE_CALL = "OssLicense("
+
+    private val namedArgument = Regex("""^([A-Za-z_]\w*)\s*=\s*([\s\S]*)$""")
 
     /**
      * The npm packages every target runs, deduplicated, sorted. A first-party `file:` link (the SQLDelight worker) is not
@@ -108,15 +112,85 @@ object OssNonMavenLicenses {
     /**
      * The entries of the hand-written tail that this check owns: the npm and Sentry Cocoa groups, in file order. Only
      * what Kotlin compiles counts: the tail starts at the first [TAIL_HEADER] line comment that is live code, and
-     * commented-out entries are not listed (see [withoutComments]).
+     * commented-out entries are not listed (see [withoutComments]). Each `OssLicense(…)` call is read by its argument
+     * list (see [ossLicenseCalls]), so positional or named arguments, line breaks and a trailing comma are all read, and
+     * both licence records count.
      */
     fun listed(source: String): List<Listed> {
         val (code, marker) = withoutComments(source)
         require(marker >= 0) { "OssLicenses.kt lost its hand-written tail marker ($TAIL_HEADER), or it is commented out" }
-        return tailEntryRegex.findAll(code.substring(marker)).map { match ->
-            val values = match.groupValues.drop(1).map { kotlinLiteralValue(it) }
-            Listed(key = "${values[0]}:${values[1]}", licence = values[3])
-        }.filter { it.key.substringBefore(':') in setOf(NPM_GROUP, COCOA_GROUP) }.toList()
+        return ossLicenseCalls(code.substring(marker)).map { call ->
+            fun required(parameter: String) = call[parameter] ?: error("an OssLicense entry in the tail has no $parameter: $call")
+            Listed(
+                key = "${required("groupId")}:${required("artifactId")}",
+                licences = listOfNotNull(required("licenseName"), call["secondLicenseName"]),
+            )
+        }.filter { it.key.substringBefore(':') in setOf(NPM_GROUP, COCOA_GROUP) }
+    }
+
+    /**
+     * Each `OssLicense(…)` call in [code] (comments already blanked), as parameter name to value. The arguments are split
+     * at commas outside strings; a positional one binds by its index, a named one by its
+     * name. Every value must be a string literal or `null`: a constant or an expression cannot be read here, so it fails
+     * the check rather than being skipped.
+     */
+    private fun ossLicenseCalls(code: String): List<Map<String, String?>> {
+        val calls = mutableListOf<Map<String, String?>>()
+        var i = 0
+        while (i < code.length) {
+            when {
+                code[i] == '"' -> i = code.stringEnd(i)
+                code.startsWith(OSS_LICENSE_CALL, i) && (i == 0 || !code[i - 1].isJavaIdentifierPart()) -> {
+                    val (arguments, end) = callArguments(code, i + OSS_LICENSE_CALL.length)
+                    calls += arguments.withIndex().associate { (index, argument) ->
+                        val named = namedArgument.find(argument)?.groupValues
+                        val parameter = (named?.get(1) ?: OSS_LICENSE_PARAMETERS.getOrNull(index))
+                            ?.takeIf { it in OSS_LICENSE_PARAMETERS }
+                            ?: error("OssLicense has no parameter for argument $argument")
+                        parameter to literalOrNull(named?.get(2) ?: argument)
+                    }
+                    i = end
+                }
+                else -> i++
+            }
+        }
+        return calls
+    }
+
+    /** The trimmed top-level arguments of the call whose `(` ends just before [start], and the index past its `)`. */
+    private fun callArguments(code: String, start: Int): Pair<List<String>, Int> {
+        val arguments = mutableListOf<String>()
+        var argumentStart = start
+        var i = start
+        while (i < code.length) {
+            val c = code[i]
+            when {
+                c == '"' -> i = code.stringEnd(i) - 1
+                // No bracket nesting: a call or collection as an argument is not a literal and fails anyway.
+                c == ',' || c == ')' -> {
+                    arguments += code.substring(argumentStart, i).trim()
+                    argumentStart = i + 1
+                    // A trailing comma leaves one empty argument before the `)`.
+                    if (c == ')') return arguments.filter { it.isNotEmpty() } to i + 1
+                }
+            }
+            i++
+        }
+        error("an OssLicense( call in the tail is never closed")
+    }
+
+    /** `null`, or the value of one whole `"…"` literal; anything else fails, naming it. */
+    private fun literalOrNull(argument: String): String? = when {
+        argument == "null" -> null
+        argument.startsWith("\"") && argument.stringEnd(0) == argument.length -> kotlinLiteralValue(argument)
+        else -> error("an OssLicense argument in the tail is not a string literal or null: $argument")
+    }
+
+    /** The index just past the `"…"` literal that opens at [start]: a `\` escapes the next character. */
+    private fun String.stringEnd(start: Int): Int {
+        var i = start + 1
+        while (i < length && this[i] != '"') i += if (this[i] == '\\') 2 else 1
+        return minOf(i + 1, length)
     }
 
     /** Compares the owned tail entries with [expected] both ways, and checks each entry's licence. */
@@ -127,7 +201,9 @@ object OssNonMavenLicenses {
             missing = (expected - keys.toSet()).sorted(),
             stale = (keys.toSet() - expected).sorted(),
             duplicated = keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.sorted(),
-            disallowed = listed.filter { it.licence !in ALLOWED_LICENCES }.map { "${it.key} (${it.licence})" }.sorted(),
+            disallowed = listed.flatMap { entry ->
+                entry.licences.filter { it !in ALLOWED_LICENCES }.map { "${entry.key} ($it)" }
+            }.sorted(),
         )
     }
 
@@ -251,8 +327,9 @@ object OssNonMavenLicenses {
      * are text, quotes inside a comment are text.
      *
      * This is a licence-coverage guard, not a Kotlin lexer. It does not understand raw `"""` strings, char literals
-     * (`'"'`) or templates with quotes inside (`"${"x"}"`); `OssLicenses.kt` uses none of them, and one that appeared
-     * would most likely make an entry unmatched, which the check reports as missing.
+     * (`'"'`) or templates with quotes inside (`"${"x"}"`); `OssLicenses.kt` uses none of them. [ossLicenseCalls]
+     * reads the same `"…"` strings the same way, and one of these in an entry fails the check as an argument that is
+     * not a string literal, or as a key that is missing.
      */
     private fun withoutComments(source: String): Pair<String, Int> {
         val out = StringBuilder(source)
