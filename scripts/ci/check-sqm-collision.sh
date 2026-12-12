@@ -48,16 +48,30 @@ done
 base_files="$(git ls-tree --name-only "$BASE_SHA" -- "$DIR/")"
 # --no-renames reports a move as a delete plus an add, so its destination (a new number) is an added path.
 added="$(git diff --no-renames --name-only --diff-filter=A "$BASE_SHA...$HEAD_SHA" -- "$DIR/")"
-mine_paths=(); mine_names=(); mine_blobs=()
+mine_paths=(); mine_names=(); mine_blobs=(); taken_on_base=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   name="${path##*/}"
   [[ "$name" =~ ^[0-9]+\.sqm$ ]] || continue
-  grep -qxF -- "$path" <<<"$base_files" && continue
   blob="$(git rev-parse --verify -q "$HEAD_SHA:$path")" \
     || { echo "::error::cannot read $path at $HEAD_SHA"; exit 1; }
+  # The base already has this path (#1280). The same blob is a stacked branch's copy of a migration
+  # already merged, which is fine. A different blob means the base took the number with another
+  # migration, so this change forks it: a collision the open-PR listing below cannot see.
+  if grep -qxF -- "$path" <<<"$base_files"; then
+    base_blob="$(git rev-parse --verify -q "$BASE_SHA:$path")" \
+      || { echo "::error::cannot read $path at $BASE_SHA"; exit 1; }
+    if [ "$base_blob" != "$blob" ]; then
+      echo "::error::$path is already on the base with different content: the base took ${name%.sqm}.sqm with another migration. Renumber this migration to one the base does not have (CLAUDE.md, Migrations)."
+      taken_on_base=1
+    fi
+    continue
+  fi
   mine_paths+=("$path"); mine_names+=("$name"); mine_blobs+=("$blob")
 done <<<"$added"
+
+# A number the base took with other content fails here, before any API call: no open PR can make it right.
+if [ "$taken_on_base" -eq 1 ]; then exit 1; fi
 
 if [ "${#mine_paths[@]}" -eq 0 ]; then
   echo "ok: this change adds no numbered migration"

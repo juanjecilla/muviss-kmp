@@ -232,5 +232,45 @@ run_check 1290
 expect_has "the warning says #1300 opened later" "$OUT" "which opened later"
 expect_lacks "...and does not say #1300 opened first" "$OUT" "which opened first"
 
+# The base took a number after this branch forked (#1280): develop has 33.sqm with other content, and
+# the branch adds its own 33.sqm. The PR listing cannot see this (develop is not an open PR), so the
+# check compares against the base itself and fails with no API call.
+fork_from() { # <theirs content> <ours content>: develop gets 33.sqm after the fork, the branch adds its own
+  REPO_DIR="$(mktemp -d "$WORK/repo.XXXXXX")"
+  git -C "$REPO_DIR" init -q -b develop
+  git -C "$REPO_DIR" config user.email t@example.com
+  git -C "$REPO_DIR" config user.name test
+  git -C "$REPO_DIR" config commit.gpgsign false
+  mkdir -p "$REPO_DIR/$DIR"
+  echo "-- init" >"$REPO_DIR/$DIR/.keep"
+  git -C "$REPO_DIR" add -A
+  git -C "$REPO_DIR" commit -q -m "chore: init"
+  local fork
+  fork="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  git -C "$REPO_DIR" switch -q -c pr "$fork"
+  git -C "$REPO_DIR" switch -q develop
+  echo "$1" >"$REPO_DIR/$DIR/33.sqm"
+  git -C "$REPO_DIR" add -A
+  git -C "$REPO_DIR" commit -q -m "feat: develop takes 33"
+  BASE_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  git -C "$REPO_DIR" switch -q pr
+  echo "$2" >"$REPO_DIR/$DIR/33.sqm"
+  git -C "$REPO_DIR" add -A
+  git -C "$REPO_DIR" commit -q -m "feat: pr adds 33"
+  HEAD_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
+}
+
+fork_from "-- develop's 33" "-- our 33"
+reset_fixtures; write_pulls '[]'
+run_check 1355
+expect_eq "a number the base took with other content fails" "$RC" "1"
+expect_has "...and says the base took it" "$OUT" "already on the base"
+expect_eq "...with no API call" "$(wc -c <"$FAKE_GH_DIR/calls" | tr -d ' ')" "0"
+
+fork_from "-- same 33" "-- same 33"
+reset_fixtures; write_pulls '[]'
+run_check 1355
+expect_eq "the same migration on the base (a stacked copy) passes" "$RC" "0"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
