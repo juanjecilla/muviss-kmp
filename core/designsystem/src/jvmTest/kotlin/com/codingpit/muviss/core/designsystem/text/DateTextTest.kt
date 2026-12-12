@@ -3,7 +3,7 @@ package com.codingpit.muviss.core.designsystem.text
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlinx.coroutines.test.runTest
 import java.util.Locale
 import kotlin.test.AfterTest

@@ -3,7 +3,7 @@
 package com.codingpit.muviss.feature.search.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
