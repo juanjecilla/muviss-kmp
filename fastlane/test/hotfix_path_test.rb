@@ -57,7 +57,7 @@ class HotfixPathTest < Minitest::Test
     script = step.dig("run")
     assert_includes script, %(gh release download "$RC_TAG" --pattern '*.aab')
     assert_includes script, "fastlane android upload track:production branch:hotfix"
-    assert_includes script, "rollout:0.2"
+    refute_includes script, "rollout:0.2" # the fraction is the track check's, not the step's
     assert_includes script, "record-production"
     refute_includes script, "allow_internal"
     refute_includes script, "android promote"
