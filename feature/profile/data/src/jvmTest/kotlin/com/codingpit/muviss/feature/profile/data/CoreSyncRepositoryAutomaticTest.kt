@@ -73,9 +73,9 @@ class CoreSyncRepositoryAutomaticTest {
 
         override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = failure?.let { Result.failure(it) } ?: Result.success(Unit)
 
-        override suspend fun syncGrantedUntil(): Long? = Long.MAX_VALUE
+        override suspend fun syncGrantedUntil(accountId: String): Long? = Long.MAX_VALUE
         override suspend fun refreshSession() = error("not used")
-        override suspend fun fetchEntitlement() = error("not used")
+        override suspend fun fetchEntitlement(accountId: String) = error("not used")
         override suspend fun deleteAccount(accountId: String) = error("not used")
     }
 

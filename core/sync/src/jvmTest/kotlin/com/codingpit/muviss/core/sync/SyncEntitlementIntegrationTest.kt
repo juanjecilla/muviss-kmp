@@ -277,11 +277,11 @@ class SyncEntitlementIntegrationTest {
     @Test
     fun the_backend_reads_its_own_entitlement_row() = runTest {
         val device = TestDevice(server, entitled = false)
-        assertNull(device.backend.fetchEntitlement().getOrThrow(), "never paid: no row")
+        assertNull(device.backend.fetchEntitlement("alice").getOrThrow(), "never paid: no row")
 
         server.grantEntitlement("alice", expiresAtEpochMs = 1_762_647_375_289L)
 
-        assertEquals(ServerEntitlement(active = true, expiresAtEpochMs = 1_762_647_375_289L), device.backend.fetchEntitlement().getOrThrow())
+        assertEquals(ServerEntitlement(active = true, expiresAtEpochMs = 1_762_647_375_289L), device.backend.fetchEntitlement("alice").getOrThrow())
     }
 
     @Test
@@ -289,12 +289,12 @@ class SyncEntitlementIntegrationTest {
         val device = TestDevice(server, entitled = false)
         // One clock for both ends: the claim is read on the server's time, so a device on another one would read it shifted.
         serverNow = device.clock.nowEpochMs()
-        assertNull(device.backend.syncGrantedUntil())
+        assertNull(device.backend.syncGrantedUntil("alice"))
         server.grantEntitlement("alice")
 
         device.backend.refreshSession().getOrThrow()
 
-        assertEquals(253_402_300_799_000L, device.backend.syncGrantedUntil(), "9999-12-31T23:59:59Z, a grant with no end")
+        assertEquals(253_402_300_799_000L, device.backend.syncGrantedUntil("alice"), "9999-12-31T23:59:59Z, a grant with no end")
     }
 
     private fun entryRow(mediaId: String) = kotlinx.serialization.json.buildJsonObject {

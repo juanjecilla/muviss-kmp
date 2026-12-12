@@ -443,6 +443,16 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun a_sign_in_while_the_pull_runs_is_not_judged_by_its_grant_and_records_no_success() = runTest {
+        // #1415: the pull was the first account's. By the time it is done, another account is stored, so the
+        // grant the check reads is that other account's; the cycle must answer for the account it started for.
+        backend.onPulled = { backend.setSession(FAKE_SESSION.copy(userId = "user-2", accessToken = "other-token")) }
+
+        assertIs<SyncOutcome.AccountChanged>(engine.syncNow())
+        assertNull(lastSyncedAt(), "no success is recorded for the first account")
+    }
+
+    @Test
     fun a_renewal_between_the_grant_read_and_the_expiry_read_cannot_pass_the_check() = runTest {
         // A concurrent renewal stores a fresh token without the claim right after the grant was read:
         // the expiry then looks fresh, and the check passed on a grant the current token does not have.
@@ -465,9 +475,9 @@ class SyncEngineEntitlementTest {
                 emitAll(backend.session)
             }
 
-            override suspend fun syncGrantedUntil(): Long? {
+            override suspend fun syncGrantedUntil(accountId: String): Long? {
                 read()
-                return backend.syncGrantedUntil()
+                return backend.syncGrantedUntil(accountId)
             }
         }
         val racingEngine = SyncEngine(racing, database, ImmediateDispatchers(UnconfinedTestDispatcher(testScheduler)), clock)

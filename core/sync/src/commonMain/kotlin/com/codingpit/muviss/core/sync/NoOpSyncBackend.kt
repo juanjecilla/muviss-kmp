@@ -34,11 +34,11 @@ class NoOpSyncBackend : SyncBackend {
     override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
 
     /** There is never a session, so never a grant. */
-    override suspend fun syncGrantedUntil(): Long? = null
+    override suspend fun syncGrantedUntil(accountId: String): Long? = null
 
     override suspend fun refreshSession(): Result<SyncSession> = Result.failure(notConfigured())
 
-    override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = Result.success(null)
+    override suspend fun fetchEntitlement(accountId: String): Result<ServerEntitlement?> = Result.success(null)
 
     override suspend fun deleteAccount(accountId: String): Result<Unit> = Result.failure(notConfigured())
 
