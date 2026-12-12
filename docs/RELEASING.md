@@ -1208,12 +1208,14 @@ ivy repository, so it is an ordinary artifact to Gradle).
   `.github/workflows/gradle-verification.yml` runs the script on `dependabot/gradle/*`
   PRs and pushes the new checksums as a commit, so a reviewer reads the added lines.
   A bump that moves Kotlin fails the macOS leg at the script's final check, after
-  Gradle has written the checksums. The leg still uploads its metadata and lock
-  artifacts (`if: always()` in `gradle-verification-leg.yml`, #1401), so the checksums
-  this host computed are kept; the leg fails and the legs after it do not run, so
-  nothing is pushed, and CI's `verification-test.sh` fails too. Follow "After a Kotlin
-  bump" on its branch, then regenerate with a dispatch (#1401). The uploaded artifact is
-  not a verified result: the hand-verified check has not passed on it.
+  Gradle has written the checksums. Any failure of the regenerate step (the hand-verified
+  check, a test, a timeout) still uploads the leg's metadata and lock artifacts
+  (`if: always()` in `gradle-verification-leg.yml`, #1401), with one day's retention. The
+  leg fails and the legs after it do not run, so nothing is pushed, and CI's
+  `verification-test.sh` fails too. The artifact is not a verified result, and a dispatch
+  does not reuse it: it regenerates from the branch head. So it helps only as a file to
+  download by hand within that day; follow "After a Kotlin bump" on the branch, then
+  regenerate with a dispatch (#1401).
   The legs that run the build hold no secrets; a separate job with an App token
   scoped to `contents: write` commits the result and runs no repository code. It
   commits only checksum **additions**: the `<configuration>` block (the verification
