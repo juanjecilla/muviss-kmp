@@ -13,6 +13,9 @@ import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
+import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
+import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
+import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import io.ktor.client.HttpClient
@@ -52,6 +55,8 @@ import kotlin.test.assertTrue
  * a Supabase response's HTTP status, and whether an expired token is ever
  * renewed. Both were broken; see ADR 0018.
  */
+// One class on purpose: every case shares this file's MockEngine fixtures, which a split would copy.
+@Suppress("LargeClass")
 class SupabaseSyncBackendTest {
 
     private class InMemorySessionStore(private var session: SyncSession? = null) : SyncSessionStore {
@@ -118,6 +123,39 @@ class SupabaseSyncBackendTest {
         {"access_token":"fresh-token","refresh_token":"refresh-2","expires_in":3600,
          "user":{"id":"user-1","email":"person@example.com"}}
     """.trimIndent()
+
+    private val otherAccountBody = sessionBody.replace("user-1", "user-2").replace("fresh-token", "b-token")
+
+    private val companionChanges = CompanionChangeSet(
+        links = listOf(
+            CompanionLinkChange(
+                userId = "user-1",
+                recipientId = "user-2",
+                state = "INVITED",
+                nonce = "nonce",
+                createdAtEpochMs = 1L,
+                updatedAtEpochMs = 2L,
+                deleted = false,
+            ),
+        ),
+        poolEntries = listOf(
+            CompanionPoolEntryChange(
+                userId = "user-1",
+                recipientId = "user-2",
+                mediaId = "tmdb:movie:603",
+                mediaType = "MOVIE",
+                title = "The Matrix",
+                posterUrl = null,
+                genres = "",
+                runtimeMinutes = null,
+                started = false,
+                seen = false,
+                pinned = false,
+                updatedAtEpochMs = 2L,
+                deleted = false,
+            ),
+        ),
+    )
 
     private val oneDirtyEntry = SyncChangeSet(
         collectionEntries = listOf(
@@ -582,9 +620,83 @@ class SupabaseSyncBackendTest {
 
         assertIs<SyncAccountChangedException>(result.exceptionOrNull(), "the cycle answers for the account it started for")
         assertTrue(
-            requests.none { it.headers[HttpHeaders.Authorization] == "Bearer b-token" },
+            requests.none { it.headers[HttpHeaders.Authorization]?.contains("b-token") == true },
             "no request for the cycle carried the account that signed in meanwhile",
         )
+    }
+
+    @Test
+    fun a_companion_push_that_meets_a_sign_in_sends_nothing_under_the_new_account() = runTest {
+        // #1415: co-watch's push is pinned like the cycle's. Its link rows are refused, and the account that
+        // signed in meanwhile must get no request, including the pool rows that would follow.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val refused = CompletableDeferred<Unit>()
+        val signedIn = CompletableDeferred<Unit>()
+        val (backend, requests) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/signup") -> jsonOk(otherAccountBody)
+
+                request.url.encodedPath.endsWith("/auth/v1/token") -> error("a renewal must not run for another account")
+
+                request.url.encodedPath.contains("/rest/v1/cowatch_link") -> {
+                    refused.complete(Unit)
+                    signedIn.await()
+                    respond("", HttpStatusCode.Unauthorized)
+                }
+
+                else -> respond("", HttpStatusCode.Created)
+            }
+        }
+
+        val push = async(Dispatchers.Default) { backend.companionBackend().push(companionChanges, accountId = "user-1") }
+        refused.await()
+        backend.signInAnonymously().getOrThrow()
+        signedIn.complete(Unit)
+
+        assertIs<SyncAccountChangedException>(push.await().exceptionOrNull())
+        assertTrue(requests.none { it.headers[HttpHeaders.Authorization]?.contains("b-token") == true }, "no co-watch request carried the new account's token")
+        assertTrue(requests.none { it.url.encodedPath.contains("/rest/v1/cowatch_pool_entry") }, "the pool rows were not sent after the account changed")
+    }
+
+    @Test
+    fun a_companion_pull_that_meets_a_sign_in_reads_nothing_under_the_new_account() = runTest {
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val refused = CompletableDeferred<Unit>()
+        val signedIn = CompletableDeferred<Unit>()
+        val (backend, requests) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/signup") -> jsonOk(otherAccountBody)
+
+                request.url.encodedPath.endsWith("/auth/v1/token") -> error("a renewal must not run for another account")
+
+                request.url.encodedPath.contains("/rest/v1/cowatch_link") -> {
+                    refused.complete(Unit)
+                    signedIn.await()
+                    respond("", HttpStatusCode.Unauthorized)
+                }
+
+                else -> respond("[]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+
+        val pull = async(Dispatchers.Default) { backend.companionBackend().pull(emptyMap(), accountId = "user-1") { } }
+        refused.await()
+        backend.signInAnonymously().getOrThrow()
+        signedIn.complete(Unit)
+
+        assertIs<SyncAccountChangedException>(pull.await().exceptionOrNull())
+        assertTrue(requests.none { it.headers[HttpHeaders.Authorization]?.contains("b-token") == true }, "no co-watch read carried the new account's token")
+    }
+
+    @Test
+    fun the_grant_and_the_entitlement_are_read_only_for_the_account_asked_about() = runTest {
+        val withClaim = sessionExpiringAt(null).copy(accessToken = FakeSupabaseServer.accessToken("user-1", syncUntil = "2026-11-09T00:16:15Z"))
+        val (backend, requests) = backend(InMemorySessionStore(withClaim), FakeClock(1_000L)) { respond("[]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) }
+
+        assertEquals(1_794_183_375_000L, backend.syncGrantedUntil("user-1"))
+        assertNull(backend.syncGrantedUntil("user-2"), "another account's grant is not this account's to judge")
+        assertIs<SyncAccountChangedException>(backend.fetchEntitlement("user-2").exceptionOrNull())
+        assertTrue(requests.isEmpty(), "and the entitlement of another account is not requested")
     }
 
     @Test

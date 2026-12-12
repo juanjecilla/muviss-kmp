@@ -23,3 +23,9 @@ internal suspend fun SupabaseSyncBackend.pull(
 ): Result<Unit> = pull(after, signedInUserId(), onPage)
 
 private suspend fun SupabaseSyncBackend.signedInUserId(): String = session.first()?.userId ?: error("Sync attempted while signed out")
+
+/** The grant of the account signed in right now; null when nothing is signed in, as the engine reads it. */
+internal suspend fun SupabaseSyncBackend.syncGrantedUntil(): Long? = session.first()?.userId?.let { syncGrantedUntil(it) }
+
+/** The entitlement of the account signed in right now. */
+internal suspend fun SupabaseSyncBackend.fetchEntitlement(): Result<com.codingpit.muviss.core.sync.ServerEntitlement?> = fetchEntitlement(signedInUserId())
