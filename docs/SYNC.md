@@ -727,8 +727,11 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   library, the sync cursors and the `syncState` row, so the next sign-in is a
   first sync with nothing to ask about. The person must be told before this
   runs, and the confirmation must say whether the library on this device is
-  theirs (erased) or another account's (kept): the copy is the calling UI's
-  (none exists yet). Tracked for the UI in a follow-up issue.
+  theirs (erased) or another account's (kept). The wording lives in
+  `feature/profile/ui`'s `AccountDeletionCopy.kt` (the outcome as
+  `AccountDeletionVerdict`, mapped in `feature/profile/data`), but no screen calls
+  `deleteAccount()` yet, so nothing shows it: the entry point and the flow are
+  the open part of #1412.
   Before the request goes out, a library that never synced is adopted by the
   account that asked (owner recorded, every row marked for upload: what its
   first sync would do), so the library has an owner on disk whatever happens
