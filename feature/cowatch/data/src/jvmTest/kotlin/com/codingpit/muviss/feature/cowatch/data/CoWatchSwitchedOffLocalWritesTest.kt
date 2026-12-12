@@ -68,12 +68,15 @@ class CoWatchSwitchedOffLocalWritesTest {
         dispatchers = GateDispatchers(Dispatchers.Unconfined)
     }
 
-    private fun repository(backend: GateSyncBackend = GateSyncBackend(grantedUntil = 10_000L)) = SqlDelightCoWatchRepository(database, backend, clock, dispatchers)
+    // One session for the repository and the syncer, as in the app: a grant that never lapses.
+    private val session = GateSyncBackend(grantedUntil = 10_000L)
 
-    private fun syncer(companion: CompanionBackend, on: CoWatchSwitch, backend: GateSyncBackend = GateSyncBackend(grantedUntil = 10_000L)) = CompanionSyncer(
+    private fun repository() = SqlDelightCoWatchRepository(database, session, clock, dispatchers)
+
+    private fun syncer(transport: CompanionBackend, on: CoWatchSwitch) = CompanionSyncer(
         database = database,
-        backend = backend,
-        companionBackend = companion,
+        backend = session,
+        companionBackend = transport,
         dispatchers = dispatchers,
         clock = clock,
         coWatchSwitch = on,
@@ -94,7 +97,7 @@ class CoWatchSwitchedOffLocalWritesTest {
     @Test
     fun switched_off_writes_are_kept_locally_and_nothing_is_sent() = runTest {
         val repo = repository()
-        val companion = RecordingCompanionBackend()
+        val transport = RecordingCompanionBackend()
         val off = switch(false)
 
         // Accept and then publish a pool, the way a person does before the switch went off.
@@ -105,9 +108,9 @@ class CoWatchSwitchedOffLocalWritesTest {
         assertEquals(1, database.companionPoolQueries.selectDirtyOut().awaitAsList().size)
 
         // The cycle the coordinator would run while the switch is off.
-        assertEquals(CompanionSyncResult.Disabled, syncer(companion, off).syncNow().getOrThrow())
+        assertEquals(CompanionSyncResult.Disabled, syncer(transport, off).syncNow().getOrThrow())
 
-        assertTrue(companion.pushes.isEmpty(), "a switched-off co-watch sends nothing")
+        assertTrue(transport.pushes.isEmpty(), "a switched-off co-watch sends nothing")
         assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size, "the link waits for the switch")
         assertEquals(1, database.companionPoolQueries.selectDirtyOut().awaitAsList().size, "the pool entry waits for the switch")
     }
@@ -115,8 +118,8 @@ class CoWatchSwitchedOffLocalWritesTest {
     @Test
     fun a_local_co_watch_write_is_counted_as_pending_so_the_change_trigger_can_wake() = runTest {
         val repo = repository()
-        val companion = RecordingCompanionBackend()
-        val syncer = syncer(companion, switch(true))
+        val transport = RecordingCompanionBackend()
+        val syncer = syncer(transport, switch(true))
 
         assertEquals(0L, syncer.pendingChanges.first())
 
@@ -130,7 +133,7 @@ class CoWatchSwitchedOffLocalWritesTest {
     @Test
     fun unlink_while_switched_off_tombstones_locally_and_is_sent_when_the_switch_returns() = runTest {
         val repo = repository()
-        val companion = RecordingCompanionBackend()
+        val transport = RecordingCompanionBackend()
         repo.acceptInvite(friend).getOrThrow()
         database.companionLinkQueries.setRemoteState(remoteState = "ACCEPTED", companionUserId = "friend")
         repo.publishPool(listOf(pool("tmdb:movie:603")))
@@ -141,12 +144,12 @@ class CoWatchSwitchedOffLocalWritesTest {
         val link = assertNotNull(database.companionLinkQueries.selectById("friend").awaitAsOneOrNull())
         assertTrue(link.deleted, "unlink still tombstones the link while switched off")
         assertTrue(database.companionPoolQueries.selectOutForCompanion("friend").awaitAsList().isEmpty(), "our published copy is cleared as before")
-        assertTrue(companion.pushes.isEmpty(), "the tombstone waits for the switch")
+        assertTrue(transport.pushes.isEmpty(), "the tombstone waits for the switch")
 
         // Switch back on: the cycle sends the tombstones and clears them.
-        assertEquals(CompanionSyncResult.Synced, syncer(companion, switch(true)).syncNow().getOrThrow())
+        assertEquals(CompanionSyncResult.Synced, syncer(transport, switch(true)).syncNow().getOrThrow())
 
-        val sentLinks = companion.pushes.flatMap { it.links }
+        val sentLinks = transport.pushes.flatMap { it.links }
         assertTrue(sentLinks.any { it.recipientId == "friend" && it.deleted }, "the unlink reaches the server once the switch is on")
         assertTrue(database.companionLinkQueries.selectDirty().awaitAsList().isEmpty(), "sent rows are no longer dirty")
     }

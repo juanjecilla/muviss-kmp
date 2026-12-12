@@ -124,9 +124,9 @@ val syncModule: Module = module {
         SyncCoordinator(
             runner = engine,
             // A co-watch write is a change too: its rows wake the change trigger the same way a library write does.
-            pendingChanges = getOrNull<CompanionSync>()?.let { companion ->
-                combine(engine.observePendingChanges(), companion.pendingChanges) { library, companionRows -> library + companionRows }
-            } ?: engine.observePendingChanges(),
+            pendingChanges = combine(engine.observePendingChanges(), (getOrNull<CompanionSync>() ?: CompanionSync.None).pendingChanges) { library, companionRows ->
+                library + companionRows
+            },
             // Not just the switch: a build without background sync never
             // watches, however the stored preference reads.
             automaticEnabled = get<AutomaticSyncSettings>().enabled,

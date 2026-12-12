@@ -42,7 +42,7 @@ class CompanionSyncHookTest {
     private lateinit var clock: FakeClock
     private lateinit var backend: FakeSyncBackend
     private val automaticSwitch = MutableStateFlow(true)
-    private val companion = RecordingCompanionSync()
+    private val hook = RecordingCompanionSync()
 
     @BeforeTest
     fun setUp() {
@@ -51,7 +51,7 @@ class CompanionSyncHookTest {
         backend = FakeSyncBackend()
     }
 
-    private fun engine(hook: RecordingCompanionSync = companion, configured: Boolean = true): SyncEngine = SyncEngine(
+    private fun engine(hook: RecordingCompanionSync = this.hook, configured: Boolean = true): SyncEngine = SyncEngine(
         backend = backend,
         database = database,
         dispatchers = ImmediateDispatchers(UnconfinedTestDispatcher()),
@@ -74,7 +74,7 @@ class CompanionSyncHookTest {
             assertEquals(SyncOutcome.Success::class, engine.syncNow(trigger)::class, "$trigger")
         }
 
-        assertEquals(SyncTrigger.entries.size, companion.runs)
+        assertEquals(SyncTrigger.entries.size, hook.runs)
     }
 
     @Test
@@ -85,11 +85,11 @@ class CompanionSyncHookTest {
         SyncTrigger.entries.filter { it.isAutomatic }.forEach { trigger ->
             assertEquals(SyncOutcome.Disabled, engine.syncNow(trigger), "$trigger")
         }
-        assertEquals(0, companion.runs, "no automatic trigger may reach co-watch past a switched-off automatic sync")
+        assertEquals(0, hook.runs, "no automatic trigger may reach co-watch past a switched-off automatic sync")
 
         // Manual skips the automatic switch, so it is the one trigger that still reaches the companion.
         assertEquals(SyncOutcome.Success::class, engine.syncNow(SyncTrigger.Manual)::class)
-        assertEquals(1, companion.runs)
+        assertEquals(1, hook.runs)
     }
 
     @Test
@@ -98,7 +98,7 @@ class CompanionSyncHookTest {
         // even for a manual cycle, which skips the automatic switch.
         assertEquals(SyncOutcome.Success::class, engine(configured = false).syncNow(SyncTrigger.Manual)::class)
 
-        assertEquals(0, companion.runs)
+        assertEquals(0, hook.runs)
     }
 
     @Test
@@ -106,7 +106,7 @@ class CompanionSyncHookTest {
         backend.setSession(null)
 
         assertEquals(SyncOutcome.NotSignedIn, engine().syncNow(SyncTrigger.Manual))
-        assertEquals(0, companion.runs)
+        assertEquals(0, hook.runs)
     }
 
     @Test
@@ -116,7 +116,7 @@ class CompanionSyncHookTest {
         val outcome = engine().syncNow(SyncTrigger.Manual)
 
         assertTrue(outcome is SyncOutcome.Failed, "expected a failure, got $outcome")
-        assertEquals(0, companion.runs)
+        assertEquals(0, hook.runs)
     }
 
     @Test
