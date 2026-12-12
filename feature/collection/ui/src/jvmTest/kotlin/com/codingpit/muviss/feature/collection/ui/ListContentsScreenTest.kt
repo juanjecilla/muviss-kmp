@@ -2,7 +2,10 @@
 
 package com.codingpit.muviss.feature.collection.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -51,6 +54,8 @@ class ListContentsScreenTest {
         waitForIdle()
 
         onNodeWithText("Weekend marathons").assertIsDisplayed()
+        // The bar names the list as a heading, so a screen reader jumps to it (MuvissTopBar).
+        onNode(hasText("Weekend marathons") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
         onNodeWithContentDescription("Back").performClick()
         waitForIdle()
         assertEquals(1, backs)
