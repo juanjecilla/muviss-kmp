@@ -35,7 +35,8 @@ internal const val PHOTO_DOMINANT_SHARE = 0.02
  * green and blue, holds at least [dominantShare] of the band. The box slides: it is anchored at every pixel rather
  * than on fixed buckets, so no grid edge can split a patch. The lightest such [p] (by WCAG luminance) is the
  * reading, and it is a real pixel, so it is at most `windowLevels - 1` levels per channel under the true lightest
- * tone that covers the share. The darkest is the mirror image.
+ * tone that covers the share. The darkest is the mirror image: a [p] whose upward box, `p.c .. p.c + windowLevels - 1`
+ * on each channel, holds the share, and the darkest such [p] is read.
  *
  * The box is in three dimensions on purpose. Glyph anti-aliasing is ink mixed into a backdrop, so its pixels lie on
  * a line in colour space and rarely fill a box; projected onto luminance they stack up and are counted as backdrop
@@ -73,20 +74,27 @@ internal fun sampleBadgeBand(
     var darkest: Int? = null
     val candidates = argb.distinct().filterNot { inBox(it, inkArgb, windowLevels) }
     for (candidate in candidates) {
-        val count = counted.count { inBox(it, candidate, windowLevels) }
-        if (count >= minCount) {
-            val luminance = wcagRelativeLuminance(Color(candidate))
+        val luminance = wcagRelativeLuminance(Color(candidate))
+        // The lightest is qualified by the box below the candidate, the darkest by the mirrored box above it.
+        if (counted.count { inBox(it, candidate, windowLevels) } >= minCount) {
             if (lightest == null || luminance > wcagRelativeLuminance(Color(lightest))) lightest = candidate
+        }
+        if (counted.count { inBoxAbove(it, candidate, windowLevels) } >= minCount) {
             if (darkest == null || luminance < wcagRelativeLuminance(Color(darkest))) darkest = candidate
         }
     }
     val light = lightest ?: throw IllegalArgumentException(
         "no backdrop tone covers ${dominantShare * 100}% of the pill's band, so it cannot be sampled",
     )
+    // Unlike the lightest, the darkest is not guaranteed by the lightest's box: in three dimensions the componentwise
+    // minimum of a box need not be a pixel, so a share can sit in a downward box with no upward box holding it.
+    val dark = darkest ?: throw IllegalArgumentException(
+        "no backdrop tone covers ${dominantShare * 100}% of the pill's band from above, so the darkest cannot be sampled",
+    )
     return BadgeBand(
         ink = inkColor,
         lightest = Color(light),
-        darkest = Color(checkNotNull(darkest) { "a backdrop that covers the share from above covers it from below" }),
+        darkest = Color(dark),
     )
 }
 
@@ -96,6 +104,14 @@ private fun inBox(q: Int, p: Int, windowLevels: Int): Boolean {
     return channel(q, 16) in (channel(p, 16) - span)..channel(p, 16) &&
         channel(q, 8) in (channel(p, 8) - span)..channel(p, 8) &&
         channel(q, 0) in (channel(p, 0) - span)..channel(p, 0)
+}
+
+/** True when [q] lies in the mirrored box that [p] anchors: each channel of q is within `windowLevels - 1` above p's. */
+private fun inBoxAbove(q: Int, p: Int, windowLevels: Int): Boolean {
+    val span = windowLevels - 1
+    return channel(q, 16) in channel(p, 16)..(channel(p, 16) + span) &&
+        channel(q, 8) in channel(p, 8)..(channel(p, 8) + span) &&
+        channel(q, 0) in channel(p, 0)..(channel(p, 0) + span)
 }
 
 private fun channel(argb: Int, shift: Int): Int = argb shr shift and 0xFF

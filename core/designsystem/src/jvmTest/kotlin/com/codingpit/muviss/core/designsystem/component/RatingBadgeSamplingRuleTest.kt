@@ -80,6 +80,40 @@ class RatingBadgeSamplingRuleTest {
         }
     }
 
+    /**
+     * The darkest anchor is qualified by the mirrored upward box (`c .. c + windowLevels - 1`), not the downward one.
+     * Here black covers 16 of 800 cells only through the box above it (black and gray7 together), and the downward
+     * box at gray7 holds the same 16, so counting downward wrongly picks gray7 as darkest.
+     */
+    @Test
+    fun the_darkest_tone_is_qualified_by_the_upward_window_so_a_lower_anchor_can_win() {
+        val cells = IntArray(BAND_WIDTH * BAND_HEIGHT) { Color.Black.toArgb() }
+        var next = 0
+        fun put(argb: Int, count: Int) = repeat(count) { cells[bandIndex(next++)] = argb }
+        put(Color(0xFF000000).toArgb(), 8)
+        put(Color(0xFF070707).toArgb(), 8)
+        put(Color(0xFF282828).toArgb(), 700)
+        put(INK.toArgb(), 84)
+        check(next == BAND_CELLS)
+        val pixels = PixelMap(cells, width = BAND_WIDTH, height = BAND_HEIGHT, bufferOffset = 0, stride = BAND_WIDTH)
+
+        val sampled = sampleBadgeBand(pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE, ink = INK)
+
+        assertTrue(
+            level(sampled.darkest) == 0,
+            "darkest read ${level(sampled.darkest)}; the upward box at black holds 16 of $BAND_CELLS cells, so it is black",
+        )
+        assertTrue(level(sampled.lightest) == 40, "lightest read ${level(sampled.lightest)}, expected 40")
+    }
+
+    /** The column-major index of the band's [n]th cell, so cells fill the band columns in order. */
+    private fun bandIndex(n: Int): Int {
+        val inset = BAND_HEIGHT / 2
+        val x = inset + n / BAND_HEIGHT
+        val y = n % BAND_HEIGHT
+        return y * BAND_WIDTH + x
+    }
+
     private fun table(): String = buildString {
         appendLine("SAMPLING RULE, synthetic band (gradient 40..120 + grain, glyph AA ${GLYPH_SHARE * 100}%, patch tone $PATCH_TONE)")
         appendLine("truth = lightest tone covered by a $TRUTH_WINDOW_LEVELS-level window holding the row's share, glyph pixels excluded")
