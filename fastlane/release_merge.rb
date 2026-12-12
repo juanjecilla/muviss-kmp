@@ -275,23 +275,15 @@ module ReleaseMerge
 
     # The push that moves main, as one compare-and-swap (#1393). `expected` is main as the caller read it; the
     # push names it as its lease (`--force-with-lease=refs/heads/main:EXPECTED`), so origin refuses the update
-    # when main is not there any more, in the same request that would move it. The lease turns force on for
-    # the ref it names, so `sha` must descend from `expected` (checked here): the push stays a fast-forward.
-    # With `branch:` and `head:`, origin's branch is a second lease in the same `--atomic` push: a branch that
-    # moved refuses the main update too. Git omits a ref whose value is unchanged from the request, so the
-    # branch lease is checked against the advertisement of this same connection, not by origin in the update;
-    # that is the tightest window git offers, and the residual is recorded in docs/RELEASING.md.
-    # The ls-remote before the push is kept only to name the guard that moved; a refused push re-reads origin
-    # and raises MainMoved or BranchMoved when one of them is no longer where it was read.
+    # in the same request that would move it. The lease turns force on for the ref it names, so `sha` must
+    # descend from `expected` (checked first): the push stays a fast-forward. With `branch:` and `head:`, the
+    # branch is a second lease in the same `--atomic` push, so a branch that moved refuses the main update too.
+    # Git omits a ref whose value is unchanged from the request, so the branch lease is checked against the
+    # advertisement of this connection, not by origin in the update; the residual window is in docs/RELEASING.md.
+    # A refused push re-reads origin and raises MainMoved or BranchMoved for the guard that moved.
     def push_main(sha, expected:, branch: nil, head: nil)
       refs = ["refs/heads/main"]
       refs << "refs/heads/#{branch}" if branch
-      remote = remote_heads(refs)
-      raise MainMoved, "main is at #{remote['refs/heads/main']}, not #{expected}" unless remote["refs/heads/main"] == expected
-      if branch && remote["refs/heads/#{branch}"] != head
-        raise BranchMoved, "#{branch} is at #{remote["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
-      end
-
       git("merge-base", "--is-ancestor", expected, sha)
       leases = ["--force-with-lease=refs/heads/main:#{expected}"]
       refspecs = ["#{sha}:refs/heads/main"]
@@ -302,14 +294,18 @@ module ReleaseMerge
       begin
         git("push", "--quiet", "--atomic", *leases, "origin", *refspecs)
       rescue RuntimeError
-        now = remote_heads(refs)
-        raise MainMoved, "main is at #{now['refs/heads/main']}, not #{expected}" unless now["refs/heads/main"] == expected
-        if branch && now["refs/heads/#{branch}"] != head
-          raise BranchMoved, "#{branch} is at #{now["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
-        end
-
+        raise_if_moved(refs, expected: expected, branch: branch, head: head)
         raise
       end
+    end
+
+    # Raises the guard that moved, if one did, by reading origin's heads now.
+    def raise_if_moved(refs, expected:, branch:, head:)
+      now = remote_heads(refs)
+      raise MainMoved, "main is at #{now['refs/heads/main']}, not #{expected}" unless now["refs/heads/main"] == expected
+      return unless branch && now["refs/heads/#{branch}"] != head
+
+      raise BranchMoved, "#{branch} is at #{now["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
     end
 
     private

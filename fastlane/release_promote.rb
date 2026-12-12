@@ -494,6 +494,7 @@ class ReleasePromotion
     when :ok then "would self-resolve #{version}: #{paths} as a union of both sides, verified"
     when :blocked then "would hold #{version}: #{built[:conflicts].join(', ')} conflict and only #{ReleaseMerge::ALLOWED_CONFLICTS.join(', ')} can be resolved"
     when :unverified then "would hold #{version}: the union is not main's side plus CHANGELOG.md (#854): #{built[:reason]}"
+    when :clean then "would merge #{version}: git merges it, so no union is needed"
     else "would self-resolve #{version}: #{paths} as a union of both sides (not verified: the union could not be built)"
     end
   end
