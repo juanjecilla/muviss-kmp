@@ -484,7 +484,7 @@ class FakeSupabaseServer(
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
                 // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
                 clamp(candidate)
-                if (candidate.updatedAt() < existing.updatedAt()) {
+                if (isStale(schema, candidate, existing)) {
                     overlay[storeKey] = existing
                     continue
                 }
@@ -495,6 +495,26 @@ class FakeSupabaseServer(
         nextSeq = seq
         stored.putAll(overlay)
         return null
+    }
+
+    /**
+     * The BEFORE UPDATE rule (ADR 0020, #813): a write is discarded when it is older than the stored row. The marker
+     * keeps the earliest choice instead, as `discard_later_choice()` does.
+     */
+    private fun isStale(schema: TableSchema, candidate: Map<String, JsonElement>, existing: Map<String, JsonElement>): Boolean = if (schema.name == MUTED_GENRE_CHOICE_TABLE) laterChoice(candidate, existing) else candidate.updatedAt() < existing.updatedAt()
+
+    /** `discard_later_choice()` (#813): true when [candidate] is the later marker, so the stored one stays. */
+    private fun laterChoice(candidate: Map<String, JsonElement>, existing: Map<String, JsonElement>): Boolean {
+        val stamp = candidate.updatedAt()
+        val storedStamp = existing.updatedAt()
+        if (stamp != storedStamp) return stamp > storedStamp
+        val defaults = (candidate.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        val stored = (existing.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        for (i in 0 until minOf(defaults.size, stored.size)) {
+            val diff = (defaults[i].toInt() and 0xFF) - (stored[i].toInt() and 0xFF)
+            if (diff != 0) return diff > 0
+        }
+        return defaults.size > stored.size
     }
 
     private fun clamp(row: MutableMap<String, JsonElement>) {
@@ -602,6 +622,8 @@ class FakeSupabaseServer(
         private const val ENTITLEMENT = "entitlement"
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
+        private const val DEFAULTS_AT_CHOICE = "defaults_at_choice"
+        private const val MUTED_GENRE_CHOICE_TABLE = "muted_genre_choice"
         private const val SERVER_SEQ = "server_seq"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
 

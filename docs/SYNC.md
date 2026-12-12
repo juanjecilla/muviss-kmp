@@ -455,7 +455,12 @@ Notes:
   `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
   travel as a row, because a plain delete leaves no timestamp for the other device to
   lose to. Migration `20261201000100_muted_genres_sync.sql`; pgTAP in
-  `supabase/tests/database/muted_genres_rls.test.sql`. The effective set is computed on
+  `supabase/tests/database/muted_genres_rls.test.sql`. The marker keeps the **earliest**
+  choice, not the latest (#813): `discard_later_choice()` (migration
+  `20261203000000_muted_genre_choice_earliest.sql`, pgTAP in
+  `supabase/tests/database/muted_genre_choice_earliest.test.sql`) discards a push whose
+  `(updated_at_epoch_ms, defaults_at_choice)` is later, and the device applies the same
+  order in `MutedGenreChoiceOrder`. The effective set is computed on
   the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
   marker.defaults)`.
 
