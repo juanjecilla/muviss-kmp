@@ -14,9 +14,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTopPositionInRootIsEqualTo
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
@@ -45,9 +49,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -248,6 +255,57 @@ class ScrolledTopBarTest {
         waitForIdle()
 
         assertTrue(header.fetchSemanticsNode().boundsInRoot.top < before, "a drag starting on the band must scroll the list beneath it")
+    }
+
+    /**
+     * A tap on the band is the band's, not the row beneath it (#1388). The probe is "Mark show seen": a button that opens a
+     * confirmation dialog, so a press that reaches it is visible as that dialog. It is swept under the band, and the tap
+     * lands in the part of it the band covers.
+     */
+    @Test
+    fun a_tap_on_the_scrolled_band_does_not_press_the_row_beneath() = runComposeUiTest {
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP) }
+        waitForIdle()
+        var steps = 0
+        while (!bandCovers(MARK_SHOW_TAG) && steps++ < SWEEP_STEPS * 4) {
+            onNodeWithTag(DETAIL_LIST_TAG).performTouchInput { swipeUp(startY = 500f, endY = 460f, durationMillis = 100) }
+            waitForIdle()
+        }
+        assertTrue(bandCovers(MARK_SHOW_TAG), "the button never got under the band, so this tap proves nothing")
+
+        // Enabled, so a tap can open the dialog at all; a disabled button would make the "no dialog" assertion vacuous.
+        onNodeWithTag(MARK_SHOW_TAG).assertIsEnabled()
+        val band = onNodeWithTag(SCROLLED_TOP_BAR_TAG).fetchSemanticsNode().boundsInRoot
+        val button = onNodeWithTag(MARK_SHOW_TAG).fetchSemanticsNode().boundsInRoot
+        val y = (max(band.top, button.top) + min(band.bottom, button.bottom)) / 2f
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).performTouchInput { click(Offset(button.center.x - band.left, y - band.top)) }
+        waitForIdle()
+
+        assertTrue(onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty(), "a tap on the band opened the confirmation of the button beneath it")
+    }
+
+    /** The back control sits inside the band's row, so a tap on it while the band is up must still go back (#1388). */
+    @Test
+    fun a_tap_on_the_back_control_under_the_scrolled_band_still_goes_back() = runComposeUiTest {
+        var backs = 0
+        setContent { DetailUnderTest(darkTheme = false, width = COMPACT, topInset = TOP, onBack = { backs++ }) }
+        waitForIdle()
+        var steps = 0
+        while (!bandCovers(BACK_BUTTON_TAG) && steps++ < SWEEP_STEPS * 4) {
+            onNodeWithTag(DETAIL_LIST_TAG).performTouchInput { swipeUp(startY = 500f, endY = 460f, durationMillis = 100) }
+            waitForIdle()
+        }
+        assertTrue(bandCovers(BACK_BUTTON_TAG), "the band never came up over the back control, so this tap proves nothing")
+        onNodeWithTag(BACK_BUTTON_TAG).performTouchInput { click() }
+        waitForIdle()
+        assertEquals(1, backs, "a tap on the back control under the band did not go back")
+    }
+
+    /** True while the band is drawn and the tagged node overlaps it: the only place a tap can prove the band's routing. */
+    private fun androidx.compose.ui.test.ComposeUiTest.bandCovers(tag: String): Boolean {
+        val band = onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).fetchSemanticsNodes().firstOrNull() ?: return false
+        val node = onAllNodesWithTag(tag).fetchSemanticsNodes().firstOrNull() ?: return false
+        return node.boundsInRoot.top < band.boundsInRoot.bottom && node.boundsInRoot.bottom > band.boundsInRoot.top
     }
 
     private fun androidx.compose.ui.test.ComposeUiTest.scrollPastHero() {
