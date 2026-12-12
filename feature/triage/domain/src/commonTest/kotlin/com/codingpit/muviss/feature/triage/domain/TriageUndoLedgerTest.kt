@@ -85,6 +85,26 @@ class TriageUndoLedgerTest {
         assertEquals(emptyList(), h.progress.cleared)
     }
 
+    /**
+     * The stamp is compared inside the conditional remove, so a re-add that lands after undo has read the entry but
+     * before it removes it cannot be taken back (#1213).
+     */
+    @Test
+    fun undo_does_not_remove_an_entry_re_added_between_its_stamp_check_and_its_remove() = runTest {
+        val h = harness(endedDetails)
+        h.record(endedShow, TriageVerdict.CAUGHT_UP).getOrThrow()
+        h.collection.beforeConditionalRemove = {
+            h.collection.beforeConditionalRemove = null
+            h.collection.remove(endedShow.id)
+            h.collection.add(endedDetails)
+        }
+
+        h.undo(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertTrue(h.entryPresent(endedShow.id), "an entry re-added before the conditional remove must survive undo")
+        assertEquals(listOf(endedShow.id), h.collection.removed, "only the person's own removal is on record")
+    }
+
     @Test
     fun undo_still_removes_the_entry_the_verdict_made_when_nothing_else_touched_it() = runTest {
         val h = harness(endedDetails)
