@@ -3,7 +3,7 @@
 package com.codingpit.muviss.feature.profile.ui
 
 import androidx.compose.ui.test.ComposeUiTest
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.testing.assertMatchesGolden
 import com.codingpit.muviss.feature.profile.domain.LastSynced
 import com.codingpit.muviss.feature.profile.domain.SyncAccountState

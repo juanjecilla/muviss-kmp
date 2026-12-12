@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.triage.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull

@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.core.network.tmdb
 
 import com.codingpit.muviss.core.common.erase.DataEraseFence
