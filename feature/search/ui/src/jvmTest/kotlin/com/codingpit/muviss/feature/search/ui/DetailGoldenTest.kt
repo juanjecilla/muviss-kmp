@@ -190,7 +190,7 @@ private val severanceDetails = MediaDetails(
  * given to [ScreenInsets] the way the NavHost gives it in production, so the screen extends up into it.
  */
 @Composable
-internal fun DetailUnderTest(darkTheme: Boolean, width: Dp, topInset: Dp = 0.dp) {
+internal fun DetailUnderTest(darkTheme: Boolean, width: Dp, topInset: Dp = 0.dp, onBack: () -> Unit = {}) {
     val repo = FakeDetailRepo(details = severanceDetails)
     // In the library, with season 1 watched through episode 3.
     val collection = FakeCollectionApi().apply { runBlocking { add(severanceDetails) } }
@@ -208,7 +208,7 @@ internal fun DetailUnderTest(darkTheme: Boolean, width: Dp, topInset: Dp = 0.dp)
     MuvissTheme(darkTheme = darkTheme) {
         GoldenSurface(width = width) {
             ScreenInsets(insets = WindowInsets(top = topInset)) {
-                DetailScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {}, onOpenEpisode = {}, topInset = topInset)
+                DetailScreen(viewModel = viewModel, onBack = onBack, onOpenDetail = {}, onOpenEpisode = {}, topInset = topInset)
             }
         }
     }

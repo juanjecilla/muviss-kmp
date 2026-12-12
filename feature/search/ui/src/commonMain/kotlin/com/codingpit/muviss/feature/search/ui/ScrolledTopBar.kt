@@ -47,6 +47,8 @@ internal val BackRowHeight = 60.dp
  * At rest there is no band, so the unscrolled screen looks as it did. The band is the top app bar's scrolled colour, with
  * the status bar and the floating back control inside it. It fades in and out rather than snapping.
  *
+ * The band also takes a completed tap so the list beneath cannot be pressed through it (#1388); a drag still reaches the list.
+ *
  * [topInset] is the status-bar band, a parameter for the reason [ImmersiveStatusBar]'s is: Skiko reports zero insets, so
  * tests pass a synthetic one. A screen that sits below the band itself passes zero, and the band is then the back
  * control's row alone.
