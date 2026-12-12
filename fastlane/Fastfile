@@ -222,7 +222,10 @@ platform :android do
   lane :upload do |options|
     track = options[:track] || UI.user_error!("pass track:<internal|beta|production>")
     aab = options[:aab] || UI.user_error!("pass aab:<the candidate's .aab>")
-    UI.user_error!("No AAB at #{aab}") unless File.exist?(aab)
+    # Plain Ruby in a lane runs under fastlane/, so a repo-relative path (artifacts/x.aab)
+    # is resolved against the repo root here, not against the working directory.
+    aab_path = File.expand_path(aab, REPO_ROOT)
+    UI.user_error!("No AAB at #{aab_path}") unless File.exist?(aab_path)
     rollout = Float(options[:rollout] || "0.2")
     UI.user_error!("rollout must be in (0, 1]") unless rollout > 0 && rollout <= 1
     code = version_code
@@ -237,9 +240,10 @@ platform :android do
                UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
              end]
     end
+    staged = track == "production" ? staged_production_release : nil
     decision = PlayTarget.decide(candidate: code, branch: options[:branch] || "release",
                                  track_codes: track_codes, override: track, fraction: rollout,
-                                 production_staged: staged_production_fraction)
+                                 production_staged: staged && staged[:fraction])
     case decision[:action]
     when :refuse then UI.user_error!(decision[:reason])
     when :noop then UI.important(decision[:reason])
@@ -251,7 +255,7 @@ platform :android do
       listing = options[:listing].to_s == "true"
       upload_to_play_store(
         track: track,
-        aab: File.expand_path(aab),
+        aab: aab_path,
         rollout: fraction && !draft && fraction < 1 ? fraction.to_s : nil,
         release_status: if draft
                           PlayRollout::DRAFT
@@ -266,6 +270,11 @@ platform :android do
         skip_upload_images: !listing,
         skip_upload_screenshots: !listing,
       )
+      # The release this upload took over (#1521 reconciliation): its tag, so the caller
+      # can record it as superseded on its own release issue. Written only after the
+      # upload succeeded; an empty file means nothing was replaced.
+      replaced = staged && staged[:codes].max && PlayRollout.tag_for(staged[:codes].max)
+      File.write(ENV["REPLACED_RESULT_FILE"], "#{replaced}\n") if replaced && ENV["REPLACED_RESULT_FILE"]
     end
   end
 
@@ -369,7 +378,9 @@ platform :android do
 
   # The user fraction of production's staged release (inProgress or halted), or nil.
   # Read-only: the edit is opened and aborted, so nothing changes on Play.
-  def staged_production_fraction
+  # The production release that is staged (inProgress or halted) now: its user fraction
+  # and its versionCodes, or nil. Read-only: the edit is opened and aborted.
+  def staged_production_release
     require "supply"
     Supply.config = FastlaneCore::Configuration.create(
       Supply::Options.available_options,
@@ -380,8 +391,8 @@ platform :android do
     client.begin_edit(package_name: Supply.config[:package_name])
     track = client.get_edit_track("production")
     client.abort_current_edit
-    staged = Array(track&.releases).find { |r| [PlayRollout::IN_PROGRESS, PlayRollout::HALTED].include?(r.status) }
-    staged&.user_fraction
+    release = Array(track&.releases).find { |r| [PlayRollout::IN_PROGRESS, PlayRollout::HALTED].include?(r.status) }
+    release && { fraction: release.user_fraction, codes: Array(release.version_codes).map(&:to_i) }
   end
 
   # The versionCode of the completed (100%) production release, or nil.

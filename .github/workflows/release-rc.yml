@@ -211,8 +211,9 @@ jobs:
               echo "Release candidate for Muviss v$VERSION — a hotfix, not on Play's internal track."
               echo
               echo "The \`.aab\` is the exact bundle. Merging the hotfix branch into \`main\`"
-              echo "sends it straight to Google Play's production track at 20%; it is not"
-              echo "rebuilt (ADR 0025, ADR 0030)."
+              echo "sends it straight to Google Play's production track, at the fraction a"
+              echo "staged release has, or 100% when none is staged; it is not rebuilt"
+              echo "(ADR 0025, ADR 0030)."
             else
               echo "Release candidate for Muviss v$VERSION — on Google Play's internal track."
               echo

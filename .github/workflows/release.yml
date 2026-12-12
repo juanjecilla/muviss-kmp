@@ -147,9 +147,10 @@ jobs:
 
       # A hotfix never went to internal or beta (release-rc.yml does not upload it there),
       # so its candidate's AAB is taken from the candidate's pre-release, the bundle that
-      # GitHub kept for it, and uploaded to production at 20% (ADR 0030, `android upload`). A candidate with
-      # no pre-release fails here, before anything reaches Play.
-      - name: Promote the hotfix candidate straight to production (20%)
+      # GitHub kept for it, and uploaded to production at the fraction a staged release has, or
+      # 100% when none is staged (ADR 0030, `android upload`). A candidate with no pre-release
+      # fails here, before anything reaches Play.
+      - name: Promote the hotfix candidate straight to production
         if: ${{ startsWith(github.head_ref, 'hotfix/') }}
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -166,10 +167,18 @@ jobs:
           fi
           mkdir -p artifacts
           gh release download "$RC_TAG" --pattern '*.aab' --dir artifacts
-          aabs=(artifacts/*.aab)
+          # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
+          aabs=("$PWD"/artifacts/*.aab)
           [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$RC_TAG has ${#aabs[@]} AABs on its pre-release; expected one"; exit 1; }
-          RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" "version_code:$VERSION_CODE"
+          REPLACED="$RUNNER_TEMP/replaced-tag"
+          rm -f "$REPLACED"
+          REPLACED_RESULT_FILE="$REPLACED" RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" "version_code:$VERSION_CODE"
           ruby fastlane/release_promote.rb record-production "$VERSION"
+          # The release this hotfix took over (if any) has its own issue; close it as superseded (#1521).
+          if [ -s "$REPLACED" ]; then
+            TAGGED="$(cat "$REPLACED")"
+            ruby fastlane/release_promote.rb record-superseded "${TAGGED#v}" "$VERSION"
+          fi
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
   # Sunday step merged the PR as the release App (labelled auto-release) and
