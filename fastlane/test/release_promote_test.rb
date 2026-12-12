@@ -1344,4 +1344,62 @@ class ReleasePromotionTest < Minitest::Test
     supersede("1.8.0", "1.8.1")
     assert issue_for("1.8.0")["closed"], "DONE with the issue open is an interrupted close, not a finished one"
   end
+
+  # ---- record-track from every partial state (#1519 audit, round 3) ------------------------
+  # The record job runs only after the upload (uploaded=true), and a failed record is finished
+  # by rerunning the job. The marker it writes is what the Sunday beta step reads.
+
+  def record(tag, track)
+    promotion_for_tracks.record_track(tag, track)
+  end
+
+  def test_a_record_that_fails_after_the_upload_is_finished_by_a_rerun
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    @github.fail_once(:update_issue)
+    assert_raises(RuntimeError) { record("v1.1.0-rc3", "beta") }
+    assert_nil state_of("1.1.0")["rc_track"], "the write that failed changed nothing"
+    record("v1.1.0-rc3", "beta")
+    assert_equal({ "tag" => "v1.1.0-rc3", "track" => "beta" }, state_of("1.1.0")["rc_track"])
+  end
+
+  def test_a_replayed_older_record_does_not_take_the_track_back_from_a_newer_candidate
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    record("v1.1.0-rc3", "internal")
+    record("v1.1.0-rc2", "beta") # an older run's record job, rerun after rc3 landed
+    assert_equal({ "tag" => "v1.1.0-rc3", "track" => "internal" }, state_of("1.1.0")["rc_track"])
+    assert_includes @out.string, "older than the recorded v1.1.0-rc3"
+  end
+
+  def test_recording_the_same_candidate_again_writes_nothing
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    record("v1.1.0-rc3", "beta")
+    writes = @github.calls.count { |c| c.first == :update_issue }
+    record("v1.1.0-rc3", "beta")
+    assert_equal writes, @github.calls.count { |c| c.first == :update_issue }
+    assert_includes @out.string, "already recorded"
+  end
+
+  def test_a_newer_candidate_is_recorded_over_an_older_one
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    record("v1.1.0-rc2", "beta")
+    record("v1.1.0-rc3", "internal")
+    assert_equal({ "tag" => "v1.1.0-rc3", "track" => "internal" }, state_of("1.1.0")["rc_track"])
+  end
+
+  def test_a_beta_step_rerun_after_its_persist_failed_does_not_promote_again
+    @github.issues.clear
+    add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc3", "track" => "beta" })
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @github.fail_once(:update_issue)
+    assert_raises(RuntimeError) { run_on(SUNDAY_BETA) } # the persist fails after Play was asked
+    assert_equal "internal", state_of("1.1.0")["stage"], "nothing was saved"
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_equal "beta", state_of("1.1.0")["stage"]
+    refute(@play.calls.any? { |c| c.is_a?(Integer) }, "the recorded beta candidate is not promoted again")
+  end
 end
