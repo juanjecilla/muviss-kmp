@@ -27,8 +27,8 @@ object EpisodeOrdering {
      *
      * Season 0 specials are never "next" (ADR 0037): this walks regular seasons only, so an aired special
      * that was never watched does not stand in for the next episode. The consequence for Watch Next: a title
-     * whose only unseen aired episodes are specials gets a null next episode and is dropped from the list
-     * (`WatchNextItem.hasOnlySpecialsLeft`), rather than shown as "open the app" or prompted with a special.
+     * whose only unseen aired episodes are specials gets a null next episode and is shown in a "specials left"
+     * row state (`WatchNextItem.hasOnlySpecialsLeft`, #842), rather than as "open the app" or prompted with a special.
      */
     fun nextUnseen(seasons: List<Season>, seen: Set<EpisodeId>, todayEpochDay: Long): Episode? = regular(seasons)
         .firstOrNull { episode ->

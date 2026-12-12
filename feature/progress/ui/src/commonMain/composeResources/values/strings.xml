@@ -20,6 +20,7 @@
     <!-- %1$d season, %2$d episode, %3$s episode name. -->
     <string name="watch_next_episode">S%1$d E%2$d · %3$s</string>
     <string name="watch_next_caught_up">Caught up — waiting on new episodes</string>
+    <string name="watch_next_specials_left">Specials left to watch</string>
     <!-- Screen-reader label for the tick button. %1$s is the episode, e.g. "S1E2". -->
     <string name="mark_watched_description">Mark %1$s watched</string>
 
