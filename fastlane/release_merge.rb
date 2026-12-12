@@ -273,26 +273,47 @@ module ReleaseMerge
       git("rev-parse", "origin/main")
     end
 
-    # A plain push: git refuses it unless `sha` descends from main, so a main
-    # that moved is refused, never overwritten. `expected` is checked first, for
-    # a reason that names the move. With `branch:` and `head:`, origin's branch
-    # must still be at head, read in the same ls-remote just before the push: a
-    # union of an approved head is not pushed once the branch has moved past it
-    # (#1331 review). Not atomic with the push; the narrower window is recorded
-    # in the issue that tracks an atomic guard.
+    # The push that moves main, as one compare-and-swap (#1393). `expected` is main as the caller read it; the
+    # push names it as its lease (`--force-with-lease=refs/heads/main:EXPECTED`), so origin refuses the update
+    # in the same request that would move it. The lease turns force on for the ref it names, so `sha` must
+    # descend from `expected` (checked first): the push stays a fast-forward. With `branch:` and `head:`, the
+    # branch is a second lease in the same `--atomic` push, so a branch that moved refuses the main update too.
+    # Git omits a ref whose value is unchanged from the request, so the branch lease is checked against the
+    # advertisement of this connection, not by origin in the update; the residual window is in docs/RELEASING.md.
+    # A refused push re-reads origin and raises MainMoved or BranchMoved for the guard that moved.
     def push_main(sha, expected:, branch: nil, head: nil)
       refs = ["refs/heads/main"]
       refs << "refs/heads/#{branch}" if branch
-      remote = git("ls-remote", "origin", *refs).lines.to_h { |line| line.split.reverse }
-      raise MainMoved, "main is at #{remote['refs/heads/main']}, not #{expected}" unless remote["refs/heads/main"] == expected
-      if branch && remote["refs/heads/#{branch}"] != head
-        raise BranchMoved, "#{branch} is at #{remote["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
+      git("merge-base", "--is-ancestor", expected, sha)
+      leases = ["--force-with-lease=refs/heads/main:#{expected}"]
+      refspecs = ["#{sha}:refs/heads/main"]
+      if branch
+        leases << "--force-with-lease=refs/heads/#{branch}:#{head}"
+        refspecs << "#{head}:refs/heads/#{branch}"
       end
+      begin
+        git("push", "--quiet", "--atomic", *leases, "origin", *refspecs)
+      rescue RuntimeError
+        raise_if_moved(refs, expected: expected, branch: branch, head: head)
+        raise
+      end
+    end
 
-      git("push", "--quiet", "origin", "#{sha}:refs/heads/main")
+    # Raises the guard that moved, if one did, by reading origin's heads now.
+    def raise_if_moved(refs, expected:, branch:, head:)
+      now = remote_heads(refs)
+      raise MainMoved, "main is at #{now['refs/heads/main']}, not #{expected}" unless now["refs/heads/main"] == expected
+      return unless branch && now["refs/heads/#{branch}"] != head
+
+      raise BranchMoved, "#{branch} is at #{now["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
     end
 
     private
+
+    # origin's current value of each ref in `refs`, read from one ls-remote.
+    def remote_heads(refs)
+      git("ls-remote", "origin", *refs).lines.to_h { |line| line.split.reverse }
+    end
 
     # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts. With -z
     # the output is NUL-terminated records: the tree, then one conflicted path
@@ -418,6 +439,18 @@ module ReleaseMerge
       approvals.any? { |approval| approval["commit_id"] == sha && approver?(slug, approval["login"], gh) }
     end
 
+    # True when a review of the pull request requested changes on `sha`. Any reviewer counts: a request for changes
+    # holds the push whoever filed it (fail closed), and a later approval does not clear it at this check.
+    def changes_requested_on?(sha:, slug:, pr:, gh: RUNNER)
+      raise Unreadable, "not a commit sha: #{sha.inspect}" unless SHA.match?(sha.to_s)
+      raise Unreadable, "not a repository: #{slug.inspect}" unless SLUG.match?(slug.to_s)
+      raise Unreadable, "not a pull request number: #{pr.inspect}" unless pr.to_s.match?(/\A\d+\z/)
+
+      requests = read(gh, "repos/#{slug}/pulls/#{pr}/reviews", "--paginate", "--jq",
+                      '.[]|select(.state=="CHANGES_REQUESTED")|{commit_id}')
+      requests.any? { |request| request.is_a?(Hash) && request["commit_id"] == sha }
+    end
+
     # The permission levels that may approve for the repository. An approval from anyone else (read or triage
     # access, a login GitHub would not issue, or an answer that cannot be read) does not count, so the head is held.
     APPROVING_PERMISSIONS = %w[admin maintain write].freeze
@@ -520,7 +553,7 @@ module ReleaseMerge
   #   release_merge.rb drift BRANCH SHA           exit 0 when main carries nothing the candidate SHA was not built from
   #                                               (CHANGELOG.md and other versions' release metadata excepted, #1332);
   #                                               2 naming the paths; 1 when unreadable
-  #   release_merge.rb union BRANCH HEAD [--check]  build the union of main and HEAD (only CHANGELOG.md may conflict),
+  #   release_merge.rb union BRANCH HEAD [--check] [--pr PR]  build the union of main and HEAD (only CHANGELOG.md may conflict),
   #                                               read it back (verify_union) and push it to main as the caller's
   #                                               credentials, expecting main where it was read; --check verifies and
   #                                               pushes nothing. Prints the commit. 0 when pushed (or verified); 2 when
@@ -533,7 +566,7 @@ module ReleaseMerge
     HELD = 2
     # `union` only: git merges the two cleanly, so there is no union to push and GitHub's DIRTY is not explained yet.
     CLEAN = 3
-    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | drift BRANCH SHA | union BRANCH SHA [--check] | rehearse VERSION [--push]".freeze
+    USAGE = "usage: release_merge.rb approved PR SHA | unmet SHA | rc VERSION SHA | drift BRANCH SHA | union BRANCH SHA [--check] [--pr PR] | rehearse VERSION [--push]".freeze
     BRANCH_NAME = %r{\A(?:release|hotfix)/(\d+\.\d+\.\d+)\z}
     VERSION_NAME = /\A\d+\.\d+\.\d+\z/
 
@@ -562,10 +595,18 @@ module ReleaseMerge
       when "union"
         branch = args.fetch(0) { return usage(err) }
         sha = args.fetch(1) { return usage(err) }
-        check = args.fetch(2, nil)
-        return usage(err) unless %w[--check].include?(check) || check.nil?
+        check = false
+        pr = nil
+        rest = args.drop(2)
+        until rest.empty?
+          option = rest.shift
+          if option == "--check" then check = true
+          elsif option == "--pr" && rest.first.to_s.match?(/\A\d+\z/) then pr = rest.shift
+          else return usage(err)
+          end
+        end
         return usage(err) unless BRANCH_NAME.match?(branch) && RequiredChecks::SHA.match?(sha)
-        union(branch, sha, check == "--check", repo, out, err)
+        union(branch, sha, check, repo, out, err, pr: pr, slug: slug, gh: gh)
       when "rehearse"
         version = args.fetch(0) { return usage(err) }
         return usage(err) unless VERSION_NAME.match?(version)
@@ -626,7 +667,7 @@ module ReleaseMerge
 
     # The manual path's union (#717, #854, #882). The head is the one the approval and the RC were read on: a branch
     # that moved since is held, not merged. Only CHANGELOG.md may conflict; main is re-read and pinned by push_main.
-    def union(branch, head, check, repo, out, err)
+    def union(branch, head, check, repo, out, err, pr: nil, slug: nil, gh: RequiredChecks::RUNNER)
       main = repo.main_sha
       fetched = repo.fetch_branch(branch)
       return held(err, "#{branch} is at #{fetched}, not #{head} (approved and built), so nothing was pushed") unless fetched == head
@@ -649,6 +690,13 @@ module ReleaseMerge
       out.puts built[:commit]
       return 0 if check
 
+      # The approval and any request for changes are read again here, under this process's token, just before the
+      # push (#1393): a request filed since the wait holds the union. Only the push comes after this read.
+      if pr
+        unfit = head_unfit(pr, head, slug, gh)
+        return held(err, "#{unfit}; nothing was pushed") if unfit
+      end
+
       begin
         repo.push_main(built[:commit], expected: main, branch: branch, head: head)
       rescue MainMoved
@@ -657,6 +705,14 @@ module ReleaseMerge
         return held(err, "#{e.message} (approved and built) at the push, so nothing was pushed. Approve the new head, then run ship again")
       end
       0
+    end
+
+    # Why the head may not be pushed on the strength of its review, or nil when it may be.
+    def head_unfit(pr, head, slug, gh)
+      return "a request for changes is on ##{pr}'s #{head}" if RequiredChecks.changes_requested_on?(sha: head, slug: slug, pr: pr, gh: gh)
+      return "no approving review of ##{pr} is on #{head}" unless RequiredChecks.approved_on?(sha: head, slug: slug, pr: pr, gh: gh)
+
+      nil
     end
 
     def union_message(branch)

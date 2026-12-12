@@ -406,7 +406,9 @@ the schedule, the gates and where a fix goes.
   not mergeable. When the only conflict is `CHANGELOG.md`, the Sunday step builds
   the merge itself: the union of both sides' version sections, each version once,
   newest first, with main's header. It pushes that to main as the release App
-  with a plain push (never forced), then records the merge as usual. A main that
+  as one compare-and-swap push (#1393): the lease names the sha the merge was built
+  on, and origin refuses the update if main has moved, so nothing is forced. Then
+  it records the merge as usual. A main that
   moved in the meantime holds the step, and the next Sunday retries. Any other
   conflict holds before a PR is opened, and the hold names the paths
   (`fastlane/release_merge.rb`, #712), with the pointer to **A release branch
@@ -490,9 +492,17 @@ request for changes holds it), every context the rules require is green on
 that head, and the newest RC is built from it. The run builds the union of both sides (the same
 `ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
 (parents `[main, head]`, every other path the clean three-way result, the
-changelog recomputed), and pushes it to **main** as the release App with a plain
-push that holds if main moved, or if the release branch is no longer at the
-approved head when the push starts. It never pushes to the release branch. GitHub then
+changelog recomputed), and pushes it to **main** as the release App in one
+`--atomic` push (#1393). The push leases main to the sha it was built on, so origin
+refuses the update if main moved, and it leases the release branch to the approved
+head, so a branch that moved refuses the main update in the same request. Nothing
+is forced. The union command reads the head's approval and any request for changes
+again, with the push token, just before the push (`union --pr N`, #1393): a request
+for changes filed after the wait holds it. GitHub takes no precondition on a review,
+so that read cannot be made atomic with the git push; it narrows the window. The branch lease is checked against
+the ref advertisement of that connection, and git leaves an unchanged ref out of
+the request, so the branch is guarded by the lease, not by origin's update.
+It never pushes to the release branch. GitHub then
 marks the PR merged, and `release.yml` should tag the merge commit (not yet run
 live: a PR closed by a push, rather than by `gh pr merge`, is unproven, and the
 run's summary asks for the tag to be checked). The required contexts are read
