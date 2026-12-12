@@ -2,11 +2,13 @@ package com.codingpit.muviss.ios
 
 import com.codingpit.muviss.MuvissCrashReporting
 import com.codingpit.muviss.MuvissDeepLinks
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.di.appModules
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
+import com.codingpit.muviss.feature.progress.api.withSpecialsLeft
 import com.codingpit.muviss.models.EpisodeId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -62,6 +64,7 @@ data class IosWidgetRow(
 object IosWidgetBridge : KoinComponent {
 
     private val progressApi: ProgressApi by inject()
+    private val featureFlags: FeatureFlags by inject()
 
     /**
      * The link the widget's empty state opens (`muviss://next-pick`, EPIC 51). Owned here, next to the
@@ -126,7 +129,7 @@ object IosWidgetBridge : KoinComponent {
         ensureStarted()
         return runBlocking {
             val items = progressApi.observeWatchNext().first()
-            watchNextRowsFor(items, justTicked(), undoMarker.justTickedTitle(), limit)
+            watchNextRowsFor(items, justTicked(), undoMarker.justTickedTitle(), limit, featureFlags.showSpecialsLeft.first())
         }
     }
 
@@ -134,7 +137,14 @@ object IosWidgetBridge : KoinComponent {
      * [watchNextRows] over the given items and marker values. Split out so the rows can be tested without
      * starting the graph: `ensureStarted` boots the whole app module set over the real database.
      */
-    internal fun watchNextRowsFor(items: List<WatchNextItem>, ticked: String?, title: String?, limit: Int): List<IosWidgetRow> {
+    internal fun watchNextRowsFor(
+        rawItems: List<WatchNextItem>,
+        ticked: String?,
+        title: String?,
+        limit: Int,
+        showSpecialsLeft: Boolean = true,
+    ): List<IosWidgetRow> {
+        val items = rawItems.withSpecialsLeft(showSpecialsLeft)
         val rows = items.map { item ->
             IosWidgetRow(
                 mediaId = item.mediaId.toString(),

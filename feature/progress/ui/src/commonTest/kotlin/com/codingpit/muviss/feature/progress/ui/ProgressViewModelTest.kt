@@ -308,6 +308,32 @@ class ProgressViewModelTest {
         assertEquals(TickOutcome.SeasonFinished(1), vm.tick(vm.state.value.items.single()))
     }
 
+    /** #842 and its switch: the specials-left row is in the list while the switch is on, and gone while it is off. */
+    @Test
+    fun the_specials_left_row_follows_the_show_specials_left_switch() = runTest {
+        val withSpecial = seasons + Season(0, "Specials", listOf(episode(0, 1, 40)))
+        val flags = FakeFeatureFlags()
+        val (vm, _) = viewModel(
+            FakeCollectionApi(listOf(summary(show))),
+            FakeProgressRepository(),
+            FakeEpisodeCatalogSource(mapOf(show to withSpecial)),
+            flags = flags,
+            countSpecials = flowOf(true),
+        )
+        advanceUntilIdle()
+        vm.tick(vm.state.value.items.single())
+        vm.tick(vm.state.value.items.single())
+        assertEquals(true, vm.state.value.items.single().hasOnlySpecialsLeft)
+
+        flags.showSpecialsLeft.value = false
+        advanceUntilIdle()
+        assertEquals(emptyList(), vm.state.value.items)
+
+        flags.showSpecialsLeft.value = true
+        advanceUntilIdle()
+        assertEquals(true, vm.state.value.items.single().hasOnlySpecialsLeft)
+    }
+
     /** #842. The last regular tick leaves an aired special unseen: the row stays (specials left), so the tick is not "caught up". */
     @Test
     fun a_last_regular_tick_with_an_aired_special_left_is_plain_not_caught_up() = runTest {

@@ -7,6 +7,7 @@ import com.codingpit.muviss.models.MediaId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The widget's decisions, tested where they can be reached.
@@ -358,5 +359,26 @@ class WatchNextWidgetStateTest {
         val rows = (ui as WatchNextWidgetUi.Rows).rows
         assertEquals(2, rows.size)
         assertEquals(1, rows.count { it.undoable != null })
+    }
+
+    /** #842 and its switch: a title with only specials left is a row when the switch is on, and gone when it is off. */
+    @Test
+    fun specials_left_is_a_row_when_shown_and_gone_when_the_switch_is_off() {
+        val specialsLeft = WatchNextItem(
+            MediaId.tmdbTv("1399"),
+            "Doctor Who",
+            posterUrl = null,
+            nextEpisode = null,
+            seenCount = 4,
+            airedCount = 5,
+            catalogLoaded = true,
+        )
+
+        val shown = watchNextWidgetUi(listOf(specialsLeft), WidgetSize.MEDIUM, showSpecialsLeft = true)
+        assertTrue(shown is WatchNextWidgetUi.Rows)
+        assertEquals(
+            WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS,
+            watchNextWidgetUi(listOf(specialsLeft), WidgetSize.MEDIUM, showSpecialsLeft = false),
+        )
     }
 }

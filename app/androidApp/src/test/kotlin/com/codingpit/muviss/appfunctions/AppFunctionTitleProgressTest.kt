@@ -102,6 +102,6 @@ private class FakeCollection(
     override fun observeSummaries() = flowOf(summaries)
 }
 
-private fun <T : Any> unusedApi(type: Class<T>): T = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+internal fun <T : Any> unusedApi(type: Class<T>): T = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
     throw UnsupportedOperationException("${type.simpleName}.${method.name} is not used by this test")
 } as T

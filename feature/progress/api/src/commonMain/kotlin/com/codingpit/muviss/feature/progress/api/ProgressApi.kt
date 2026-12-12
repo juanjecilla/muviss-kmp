@@ -84,6 +84,13 @@ data class WatchNextItem(
 }
 
 /**
+ * [this] with the titles whose only unseen aired episodes are specials dropped, unless [showSpecialsLeft] (#842). Every
+ * surface that renders Watch Next applies it here rather than in [ProgressApi.observeWatchNext], so the assistant can
+ * ask for the same rows independently (#1459) and no surface depends on another's switch.
+ */
+fun List<WatchNextItem>.withSpecialsLeft(showSpecialsLeft: Boolean): List<WatchNextItem> = if (showSpecialsLeft) this else filterNot { it.hasOnlySpecialsLeft }
+
+/**
  * A title's "next" answer for one screen (Detail's primary button, ADR 0037): [aired] is the next aired episode
  * still unseen, which is what a tick writes; [announced] is the next unseen episode whose air date is still ahead.
  */

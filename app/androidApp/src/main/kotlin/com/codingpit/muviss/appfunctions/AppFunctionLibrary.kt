@@ -7,13 +7,16 @@ import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.feature.progress.api.withSpecialsLeft
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 
 /**
@@ -30,12 +33,15 @@ internal class AppFunctionLibrary(
     private val collection: CollectionApi,
     private val providers: MetadataProviderRegistry,
     private val clock: AppClock,
+    /** The "Include in assistant list" switch (#1459). Read per call, so a change applies to the next request. */
+    private val specialsLeftInAssistant: Flow<Boolean> = flowOf(false),
 ) {
 
     suspend fun watchNext(): List<WatchNextEntry> = withContext(Dispatchers.IO) {
-        // The agent's list has no "specials left" state yet (#842 covers only the app's surfaces), so those titles
-        // stay out of it as they always did. Their nextEpisode is null, which an agent would read as caught up.
-        progress.observeWatchNext().first().filterNot { it.hasOnlySpecialsLeft }.map { it.toEntry() }
+        // A title whose only unseen aired episodes are specials has no next episode, which an agent would read as caught
+        // up. It is left out unless the person has chosen to include it, and then carries specialsLeft so it can tell.
+        val include = specialsLeftInAssistant.first()
+        progress.observeWatchNext().first().withSpecialsLeft(include).map { it.toEntry() }
     }
 
     /**

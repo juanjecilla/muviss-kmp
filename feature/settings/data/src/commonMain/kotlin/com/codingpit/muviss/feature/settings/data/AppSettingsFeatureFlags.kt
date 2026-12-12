@@ -9,6 +9,8 @@ import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.AppSettingsQueries
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -36,6 +38,8 @@ class AppSettingsFeatureFlags(
     private val dispatchers: AppDispatchers,
     remoteConfig: RemoteConfig,
     private val clock: AppClock,
+    /** Woken after a switch that changes what the home-screen widgets show (#842). */
+    private val widgets: WidgetRefresher = NoOpWidgetRefresher,
 ) : FeatureFlags {
 
     override val triageControlScheme: Flow<TriageControlScheme> = settings()
@@ -66,6 +70,12 @@ class AppSettingsFeatureFlags(
 
     // Off when the row is missing: specials are not counted until the person asks, so a race with `ensureRow` must not count them.
     override val countSpecialsTowardProgress: Flow<Boolean> = settings().map { row -> row?.countSpecialsTowardProgress ?: false }
+
+    // On when the row is missing: this is the Watch Next behaviour #842 shipped with, so a race with `ensureRow` keeps it.
+    override val showSpecialsLeft: Flow<Boolean> = settings().map { row -> row?.showSpecialsLeft ?: true }
+
+    // Off when the row is missing, like the assistant's default: a race with `ensureRow` must not expose a title to it.
+    override val specialsLeftInAssistant: Flow<Boolean> = settings().map { row -> row?.specialsLeftInAssistant ?: false }
 
     // Not a column: served to every install, so nothing local can write it.
     override val byokEnabled: Flow<Boolean> = remoteConfig.values.map { it.byokEnabled }.distinctUntilChanged()
@@ -123,6 +133,21 @@ class AppSettingsFeatureFlags(
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = withContext(dispatchers.io) {
         ensureRow()
         queries.updateCountSpecialsTowardProgress(enabled)
+        Unit
+    }
+
+    // The app and both widgets render this, so a switch wakes the widgets, the same as a progress write does.
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) {
+        withContext(dispatchers.io) {
+            ensureRow()
+            queries.updateShowSpecialsLeft(enabled)
+        }
+        widgets.refresh()
+    }
+
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = withContext(dispatchers.io) {
+        ensureRow()
+        queries.updateSpecialsLeftInAssistant(enabled)
         Unit
     }
 
