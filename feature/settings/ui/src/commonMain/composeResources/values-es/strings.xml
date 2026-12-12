@@ -38,6 +38,8 @@
     <string name="snooze_placement">Los títulos pospuestos vuelven</string>
     <string name="tick_animations">Animar episodios vistos</string>
     <string name="tick_animations_body">Resalta el episodio al marcarlo como visto</string>
+    <string name="count_specials">Contar especiales en el progreso</string>
+    <string name="count_specials_body">Desactivado: los especiales aparecen en la lista pero no cambian el progreso de la serie. Activado: un especial ya emitido que no has visto mantiene la serie en curso. Se activó solo si ya habías marcado algún especial. Importar especiales nunca lo activa.</string>
     <string name="swipe_animations">Animaciones al deslizar</string>
     <string name="swipe_animations_body">Las tarjetas salen volando al decidir, y deshacer las trae de vuelta</string>
     <string name="import">Importar</string>
@@ -193,4 +195,22 @@
     <string name="taste_company_alone">Solo</string>
     <string name="taste_company_partner">Pareja</string>
     <string name="taste_company_family">Familia</string>
+    <!-- Licencias de código abierto (#1219): búsqueda, filtro por licencia y orden. -->
+    <string name="licenses_search_label">Buscar bibliotecas</string>
+    <string name="licenses_filter_all">Todas</string>
+    <plurals name="licenses_results">
+        <item quantity="one">%1$d resultado</item>
+        <item quantity="other">%1$d resultados</item>
+    </plurals>
+    <string name="licenses_sort_name_asc">Nombre, de la A a la Z</string>
+    <string name="licenses_sort_name_desc">Nombre, de la Z a la A</string>
+    <string name="licenses_sort_license_asc">Licencia, de la A a la Z</string>
+    <string name="licenses_sort_license_desc">Licencia, de la Z a la A</string>
+    <string name="licenses_filter_button">Filtrar licencias, actual: %1$s</string>
+    <string name="licenses_sort_button">Ordenar licencias, actual: %1$s</string>
+    <string name="licenses_filter_sheet_title">Filtrar por licencia</string>
+    <string name="licenses_sort_sheet_title">Ordenar licencias</string>
+    <string name="licenses_empty">Ninguna licencia coincide con estos filtros</string>
+    <string name="licenses_clear">Limpiar</string>
+    <string name="licenses_clear_all">Limpiar búsqueda y filtros</string>
 </resources>

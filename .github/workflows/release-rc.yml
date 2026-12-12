@@ -39,7 +39,7 @@ jobs:
       - name: Mint a release App token
         id: app
         if: steps.has-app.outputs.ok == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -60,6 +60,9 @@ jobs:
         if: steps.has-app.outputs.ok == 'true'
         env:
           BRANCH: ${{ github.ref_name }}
+          # The no-notes label is read by PR number (release-notes.sh, #572).
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           VERSION="${BRANCH#*/}"
           scripts/release/release-notes.sh "$VERSION" --write
@@ -245,9 +248,11 @@ jobs:
 
       # The Xcode build runs embedAndSignAppleFrameworkForXcode, a Kotlin/Native
       # link that is the expensive part; the cache is ci.yml's, keyed the same way.
-      - name: Cache Kotlin/Native toolchain and compiler caches
+      # Restore only (#1148): an RC runs on its release/* branch, so a save would be
+      # a second ~530 MB entry only that branch can read. Develop's entry is restored.
+      - name: Restore Kotlin/Native toolchain and compiler caches
         if: steps.ready.outputs.ok == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
@@ -256,7 +261,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           bundler-cache: true
 
@@ -273,9 +278,28 @@ jobs:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           # Optional: the internal group(s) to distribute to, comma-separated.
           TESTFLIGHT_GROUPS: ${{ vars.TESTFLIGHT_GROUPS }}
+          # Build-time values, the same set android-release-build.yml and release.yml's desktop
+          # job pass (#1161; scripts/release/test/build_env_parity_test.rb holds them equal). The
+          # Xcode build phase runs `./gradlew :app:shared:embedAndSignAppleFrameworkForXcode`,
+          # which inherits this environment from xcodebuild (fastlane's build_app), and Gradle
+          # reads each one from the environment (core/network, core/remoteconfig, app/shared).
+          # Blank means the build ships without it, as on Android. SENTRY_AUTH_TOKEN, _ORG and
+          # _PROJECT stay with the dSYM step: the build reads only the DSN and the environment.
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          SENTRY_ENVIRONMENT: production
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          # Sync (#1158), dark until Remote Config switches it on; same rules as
+          # android-release-build.yml. The Xcode build's Gradle phase reads these from
+          # the environment. CONFIGCAT_SDK_KEY, which serves the switch, is passed above.
+          SYNC_ENABLED: 'true'
+          SYNC_BACKGROUND_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: bundle exec fastlane ios beta
 
       # Before the dSYM upload, so a Sentry failure after a good upload does not hide it from the record job.
@@ -320,7 +344,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true

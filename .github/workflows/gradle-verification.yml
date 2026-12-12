@@ -16,14 +16,20 @@ name: Gradle verification metadata
 # holds the App's token, scoped to contents: write, and runs no repository code. A
 # Gradle plugin that planted a git hook in a leg's checkout never meets the token.
 #
-# One OS after another (macOS, Linux, Windows): some artifacts are picked by the host
-# (aapt2, Skiko's runtime, the Kotlin/Native toolchain) and the iOS lanes only run on
-# macOS, so each OS adds its own checksums and keeps the others'. This repository is
+# One OS after another (macOS, Linux, Windows, then Intel macOS): some artifacts are picked by the
+# host (aapt2, Skiko's runtime, the Kotlin/Native toolchain) and the iOS lanes only run on
+# macOS, so each OS adds its own checksums and keeps the others'. The Intel leg runs only the
+# Wasm lane (#1157): it is the one CI host for the macOS x86_64 Binaryen and Node archives. This repository is
 # public, so the minutes are free. `workflow_dispatch` does the same for a feature
 # branch (never develop, main, release/* or hotfix/*), which is how the file is first
 # filled in and how it is repaired by hand.
 on:
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run only the Linux leg (no macOS leg, no checksum commit). Repairs or checks the Linux leg in minutes; the macOS leg takes about three hours.
+        type: boolean
+        default: false
   pull_request:
     branches: [ develop ]
     paths:
@@ -51,7 +57,7 @@ jobs:
     # another three-host run, and only a Dependabot-triggered run can read Dependabot secrets.
     # A maintainer who reopens such a PR re-runs it with a dispatch on its branch.
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'hotfix/')) || (github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/gradle/') && github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name == 'workflow_dispatch' && !inputs.linux_only && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'hotfix/')) || (github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/gradle/') && github.event.pull_request.head.repo.full_name == github.repository)
     uses: ./.github/workflows/gradle-verification-leg.yml
     permissions:
       contents: read
@@ -59,7 +65,12 @@ jobs:
       os: macos-15
       ref: ${{ github.head_ref || github.ref_name }}
 
+  # Runs after macOS, which hands over its commit and metadata. A dispatch with linux_only skips
+  # macOS and runs the Linux leg alone from the branch head, under the same branch guards as the
+  # macOS job; its checksums are only uploaded, since the push job needs macOS.
   linux:
+    if: >-
+      !cancelled() && (needs.macos.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.linux_only && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/') && !startsWith(github.ref_name, 'hotfix/')))
     needs: macos
     uses: ./.github/workflows/gradle-verification-leg.yml
     permissions:
@@ -68,7 +79,7 @@ jobs:
       os: ubuntu-24.04
       ref: ${{ github.head_ref || github.ref_name }}
       sha: ${{ needs.macos.outputs.sha }}
-      previous: macos-15
+      previous: ${{ needs.macos.result == 'success' && 'macos-15' || '' }}
 
   windows:
     needs: [ macos, linux ]
@@ -81,9 +92,25 @@ jobs:
       sha: ${{ needs.macos.outputs.sha }}
       previous: ubuntu-24.04
 
+  # The last leg: the Intel macOS runner (x64), which resolves the Wasm lane's macOS x86_64 Binaryen
+  # and Node archives (#1157). It runs after Windows and starts from its metadata, so the file it
+  # hands on has every leg's entries. `macos-15-intel` is the x64 label for macOS 15 in
+  # actions/runner-images' README; check-runner-pins only needs it to be a specific image.
+  intel:
+    needs: [ macos, windows ]
+    uses: ./.github/workflows/gradle-verification-leg.yml
+    permissions:
+      contents: read
+    with:
+      os: macos-15-intel
+      ref: ${{ github.head_ref || github.ref_name }}
+      sha: ${{ needs.macos.outputs.sha }}
+      previous: windows-2025
+      lanes: wasm
+
   push:
     name: Commit the checksums to the branch
-    needs: [ macos, windows ]
+    needs: [ macos, windows, intel ]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -92,7 +119,7 @@ jobs:
     steps:
       - name: Mint a release App token
         id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -103,9 +130,16 @@ jobs:
       - name: Download the metadata
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verification-metadata-windows-2025
+          # The last leg's file: it carries every leg's checksums (the chain starts at macOS).
+          name: verification-metadata-macos-15-intel
           # Outside the workspace, so nothing from the artifact lands beside the checkout.
           path: ${{ runner.temp }}/metadata
+
+      - name: Download the kotlin-js-store locks
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verification-locks-macos-15-intel
+          path: ${{ runner.temp }}/locks
 
       # The commit the legs built, so a branch that moved meanwhile rejects the push below.
       - name: Check out the commit the legs built
@@ -138,22 +172,36 @@ jobs:
             echo "::error::verification-metadata.xml is ${size} bytes, over the 20 MiB ceiling"
             exit 1
           fi
-          if ! head -c 4096 verification-metadata.xml | grep -q '<verification-metadata'; then
+          # Read first, then match: `head | grep -q` under pipefail fails when grep exits early and
+          # head dies of SIGPIPE (#1267 review).
+          start=$(head -c 4096 verification-metadata.xml)
+          if ! grep -q '<verification-metadata' <<<"$start"; then
             echo "::error::the file is not Gradle's verification metadata"
             exit 1
           fi
+          # The Windows leg writes CRLF; the repository file is LF (.gitattributes, #861). Strip the
+          # CRs here, before the policy check, so the next step checks the very bytes "Commit and
+          # push" copies. Stripping after the check would let a CR inside an attribute, which an XML
+          # parser reads as a space ("androidx.<CR>activity" is a new coordinate), become an existing
+          # coordinate with a different checksum once committed (#871 review).
+          tr -d '\r' < verification-metadata.xml > verification-metadata.lf
+          mv verification-metadata.lf verification-metadata.xml
 
       # Branch-controlled Gradle code ran in the legs with --write-verification-metadata, so it
       # could have written a well-formed file that trusts everything (a match-all rule, verification
       # off). Only checksum additions under the checked-out policy are accepted: the root and
       # <configuration> unchanged, every existing checksum kept as it was, and new entries shaped
       # exactly as Gradle writes them (component > artifact > sha256, no also-trust, no keys).
-      # Python's standard library is a runner tool, not repository code.
+      # Gradle never writes whitespace in a coordinate, artifact name or checksum, nor a control
+      # character in an origin. An XML parser reads a literal tab, CR or LF there as a space and a
+      # character reference (&#13;) as the character itself, so either is refused rather than read
+      # as another coordinate. Python's standard library is a runner tool, not repository code.
       - name: Accept only checksum additions under the current policy
         env:
           SRC: ${{ runner.temp }}/metadata
         run: |
           python3 - "$SRC/verification-metadata.xml" <<'PY'
+          import re
           import sys
           import xml.etree.ElementTree as ET
 
@@ -184,6 +232,16 @@ jobs:
               fail("<configuration> changed: the verification policy is not the bot's to edit")
 
 
+          SPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
+          CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]|" + chr(0x2028) + "|" + chr(0x2029))
+
+
+          def plain(where, attrib):
+              for name, value in attrib.items():
+                  if (CONTROL if name == "origin" else SPACE_OR_CONTROL).search(value):
+                      fail(f"whitespace or a control character in {name}={value!r} {where}; Gradle never writes one")
+
+
           def entries(root, strict):
               out = {}
               for comp in root.find(NS + "components"):
@@ -191,12 +249,18 @@ jobs:
                       if strict:
                           fail(f"unexpected component entry {comp.tag} {dict(comp.attrib)}")
                       continue
+                  if strict:
+                      plain("in a component", comp.attrib)
                   for art in comp:
                       if strict and (art.tag != NS + "artifact" or set(art.attrib) != {"name"}):
                           fail(f"unexpected entry under {dict(comp.attrib)}: {art.tag} {dict(art.attrib)}")
+                      if strict:
+                          plain(f"under {dict(comp.attrib)}", art.attrib)
                       for sum_ in art:
                           if strict and (sum_.tag != NS + "sha256" or not set(sum_.attrib) <= {"value", "origin"} or "value" not in sum_.attrib or len(sum_)):
                               fail(f"unexpected checksum entry under {dict(comp.attrib)} {art.get('name')}: {sum_.tag} {dict(sum_.attrib)}")
+                          if strict:
+                              plain(f"under {dict(comp.attrib)} {art.get('name')}", sum_.attrib)
                           key = (comp.get("group"), comp.get("name"), comp.get("version"), art.get("name"), sum_.tag)
                           out.setdefault(key, set()).add(sum_.get("value"))
               return out
@@ -210,6 +274,168 @@ jobs:
           print(f"ok: configuration unchanged, every existing checksum kept, {added} added")
           PY
 
+      # Only the two Yarn locks the upgrade tasks write (#1180), as regular files of sane size that
+      # start with yarn's header and resolve only from the npm registry. Anything else fails here.
+      - name: Accept only the two lock files
+        env:
+          SRC: ${{ runner.temp }}/locks
+        run: |
+          set -euo pipefail
+          cd "$SRC"
+          if [ -n "$(find . -mindepth 1 ! -type f ! -type d -print)" ]; then
+            echo "::error::the locks artifact holds a link or special file; refusing it"
+            exit 1
+          fi
+          want=$(printf '%s\n' kotlin-js-store/wasm/yarn.lock kotlin-js-store/yarn.lock)
+          got=$(find . -type f | sed 's|^\./||' | sort)
+          if [ "$got" != "$want" ]; then
+            echo "::error::the locks artifact must hold exactly the two lock files; it holds:"
+            echo "$got"
+            exit 1
+          fi
+          for f in $want; do
+            size=$(wc -c < "$f")
+            if [ "$size" -gt 1048576 ]; then
+              echo "::error::$f is ${size} bytes, over the 1 MiB ceiling"
+              exit 1
+            fi
+            top=$(head -n 3 "$f")
+            if ! grep -qx '# yarn lockfile v1' <<<"$top"; then
+              echo "::error::$f does not start with yarn's lockfile header"
+              exit 1
+            fi
+            # A resolved URL off the npm registry would make the next install fetch from elsewhere.
+            # No -q on the last grep: under pipefail, an early exit there kills the first grep with
+            # SIGPIPE and the `if` reads the pipeline as "no match" (#1267 review). The next step
+            # checks every line, not only `resolved`.
+            if grep -E '^[[:space:]]+resolved "' "$f" | grep -vE '^[[:space:]]+resolved "https://registry\.yarnpkg\.com/' >/dev/null; then
+              echo "::error::$f resolves a package from outside https://registry.yarnpkg.com"
+              exit 1
+            fi
+          done
+          echo "ok: $want"
+
+      # Every line of each lock, not only `resolved`: yarn also takes a URL, a git remote, a GitHub
+      # shorthand or a file:/link:/portal:/workspace: path in an entry's key or a dependency's range,
+      # and the next install fetches from there (#1267 review). Only the lines yarn v1 writes for a
+      # registry package are accepted, with semver ranges; a line outside that grammar passes only if
+      # the checkout's own lock already holds it verbatim (the local SQL.js worker's file: entry).
+      - name: Accept only registry sources in the locks
+        env:
+          SRC: ${{ runner.temp }}/locks
+        run: |
+          python3 - "$SRC" <<'PY'
+          import re
+          import sys
+
+          src = sys.argv[1]
+          NAME = r"(?:@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*"
+          RANGE = r"[0-9A-Za-z.^~<>=|*+ -]+"
+          BARE_RANGE = r"[0-9A-Za-z.^~<>=|*+-]+"
+          SPEC = rf'(?:"{NAME}@{RANGE}"|{NAME}@{BARE_RANGE})'
+          HEADER = re.compile(rf"{SPEC}(?:, {SPEC})*:")
+          # Yarn quotes a value unless it starts with a letter and holds no space, colon, quote, comma
+          # or bracket (shouldWrapKey in its lockfile writer), so an integrity with more than one hash
+          # is quoted and a dist-tag range such as `latest` is bare. Any other form fails closed.
+          HASH = r"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}"
+          FIELD = {
+              "version": re.compile(r'  version "[0-9A-Za-z.+-]+"'),
+              "resolved": re.compile(rf'  resolved "https://registry\.yarnpkg\.com/{NAME}/-/[A-Za-z0-9._~-]+\.tgz#[0-9a-f]{{40}}"'),
+              "integrity": re.compile(rf'  integrity (?:{HASH}|"{HASH}(?: {HASH})+")'),
+              "block": re.compile(r"  (?:dependencies|optionalDependencies):"),
+          }
+          DEP = re.compile(rf'    (?:{NAME}|"{NAME}") (?:"{RANGE}"|[A-Za-z][A-Za-z0-9._-]*)')
+          COMMENT = re.compile(r"# [ -~]*")
+
+
+          def fail(path, number, line, why):
+              print(f"::error::{path}:{number}: {why}: {line[:200]!r}")
+              sys.exit(1)
+
+
+          # An entry's lines must also agree with each other: every spec in the header names one
+          # package, and `resolved` is that package's tarball for the entry's `version`. Without
+          # this a key such as left-pad@^1.0.0 could resolve to any other package on the registry.
+          SPEC_NAME = re.compile(rf'"?({NAME})@')
+          RESOLVED = re.compile(rf'  resolved "https://registry\.yarnpkg\.com/({NAME})/-/([A-Za-z0-9._~-]+)\.tgz#')
+          VERSION = re.compile(r'  version "([^"]*)"')
+
+
+          def check_entry(path, entry):
+              if entry is None or entry["known"]:
+                  return
+              number, header = entry["at"], entry["header"]
+              # The header already matched HEADER, where a range holds no comma, so it splits on ", "
+              # into its specs. Each name is read from its spec's start: searching the whole header
+              # tried a name at every range character, quadratic in a long range (#1267 review).
+              names = {SPEC_NAME.match(spec).group(1) for spec in header[:-1].split(", ")}
+              if len(names) != 1:
+                  fail(path, number, header, "names more than one package in one entry, which yarn does not write")
+              name = names.pop()
+              if entry["version"] is None or entry["resolved"] is None:
+                  fail(path, number, header, "has no version or no resolved line, which yarn writes for every registry package")
+              resolved_name, tarball = entry["resolved"]
+              want = f"{name.rsplit('/', 1)[-1]}-{entry['version']}"
+              if resolved_name != name or tarball != want:
+                  fail(path, number, header, f"resolves to {resolved_name}/-/{tarball}.tgz, not {name}/-/{want}.tgz")
+
+
+          for path in ("kotlin-js-store/yarn.lock", "kotlin-js-store/wasm/yarn.lock"):
+              with open(f"{src}/{path}", "rb") as f:
+                  raw = f.read()
+              with open(path, "rb") as f:
+                  known = set(f.read().split(b"\n"))
+              state = "top"  # top: before any entry; entry: in one; deps: in its dependencies block
+              entry = None
+              for number, line_bytes in enumerate(raw.split(b"\n"), 1):
+                  try:
+                      line = line_bytes.decode("ascii")
+                  except UnicodeDecodeError:
+                      fail(path, number, repr(line_bytes), "a non-ASCII byte is not a line yarn writes")
+                  if re.search(r"[\x00-\x1f\x7f]", line):
+                      fail(path, number, line, "a control character is not a line yarn writes")
+                  if line == "":
+                      state = "top" if state == "top" else "gap"
+                      continue
+                  if state == "top" and COMMENT.fullmatch(line):
+                      continue
+                  if not line.startswith(" "):
+                      ok = HEADER.fullmatch(line) or line_bytes in known
+                      if ok and state in ("top", "gap"):
+                          check_entry(path, entry)
+                          entry = {"at": number, "header": line, "known": not HEADER.fullmatch(line),
+                                   "version": None, "resolved": None}
+                          state = "entry"
+                          continue
+                  elif state in ("entry", "deps") and line.startswith("    "):
+                      if state == "deps" and (DEP.fullmatch(line) or line_bytes in known):
+                          continue
+                  elif state in ("entry", "deps"):
+                      if FIELD["resolved"].fullmatch(line):
+                          m = RESOLVED.match(line)
+                          entry["resolved"] = (m.group(1), m.group(2))
+                          state = "entry"
+                          continue
+                      if line.startswith("  resolved "):
+                          fail(path, number, line, "resolves to something other than a https://registry.yarnpkg.com tarball with its sha1, which is not a line yarn writes for a registry package")
+                      if any(p.fullmatch(line) for p in FIELD.values()):
+                          if FIELD["version"].fullmatch(line):
+                              entry["version"] = VERSION.match(line).group(1)
+                          state = "deps" if FIELD["block"].fullmatch(line) else "entry"
+                          continue
+                  fail(path, number, line, "is not a line yarn writes for a registry package, nor one the checkout's lock already holds")
+              check_entry(path, entry)
+          print("ok: both locks hold registry packages only")
+          PY
+
+      - name: Copy the locks into the checkout
+        env:
+          SRC: ${{ runner.temp }}/locks
+        run: |
+          set -euo pipefail
+          cp "$SRC/kotlin-js-store/yarn.lock" kotlin-js-store/yarn.lock
+          cp "$SRC/kotlin-js-store/wasm/yarn.lock" kotlin-js-store/wasm/yarn.lock
+
       - name: Commit and push
         env:
           SRC: ${{ runner.temp }}/metadata
@@ -218,17 +444,18 @@ jobs:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
+          # Exactly the bytes the policy check read: their CRs were stripped before it (#861, #871).
           cp "$SRC/verification-metadata.xml" gradle/verification-metadata.xml
-          if git diff --quiet -- gradle/verification-metadata.xml; then
-            echo "Checksums already cover this branch." >> "$GITHUB_STEP_SUMMARY"
+          if git diff --quiet -- gradle/verification-metadata.xml kotlin-js-store; then
+            echo "Checksums and locks already cover this branch." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           USER_ID="$(gh api "/users/${SLUG}[bot]" --jq .id)"
           git config user.name "${SLUG}[bot]"
           git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
-          git add gradle/verification-metadata.xml
-          git -c core.hooksPath=/dev/null commit -m "chore(deps): checksums for macOS, Linux and Windows (gradle/verification-metadata.xml)"
+          git add gradle/verification-metadata.xml kotlin-js-store/yarn.lock kotlin-js-store/wasm/yarn.lock
+          git -c core.hooksPath=/dev/null commit -m "chore(deps): checksums for macOS, Linux, Windows and Intel macOS, and the kotlin-js-store locks (gradle/verification-metadata.xml)"
           # Not forced: if the branch moved since the legs checked it out, the push is
           # rejected and the run is repeated on the new head.
           git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/${BRANCH}"
-          git diff --stat HEAD~1 -- gradle/verification-metadata.xml >> "$GITHUB_STEP_SUMMARY"
+          git diff --stat HEAD~1 -- gradle/verification-metadata.xml kotlin-js-store >> "$GITHUB_STEP_SUMMARY"

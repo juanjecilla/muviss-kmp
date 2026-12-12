@@ -414,4 +414,26 @@ class IosPromoteTest < Minitest::Test
     state.delete("ios_override_on")
     assert_equal :play_retry, ReleaseGates.due_step(state, SUNDAY + 14)
   end
+
+  # A Play-only date (top-level beta_done_on) is not read by the iOS track: a bad one must not block the
+  # iOS external beta, which reads the shared beta_on and its own ios.beta_done_on.
+  def test_a_play_only_beta_done_on_does_not_hold_the_ios_beta
+    state = internal_state
+    state["beta_done_on"] = "2026-13-01"
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(state)])
+    outcome = promotion.run.first
+    assert_equal [[:beta_external, "v1.1.0-rc1"]], lanes.calls
+    refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
+  end
+
+  # #1231: an impossible date on the iOS step holds the version and submits nothing.
+  def test_an_impossible_beta_on_holds_the_ios_step_and_sends_nothing
+    state = internal_state
+    state["beta_on"] = "2026-13-01"
+    promotion, gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(state)])
+    outcome = promotion.run.first
+    assert_equal :held, outcome.status
+    assert_empty lanes.calls
+    assert_includes ReleaseStages.ios_of(ReleaseStages.parse(gh.updates.last[1]))["holds"].first, "beta_on"
+  end
 end

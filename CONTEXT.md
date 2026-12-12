@@ -23,7 +23,31 @@ _Avoid_: client, api, service.
 **MediaSummary / MediaDetails**:
 Summary is the lightweight form used in search results and lists; Details is the full form (genres, runtime, seasons/episodes, production status).
 
-**ProductionStatus**:
+**Backdrop / Poster / Still**:
+The three kinds of artwork a source holds. A Backdrop is wide art for a title, a Poster is tall art for a title, and a Still is a frame from one episode. A title's artwork is never mixed across kinds.
+_Avoid_: image (too wide), thumbnail, banner, cover.
+
+**Gallery**:
+Every piece of artwork of one kind that a source offers for one title (or, for Stills, one episode). It begins as the single image the person tapped and fills in when the source answers, so it can be as small as one.
+_Avoid_: album, carousel, slideshow.
+
+**Image Viewer**:
+The full-screen page that shows a Gallery, one image at a time, starting on the image the person tapped. The person pages through it, zooms into an image, and leaves it.
+_Avoid_: lightbox, preview, fullscreen mode.
+
+**Person**:
+Someone credited on a title, such as an actor, a director or a creator. Shown only through the titles they are credited on; Muviss has no accounts, profiles or following for them, and nothing about a Person is kept.
+_Avoid_: actor, talent, celebrity, cast member (a cast member is one kind of Credit, not a kind of Person).
+
+**Credit**:
+One Person's part in one title: the character they played or the job they did. A Person with two jobs on the same title has two Credits.
+_Avoid_: role (ambiguous between the part played and the job done), appearance.
+
+**Filmography**:
+Every title a Person has a Credit on, arranged for reading: one row per title with that Person's roles, newest first, with unreleased titles on top and undated ones last. The one exception is an acting Credit on a TV title in TMDB's Talk or News genres (a talk-show or news appearance), which is not a Credit and is left out; crew Credits on those titles stay. It is a record of their work, so Muted Genres do not hide anything in it; the Talk and News exclusion is fixed, not a Muted Genre, and unmuting Talk does not bring those appearances back. "Known for" only ever picks released titles.
+_Avoid_: portfolio, known for (that is only the best-known handful at the top of it).
+
+>**ProductionStatus**:
 Whether a title is still in production. For TV it distinguishes an ongoing show (Returning) from a completed one (Ended/Canceled) — the basis for Watched vs Finished.
 
 **CollectionEntry**:
@@ -58,6 +82,10 @@ _Avoid_: check, mark (as a noun); watch (that is the viewing, a Play).
 A tick that finishes a season (a later one has aired) or leaves nothing aired unseen for the show (it is caught up). Derived from the tick and WatchNext, never stored. The only ticks that get more than the row's own feedback.
 _Avoid_: achievement, streak (that is a count of days, a different thing).
 
+**Special**:
+A show's season 0: the extras TMDB lists apart from the numbered seasons. Shown under its own header and tickable. Counted in a title's progress only if the person turns that on for their device (ADR 0038); never in the Snapshot, never "next".
+_Avoid_: extra, bonus, episode 0 (a special is not a numbered episode).
+
 **Favorite**:
 An independent boolean flag on a CollectionEntry, orthogonal to WatchStatus.
 
@@ -77,17 +105,37 @@ _Avoid_: backend, cloud (those are vendors behind this seam).
 Whether the user currently holds the paid feature. Distinct from whether the build *has* the feature at all: a build without it shows nothing, a build with it that the user has not paid for shows the feature and a way to buy it. A different thing from being signed in — one is bought, the other is an account (ADR 0018) — but not separable from it: buying needs an account to hold it, and a signed-out user holds none. Belongs to the account, not the device: bought once on a phone, it holds on every device signed in to that account, including those that cannot sell it. Acquired by subscribing, so it ends unless renewed (ADR 0019).
 _Avoid_: subscription, purchase, licence (those are how an Entitlement is acquired, and vendors behind that seam); premium, pro (those name a tier this app does not have).
 
+**Sync Switch**:
+The remote on/off for sync, with a second one for co-watch, which needs both. Off, the feature is not offered at all; nobody is signed out and nothing is erased. It says nothing about who has paid: that is the Entitlement.
+_Avoid_: feature flag (that names the mechanism, and `FeatureFlags` is the person's own preferences); kill switch (it is also how the feature is launched).
+
 **Lapsed**:
 An account whose Entitlement has ended. Its synced data is kept but out of reach — nothing syncs, nothing is deleted — and renewing picks up where it stopped. The device's own library is unaffected either way.
 _Avoid_: expired account, cancelled (cancelling is what the user does in the store; the Entitlement only lapses when the paid period runs out); deleted (that is what "Delete account" does, and only that).
 
 **Discover**:
-The browse screen a person lands on: popular titles, genres and "For you", beside the Triage entry. What people call "home". Its network sections are kept as a Discover Shelf so it opens offline.
+The browse screen a person lands on: a column of Shelves, beside the Triage entry. What people call "home".
 _Avoid_: home (a place on the screen, not a concept), feed (this product has none).
 
-**Discover Shelf**:
-One stored section of Discover (popular movies, a genre list, "For you") exactly as the source returned it, with the time it was fetched. Proposed (#724), not built. A cache: nobody authors it, a refetch always replaces it, it is neither synced nor exported, and Muted Genres are applied when it is read, not when it is stored. A first launch offline with nothing stored still shows the error. Distinct from a Snapshot (the user's saved row) and an EpisodeCatalog (a show's episodes).
-_Avoid_: snapshot, cache (as a name for the thing).
+**Shelf**:
+One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. Muted Genres apply to every Shelf, including a Person's Filmography Shelf, which is a narrowed view of that Filmography; the Filmography itself, as its own page, is never muted. Proposed, not built.
+_Avoid_: section, row (UI mechanics), collection (that is the user's library), list (a list is the user's own).
+
+**Shelf Source**:
+Where a Shelf's titles come from: picked titles, a query, a Person, a franchise, a chart, or something built in.
+_Avoid_: shelf type, provider (that is MetadataProvider or a streaming service).
+
+**Lineup**:
+The ordered set of Shelves Muviss publishes, changed without an app release. It says what to show and when; it holds no user data. Proposed, not built.
+_Avoid_: feed, config, layout.
+
+**Set**:
+A published list of titles too large to sit inside a Lineup, such as a distributor's catalogue. A Shelf Source can point at one.
+_Avoid_: collection (taken), catalog (that is EpisodeCatalog).
+
+**Shelf Copy**:
+One Shelf's content exactly as its source returned it, with the time it was fetched, kept so Discover opens offline. A cache: nobody authors it, a refetch always replaces it, it is neither synced nor exported, and Muted Genres are applied when it is read, not when it is stored. A first launch offline with nothing stored still shows the error. Distinct from a Snapshot (the user's saved row) and an EpisodeCatalog (a show's episodes).
+_Avoid_: snapshot, cache (as a name for the thing), Discover Shelf (its old name).
 
 **Triage**:
 Deciding rapidly, one MediaItem at a time, whether it belongs in the collection and how far the user has already watched it. The mechanism that fills an empty collection quickly, and afterwards keeps offering newly-surfaced MediaItems the user has never ruled on, plus Snoozed Titles that have come due.
@@ -159,10 +207,14 @@ _Avoid_: feedback (too wide: it would take in bug reports and praise), suggestio
 What went wrong with the app, sent the same way as a Feature Request, from the row under it in Settings, with the same four values and the same one-way rules. Kept apart from a Feature Request because it is triaged as a defect, not a wish.
 _Avoid_: crash report (that is the automatic, opt-out Sentry kind), feedback.
 
+**Routine Failure**:
+A failure Muviss already explains to the person on screen and that says nothing about a defect in Muviss: no connection, the movie database throttling or down, or the person's own TMDB key being rejected. It is never sent as a crash report. A request the movie database refuses as malformed, or an answer Muviss cannot read, is not routine: that one is a defect, and it is reported.
+_Avoid_: expected error (every handled error is expected somewhere), noise.
+
 ### Co-watch
 
 **Companion**:
-Another person's Muviss account the user has linked with, in order to work out what to watch together. The only concept in the product that refers to anyone other than the user, and it goes no further than this: there is no way to find, follow or be seen by one.
+Another person's Muviss account the user has linked with, in order to work out what to watch together. The only concept in the product that refers to another Muviss user, and it goes no further than this: there is no way to find, follow or be seen by one. (A Person is someone credited on a title, not a user.)
 _Avoid_: friend, follower, contact (they imply a social graph this product does not have); partner.
 
 **Companion Link**:

@@ -7,8 +7,13 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
+import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
+import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
@@ -33,6 +38,7 @@ import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
@@ -67,11 +73,11 @@ internal class FakeDetailRepo(
     override suspend fun search(query: String, page: Int) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun trending() = Result.success(emptyList<MediaSummary>())
     override suspend fun details(id: MediaId) = detailsFailure?.let { Result.failure<MediaDetails>(it) } ?: Result.success(details)
-    override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
-    override suspend fun genres(type: MediaType) = Result.success(emptyList<Genre>())
+    override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
+    override suspend fun genres(type: MediaType, fresh: Boolean) = Result.success(emptyList<Genre>())
     override suspend fun watchProviders(id: MediaId) = watchProviders
-    override suspend fun recommendations(id: MediaId, page: Int) = recommendations
-    override suspend fun similar(id: MediaId, page: Int) = similar
+    override suspend fun recommendations(id: MediaId, page: Int, fresh: Boolean) = recommendations
+    override suspend fun similar(id: MediaId, page: Int, fresh: Boolean) = similar
     override suspend fun episodeDetails(episodeId: EpisodeId) = Result.success(EpisodeDetails(episodeId, "Episode", episodeId.seasonNumber, episodeId.episodeNumber))
 }
 
@@ -117,23 +123,44 @@ internal class FakeCollectionApi : CollectionApi {
         membership.value = (membership.value ?: CollectionMembership(mediaId, favorite = false)).copy(status = status)
     }
 
+    /** Each add's stamp and Snapshot, as the real `add` writes them; a restore leaves both as they were (ADR 0037). */
+    val addedAt = mutableMapOf<MediaId, Long>()
+    val snapshots = mutableMapOf<MediaId, MediaDetails>()
+    private var stamps = 0L
+
     override suspend fun add(details: MediaDetails) {
         added += details.summary.id
+        addedAt[details.summary.id] = ++stamps
+        snapshots[details.summary.id] = details
         membership.value = CollectionMembership(details.summary.id, favorite = false)
     }
 
+    /** The user fields each removed entry held, so a restore can bring them back as the real one does. */
+    private val removedEntries = mutableMapOf<MediaId, CollectionMembership?>()
+
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
+        removedEntries[mediaId] = membership.value
         membership.value = null
     }
 
-    /** Un-deletes the entry; the real one keeps favorite, rating and the stored Snapshot, which this fake does not model. */
-    override suspend fun restore(mediaId: MediaId) {
-        restored += mediaId
-        membership.value = CollectionMembership(mediaId, favorite = false)
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = when {
+        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = addedAt[mediaId])
+        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = addedAt[mediaId])
+        else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
     }
 
+    /** Un-deletes the entry with the user fields it held when removed (the real one keeps them and the stored Snapshot too). */
+    override suspend fun restore(mediaId: MediaId) {
+        restored += mediaId
+        membership.value = removedEntries[mediaId] ?: CollectionMembership(mediaId, favorite = false)
+    }
+
+    /** When set, [setFavorite] waits here before it writes, so a test can hold an edit mid-IO. */
+    var favoriteGate: CompletableDeferred<Unit>? = null
+
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) {
+        favoriteGate?.await()
         membership.value = membership.value?.copy(favorite = favorite)
     }
 
@@ -231,7 +258,19 @@ internal class FakeProgressApi : ProgressApi {
 
     override fun observePlayCounts(mediaId: MediaId): Flow<Map<EpisodeId, Int>> = plays.map { all -> all.filterValues { it.isNotEmpty() }.mapValues { it.value.size } }
 
-    override fun observePlays(episodeId: EpisodeId): Flow<List<EpisodePlay>> = plays.map { all -> all[episodeId].orEmpty().sortedDescending().map { EpisodePlay(episodeId, it) } }
+    /**
+     * While false, a plays collection emits what is stored when it starts and then holds every later write back, as a
+     * slow observer does: the screen's long-lived copy goes stale while a fresh `first()` still reads the truth.
+     */
+    val playsLive = MutableStateFlow(true)
+
+    private fun playsOf(episodeId: EpisodeId, all: Map<EpisodeId, List<Long>>) = all[episodeId].orEmpty().sortedDescending().map { EpisodePlay(episodeId, it) }
+
+    override fun observePlays(episodeId: EpisodeId): Flow<List<EpisodePlay>> = flow {
+        emit(playsOf(episodeId, plays.value))
+        playsLive.first { it }
+        emitAll(plays.map { all -> playsOf(episodeId, all) })
+    }
 
     override fun observeRewatchCounts(sinceEpochMs: Long): Flow<Map<MediaId, Int>> = flowOf(emptyMap())
 
@@ -246,6 +285,43 @@ internal class FakeProgressApi : ProgressApi {
         }
     }
 
+    /** The catalog each on-screen tick carried, newest last. */
+    val tickedWithCatalog = mutableListOf<List<Season>>()
+
+    override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) {
+        tickedWithCatalog += displayed
+        setEpisodeSeen(episodeId, seen)
+    }
+
+    /** The library [tickAddingToLibrary] saves into; set by [over]. */
+    private var library: CollectionApi? = null
+
+    fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
+
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+        // As the real use case: an absent title is added from [details] (and refused, null, without them), a removed one
+        // is restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
+        val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED
+        if (state == LibraryState.ABSENT && details == null) return null
+        when (state) {
+            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details))
+            LibraryState.REMOVED -> checkNotNull(library).restore(mediaId)
+            LibraryState.SAVED -> Unit
+        }
+        val adding = state != LibraryState.SAVED
+        val seasons = details?.seasons.orEmpty()
+        val written = when (tick) {
+            is LibraryTick.Single -> listOf(tick.episodeId).also { tickEpisode(tick.episodeId, true, seasons) }
+            LibraryTick.Movie -> listOf(EpisodeId.forMovie(mediaId)).also { tickMovie(mediaId, true) }
+            is LibraryTick.SeasonAired -> markSeasonAiredSeen(tick.season, tick.todayEpochDay)
+            is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
+            is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)
+            is LibraryTick.Rewatch -> listOf(tick.episodeId).also { recordPlay(tick.episodeId) }
+            LibraryTick.Add -> emptyList()
+        }
+        return LibraryTickResult(adding, written)
+    }
+
     override suspend fun recordPlay(episodeId: EpisodeId) = addPlay(episodeId)
 
     override suspend fun removeLatestPlay(episodeId: EpisodeId) {
@@ -257,6 +333,12 @@ internal class FakeProgressApi : ProgressApi {
         clearedEpisodes += episodeId
         plays.value = plays.value - episodeId
     }
+
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
+        episodeIds.filter { plays.value[it].isNullOrEmpty() }.forEach { addPlay(it) }
+    }
+
+    override suspend fun removePlay(playId: String) = error("not used")
 
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> {
         markedSeasons += season
@@ -289,8 +371,18 @@ internal class FakeProgressApi : ProgressApi {
         episodeIds.forEach { removeLatestPlay(it) }
     }
 
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) {
+    /**
+     * Runs once, at the start of the next [markPreviousSeen] call, as a progress write from another view model does
+     * between the caller's seen read and this write (#945). Lets a test tick what the caller still thought unseen.
+     */
+    var beforeNextMarkPreviousSeen: (suspend () -> Unit)? = null
+
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId): List<EpisodeId> {
         markedPrevious += target
+        val race = beforeNextMarkPreviousSeen
+        beforeNextMarkPreviousSeen = null
+        race?.invoke()
+        return EpisodeOrdering.upToInclusive(seasons, target).filter { it !in seenIds }.onEach { addPlay(it) }
     }
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) = Unit
@@ -341,7 +433,7 @@ class DetailViewModelTest {
         return DetailViewModel(
             id,
             MediaDetailUseCase(repo),
-            DetailPeers(collectionApi, progressApi, repoFakes.triageApi, settings),
+            DetailPeers(collectionApi, progressApi.over(collectionApi), repoFakes.triageApi, settings),
             WatchProvidersUseCase(repo),
             MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
             // Day 10 onwards has aired; unairedEpisode (day 9999) has not.
@@ -553,19 +645,6 @@ class DetailViewModelTest {
         advanceUntilIdle()
 
         assertEquals("Great rewatch", vm.state.value.note)
-    }
-
-    @Test
-    fun toggleMovieWatched_flips_the_synthetic_movie_episode() = runTest {
-        val progressApi = FakeProgressApi()
-        val vm = viewModel(progressApi = progressApi)
-        advanceUntilIdle()
-
-        assertFalse(vm.state.value.movieWatched)
-        vm.toggleMovieWatched()
-        advanceUntilIdle()
-
-        assertTrue(vm.state.value.movieWatched)
     }
 
     @Test
@@ -1033,6 +1112,27 @@ class DetailViewModelTest {
 
         assertEquals(listOf(mediaId), collection.restored)
         assertTrue(collection.removed.size == 1)
+    }
+
+    @Test
+    fun an_undo_tapped_behind_an_edit_still_takes_back_its_tick() = runTest {
+        val collection = FakeCollectionApi()
+        val progress = FakeProgressApi()
+        val vm = viewModel(collectionApi = collection, progressApi = progress)
+        vm.markMovieWatched()
+        val undo = checkNotNull(vm.state.value.pendingUndo)
+        assertEquals(true, undo.createdEntry)
+
+        // A favorite is held mid-IO; the Undo tap queues behind it, and the edit releases the entry.
+        val gate = CompletableDeferred<Unit>()
+        collection.favoriteGate = gate
+        vm.toggleFavorite()
+        vm.undoBulkMark(undo)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(progress.seenIds.isEmpty(), "the tick the tapped Undo was offered for is taken back")
+        assertTrue(collection.removed.isEmpty(), "the edit released the entry, so Undo leaves it in the library")
     }
 
     @Test
