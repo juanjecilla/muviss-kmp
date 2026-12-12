@@ -1,7 +1,9 @@
 package com.codingpit.muviss.feature.settings.ui.di
 
 import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
+import com.codingpit.muviss.feature.settings.domain.ossLicenses
 import com.codingpit.muviss.feature.settings.ui.ImportViewModel
+import com.codingpit.muviss.feature.settings.ui.LicensesViewModel
 import com.codingpit.muviss.feature.settings.ui.MutedGenresViewModel
 import com.codingpit.muviss.feature.settings.ui.NextPickSettingsViewModel
 import com.codingpit.muviss.feature.settings.ui.SettingsViewModel
@@ -23,4 +25,5 @@ val settingsUiModule: Module = module {
     viewModelOf(::NextPickSettingsViewModel)
     viewModelOf(::UpdateNoticeViewModel)
     viewModel { UpdateBannerViewModel(get(), platformCanCheckForUpdates) }
+    viewModel { LicensesViewModel(ossLicenses) }
 }
