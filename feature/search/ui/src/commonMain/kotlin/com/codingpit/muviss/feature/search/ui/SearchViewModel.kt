@@ -219,6 +219,12 @@ class SearchViewModel(
     /** The TMDB provider ids of the person's services in the Taste Profile (#1136). Empty: no chip, no shelf. */
     private var services: Set<Int> = emptySet()
 
+    /** The first muting has arrived. The shelf waits for it, so it is never loaded unmuted (see [reloadServiceShelf]). */
+    private var mutingKnown = false
+
+    /** The shelf's request in flight; a newer one cancels it, so a late answer never replaces a newer shelf. */
+    private var shelfJob: Job? = null
+
     /**
      * A muting change that Discover has not been re-fetched under. It is owed a network refresh, and it is paid off
      * only by a refresh that succeeds, so a cancelled or failed one leaves it pending for the next reload.
@@ -237,6 +243,7 @@ class SearchViewModel(
                 val changed = muting.effective != next.effective || muting.forSearch != next.forSearch
                 muting = next
                 _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted) }
+                mutingKnown = true
                 if (firstMuting) {
                     loadDiscover()
                     reloadServiceShelf()
@@ -296,6 +303,8 @@ class SearchViewModel(
             .onEach {
                 reconnections++
                 if (showsFailure()) reload() else reconnectedBeforeFailure = true
+                // The shelf is online only: a connection that comes back fills it, even when Discover shows no failure.
+                reloadServiceShelf()
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
                 if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
             }
@@ -397,12 +406,15 @@ class SearchViewModel(
      */
     private fun reloadServiceShelf() {
         val ids = services
+        shelfJob?.cancel()
         if (ids.isEmpty()) {
             _state.update { it.copy(serviceShelf = emptyList()) }
             return
         }
+        // Like every Discover load, the shelf waits for the first muting; the settings collector calls this again then.
+        if (!mutingKnown) return
         val mutedNow = muting.effective
-        viewModelScope.launchReporting {
+        shelfJob = viewModelScope.launchReporting {
             val shelf = listOf(MediaType.MOVIE, MediaType.TV).flatMap { type ->
                 discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type)).getOrNull()
                     ?.items?.filterNot(mutedNow::hides).orEmpty().take(SERVICE_SHELF_PER_TYPE)
@@ -487,7 +499,11 @@ class SearchViewModel(
         val s = _state.value
         when (s.mode) {
             // An explicit retry asks the network even when the stored copy is still fresh (#724).
-            SearchMode.DISCOVER -> loadDiscover(forced = true, userInitiated = userInitiated)
+            SearchMode.DISCOVER -> {
+                loadDiscover(forced = true, userInitiated = userInitiated)
+                // The shelf is the one Discover part that is never stored, so a reconnection or a Retry refills it (#1136).
+                reloadServiceShelf()
+            }
 
             SearchMode.SEARCH_RESULTS -> {
                 loadJob?.cancel()
