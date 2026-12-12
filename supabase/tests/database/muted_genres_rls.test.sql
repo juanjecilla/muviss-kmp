@@ -77,8 +77,8 @@ select is(
 select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
-select is((select count(*)::int from public.muted_genre), 0, 'anon reads no decisions');
-select is((select count(*)::int from public.muted_genre_choice), 0, 'anon reads no marker');
+select throws_ok($$select count(*) from public.muted_genre$$, '42501', null, 'anon reads no decisions');
+select throws_ok($$select count(*) from public.muted_genre_choice$$, '42501', null, 'anon reads no marker');
 select throws_ok(
   $$insert into public.muted_genre_choice (user_id, defaults_at_choice, updated_at_epoch_ms)
     values ('00000000-0000-0000-0000-0000000000b3', 'x', 1000)$$,
