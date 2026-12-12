@@ -61,7 +61,7 @@ object OssNonMavenLicenses {
     private val OSS_LICENSE_PARAMETERS =
         listOf("groupId", "artifactId", "name", "licenseName", "licenseUrl", "secondLicenseName", "secondLicenseUrl")
 
-    private const val OSS_LICENSE_CALL = "OssLicense("
+    private const val OSS_LICENSE = "OssLicense"
 
     private val namedArgument = Regex("""^([A-Za-z_]\w*)\s*=\s*([\s\S]*)$""")
 
@@ -129,19 +129,27 @@ object OssNonMavenLicenses {
     }
 
     /**
-     * Each `OssLicense(…)` call in [code] (comments already blanked), as parameter name to value. The arguments are split
-     * at commas outside strings; a positional one binds by its index, a named one by its
-     * name. Every value must be a string literal or `null`: a constant or an expression cannot be read here, so it fails
-     * the check rather than being skipped.
+     * Each `OssLicense(…)` call in [code] (comments already blanked), as parameter name to value. The name is matched as
+     * a whole identifier outside strings, and whitespace (a blanked comment included) may separate it from its `(`. The
+     * arguments are split at commas outside strings; a positional one binds by its index, a named one by its name.
+     *
+     * Nothing it cannot read is skipped: the name not followed by `(`, an argument that is not a string literal or
+     * `null` (a constant, an expression), or an unknown parameter fails the check, naming what it found.
      */
     private fun ossLicenseCalls(code: String): List<Map<String, String?>> {
         val calls = mutableListOf<Map<String, String?>>()
+        fun identifierAt(index: Int) = index in code.indices && code[index].isJavaIdentifierPart()
         var i = 0
         while (i < code.length) {
             when {
                 code[i] == '"' -> i = code.stringEnd(i)
-                code.startsWith(OSS_LICENSE_CALL, i) && (i == 0 || !code[i - 1].isJavaIdentifierPart()) -> {
-                    val (arguments, end) = callArguments(code, i + OSS_LICENSE_CALL.length)
+                code.startsWith(OSS_LICENSE, i) && !identifierAt(i - 1) && !identifierAt(i + OSS_LICENSE.length) -> {
+                    val open = (i + OSS_LICENSE.length until code.length).firstOrNull { !code[it].isWhitespace() }
+                    check(open != null && code[open] == '(') {
+                        "the OssLicenses.kt tail names $OSS_LICENSE without calling it: " +
+                            code.substring(i, minOf(code.length, i + 40)).lineSequence().first()
+                    }
+                    val (arguments, end) = callArguments(code, open + 1)
                     calls += arguments.withIndex().associate { (index, argument) ->
                         val named = namedArgument.find(argument)?.groupValues
                         val parameter = (named?.get(1) ?: OSS_LICENSE_PARAMETERS.getOrNull(index))
@@ -170,8 +178,12 @@ object OssNonMavenLicenses {
                 c == ',' || c == ')' -> {
                     arguments += code.substring(argumentStart, i).trim()
                     argumentStart = i + 1
-                    // A trailing comma leaves one empty argument before the `)`.
-                    if (c == ')') return arguments.filter { it.isNotEmpty() } to i + 1
+                    if (c == ')') {
+                        // A trailing comma leaves one empty argument before the `)`; an empty one elsewhere is not Kotlin.
+                        if (arguments.last().isEmpty()) arguments.removeAt(arguments.lastIndex)
+                        check(arguments.none { it.isEmpty() }) { "an OssLicense call in the tail has an empty argument" }
+                        return arguments to i + 1
+                    }
                 }
             }
             i++

@@ -385,6 +385,46 @@ class OssNonMavenLicensesTest {
     }
 
     @Test
+    fun whitespace_or_a_comment_between_the_name_and_its_parenthesis_is_still_a_call() {
+        for (gap in listOf(" ", "/* note */", " \t/* a */ ")) {
+            val source = withSqlJs("""    OssLicense$gap("npm", "sql.js@1.17.0", "sql.js", "MIT", null),""")
+            val drift = OssNonMavenLicenses.drift(expected, source)
+            assertTrue(drift.isEmpty, "gap '$gap': " + OssNonMavenLicenses.failureMessage(drift))
+        }
+    }
+
+    @Test
+    fun red_a_call_hidden_behind_a_gap_still_counts_as_a_duplicate() {
+        val source = tailWithEntries(
+            *matchingEntries.toTypedArray(),
+            """    OssLicense /* again */ ("npm", "sql.js@1.17.0", "sql.js", "MIT", null),""",
+        )
+        assertEquals(listOf("npm:sql.js@1.17.0"), OssNonMavenLicenses.drift(expected, source).duplicated)
+    }
+
+    @Test
+    fun red_the_name_in_the_tail_without_a_call_fails_loudly() {
+        val source = tailWithEntries(*matchingEntries.toTypedArray()) + "val type = OssLicense::class\n"
+        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.drift(expected, source) }
+        assertContains(error.message.orEmpty(), "OssLicense::class")
+    }
+
+    @Test
+    fun red_an_empty_argument_before_the_last_fails_loudly() {
+        val source = withSqlJs("""    OssLicense("npm", , "sql.js@1.17.0", "sql.js", "MIT", null),""")
+        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.drift(expected, source) }
+        assertContains(error.message.orEmpty(), "empty argument")
+    }
+
+    @Test
+    fun a_longer_identifier_that_contains_the_name_is_not_a_call() {
+        val source = tailWithEntries(*matchingEntries.toTypedArray()) +
+            "val a = MyOssLicense(\"npm\", \"x@1\", \"x\", \"MIT\", null)\nval b = OssLicenseRow(\"npm\", \"y@1\", \"y\", \"MIT\", null)\n"
+        val drift = OssNonMavenLicenses.drift(expected, source)
+        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+    }
+
+    @Test
     fun the_call_name_inside_a_string_is_not_an_entry() {
         val source = tailWithEntries(*matchingEntries.toTypedArray()) + "val note = \"spelled OssLicense(npm) in prose\"\n"
         val drift = OssNonMavenLicenses.drift(expected, source)
