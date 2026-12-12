@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -61,7 +62,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
 import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.layout.LightStatusBarIcons
@@ -93,6 +96,7 @@ import me.saket.telephoto.zoomable.ZoomableState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import me.saket.telephoto.zoomable.zoomable
 import org.jetbrains.compose.resources.stringResource
+import coil3.size.Size as CoilSize
 
 internal const val IMAGE_VIEWER_TAG = "imageViewer"
 internal const val IMAGE_VIEWER_POSITION_TAG = "imageViewerPosition"
@@ -297,15 +301,35 @@ private fun GalleryPage(
     val tappedUrl = seed?.url?.takeIf { image.replacesSeed(seed) }
     val replacement = rememberAsyncImagePainter(model = image.url, contentScale = ContentScale.Fit)
     val tapped = rememberAsyncImagePainter(model = tappedUrl, contentScale = ContentScale.Fit)
+    // The original file is requested once the person has zoomed deep on this page, and then kept (#998). Until it has
+    // loaded the page keeps drawing the replacement, so the zoom does not drop to a blank page.
+    val zoomedDeep = remember(image.fileKey) { mutableStateOf(false) }
+    LaunchedEffect(zoom) {
+        snapshotFlow { zoom.userZoom() }.collect { zoomedDeep.value = wantsOriginal(it, zoomedDeep.value) }
+    }
+    // Decoded at its own size: the default request decodes at the size the picture is drawn, which is the viewport, so
+    // a zoom would only magnify a viewport-sized bitmap. The original is the one load that asks for its full size.
+    val original = rememberAsyncImagePainter(model = originalRequest(originalUrlOf(image.url).takeIf { zoomedDeep.value }), contentScale = ContentScale.Fit)
     // Collecting the states is what recomposes this page when a load finishes; the sizes are read from the same loads.
     val replacementState = replacement.state.collectAsState().value
     val tappedState = tapped.state.collectAsState().value
+    val originalState = original.state.collectAsState().value
     val replacementLoaded = replacementState is AsyncImagePainter.State.Success
     val tappedLoaded = tappedState is AsyncImagePainter.State.Success
+    val originalLoaded = originalState is AsyncImagePainter.State.Success
     val replacementFailed = replacementState is AsyncImagePainter.State.Error
     val tappedFailed = tappedUrl != null && tappedState is AsyncImagePainter.State.Error
-    val shown = shownImage(replacesSeed = tappedUrl != null, replacementLoaded = replacementLoaded, tappedLoaded = tappedLoaded)
-    val painter = if (shown == ShownImage.Tapped) tapped else replacement
+    val shown = shownImage(
+        replacesSeed = tappedUrl != null,
+        replacementLoaded = replacementLoaded,
+        tappedLoaded = tappedLoaded,
+        originalLoaded = originalLoaded,
+    )
+    val painter = when (shown) {
+        ShownImage.Original -> original
+        ShownImage.Tapped -> tapped
+        else -> replacement
+    }
     val failed = pageFailed(shown, replacesSeed = tappedUrl != null, replacementFailed = replacementFailed, tappedFailed = tappedFailed)
     // Retry asks again only for the loads that failed: Coil does not re-request on its own once a request has errored.
     val retry: () -> Unit = {
@@ -319,6 +343,7 @@ private fun GalleryPage(
         shown,
         replacementSize = replacement.intrinsicSize.takeIf { replacementLoaded },
         tappedSize = tapped.intrinsicSize.takeIf { tappedLoaded },
+        originalSize = original.intrinsicSize.takeIf { originalLoaded },
     )
     LaunchedEffect(size) {
         zoom.setContentLocation(fitLocation(size))
@@ -368,6 +393,15 @@ private fun GalleryPage(
                 )
             }
         }
+    }
+}
+
+/** The request for a page's original file, at its full size, or null while it is not wanted (#998). */
+@Composable
+private fun originalRequest(url: String?): ImageRequest? {
+    val context = LocalPlatformContext.current
+    return remember(url, context) {
+        url?.let { ImageRequest.Builder(context).data(it).size(CoilSize.ORIGINAL).build() }
     }
 }
 
