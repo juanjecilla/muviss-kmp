@@ -7,5 +7,5 @@ What's new in Muviss 1.8.0:
 - Discover's For you opens offline
 - Offer bundled movie and TV genres on the Taste page
 - Fullscreen Image Viewer with swipe and zoom
-- About > Licenses covers every shipped target
+- Optional sweep angle, default unchanged
 - Bug fixes and improvements.
