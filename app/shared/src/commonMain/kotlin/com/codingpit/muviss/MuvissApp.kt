@@ -225,9 +225,17 @@ private fun AutoSyncOnForeground() {
     val io = koinInject<AppDispatchers>().io
     LaunchedEffect(coordinator) { coordinator.start() }
     PlatformSyncTriggers(coordinator)
-    // ON_START refreshes Remote Config (EPIC 45, ADR 0026), and the coordinator runs that refresh before the sync run
-    // reads the remote switch (#1244). ON_RESUME does not: a return within the hour reads the stored copy, as before.
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { coordinator.onForeground(refresh = { withContext(io) { remoteConfig.refreshIfStale() } }) }
+    SyncForegroundEvents(coordinator) { withContext(io) { remoteConfig.refreshIfStale() } }
+}
+
+/**
+ * The lifecycle half of [AutoSyncOnForeground], on its own so a test can drive it (#1454). ON_START refreshes Remote
+ * Config (EPIC 45, ADR 0026), and the coordinator runs that refresh before the sync run reads the remote switch
+ * (#1244). ON_RESUME does not: a return within the hour reads the stored copy, as before.
+ */
+@Composable
+internal fun SyncForegroundEvents(coordinator: SyncCoordinator, refreshRemoteConfig: suspend () -> Unit) {
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { coordinator.onForeground(refresh = refreshRemoteConfig) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { coordinator.onForeground() }
 }
 
@@ -241,7 +249,13 @@ private fun RefreshEntitlementOnForeground() {
     val entitlement = koinInject<EntitlementProvider>()
     val io = koinInject<AppDispatchers>().io
     val scope = rememberCoroutineScope()
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { scope.launch(io) { entitlement.refresh() } }
+    EntitlementOnForeground { scope.launch(io) { entitlement.refresh() } }
+}
+
+/** The ON_START half of [RefreshEntitlementOnForeground], on its own so a test can drive it (#1454). */
+@Composable
+internal fun EntitlementOnForeground(refreshEntitlement: () -> Unit) {
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { refreshEntitlement() }
 }
 
 /**
