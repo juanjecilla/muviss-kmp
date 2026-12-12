@@ -91,7 +91,7 @@ select is(
 select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
-select is((select count(*)::int from public.display_preferences), 0, 'anon reads no group');
+select throws_ok($$select count(*) from public.display_preferences$$, '42501', null, 'anon reads no group');
 select throws_ok(
   $$insert into public.display_preferences (user_id, theme, language, region, animations_enabled, triage_deck_animations,
       tick_animations, triage_control_scheme, triage_snooze_period, triage_snooze_placement, muted_genres_in_search,
