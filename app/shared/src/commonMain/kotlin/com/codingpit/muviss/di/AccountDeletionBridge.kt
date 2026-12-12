@@ -14,6 +14,7 @@ import org.koin.dsl.module
  *
  * It delegates to [DeleteAllDataUseCase] rather than the eraser, so deleting an
  * account and "Delete all data" share one entry point and cannot drift apart.
+ * The erase is the after-deletion one, which leaves another account's session alone (#1442).
  *
  * Must come after `syncModule` in [appModules]: that module binds the no-op
  * default, and Koin's last binding wins.
@@ -23,6 +24,6 @@ val accountDeletionBridgeModule: Module = module {
     // DeleteAllDataUseCase reaches SyncEngine through settings, so an eager get() here is a
     // construction cycle (StackOverflowError on the desktop launch, #279).
     single<AccountLocalDataEraser> {
-        AccountLocalDataEraser { get<DeleteAllDataUseCase>()() }
+        AccountLocalDataEraser { get<DeleteAllDataUseCase>().afterAccountDeletion() }
     }
 }

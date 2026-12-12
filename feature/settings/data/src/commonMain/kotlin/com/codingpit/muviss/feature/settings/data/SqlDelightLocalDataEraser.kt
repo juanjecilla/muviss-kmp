@@ -50,7 +50,16 @@ class SqlDelightLocalDataEraser(
     override suspend fun deleteAllData() = withContext(dispatchers.io + NonCancellable) {
         syncIdle.runIdle {
             signOut()
-            deviceBackupWrites.erase { eraseEverything() }
+            deviceBackupWrites.erase { eraseEverything(endSession = true) }
+        }
+    }
+
+    // After a confirmed account deletion (#1442). The backend has ended the deleted account's session
+    // already, and only if it was still that account's; a sign-in since then is another account's, so
+    // nothing here signs out or clears the session row. The rest is the same erase Delete all data runs.
+    override suspend fun eraseAfterAccountDeletion() = withContext(dispatchers.io + NonCancellable) {
+        syncIdle.runIdle {
+            deviceBackupWrites.erase { eraseEverything(endSession = false) }
         }
     }
 
@@ -60,14 +69,14 @@ class SqlDelightLocalDataEraser(
         runCatching { syncBackend.signOut() }
     }
 
-    private suspend fun eraseEverything() {
+    private suspend fun eraseEverything(endSession: Boolean) {
         // The Own TMDB Key (EPIC 46) is not in the database. `clear` also drops the copy the
         // provider holds in memory, so the next request is Muviss's; `clearAll` then wipes the
         // store and its key material, which on iOS is a Keychain item that outlives an uninstall.
         // Both sit inside the fence with the rows: a key save or a fetch requested before this
         // erase is then dropped by it, and cannot store its answer after the store is wiped (#1056).
         erasures.erase {
-            eraseRows()
+            eraseRows(endSession)
             ownTmdbKey.clear()
             secrets.clearAll()
         }
@@ -78,7 +87,7 @@ class SqlDelightLocalDataEraser(
         DeviceBackupExclusion.apply(enabled = false)
     }
 
-    private suspend fun eraseRows() {
+    private suspend fun eraseRows(endSession: Boolean) {
         database.transaction {
             // The user's own data — the set sync's "discard local data" deletes.
             database.collectionEntryQueries.deleteAll()
@@ -113,7 +122,7 @@ class SqlDelightLocalDataEraser(
             database.syncCursorQueries.deleteAll()
             database.syncStateQueries.deleteRow()
             // The persisted session: a restart must not restore it when the remote sign-out failed.
-            database.syncAccountQueries.clearSession()
+            if (endSession) database.syncAccountQueries.clearSession()
         }
     }
 }
