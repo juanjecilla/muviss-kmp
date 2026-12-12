@@ -177,28 +177,22 @@ class SqlDelightCollectionRepository(
     }
 
     /**
-     * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
-     * that changed one (#1213). The guarded UPDATE removes only a row whose stamp is still [addedAtEpochMs]. A re-added
-     * entry with a different stamp is left alone. A re-add that gets the same stamp (same millisecond as the original
-     * add, or a clock stepped back to it: `upsertSnapshot` takes the wall clock and does not force a unique stamp) is
-     * indistinguishable from the original and is removed. Qualified in ADR 0037 (#1405).
+     * Removes the entry only while it is still the one added at [addedAtEpochMs], in one guarded statement, and answers
+     * whether that statement removed a row. The web driver reports the rows a statement changed from the worker's
+     * answer, which is correct since #1404, so the answer is "this call removed it" on every driver. (It used to read
+     * the row first, because the web driver then counted 0 changed rows; a read and a write could interleave there, and
+     * the answer then meant only "the stamp matched when read", #1405.)
      *
-     * This opens no transaction: the read and the UPDATE are two statements, each atomic. A transaction here would add
-     * an END await that a cancelled caller can leave unprotected on the web driver (#1406), for a removal that needs
-     * none. Between the read and the UPDATE a remove and re-add gives the entry a new stamp, so the UPDATE matches
-     * nothing and the new entry is left alone, but the return value still says `true`.
-     *
-     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
-     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
-     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
-     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
+     * A re-added entry with a different stamp is left alone. A re-add that gets the same stamp (same millisecond as the
+     * original add, or a clock stepped back to it: `upsertSnapshot` takes the wall clock and does not force a unique
+     * stamp) is indistinguishable from the original and is removed. Qualified in ADR 0037.
      */
     override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
-        val id = mediaId.toString()
-        val live = queries.selectById(id).awaitAsOneOrNull()
-            ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
-        if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
-        live
+        queries.softDeleteIfAddedAt(
+            now = clock.nowEpochMs(),
+            mediaId = mediaId.toString(),
+            addedAtEpochMs = addedAtEpochMs,
+        ) > 0L
     }
 
     override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {
