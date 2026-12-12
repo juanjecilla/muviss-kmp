@@ -110,6 +110,9 @@ class SyncEngine(
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
     private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
+    // Resolved per call, not bound eagerly: the companion syncer takes this engine as its SyncIdleLock, so an eager
+    // reference here would close a construction cycle (the same reason WatchNextUseCase takes its peers as providers).
+    private val companion: () -> CompanionSync = { CompanionSync.None },
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -168,7 +171,14 @@ class SyncEngine(
      * [SyncOutcome.NotSignedIn] / [SyncOutcome.NotEntitled]) having touched
      * neither the database nor the network.
      */
-    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
+    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome {
+        val outcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
+        // After serialised has released syncMutex, never inside it (CompanionSync). Success only: it proves the gates
+        // above passed and the server answered. The build gate is checked here too, since a manual run skips the
+        // automatic switch and the build flag and would otherwise reach co-watch in a build with no sync.
+        if (outcome is SyncOutcome.Success && availability.isConfigured()) companion().afterLibraryCycle()
+        return outcome
+    }
 
     /**
      * Where the last attempt stands, for the Profile status line: when this

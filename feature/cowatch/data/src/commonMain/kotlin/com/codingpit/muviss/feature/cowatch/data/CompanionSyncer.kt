@@ -2,10 +2,13 @@ package com.codingpit.muviss.feature.cowatch.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
+import app.cash.sqldelight.coroutines.asFlow
+import app.cash.sqldelight.coroutines.mapToList
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.CoWatchSwitch
+import com.codingpit.muviss.core.sync.CompanionSync
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncIdleLock
@@ -16,6 +19,10 @@ import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.sync.isSyncWriteRefusal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,10 +79,25 @@ internal class CompanionSyncer(
     private val clock: AppClock,
     private val coWatchSwitch: CoWatchSwitch = CoWatchSwitch.AlwaysOn,
     private val syncIdle: SyncIdleLock = SyncIdleLock.None,
-) {
+) : CompanionSync {
     private val links = database.companionLinkQueries
     private val pools = database.companionPoolQueries
     private val cursors = database.syncCursorQueries
+
+    /** Dirty link statements and pool rows, counted together: the change trigger wakes on either (#1437). */
+    override val pendingChanges: Flow<Long> = combine(
+        links.selectDirty().asFlow().mapToList(dispatchers.io),
+        pools.selectDirtyOut().asFlow().mapToList(dispatchers.io),
+    ) { dirtyLinks, dirtyPool -> (dirtyLinks.size + dirtyPool.size).toLong() }.distinctUntilChanged()
+
+    /**
+     * Runs from [com.codingpit.muviss.core.sync.SyncEngine.syncNow] once a library cycle has succeeded (#1437). It is
+     * called after the engine has released its lock, so [syncNow]'s [SyncIdleLock] is not held by the caller. Its
+     * outcome is not reported: the library's outcome is the one the coordinator and the Profile screen read.
+     */
+    override suspend fun afterLibraryCycle() {
+        syncNow()
+    }
 
     // One cycle at a time, as SyncEngine does: overlapping, a later cycle could push and clear a
     // newer edit before an earlier push of the older version lands and overwrites it on the server.
@@ -84,8 +106,8 @@ internal class CompanionSyncer(
     /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
     //
     // Runs under [syncIdle] as well (#1237). Delete all data and account deletion hold it, so a pull in flight
-    // cannot apply companion rows after the erase has removed them. No caller runs this inside a SyncEngine cycle,
-    // which holds the same lock, so this cannot deadlock.
+    // cannot apply companion rows after the erase has removed them. The engine calls this only after its own cycle
+    // has released that same lock (see [afterLibraryCycle]), so this cannot deadlock.
     suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
         var outcome: Result<CompanionSyncResult> = Result.success(CompanionSyncResult.Disabled)
         syncIdle.runIdle {
@@ -93,7 +115,8 @@ internal class CompanionSyncer(
                 // Asked inside the lock, so a cycle queued behind a slow one does not start once co-watch is off.
                 if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
                 val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
-                runCatching { cycle(me) }
+                // A cancelled automatic run (the switch turned off, ADR 0021) must stop here, not come back as a failure.
+                runCatching { cycle(me) }.onFailure { if (it is CancellationException) throw it }
             }
         }
         outcome
