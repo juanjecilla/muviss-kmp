@@ -15,7 +15,10 @@ catalog_version() { # <key>: the value of a [versions] key, or nothing
 }
 kotlin_version="$(catalog_version kotlin)"
 sqldelight_version="$(catalog_version sqldelight)"
-[ -n "$kotlin_version" ] && [ -n "$sqldelight_version" ] || { echo "FAIL fixture: no kotlin or sqldelight version in $catalog"; exit 1; }
+if [ -z "$kotlin_version" ] || [ -z "$sqldelight_version" ]; then
+  echo "FAIL fixture: no kotlin or sqldelight version in $catalog"
+  exit 1
+fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/project"
 mkdir -p "$proj/src/main/sqldelight/x/databases"
