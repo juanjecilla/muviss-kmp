@@ -126,7 +126,7 @@ copy is yours, not Muviss's.
    API for the latest stable release, at most once a day, and only while the
    switch is on. When a newer version exists, Settings and a banner at the top
    of the app show a notice that links to its download page (the banner stays
-   hidden until you dismiss it, and the dismissal is kept for this session only);
+   until you dismiss it, and the dismissal lasts for this session only);
    the app does not download or install anything. The
    request carries no identifier, no library and no settings: only a generic
    `Muviss` user agent, the same as any HTTP client. It does expose your **IP

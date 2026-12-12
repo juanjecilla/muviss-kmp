@@ -53,8 +53,8 @@ the pain (a user who does not know a version exists) for the cost of one JSON re
 - The notice is the only desktop network call that is not triggered by a user action on a
   feature. It is documented in `docs/PRIVACY.md` (item 4) and the privacy statement's "no
   other network calls" line now reads "apart from the optional calls listed above".
-- The notice lives in Settings > About. It is not a global banner: a banner needs its own
-  dismissal and placement decisions, and that is left to a follow-up issue.
+- The notice lives in Settings > About, and since #1348 also as a dismissible banner above the screens (see the
+  amendment below).
 - Pre-releases are never offered, so a release candidate is only reachable by downloading it
   from GitHub directly, as today.
 - `releases/latest` is unauthenticated and rate-limited per IP by GitHub (60 requests an hour).

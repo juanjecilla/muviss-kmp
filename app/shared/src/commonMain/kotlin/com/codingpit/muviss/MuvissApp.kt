@@ -467,8 +467,9 @@ private fun MuvissScaffold(
                     onAction = persistence::reloadPage,
                 )
                 // The desktop update notice (#1348): app-wide, so a person who never opens Settings still hears of a new version.
+                // Not on the full-screen routes (onboarding, the Image Viewer), which take the whole window on purpose.
                 // Composed only where the platform checks; the view model is not even created anywhere else.
-                if (platformCanCheckForUpdates) UpdateBanner(koinViewModel<UpdateBannerViewModel>())
+                if (platformCanCheckForUpdates && layoutType != NavigationSuiteType.None) UpdateBanner(koinViewModel<UpdateBannerViewModel>())
                 // The "What's next?" sheet (EPIC 51, #400) is hosted here rather than on a screen: its
                 // trigger is a hot flow, so it must be collecting when a tick finishes a title.
                 CompletionSheetHost(
