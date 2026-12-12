@@ -245,6 +245,11 @@ expect_eq "and it holds the train, being internal" "$(ruby -rjson -e 'print JSON
 beta_json='[{"title":"Release 1.1.0","body":"<!-- muviss-release: {\"version\":\"1.1.0\",\"stage\":\"beta\"} -->"}]'
 plan_out="$(cd "$r7" && FAKE_ISSUES_JSON="$beta_json" PATH="$fakebin:$PATH" "$RI" plan)"
 expect_eq "a version in beta does not hold the train" "$(ruby -rjson -e 'print JSON.parse(ARGV[0])["hold"].nil? ? "none" : "held"' "$plan_out")" "none"
+# #1251: an in-flight marker whose date does not read holds the train, and the hold names the issue and the field.
+bad_date_json='[{"title":"Release 1.1.0","body":"<!-- muviss-release: {\"version\":\"1.1.0\",\"stage\":\"beta\",\"beta_done_on\":\"2026-13-01\"} -->"}]'
+plan_out="$(cd "$r7" && FAKE_ISSUES_JSON="$bad_date_json" PATH="$fakebin:$PATH" "$RI" plan)"
+expect_eq "an unreadable date on a version in beta holds the train" "$(ruby -rjson -e 'print JSON.parse(ARGV[0])["hold"].nil? ? "none" : "held"' "$plan_out")" "held"
+expect_eq "and the hold names the field" "$(ruby -rjson -e 'print JSON.parse(ARGV[0])["hold"].include?("beta_done_on") ? "named" : "unnamed"' "$plan_out")" "named"
 : >"$FAKE_GH_LOG"; (cd "$r7" && PATH="$fakebin:$PATH" "$RI" labels)
 expect_eq "labels are created idempotently (release, release-blocker)" "$(grep -c 'label create' "$FAKE_GH_LOG")" "2"
 # #1169: a late scheduled run (or a manual dispatch) after this slot was cut must find that cut, not report a hold.

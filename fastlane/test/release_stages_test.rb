@@ -152,6 +152,55 @@ class ReleaseStagesTest < Minitest::Test
     assert_empty plan["adopt"]
   end
 
+  # #1251: a version past internal whose marker has an impossible date is held by its promote step. The train names it too.
+  def test_an_in_flight_version_with_an_impossible_date_holds_the_train_and_names_the_field
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "beta")
+    state["ios"]["ramp"]["paused_on"] = "2026-02-30"
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
+    assert_equal ["1.1.0"], plan["unreadable_dates"]
+    assert_includes plan["hold"], "Release 1.1.0"
+    assert_includes plan["hold"], "ios.ramp.paused_on"
+    assert_includes plan["hold"], "2026-02-30"
+    assert_empty plan["unreadable"], "the marker parses: only its date does not read"
+  end
+
+  def test_a_date_both_tracks_read_is_named_once
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "beta")
+    state["beta_on"] = "2026-13-01"
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    hold = ReleaseStages.plan(open: ["1.1.0"], issues: issues)["hold"]
+    assert_equal 1, hold.scan('beta_on "2026-13-01"').size
+  end
+
+  def test_a_play_date_in_flight_is_named_too
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "production", "beta_done_on" => "2026-13-01")
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
+    assert_equal ["1.1.0"], plan["unreadable_dates"]
+    assert_includes plan["hold"], "beta_done_on"
+  end
+
+  # An internal version with a bad date is named in the hold too, beside its internal hold (#1251).
+  def test_an_internal_version_with_an_impossible_date_names_the_field_too
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    state["beta_on"] = "2026-13-01"
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
+    assert_equal ["1.1.0"], plan["unreadable_dates"]
+    assert_match(/\A1\.1\.0 still in internal/, plan["hold"])
+    assert_includes plan["hold"], 'beta_on "2026-13-01"'
+    assert_includes plan["hold"], "Release 1.1.0"
+  end
+
+  def test_an_in_flight_version_with_only_readable_or_absent_dates_does_not_hold_on_dates
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "beta")
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
+    assert_nil plan["hold"]
+    assert_empty plan["unreadable_dates"]
+  end
+
   def test_an_absent_or_readable_slot_does_not_hold_the_train
     readable = ReleaseStages.new_state("1.1.0", "2026-10-12", slot: "2026-10-12").merge("stage" => "beta")
     legacy = ReleaseStages.new_state("1.2.0", "2026-10-19").merge("stage" => "beta")

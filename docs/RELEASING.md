@@ -452,7 +452,11 @@ the schedule, the gates and where a fix goes.
   cut before the trailer) keeps the old `cut_on`-on-or-after rule, and nothing
   backfills it, so an adopted issue of that age can still read as a cut; a
   `slot` that is not a real date reads as no match and is not named by the
-  unreadable-date hold; a branch with no trailer is adopted as before.
+  unreadable-date hold; a branch with no trailer is adopted as before. A
+  marker date that does not read (an impossible `beta_on`, `beta_done_on`, or
+  an iOS date) on any open version holds the stagger plan too, and the
+  hold names the issue and the field (#1251), so nothing ships without a visible
+  reason. A version still in internal is named there too, beside its internal hold.
 - **Ship release never pushes to a release branch (#882), and resolves a
   CHANGELOG.md-only conflict the Sunday way (#717, #854).** A release PR that
   conflicts with main gets no PR-only checks (GitHub runs none on a PR it cannot
