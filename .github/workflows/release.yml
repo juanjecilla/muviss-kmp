@@ -168,7 +168,7 @@ jobs:
           gh release download "$RC_TAG" --pattern '*.aab' --dir artifacts
           aabs=(artifacts/*.aab)
           [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$RC_TAG has ${#aabs[@]} AABs on its pre-release; expected one"; exit 1; }
-          RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" rollout:0.2 "version_code:$VERSION_CODE"
+          RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" "version_code:$VERSION_CODE"
           ruby fastlane/release_promote.rb record-production "$VERSION"
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
