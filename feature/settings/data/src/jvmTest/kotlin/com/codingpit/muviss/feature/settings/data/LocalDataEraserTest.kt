@@ -201,6 +201,24 @@ class LocalDataEraserTest {
     }
 
     @Test
+    fun `after a confirmed deletion whose session clear failed, the erase leaves that session row for the next sync to reject`() = runTest {
+        // #1254 / #1442: the server confirmed the deletion but the local clear threw, so the row still holds the deleted
+        // account. The erase cannot tell that row from a sign-in that replaced it, so it does not clear it; it empties the
+        // library and does not sign out. Pinned so a change here is deliberate (the account's tokens stay on disk until
+        // the next sync's refresh is rejected).
+        val database = inMemoryDatabase()
+        signedIn(database)
+        database.mediaListQueries.upsertList("list-1", "Rainy day", 1L, 1L, false, false)
+        val backend = RecordingSyncBackend()
+
+        eraser(database, backend).eraseAfterAccountDeletion()
+
+        assertEquals(0, backend.signOuts)
+        assertEquals(0, database.mediaListQueries.selectAllListsForExport().awaitAsList().size, "the library is erased")
+        assertEquals("account-1", database.syncAccountQueries.selectAccount().awaitAsOne().userId)
+    }
+
+    @Test
     fun `delete all data still signs out and clears the session`() = runTest {
         val database = inMemoryDatabase()
         signedIn(database)
