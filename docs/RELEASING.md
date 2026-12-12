@@ -496,9 +496,10 @@ changelog recomputed), and pushes it to **main** as the release App in one
 `--atomic` push (#1393). The push leases main to the sha it was built on, so origin
 refuses the update if main moved, and it leases the release branch to the approved
 head, so a branch that moved refuses the main update in the same request. Nothing
-is forced. The approval is read again under the push token just before the push,
-which narrows the window; GitHub takes no precondition on a review, so approval
-cannot be checked inside the git push itself. The branch lease is checked against
+is forced. The union command reads the head's approval and any request for changes
+again, with the push token, just before the push (`union --pr N`, #1393): a request
+for changes filed after the wait holds it. GitHub takes no precondition on a review,
+so that read cannot be made atomic with the git push; it narrows the window. The branch lease is checked against
 the ref advertisement of that connection, and git leaves an unchanged ref out of
 the request, so the branch is guarded by the lease, not by origin's update.
 It never pushes to the release branch. GitHub then

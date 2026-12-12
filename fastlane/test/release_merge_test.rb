@@ -740,6 +740,31 @@ class ApprovedOnHeadTest < Minitest::Test
     ReleaseMerge::RequiredChecks.approved_on?(sha: commit, slug: "owner/repo", pr: 7, gh: gh)
   end
 
+  def changes_requested?(gh, commit: SHA)
+    ReleaseMerge::RequiredChecks.changes_requested_on?(sha: commit, slug: "owner/repo", pr: 7, gh: gh)
+  end
+
+  # #1393: a request for changes on this head holds the push, whoever filed it; one on another commit does not.
+  def test_a_request_for_changes_on_this_head_is_seen
+    gh = lambda do |*args|
+      [args.last.include?("CHANGES_REQUESTED") ? JSON.generate("commit_id" => SHA) : "", 0]
+    end
+    assert changes_requested?(gh)
+  end
+
+  def test_a_request_for_changes_on_another_commit_is_not_this_head
+    gh = ->(*_args) { [JSON.generate("commit_id" => OLD), 0] }
+    refute changes_requested?(gh)
+  end
+
+  def test_no_request_for_changes_means_the_head_is_not_held
+    refute changes_requested?(->(*_args) { ["", 0] })
+  end
+
+  def test_an_unreadable_review_list_is_unreadable_not_clean
+    assert_raises(ReleaseMerge::RequiredChecks::Unreadable) { changes_requested?(->(*_args) { [nil, 1] }) }
+  end
+
   def test_a_read_only_approval_of_this_head_does_not_count
     refute approved?(reviews_by(["reader"]))
   end
@@ -1059,6 +1084,58 @@ class ReleaseMergeCliTest < Minitest::Test
     code, _out, err = cli("drift", "main", @branch)
     assert_equal 64, code
     assert_includes err, "usage"
+  end
+
+  # #1393: the union's own read of the review, just before the push. The fake answers each review query by the
+  # --jq it is given, as gh would: a request for changes and an approval are different filters on the same path.
+  def review_gh(approved: [], changes: [])
+    lambda do |*args|
+      jq = args.last.to_s
+      next [changes.map { |commit| JSON.generate("commit_id" => commit) }.join("\n"), 0] if jq.include?("CHANGES_REQUESTED")
+      next [approved.map { |commit| JSON.generate("commit_id" => commit, "login" => "maintainer") }.join("\n"), 0] if jq.include?("APPROVED")
+
+      [args.first.include?("/collaborators/") ? "write" : "", 0]
+    end
+  end
+
+  def cli_with_gh(gh, *argv)
+    out = StringIO.new
+    err = StringIO.new
+    code = ReleaseMerge::Cli.run(argv, repo: ReleaseMerge::Repo.new(dir: @dir), out: out, err: err, slug: "owner/repo", gh: gh)
+    [code, out.string, err.string]
+  end
+
+  def test_union_with_an_approval_and_no_request_for_changes_pushes
+    code, out, err = cli_with_gh(review_gh(approved: [@branch]), "union", "release/1.4.0", @branch, "--pr", "7")
+    assert_equal 0, code, err
+    assert_equal out.strip, git_in(@origin, "rev-parse", "refs/heads/main"), "main moved to the union"
+  end
+
+  def test_a_request_for_changes_filed_after_the_approval_holds_the_union_and_pushes_nothing
+    code, _out, err = cli_with_gh(review_gh(approved: [@branch], changes: [@branch]), "union", "release/1.4.0", @branch, "--pr", "7")
+    assert_equal ReleaseMerge::Cli::HELD, code, err
+    assert_includes err, "request for changes"
+    assert_includes err, "nothing was pushed"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
+  end
+
+  def test_no_approval_on_the_head_holds_the_union_with_the_pr_option
+    code, _out, err = cli_with_gh(review_gh(approved: []), "union", "release/1.4.0", @branch, "--pr", "7")
+    assert_equal ReleaseMerge::Cli::HELD, code, err
+    assert_includes err, "no approving review"
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
+  end
+
+  def test_a_request_for_changes_on_an_older_commit_does_not_hold_this_head
+    older = ("e" * 40)
+    code, _out, err = cli_with_gh(review_gh(approved: [@branch], changes: [older]), "union", "release/1.4.0", @branch, "--pr", "7")
+    assert_equal 0, code, err
+  end
+
+  def test_union_pr_option_must_be_a_number
+    code, _out, err = cli_with_gh(review_gh(approved: [@branch]), "union", "release/1.4.0", @branch, "--pr", "7x")
+    assert_equal 64, code, err
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
   end
 
   private
