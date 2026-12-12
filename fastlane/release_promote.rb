@@ -342,6 +342,10 @@ class ReleasePromotion
       # they are equal here, because the head_is_rc gate holds otherwise.
       facts[:branch] = "#{ReleaseGates::BRANCH_PREFIX}#{version}"
       facts[:drift] = facts[:main] && rc_sha ? safe("merged tree") { @git.drift(facts[:main], rc_sha, version) } : nil
+      # #1395: the migration-order check, judged against main for the head the merge brings in. It runs here, before
+      # the merge and before a union push, because a release PR merged by the App bypasses main's ruleset (the check is
+      # not a required status there, #1396). Unreadable holds too, so a check that cannot run holds the version.
+      facts[:migration_order] = facts[:main] && head ? safe("migration order") { @git.migration_order(facts[:main], head) } : nil
     end
     facts
   end
@@ -366,6 +370,12 @@ class ReleasePromotion
       reasons << "the tree of main could not be compared with the release candidate"
     elsif facts[:drift].any?
       reasons << ReleaseMerge.drift_reason(facts[:drift], facts[:branch])
+    end
+    # #1395: a release whose migrations sort before main's newest would reach main and production unchecked.
+    if facts[:migration_order].nil?
+      reasons << "the migration order could not be checked against main"
+    elsif facts[:migration_order] != :ok
+      reasons << "the migrations on the release do not sort after main's newest: #{facts[:migration_order]}; a release PR cannot fix that by itself, so fix the file by a PR into #{facts[:branch]} and the next Sunday retries"
     end
     reasons
   end
@@ -700,6 +710,11 @@ module ReleasePromotionAdapters
 
     def verify_union(commit, main:, head:)
       ReleaseMerge::Repo.new.verify_union(commit, main: main, head: head)
+    end
+
+    # #1395: scripts/ci/check-migration-order.sh for the head, against main. Object reads only.
+    def migration_order(main, head)
+      ReleaseMerge::Repo.new.migration_order(main, head)
     end
   end
 
