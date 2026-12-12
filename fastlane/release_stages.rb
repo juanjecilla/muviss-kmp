@@ -353,12 +353,12 @@ module ReleaseStages
     unreadable_slots.each do |version|
       reasons << "the slot in issue \"#{title(version)}\" is not a real YYYY-MM-DD: fix it so the train knows which slot #{version} was cut for"
     end
-    # #1251: a version past internal whose marker has a date that does not read is held by its own promote step
+    # #1251: a version whose marker has a date that does not read is held by its own promote step
     # (unreadable_dates_reason), which nothing else reports. The train names it here, with the issue and the field,
-    # so the stagger plan shows why nothing ships. A version still in internal is already named by the hold above.
+    # so the stagger plan shows why nothing ships. A version still in internal is named too, beside its internal hold.
     dated_versions = []
     open.each do |version|
-      next unless stages[version] && stages[version] != INTERNAL
+      next unless stages[version]
 
       # beta_on is read by both tracks, so the keys are listed once: a date is named once.
       fields = unreadable_dates(states[version], (PLAY_DATE_KEYS + IOS_DATE_KEYS).uniq)

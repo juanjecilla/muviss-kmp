@@ -181,15 +181,16 @@ class ReleaseStagesTest < Minitest::Test
     assert_includes plan["hold"], "beta_done_on"
   end
 
-  # An internal version is already held by "still in internal", so its date is not reported a second time.
-  def test_an_internal_version_with_an_impossible_date_is_held_by_its_internal_hold_only
+  # An internal version with a bad date is named in the hold too, beside its internal hold (#1251).
+  def test_an_internal_version_with_an_impossible_date_names_the_field_too
     state = ReleaseStages.new_state("1.1.0", "2026-10-12")
     state["beta_on"] = "2026-13-01"
     issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
     plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
-    assert_empty plan["unreadable_dates"]
+    assert_equal ["1.1.0"], plan["unreadable_dates"]
     assert_match(/\A1\.1\.0 still in internal/, plan["hold"])
-    refute_includes plan["hold"], "2026-13-01"
+    assert_includes plan["hold"], 'beta_on "2026-13-01"'
+    assert_includes plan["hold"], "Release 1.1.0"
   end
 
   def test_an_in_flight_version_with_only_readable_or_absent_dates_does_not_hold_on_dates
