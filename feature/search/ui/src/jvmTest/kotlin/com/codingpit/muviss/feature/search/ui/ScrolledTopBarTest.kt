@@ -18,6 +18,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertTopPositionInRootIsEqualTo
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onChildren
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
@@ -28,6 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.designsystem.layout.ScreenInsets
+import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.TestSafeAreaInsets
 import com.codingpit.muviss.feature.search.domain.PersonDetailUseCase
@@ -180,6 +183,8 @@ class ScrolledTopBarTest {
         // The control is 12 dp into the band, not 12 dp past it a second time (the previous placement, 2 x band + 24 dp).
         onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).assertCountEquals(0)
         onNodeWithTag(BACK_BUTTON_TAG).assertTopPositionInRootIsEqualTo(TOP + 12.dp)
+        // At rest the first row clears the band: the list's top padding is the header's spacing plus the raw inset.
+        onNodeWithTag(PERSON_LIST_TAG).onChildren().onFirst().assertTopPositionInRootIsEqualTo(MuvissSpacing.xxl + TOP)
 
         onNodeWithTag(PERSON_LIST_TAG).performScrollToIndex(2)
         waitForIdle()
