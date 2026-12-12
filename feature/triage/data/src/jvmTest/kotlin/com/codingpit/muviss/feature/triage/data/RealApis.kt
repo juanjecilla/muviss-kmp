@@ -5,6 +5,8 @@ package com.codingpit.muviss.feature.triage.data
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.collection.data.SqlDelightCollectionRepository
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
@@ -52,7 +54,16 @@ internal class RealCollectionApi(private val repository: SqlDelightCollectionRep
 
     override suspend fun add(details: MediaDetails) = repository.upsertSnapshot(details)
 
+    override suspend fun presence(mediaId: MediaId): LibraryPresence = repository.presence(mediaId).let { p ->
+        LibraryPresence(
+            state = LibraryState.valueOf(p.state.name),
+            addedAtEpochMs = p.addedAtEpochMs,
+        )
+    }
+
     override suspend fun remove(mediaId: MediaId) = repository.remove(mediaId)
+
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = repository.removeIfAddedAt(mediaId, addedAtEpochMs)
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = repository.setFavorite(mediaId, favorite)
 
@@ -73,6 +84,8 @@ internal class RealProgressApi(private val repository: SqlDelightProgressReposit
     override fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>> = repository.observeForMedia(mediaId)
         .map { rows -> rows.filter { it.seen }.map { it.episodeId }.toSet() }
 
+    override suspend fun <T> inTransaction(block: suspend () -> T): T = repository.inTransaction(block)
+
     // Watch-next (EPIC 22) — this fake's subject never asks for it.
     override fun observeWatchNext(): Flow<List<WatchNextItem>> = flowOf(emptyList())
     override suspend fun refreshWatchNextCatalogs() = Unit
@@ -89,13 +102,15 @@ internal class RealProgressApi(private val repository: SqlDelightProgressReposit
     override suspend fun recordPlay(episodeId: EpisodeId) = repository.recordPlay(episodeId)
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = repository.removeLatestPlay(episodeId)
     override suspend fun clearPlays(episodeId: EpisodeId) = repository.clearPlays(episodeId)
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = repository.recordFirstPlays(episodeIds, watchedAtEpochMs)
+    override suspend fun removePlay(playId: String) = repository.removePlay(playId)
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(EpisodeOrdering.airedBy(listOf(season), todayEpochDay))
     override suspend fun markShowAiredSeen(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(EpisodeOrdering.airedBy(seasons, todayEpochDay))
     override suspend fun unmarkSeason(season: Season) = repository.removeLatestPlays(season.episodes.map { it.id })
     override suspend fun unmarkShow(seasons: List<Season>) = repository.removeLatestPlays(seasons.flatMap { it.episodes }.map { it.id })
     override suspend fun undoBulkMark(episodeIds: List<EpisodeId>) = repository.removeLatestPlays(episodeIds)
 
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = repository.setSeenBulk(EpisodeOrdering.upToInclusive(seasons, target), seen = true)
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = repository.recordPlaysForUnseen(EpisodeOrdering.upToInclusive(seasons, target))
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) = repository.setSeenBulk(EpisodeOrdering.airedBy(seasons, todayEpochDay), seen = true)
 

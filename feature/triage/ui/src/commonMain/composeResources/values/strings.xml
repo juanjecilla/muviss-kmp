@@ -79,6 +79,7 @@
     <string name="all_caught_up_body">You've triaged everything we can find right now. New titles will show up as they get popular.</string>
     <string name="seeded_done_title">Your picks are done</string>
     <string name="seeded_done_body">You have been through the picks from this session. Start another pick in What's next? for more.</string>
+    <string name="seeded_done_back">Back to Next Pick</string>
     <string name="review_skipped">Review skipped</string>
     <string name="nothing_skipped">Nothing skipped</string>
     <string name="nothing_skipped_body">Titles you skip during triage show up here, in case you change your mind.</string>
@@ -86,4 +87,5 @@
     <string name="nothing_snoozed">Nothing snoozed</string>
     <string name="nothing_snoozed_body">Titles you postpone during triage wait here until the day they come back.</string>
     <string name="unsnooze">Unsnooze</string>
+    <string name="triage_more_actions">More options</string>
 </resources>

@@ -51,7 +51,6 @@ class MutedGenresStoreTest {
         FakeClock(1_000L),
         AppVersion("1", 1L),
         database,
-        DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
     )
 
     @Test

@@ -7,17 +7,28 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.epochMsAtStartOfDay
+import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.todayEpochDay
+import com.codingpit.muviss.core.common.widget.AppWidgets
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.feature.collection.domain.CollectionEntry
 import com.codingpit.muviss.feature.collection.domain.CollectionRepository
+import com.codingpit.muviss.feature.collection.domain.MembershipState
+import com.codingpit.muviss.feature.collection.domain.Presence
 import com.codingpit.muviss.feature.collection.domain.airedEpisodeCount
 import com.codingpit.muviss.feature.collection.domain.totalEpisodeCount
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -37,29 +48,67 @@ import kotlin.math.roundToInt
  * export, this reads the shared table rather than the progress feature's
  * `:api`: a count over `:core:database`'s rows, not progress's domain.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SqlDelightCollectionRepository(
     private val queries: CollectionEntryQueries,
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
+    // Membership changes (add, remove, restore) change what "Watch next" shows, so each wakes the widgets (#1375).
+    private val widgetRefresher: WidgetRefresher = AppWidgets,
 ) : CollectionRepository {
 
-    override fun observeAll(): Flow<List<CollectionEntry>> = queries.selectAllWithSeen(::entryOf)
-        .asFlow()
-        .mapToList(dispatchers.io)
+    /** The membership writes go through here, so the widget refresh has one place to live (#1375). */
+    private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
 
-    override fun observeEntry(mediaId: MediaId): Flow<CollectionEntry?> = queries.selectByIdWithSeen(mediaId.toString(), ::visibleEntryOf)
-        .asFlow()
-        .mapToOneOrNull(dispatchers.io)
-        .map { it?.entry }
+    // The day an episode counts as aired for the specials counts (#938). Fixed per subscription, as the aired counts are
+    // fixed at write time; the Flow re-runs on every table this query reads, so a tick or a setting change refreshes it.
+    // The aired day is the day an episode counts as aired for the specials counts (#938). Each query re-runs when the
+    // local day changes (#951), so a special that airs at midnight is counted without waiting for a write.
+    override fun observeAll(): Flow<List<CollectionEntry>> = localDays().distinctUntilChanged().flatMapLatest { today ->
+        queries.selectAllWithSeen(today, ::entryOf)
+            .asFlow()
+            .mapToList(dispatchers.io)
+    }
 
-    override suspend fun upsertSnapshot(details: MediaDetails) = withContext(dispatchers.io) {
+    override fun observeEntry(mediaId: MediaId): Flow<CollectionEntry?> = localDays().flatMapLatest { today ->
+        queries.selectByIdWithSeen(today, mediaId.toString(), ::visibleEntryOf)
+            .asFlow()
+            .mapToOneOrNull(dispatchers.io)
+            .map { it?.entry }
+    }
+
+    /**
+     * The local epoch day now, then again after each timer wake. The timer is scheduled for the next local midnight, but
+     * a wake can arrive without the day having moved, so this flow emits repeated days. It does not filter them itself.
+     *
+     * `observeAll()` applies `distinctUntilChanged` to this stream before its `flatMapLatest`. A repeated same-day
+     * emission therefore does not start a new query subscription. Table changes still re-run the active query any number
+     * of times per day. Without the filter, a restart on every same-day emission would keep the first list from ever
+     * arriving under a test's virtual clock, where the sleep to midnight returns at once (#1130).
+     *
+     * `observeEntry()` has no such filter. Every emission, including a same-day wake, starts a new query subscription.
+     */
+    private fun localDays(): Flow<Long> = flow {
+        while (true) {
+            val now = clock.nowEpochMs()
+            val today = clock.todayEpochDay()
+            emit(today)
+            delay((nextLocalMidnightMs(clock, now, today) - now).coerceAtLeast(1L))
+        }
+    }
+
+    /**
+     * A re-save of a live title refreshes the widgets too: it is an idempotent add, rare on a user path, and cheaper to
+     * refresh than to split the branch around the transaction seam.
+     */
+    override suspend fun upsertSnapshot(details: MediaDetails) = mutate {
         val id = details.summary.id.toString()
         val existing = queries.selectById(id).awaitAsOneOrNull()
         // A title that is already in the library changes nothing the user said
         // by being "saved" again, so it takes the refresh path and is not synced.
         if (existing != null && !existing.deleted) {
             updateSnapshot(id, details)
-            return@withContext
+            return@mutate
         }
         val now = clock.nowEpochMs()
         // A removed title keeps its ticks, so the counts it comes back with are floored at them, as
@@ -78,7 +127,11 @@ class SqlDelightCollectionRepository(
             favorite = existing?.favorite ?: false,
             genres = details.genres.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
-            addedAtEpochMs = existing?.addedAtEpochMs ?: now,
+            // A re-add of a removed title is a new add, so it gets a new stamp. Triage's undo compares this
+            // stamp to decide whether the entry is still the one a verdict created (#902), so keeping the old
+            // one here would let undo remove an entry the person removed and added back. Undoing a removal
+            // (`restore`) keeps the original stamp, which is the path that is meant to.
+            addedAtEpochMs = now,
             // A genuine user action — a new title, or a removed one added back — so it is stamped and synced.
             updatedAtEpochMs = now,
             isDirty = true,
@@ -118,12 +171,47 @@ class SqlDelightCollectionRepository(
         )
     }
 
-    override suspend fun remove(mediaId: MediaId) = withContext(dispatchers.io) {
+    override suspend fun remove(mediaId: MediaId) = mutate {
         queries.softDelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
     }
 
-    override suspend fun restore(mediaId: MediaId) = withContext(dispatchers.io) {
+    /**
+     * Answers from a read of the row, not from the UPDATE's row count: the web driver reports 0 changed for an UPDATE
+     * that changed one (#1213). The guarded UPDATE removes only a row whose stamp is still [addedAtEpochMs]. A re-added
+     * entry with a different stamp is left alone. A re-add that gets the same stamp (same millisecond as the original
+     * add, or a clock stepped back to it: `upsertSnapshot` takes the wall clock and does not force a unique stamp) is
+     * indistinguishable from the original and is removed. Qualified in ADR 0037 (#1405).
+     *
+     * This opens no transaction: the read and the UPDATE are two statements, each atomic. A transaction here would add
+     * an END await that a cancelled caller can leave unprotected on the web driver (#1406), for a removal that needs
+     * none. Between the read and the UPDATE a remove and re-add gives the entry a new stamp, so the UPDATE matches
+     * nothing and the new entry is left alone, but the return value still says `true`.
+     *
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405).
+     */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = withContext(dispatchers.io) {
+        val id = mediaId.toString()
+        val live = queries.selectById(id).awaitAsOneOrNull()
+            ?.let { !it.deleted && it.addedAtEpochMs == addedAtEpochMs } == true
+        if (live) queries.softDeleteIfAddedAt(now = clock.nowEpochMs(), mediaId = id, addedAtEpochMs = addedAtEpochMs)
+        live
+    }
+
+    override suspend fun presence(mediaId: MediaId): Presence = withContext(dispatchers.io) {
+        // A one-shot read, not a Flow: it may run inside the progress or triage transaction (ADR 0010, #1076).
+        val row = queries.selectById(mediaId.toString()).awaitAsOneOrNull()
+        when {
+            row == null -> Presence(MembershipState.ABSENT, null)
+            row.deleted -> Presence(MembershipState.REMOVED, row.addedAtEpochMs)
+            else -> Presence(MembershipState.SAVED, row.addedAtEpochMs)
+        }
+    }
+
+    override suspend fun restore(mediaId: MediaId) = mutate {
         queries.undelete(now = clock.nowEpochMs(), mediaId = mediaId.toString())
         Unit
     }
@@ -184,6 +272,9 @@ class SqlDelightCollectionRepository(
         revisitWillingness: Boolean?,
         coWatchPinned: Boolean,
         seenCount: Long,
+        specialsSeen: Long,
+        specialsAired: Long,
+        countSpecials: Long,
     ): Visible = Visible(
         entry = if (deleted) {
             null
@@ -192,6 +283,7 @@ class SqlDelightCollectionRepository(
                 mediaId, mediaType, title, posterUrl, releaseYear, productionStatus, totalEpisodes, airedEpisodes,
                 favorite, genres, runtimeMinutes, addedAtEpochMs, updatedAtEpochMs, isDirty, deleted,
                 notificationsMuted, rating, note, revisitWillingness, coWatchPinned, seenCount,
+                specialsSeen, specialsAired, countSpecials,
             )
         },
     )
@@ -219,6 +311,9 @@ class SqlDelightCollectionRepository(
         revisitWillingness: Boolean?,
         coWatchPinned: Boolean,
         seenCount: Long,
+        specialsSeen: Long,
+        specialsAired: Long,
+        countSpecials: Long,
     ): CollectionEntry = CollectionEntry(
         mediaId = MediaId.parse(mediaId),
         title = title,
@@ -233,6 +328,9 @@ class SqlDelightCollectionRepository(
         favorite = favorite,
         addedAtEpochMs = addedAtEpochMs,
         seenEpisodes = seenCount.toInt(),
+        specialsSeen = specialsSeen.toInt(),
+        specialsAired = specialsAired.toInt(),
+        countSpecials = countSpecials != 0L,
         genres = genres.toGenreList(),
         runtimeMinutes = runtimeMinutes?.toInt(),
         notificationsMuted = notificationsMuted,
@@ -254,7 +352,32 @@ private fun String.toGenreList(): List<String> = if (isBlank()) emptyList() else
  */
 private fun MediaDetails.estimatedRuntimeMinutes(): Int? = when (type) {
     MediaType.MOVIE -> runtimeMinutes
-    MediaType.TV -> seasons.flatMap { it.episodes }.mapNotNull { it.runtimeMinutes }.averageOrNull()
+
+    // Regular seasons only, like every snapshot count: a special's runtime is not the show's (#938).
+    MediaType.TV -> seasons.filter { it.number >= 1 }.flatMap { it.episodes }.mapNotNull { it.runtimeMinutes }.averageOrNull()
 }
 
 private fun List<Int>.averageOrNull(): Int? = if (isEmpty()) null else (sum().toDouble() / size).roundToInt()
+
+/**
+ * The instant the local day after [today] begins, for the wake-up of [localDays] (#951). It is the local midnight, read
+ * with the offset in force at that midnight rather than at [nowMs]: a switch between the two moves it. When the clock
+ * jumps over the midnight itself (a gap, so no midnight exists), the day begins at the jump. That instant is found by
+ * search, not guessed, so the wake-up is never late and never a spin.
+ */
+internal fun nextLocalMidnightMs(clock: AppClock, nowMs: Long, today: Long): Long {
+    val tomorrow = epochMsAtStartOfDay(today + 1)
+    val firstGuess = tomorrow - clock.utcOffsetMsAt(nowMs)
+    val midnight = tomorrow - clock.utcOffsetMsAt(firstGuess)
+    if (clock.localEpochDayOf(midnight) > today) return midnight
+
+    // The midnight is in a gap. The new day starts at the first instant after now whose local day has advanced.
+    var lo = nowMs
+    var hi = maxOf(firstGuess, nowMs + 1)
+    if (clock.localEpochDayOf(hi) <= today) return hi
+    while (hi - lo > 1) {
+        val mid = lo + (hi - lo) / 2
+        if (clock.localEpochDayOf(mid) > today) hi = mid else lo = mid
+    }
+    return hi
+}

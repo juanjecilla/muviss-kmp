@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -31,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.ErrorState
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.component.StatTile
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.resolve
@@ -45,6 +48,7 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.episodes_to_
 import com.codingpit.muviss.feature.settings.ui.generated.resources.format_csv
 import com.codingpit.muviss.feature.settings.ui.generated.resources.format_trakt
 import com.codingpit.muviss.feature.settings.ui.generated.resources.format_tv_time
+import com.codingpit.muviss.feature.settings.ui.generated.resources.import
 import com.codingpit.muviss.feature.settings.ui.generated.resources.import_another
 import com.codingpit.muviss.feature.settings.ui.generated.resources.import_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.import_complete
@@ -76,7 +80,7 @@ import org.jetbrains.compose.resources.stringResource
  * machine and why file-picking happens here rather than in the view model.
  */
 @Composable
-fun ImportScreen(viewModel: ImportViewModel, onDone: () -> Unit) {
+fun ImportScreen(viewModel: ImportViewModel, onBack: () -> Unit, onDone: () -> Unit) {
     val state by viewModel.state.collectAsState()
     val fileImporter = rememberFileImporter()
     val scope = rememberCoroutineScope()
@@ -88,28 +92,35 @@ fun ImportScreen(viewModel: ImportViewModel, onDone: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        StepIndicator(state.step.ordinalStep())
+    // Back leaves the screen whatever the step: a file already read is discarded with it, as on any leave.
+    Scaffold(
+        // ScreenInsets already pads the NavHost; see MuvissTopBar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { MuvissTopBar(title = stringResource(Res.string.import), onBack = onBack) },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            StepIndicator(state.step.ordinalStep())
 
-        val error = state.error
-        when (val step = state.step) {
-            // A failed read or parse lands back on PickFile; Retry opens the
-            // picker again, so the error and its way out are one control (#73).
-            is ImportStep.PickFile -> if (error != null) ErrorState(error.resolve(), onRetry = ::pickFile) else PickFileStep(onPickFile = ::pickFile)
+            val error = state.error
+            when (val step = state.step) {
+                // A failed read or parse lands back on PickFile; Retry opens the
+                // picker again, so the error and its way out are one control (#73).
+                is ImportStep.PickFile -> if (error != null) ErrorState(error.resolve(), onRetry = ::pickFile) else PickFileStep(onPickFile = ::pickFile)
 
-            is ImportStep.Resolving -> ResolvingStep(step)
+                is ImportStep.Resolving -> ResolvingStep(step)
 
-            is ImportStep.Preview -> PreviewStep(step, onConfirm = viewModel::confirmApply, onCancel = viewModel::cancelPreview)
+                is ImportStep.Preview -> PreviewStep(step, onConfirm = viewModel::confirmApply, onCancel = viewModel::cancelPreview)
 
-            is ImportStep.Applying -> ApplyingStep(step)
+                is ImportStep.Applying -> ApplyingStep(step)
 
-            is ImportStep.Summary -> SummaryStep(step.result, onImportAnother = viewModel::startOver, onDone = onDone)
+                is ImportStep.Summary -> SummaryStep(step.result, onImportAnother = viewModel::startOver, onDone = onDone)
 
-            is ImportStep.BackupPreview -> BackupPreviewStep(step, onConfirm = viewModel::confirmRestore, onCancel = viewModel::cancelPreview)
+                is ImportStep.BackupPreview -> BackupPreviewStep(step, onConfirm = viewModel::confirmRestore, onCancel = viewModel::cancelPreview)
 
-            ImportStep.Restoring -> RestoringStep()
+                ImportStep.Restoring -> RestoringStep()
 
-            is ImportStep.Restored -> RestoredStep(step.result, onImportAnother = viewModel::startOver, onDone = onDone)
+                is ImportStep.Restored -> RestoredStep(step.result, onImportAnother = viewModel::startOver, onDone = onDone)
+            }
         }
     }
 }
