@@ -113,7 +113,7 @@ class EpisodeCatalogCache(
 
     private fun revisionOf(mediaId: MediaId): Long = revisions.value[mediaId] ?: 0L
 
-    private fun bumpRevision(mediaId: MediaId) = revisions.update { it + (mediaId to revisionOf(mediaId) + 1) }
+    private fun bumpRevision(mediaId: MediaId) = revisions.update { it + (mediaId to (it[mediaId] ?: 0L) + 1) }
 
     /** [stored] plus the seasons and episodes of [shown] it lacks, in show order. Never changes or drops a stored one. */
     private fun addMissing(stored: List<Season>, shown: List<Season>): List<Season> {
