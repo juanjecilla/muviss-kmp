@@ -1,2 +1,3 @@
 What's new in Muviss 1.7.1:
+- Late events on a finished session no longer crash Pick Session (#1095,)
 - Bug fixes and improvements.
