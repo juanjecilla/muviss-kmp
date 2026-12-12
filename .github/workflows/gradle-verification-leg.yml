@@ -86,6 +86,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
+      # The script ends with check-hand-verified.py, which fails on a Kotlin bump until its pins are re-verified
+      # (docs/RELEASING.md, "After a Kotlin bump"). The steps below run on failure too (`if: always()`), so the
+      # checksums this host wrote are kept as an artifact for that work; the leg still fails, and the steps that
+      # need it (`needs:` in gradle-verification.yml) do not run.
       - name: Regenerate gradle/verification-metadata.xml
         env:
           UPDATE_VERIFICATION_LANES: ${{ inputs.lanes }}
@@ -94,6 +98,7 @@ jobs:
       # The Yarn locks the upgrade tasks rewrote on this host (#1180). The push job commits them with
       # the checksums, so the PR's own CI finds them current. Staged LF: a Windows checkout may hold CRLF.
       - name: Stage the kotlin-js-store locks
+        if: always()
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/locks/kotlin-js-store/wasm"
@@ -101,6 +106,7 @@ jobs:
           tr -d '\r' < kotlin-js-store/wasm/yarn.lock > "$RUNNER_TEMP/locks/kotlin-js-store/wasm/yarn.lock"
 
       - name: Upload this leg's kotlin-js-store locks
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-locks-${{ inputs.os }}
@@ -109,6 +115,7 @@ jobs:
           retention-days: 1
 
       - name: Upload this leg's metadata
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-metadata-${{ inputs.os }}
