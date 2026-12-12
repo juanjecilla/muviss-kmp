@@ -3,6 +3,8 @@ import java.util.Properties
 
 plugins {
     id("muviss.kmp.compose")
+    // Its licensee report is the iOS framework's runtime graph (About > Licenses, #615).
+    id("muviss.licensee")
 }
 
 // Sentry DSN is read from local.properties (gitignored) or the SENTRY_DSN env
@@ -113,6 +115,8 @@ kotlin {
             implementation(projects.feature.progress.data)
             implementation(projects.feature.profile.data)
             implementation(projects.feature.settings.data)
+            // The account-deletion bridge erases through settings' own use case (ADR 0019).
+            implementation(projects.feature.settings.domain)
             implementation(projects.feature.triage.data)
             implementation(projects.feature.cowatch.data)
             implementation(projects.feature.onboarding.data)
@@ -151,6 +155,11 @@ kotlin {
             implementation(libs.sqldelight.sqliteDriver)
             // AppGraphTest resolves the Next Pick preferences contract (EPIC 51, #403); the shell has no other use for it.
             implementation(projects.feature.nextpick.api)
+            // NextPickResultModeWritersTest (#927) calls each appSettings writer through the contract it is bound as.
+            implementation(projects.feature.triage.domain)
+            implementation(projects.feature.search.domain)
+            implementation(projects.feature.onboarding.domain)
+            implementation(projects.feature.cowatch.api)
             // The automatic-sync suites (EPIC 40) run the real Koin graph, the
             // real SyncEngine and the real Supabase backend over
             // `FakeSupabaseServer`'s MockEngine, and drive the real Profile screen.

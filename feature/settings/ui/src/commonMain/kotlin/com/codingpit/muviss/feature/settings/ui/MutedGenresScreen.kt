@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,6 +14,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_available
@@ -47,18 +50,48 @@ fun mutedGenreTag(option: GenreOption): String = "mutedGenre-${option.key.type.w
 fun availableGenreTag(option: GenreOption): String = "availableGenre-${option.key.type.wireName}-${option.key.id}"
 
 @Composable
-fun MutedGenresScreen(viewModel: MutedGenresViewModel) {
+fun MutedGenresScreen(viewModel: MutedGenresViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    MutedGenresContent(
+    MutedGenresPage(
         state = state,
         onToggle = viewModel::onToggle,
         onBrowse = viewModel::browse,
         onRetry = viewModel::retry,
         onInSearchToggled = viewModel::onInSearchToggled,
+        onBack = onBack,
     )
 }
 
-/** Stateless so the screenshots and tests render exactly what ships. */
+/**
+ * The screen with its top bar. Its own function so the golden frames what ships, bar included. The title lives in the
+ * bar, so the list opens on the body text.
+ */
+@Composable
+fun MutedGenresPage(
+    state: MutedGenresUiState,
+    onToggle: (GenreOption) -> Unit,
+    onBrowse: (MediaType) -> Unit,
+    onRetry: () -> Unit,
+    onInSearchToggled: (Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    Scaffold(
+        // ScreenInsets already pads the NavHost; see MuvissTopBar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { MuvissTopBar(title = stringResource(Res.string.muted_genres_title), onBack = onBack) },
+    ) { padding ->
+        MutedGenresContent(
+            state = state,
+            onToggle = onToggle,
+            onBrowse = onBrowse,
+            onRetry = onRetry,
+            onInSearchToggled = onInSearchToggled,
+            modifier = Modifier.padding(padding),
+        )
+    }
+}
+
+/** Stateless so the tests render exactly what ships. */
 @Composable
 fun MutedGenresContent(
     state: MutedGenresUiState,
@@ -66,24 +99,20 @@ fun MutedGenresContent(
     onBrowse: (MediaType) -> Unit,
     onRetry: () -> Unit,
     onInSearchToggled: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     if (state.loading) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(Modifier.padding(top = MuvissSpacing.xxl))
         }
         return
     }
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l).testTag(MUTED_GENRES_LIST_TAG),
+        modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l).testTag(MUTED_GENRES_LIST_TAG),
         verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs),
     ) {
         item {
-            Text(
-                stringResource(Res.string.muted_genres_title),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(top = MuvissSpacing.l, bottom = MuvissSpacing.xs),
-            )
-            Text(stringResource(Res.string.muted_genres_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(Res.string.muted_genres_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = MuvissSpacing.l))
         }
         item {
             SwitchRow(

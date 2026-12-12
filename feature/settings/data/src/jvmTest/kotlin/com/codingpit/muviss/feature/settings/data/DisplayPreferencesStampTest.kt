@@ -40,12 +40,10 @@ class DisplayPreferencesStampTest {
         clock,
         AppVersion("test", 1L),
         database,
-        DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
     )
     private val flags = AppSettingsFeatureFlags(
         database.appSettingsQueries,
         dispatchers,
-        DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
         clock,
     )
 

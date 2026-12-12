@@ -1,5 +1,7 @@
 package com.codingpit.muviss.feature.progress.domain
 
+import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.models.EpisodeId
@@ -7,6 +9,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** Observes every progress row for a title, e.g. to render per-episode checkmarks. */
@@ -30,9 +33,63 @@ class ObserveSeenActivityEpochDaysUseCase(private val repository: ProgressReposi
     operator fun invoke(): Flow<Set<Long>> = repository.observeSeenActivityEpochDays()
 }
 
-/** Ticks one episode. */
-class ToggleEpisodeSeenUseCase(private val repository: ProgressRepository) {
-    suspend operator fun invoke(episodeId: EpisodeId, seen: Boolean) = repository.setSeen(episodeId, seen)
+/**
+ * What a progress write for one title should count as aired when it raises the library snapshot (ADR 0037, #1115,
+ * #1125): the stored catalog's aired episodes plus [shown], what the caller knows has aired (a bulk mark's seasons,
+ * Detail's displayed catalog, the episode being ticked). The repository adds the seen episodes and writes the count in
+ * the same transaction as the progress. [None] knows only what the caller shows.
+ */
+fun interface AiredCoverage {
+    suspend fun of(mediaId: MediaId, shown: Collection<EpisodeId>): Set<EpisodeId>
+
+    companion object {
+        val None: AiredCoverage = AiredCoverage { _, shown -> shown.toSet() }
+    }
+}
+
+/** [AiredCoverage] over the stored catalog. */
+class CatalogAiredCoverage(
+    private val catalog: EpisodeCatalogStore,
+    private val clock: AppClock,
+) : AiredCoverage {
+    override suspend fun of(mediaId: MediaId, shown: Collection<EpisodeId>): Set<EpisodeId> {
+        val stored = catalog.load(listOf(mediaId))[mediaId]?.let { EpisodeOrdering.airedBy(it, clock.todayEpochDay()) }.orEmpty()
+        return stored.toSet() + shown
+    }
+}
+
+/**
+ * How many of [episodes] belong in a snapshot's counts (ADR 0038): regular episodes only, so a special never raises the
+ * count whatever the device's specials setting. A movie's sentinel is season 0 episode 0, which is kept. The same
+ * predicate `raiseAiredToSeen` and `upsertSnapshot` apply in SQL.
+ */
+fun snapshotCount(episodes: Collection<EpisodeId>): Int = episodes.count { it.seasonNumber != 0 || it.episodeNumber == 0 }
+
+/** [AiredCoverage] for the aired episodes of [seasons]; null when none has aired, so there is no title to raise. */
+private suspend fun AiredCoverage.ofSeasons(seasons: List<Season>, todayEpochDay: Long): Set<EpisodeId>? {
+    val aired = EpisodeOrdering.airedBy(seasons, todayEpochDay)
+    return aired.firstOrNull()?.let { of(it.show, aired) }
+}
+
+/** Ticks one episode, raising a stale library snapshot in the same write; unticking never raises. */
+class ToggleEpisodeSeenUseCase(
+    private val repository: ProgressRepository,
+    private val coverage: AiredCoverage = AiredCoverage.None,
+) {
+    suspend operator fun invoke(episodeId: EpisodeId, seen: Boolean, shown: Collection<EpisodeId> = emptyList()) {
+        val aired = if (seen) coverage.of(episodeId.show, shown + episodeId) else null
+        repository.setSeen(episodeId, seen, aired)
+    }
+
+    /**
+     * Whether ticking [episodeId] finds aired episodes still unseen, so the title was not complete whatever its stale
+     * snapshot says. Read before the write, because the write raises the snapshot together with the tick.
+     */
+    suspend fun leavesBehind(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean {
+        val aired = coverage.of(episodeId.show, shown + episodeId)
+        val seen = repository.observeForMedia(episodeId.show).first().filter { it.seen }.map { it.episodeId }.toSet()
+        return snapshotCount(aired + seen) > snapshotCount(seen)
+    }
 }
 
 /**
@@ -49,13 +106,19 @@ class ToggleEpisodeSeenUseCase(private val repository: ProgressRepository) {
  * Episodes already seen are skipped rather than replayed: catching up on a
  * season is not a claim to have rewatched it.
  */
-class MarkSeasonAiredSeenUseCase(private val repository: ProgressRepository) {
-    suspend operator fun invoke(season: Season, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(EpisodeOrdering.airedBy(listOf(season), todayEpochDay))
+class MarkSeasonAiredSeenUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
+    suspend operator fun invoke(season: Season, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(
+        EpisodeOrdering.airedBy(listOf(season), todayEpochDay),
+        coverage.ofSeasons(listOf(season), todayEpochDay),
+    )
 }
 
 /** [MarkSeasonAiredSeenUseCase] across every season — "mark the whole show seen". */
-class MarkShowAiredSeenUseCase(private val repository: ProgressRepository) {
-    suspend operator fun invoke(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(EpisodeOrdering.airedBy(seasons, todayEpochDay))
+class MarkShowAiredSeenUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
+    suspend operator fun invoke(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = repository.recordPlaysForUnseen(
+        EpisodeOrdering.airedBy(seasons, todayEpochDay),
+        coverage.ofSeasons(seasons, todayEpochDay),
+    )
 }
 
 /**
@@ -77,8 +140,8 @@ class UndoBulkMarkUseCase(private val repository: ProgressRepository) {
 }
 
 /** "I watched this again": records another viewing without disturbing the ones before it. */
-class RecordPlayUseCase(private val repository: ProgressRepository) {
-    suspend operator fun invoke(episodeId: EpisodeId) = repository.recordPlay(episodeId)
+class RecordPlayUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
+    suspend operator fun invoke(episodeId: EpisodeId) = repository.recordPlay(episodeId, coverage.of(episodeId.show, listOf(episodeId)))
 }
 
 /** "I ticked that by mistake": drops the newest viewing only. */
@@ -89,6 +152,19 @@ class RemoveLatestPlayUseCase(private val repository: ProgressRepository) {
 /** Forgets an episode's whole watch history — episode detail's explicit "clear". */
 class ClearPlaysUseCase(private val repository: ProgressRepository) {
     suspend operator fun invoke(episodeId: EpisodeId) = repository.clearPlays(episodeId)
+}
+
+/** Ticks episodes as seen, giving each one with no viewing yet a viewing stamped [watchedAtEpochMs] (#790). */
+class RecordFirstPlaysUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
+    suspend operator fun invoke(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
+        val aired = episodeIds.groupBy { it.show }.flatMap { (show, ids) -> coverage.of(show, ids) }.toSet()
+        repository.recordFirstPlays(episodeIds, watchedAtEpochMs, aired)
+    }
+}
+
+/** Takes back one viewing by id, and only that one (#790). */
+class RemovePlayUseCase(private val repository: ProgressRepository) {
+    suspend operator fun invoke(playId: String) = repository.removePlay(playId)
 }
 
 /** How many times each episode of a title has been watched. */
@@ -117,11 +193,29 @@ class ObserveRewatchTimestampsUseCase(private val repository: ProgressRepository
 }
 
 /**
- * Marks every episode at or before [target] (inclusive, across all of
- * [seasons]) as seen — the "I'm caught up through here" catch-up action.
+ * Marks every *aired* episode at or before [target] (inclusive, across all of
+ * [seasons]) as seen — the "I'm caught up through here" catch-up action — and
+ * returns exactly the ids it ticked. Like [MarkSeasonAiredSeenUseCase], it
+ * writes one first viewing per episode that has none, so an undo can drop
+ * precisely those viewings.
+ *
+ * [EpisodeOrdering.upToInclusive] walks a contiguous prefix, so it would also
+ * reach an undated or unaired episode positioned before the target. Ticking one
+ * pushes seen past aired and `WatchProgress` throws (ADR 0005), so the prefix is
+ * filtered by the same air-date rule [MarkAllAiredSeenUseCase] uses (#1215).
+ * Callers need no guard of their own.
  */
-class MarkPreviousSeenUseCase(private val repository: ProgressRepository) {
-    suspend operator fun invoke(seasons: List<Season>, target: EpisodeId) = repository.setSeenBulk(EpisodeOrdering.upToInclusive(seasons, target), seen = true)
+class MarkPreviousSeenUseCase(
+    private val repository: ProgressRepository,
+    private val clock: AppClock,
+    private val coverage: AiredCoverage = AiredCoverage.None,
+) {
+    suspend operator fun invoke(seasons: List<Season>, target: EpisodeId): List<EpisodeId> {
+        val today = clock.todayEpochDay()
+        val aired = EpisodeOrdering.airedBy(seasons, today).toSet()
+        val catchUp = EpisodeOrdering.upToInclusive(seasons, target).filter { it in aired }
+        return repository.recordPlaysForUnseen(catchUp, coverage.ofSeasons(seasons, today))
+    }
 }
 
 /**
@@ -130,8 +224,11 @@ class MarkPreviousSeenUseCase(private val repository: ProgressRepository) {
  * writes progress through this rather than through [MarkPreviousSeenUseCase];
  * see [EpisodeOrdering.airedBy] for why the difference matters.
  */
-class MarkAllAiredSeenUseCase(private val repository: ProgressRepository) {
-    suspend operator fun invoke(seasons: List<Season>, todayEpochDay: Long) = repository.setSeenBulk(EpisodeOrdering.airedBy(seasons, todayEpochDay), seen = true)
+class MarkAllAiredSeenUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
+    suspend operator fun invoke(seasons: List<Season>, todayEpochDay: Long) {
+        val aired = coverage.ofSeasons(seasons, todayEpochDay)
+        repository.setSeenBulk(EpisodeOrdering.airedBy(seasons, todayEpochDay), seen = true, aired)
+    }
 }
 
 /** Un-ticks everything for one title — used to take back a triage verdict. */
@@ -149,7 +246,8 @@ class ClearProgressUseCase(private val repository: ProgressRepository) {
 class SetMovieWatchedUseCase(private val repository: ProgressRepository) {
     suspend operator fun invoke(mediaId: MediaId, watched: Boolean) {
         require(mediaId.type == MediaType.MOVIE) { "SetMovieWatchedUseCase needs a movie id, got $mediaId" }
-        repository.setSeen(EpisodeId.forMovie(mediaId), watched)
+        val movie = EpisodeId.forMovie(mediaId)
+        repository.setSeen(movie, watched, if (watched) setOf(movie) else null)
     }
 }
 
@@ -177,6 +275,8 @@ class ProgressPlayMutations(
     val recordPlay: RecordPlayUseCase,
     val removeLatestPlay: RemoveLatestPlayUseCase,
     val clearPlays: ClearPlaysUseCase,
+    val recordFirstPlays: RecordFirstPlaysUseCase,
+    val removePlay: RemovePlayUseCase,
 )
 
 /** Every write that covers more than one episode, and their reversals, grouped likewise. */
