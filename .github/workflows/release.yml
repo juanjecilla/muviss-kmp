@@ -113,6 +113,13 @@ jobs:
     if: needs.tag.result == 'success' && !contains(github.event.pull_request.labels.*.name, 'auto-release')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The same group as the production ramp and the Sunday step, so a staged release cannot change
+    # between the read that sizes a hotfix and its upload (#1518 round 2). A run that is only
+    # queued can be replaced by a newer one in the group; the lane is idempotent, so rerunning
+    # this job finishes whatever was left (docs/RELEASING.md, "A hotfix replaces a staged release").
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
     environment: production
     permissions:
       contents: read
@@ -170,14 +177,10 @@ jobs:
           # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
           aabs=("$PWD"/artifacts/*.aab)
           [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$RC_TAG has ${#aabs[@]} AABs on its pre-release; expected one"; exit 1; }
-          REPLACED="$RUNNER_TEMP/replaced-tag"
-          rm -f "$REPLACED"
-          REPLACED_RESULT_FILE="$REPLACED" RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" "version_code:$VERSION_CODE"
+          # The lane records the release this hotfix displaces before the upload and finalizes it
+          # after (#1521): rerunning this step from any point finishes the supersede.
+          RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "by:$VERSION" "aab:${aabs[0]}" "version_code:$VERSION_CODE"
           ruby fastlane/release_promote.rb record-production "$VERSION"
-          # The release this hotfix took over (if any) has its own issue; close it as superseded (#1521).
-          if [ -s "$REPLACED" ]; then
-            ruby fastlane/release_promote.rb record-superseded "$(sed 's/^v//' "$REPLACED")" "$VERSION"
-          fi
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
   # Sunday step merged the PR as the release App (labelled auto-release) and
