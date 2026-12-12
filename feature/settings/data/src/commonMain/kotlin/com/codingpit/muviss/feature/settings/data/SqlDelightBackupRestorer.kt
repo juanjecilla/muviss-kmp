@@ -2,13 +2,15 @@ package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.widget.AppWidgets
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.BackupSummary
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
 import com.codingpit.muviss.feature.settings.domain.ImportFileException
 import com.codingpit.muviss.feature.settings.domain.RestoreResult
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /**
@@ -19,6 +21,9 @@ import kotlinx.serialization.json.Json
  * keeps every edit made since. A restored row is written dirty: it is a change
  * the sync server has not seen. Ties keep the local row, so restoring the same
  * file twice changes nothing the second time.
+ *
+ * A tombstone in the file is restored as one (#1074): a removal made on another device
+ * removes the row here too, unless this device changed it more recently.
  *
  * After the rows, the same reconciliation a sync pull runs (`RemoteApplier`):
  * plays for un-ticked episodes are tombstoned, a tick with no play gets one,
@@ -32,6 +37,8 @@ import kotlinx.serialization.json.Json
 class SqlDelightBackupRestorer(
     private val database: MuvissDatabase,
     private val dispatchers: AppDispatchers,
+    // A restore adds and removes Watch next titles, and nothing else refreshes the widgets for it (#1375).
+    private val widgetRefresher: WidgetRefresher = AppWidgets,
 ) : BackupRestorer {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -42,15 +49,16 @@ class SqlDelightBackupRestorer(
         return BackupSummary(
             formatVersion = backup.formatVersion,
             exportedAtEpochMs = backup.exportedAtEpochMs,
-            titleCount = backup.collection.size,
+            titleCount = backup.collection.count { !it.deleted },
             episodeCount = backup.progress.count { it.seen },
-            listCount = backup.lists.size,
+            listCount = backup.lists.count { !it.deleted },
         )
     }
 
     override suspend fun restore(content: String): RestoreResult {
         val backup = decode(content)
-        return withContext(dispatchers.io) {
+        // The refresh comes after the commit: the transaction is the whole restore, so a widget never reads half of it.
+        return widgetRefresher.refreshingAfter(dispatchers.io) {
             database.transactionWithResult {
                 val tally = Tally()
                 backup.collection.forEach { tally.count(restoreCollectionEntry(it)) }
@@ -118,7 +126,7 @@ class SqlDelightBackupRestorer(
             addedAtEpochMs = row.addedAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
             notificationsMuted = row.notificationsMuted,
             rating = row.rating?.toLong(),
             note = row.note,
@@ -156,7 +164,7 @@ class SqlDelightBackupRestorer(
             watchedAtEpochMs = row.watchedAtEpochMs,
             updatedAtEpochMs = stamp,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -174,8 +182,10 @@ class SqlDelightBackupRestorer(
             resolved = row.resolved,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
             createdEntry = row.createdEntry,
+            entryAddedAtEpochMs = row.entryAddedAtEpochMs,
+            tickedEpisodeIds = row.tickedEpisodeIds,
         )
         return true
     }
@@ -194,7 +204,7 @@ class SqlDelightBackupRestorer(
             dueAtEpochDay = row.dueAtEpochDay,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -202,7 +212,8 @@ class SqlDelightBackupRestorer(
     /**
      * Per-row last-write-wins on the item's stamp, like every other row here. A
      * restored item is written dirty so the next sync carries it to the account, and
-     * a local tombstone newer than the file keeps the item removed.
+     * a local tombstone newer than the file keeps the item removed, and a tombstone
+     * in the file removes an older live item here (#1070).
      */
     private suspend fun restoreTasteProfileItem(row: TasteProfileItemExport): Boolean {
         val local = database.tasteProfileQueries.selectById(row.id).awaitAsOneOrNull()
@@ -214,7 +225,7 @@ class SqlDelightBackupRestorer(
             label = row.label,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -228,7 +239,7 @@ class SqlDelightBackupRestorer(
             createdAtEpochMs = row.createdAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }
@@ -242,7 +253,7 @@ class SqlDelightBackupRestorer(
             addedAtEpochMs = row.addedAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
-            deleted = false,
+            deleted = row.deleted,
         )
         return true
     }

@@ -38,9 +38,6 @@ class AppSettingsFeatureFlags(
     private val clock: AppClock,
 ) : FeatureFlags {
 
-    // Same seed as the other settings-path wrappers. A row another module creates first gets the compiled default instead (#853).
-    private val rowSeeder = AppSettingsRowSeeder(queries, remoteConfig, dispatchers)
-
     override val triageControlScheme: Flow<TriageControlScheme> = settings()
         .map { row -> TriageControlScheme.fromStored(row?.triageControlScheme) }
 
@@ -66,6 +63,9 @@ class AppSettingsFeatureFlags(
     // Off only when the row is missing would hide the prompt from a person who never turned it off; the column's own
     // DEFAULT is on, and so is this fallback, so a read that loses a race with `ensureRow` shows the same answer.
     override val completionPromptEnabled: Flow<Boolean> = settings().map { row -> row?.completionPromptEnabled ?: true }
+
+    // Off when the row is missing: specials are not counted until the person asks, so a race with `ensureRow` must not count them.
+    override val countSpecialsTowardProgress: Flow<Boolean> = settings().map { row -> row?.countSpecialsTowardProgress ?: false }
 
     // Not a column: served to every install, so nothing local can write it.
     override val byokEnabled: Flow<Boolean> = remoteConfig.values.map { it.byokEnabled }.distinctUntilChanged()
@@ -120,6 +120,12 @@ class AppSettingsFeatureFlags(
         Unit
     }
 
+    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = withContext(dispatchers.io) {
+        ensureRow()
+        queries.updateCountSpecialsTowardProgress(enabled)
+        Unit
+    }
+
     // The motion flags default to true when the row is somehow missing: the
     // app has always animated, and a read that loses a race with `ensureRow`
     // must not look like the user asked for motion to stop.
@@ -128,5 +134,5 @@ class AppSettingsFeatureFlags(
         .mapToOneOrNull(dispatchers.io)
         .onStart { ensureRow() }
 
-    private suspend fun ensureRow() = rowSeeder.ensureRow()
+    private suspend fun ensureRow() = withContext(dispatchers.io) { queries.ensureRow() }
 }

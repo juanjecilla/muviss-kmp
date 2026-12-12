@@ -10,6 +10,8 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.collection.api.LibraryPresence
+import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -61,6 +63,7 @@ import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -136,6 +139,8 @@ internal class FakeFeatureFlags(
     }
 
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
+    override val countSpecialsTowardProgress: Flow<Boolean> = MutableStateFlow(false)
+    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
 
     override suspend fun setSyncAutomatically(enabled: Boolean) {
         autoSync.value = enabled
@@ -229,16 +234,44 @@ internal class FakeCollectionApi : CollectionApi {
     val added = mutableListOf<MediaId>()
     val removed = mutableListOf<MediaId>()
 
-    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = MutableStateFlow(null)
+    /** Each add that makes a new entry stamps it, so undo can tell the entry the verdict made from a later one (#902). */
+    private var nextAddedAt = 1_000L
+
+    override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = summaries.map { all ->
+        all.firstOrNull { it.mediaId == mediaId }?.let { CollectionMembership(it.mediaId, favorite = false) }
+    }
 
     override fun observeSummaries(): Flow<List<CollectionSummary>> = summaries
 
+    override suspend fun presence(mediaId: MediaId): LibraryPresence {
+        summaries.value.firstOrNull { it.mediaId == mediaId }?.let { return LibraryPresence(LibraryState.SAVED, it.addedAtEpochMs) }
+        return LibraryPresence(if (mediaId in removed) LibraryState.REMOVED else LibraryState.ABSENT, null)
+    }
+
     override suspend fun add(details: MediaDetails) {
         added += details.id
+        if (summaries.value.none { it.mediaId == details.id }) {
+            summaries.value = summaries.value + CollectionSummary(
+                mediaId = details.id,
+                title = details.summary.title,
+                posterUrl = details.summary.posterUrl,
+                status = WatchStatus.NOT_STARTED,
+                addedAtEpochMs = nextAddedAt++,
+            )
+        }
     }
 
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
+        summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
+    }
+
+    /** Mirrors the real conditional delete (#1213): removes the live entry only while its added-at stamp still matches. */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+        val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
+        if (current.addedAtEpochMs != addedAtEpochMs) return false
+        remove(mediaId)
+        return true
     }
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
@@ -279,12 +312,14 @@ internal class FakeProgressApi : ProgressApi {
     override suspend fun recordPlay(episodeId: EpisodeId) = Unit
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = Unit
     override suspend fun clearPlays(episodeId: EpisodeId) = Unit
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) = Unit
+    override suspend fun removePlay(playId: String) = Unit
     override suspend fun markSeasonAiredSeen(season: Season, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun markShowAiredSeen(seasons: List<Season>, todayEpochDay: Long): List<EpisodeId> = emptyList()
     override suspend fun unmarkSeason(season: Season) = Unit
     override suspend fun unmarkShow(seasons: List<Season>) = Unit
     override suspend fun undoBulkMark(episodeIds: List<EpisodeId>) = Unit
-    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = Unit
+    override suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId) = emptyList<EpisodeId>()
 
     override suspend fun markAllAiredSeen(seasons: List<Season>, todayEpochDay: Long) {
         markedAllAired += todayEpochDay

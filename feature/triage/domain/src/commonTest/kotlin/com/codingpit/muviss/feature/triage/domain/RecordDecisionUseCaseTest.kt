@@ -5,14 +5,24 @@ import com.codingpit.muviss.core.model.WatchStatusCalculator
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.MediaDetails
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RecordDecisionUseCaseTest {
@@ -36,8 +46,9 @@ class RecordDecisionUseCaseTest {
         val collection: FakeCollectionApi = FakeCollectionApi(),
         val progress: FakeProgressApi = FakeProgressApi(),
         val details: FakeTriageDetailsSource,
+        countSpecials: Flow<Boolean> = flowOf(false),
     ) {
-        val useCase = RecordDecisionUseCase(repository, collection, progress, details, FakeClock(NOW_EPOCH_MS))
+        val useCase = RecordDecisionUseCase(repository, collection, progress, details, FakeClock(NOW_EPOCH_MS), countSpecials)
     }
 
     private fun harness(failure: Throwable? = null) = Harness(
@@ -50,6 +61,80 @@ class RecordDecisionUseCaseTest {
             failure = failure,
         ),
     )
+
+    // --- caught up and the "Count specials" setting (#948) ---
+
+    private val withSpecials = show("1401", "Doctor Who")
+    private val specialsDetails = tvDetails(
+        summary = withSpecials,
+        seasons = listOf(
+            0 to listOf(TODAY_EPOCH_DAY - 40, TODAY_EPOCH_DAY + 60),
+            1 to listOf(TODAY_EPOCH_DAY - 30, TODAY_EPOCH_DAY - 23, TODAY_EPOCH_DAY + 4),
+        ),
+    )
+
+    private fun specialsHarness(countSpecials: Boolean) = Harness(
+        details = FakeTriageDetailsSource(byId = mapOf(withSpecials.id to specialsDetails)),
+        countSpecials = flowOf(countSpecials),
+    )
+
+    @Test
+    fun caught_up_with_specials_counted_ticks_every_aired_special_and_regular_episode() = runTest {
+        val h = specialsHarness(countSpecials = true)
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(withSpecials.id, 0, 1), EpisodeId(withSpecials.id, 1, 1), EpisodeId(withSpecials.id, 1, 2)),
+            h.progress.seen.value,
+        )
+    }
+
+    @Test
+    fun caught_up_with_specials_counted_never_ticks_an_undated_special() = runTest {
+        // S0E2 has no air date yet, so it is not aired; ticking it would push seen past aired (ADR 0005).
+        val undated = show("1402", "Undated Special")
+        val details = tvDetails(
+            summary = undated,
+            seasons = listOf(0 to listOf(TODAY_EPOCH_DAY - 40, null), 1 to listOf(TODAY_EPOCH_DAY - 30)),
+        )
+        val h = Harness(
+            details = FakeTriageDetailsSource(byId = mapOf(undated.id to details)),
+            countSpecials = flowOf(true),
+        )
+
+        h.useCase(undated, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(undated.id, 0, 1), EpisodeId(undated.id, 1, 1)),
+            h.progress.seen.value,
+        )
+        assertFalse(EpisodeId(undated.id, 0, 2) in h.progress.seen.value)
+    }
+
+    @Test
+    fun caught_up_with_specials_not_counted_leaves_aired_specials_unseen() = runTest {
+        val h = specialsHarness(countSpecials = false)
+
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(withSpecials.id, 1, 1), EpisodeId(withSpecials.id, 1, 2)),
+            h.progress.seen.value,
+        )
+    }
+
+    @Test
+    fun undo_of_caught_up_with_specials_counted_reverses_the_specials_too() = runTest {
+        val h = specialsHarness(countSpecials = true)
+        h.useCase(withSpecials, TriageVerdict.CAUGHT_UP).getOrThrow()
+        assertTrue(EpisodeId(withSpecials.id, 0, 1) in h.progress.seen.value)
+
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(withSpecials.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptySet(), h.progress.seen.value, "the special's viewing is taken back with the regular ones")
+        assertEquals(emptyMap(), h.repository.decisions.value)
+    }
 
     // --- SKIP ---
 
@@ -144,8 +229,11 @@ class RecordDecisionUseCaseTest {
 
         h.useCase(ongoingShow, TriageVerdict.CAUGHT_UP).getOrThrow()
 
-        assertEquals(1, h.progress.markedAllAired.size)
-        assertEquals(TODAY_EPOCH_DAY, h.progress.markedAllAired.single().second)
+        // Exactly the aired episodes are ticked (EpisodeOrdering.airedBy), the unaired one is not.
+        assertEquals(
+            com.codingpit.muviss.feature.progress.api.EpisodeOrdering.airedBy(ongoingDetails.seasons, TODAY_EPOCH_DAY).toSet(),
+            h.progress.seen.value,
+        )
         // Two of three episodes have aired: all aired seen, production ongoing.
         assertEquals(WatchStatus.WATCHED, deriveFor(ongoingDetails, seen = 2))
     }
@@ -165,9 +253,36 @@ class RecordDecisionUseCaseTest {
 
         h.useCase(film, TriageVerdict.CAUGHT_UP).getOrThrow()
 
-        assertEquals(listOf(film.id), h.progress.moviesWatched)
-        assertEquals(emptyList(), h.progress.markedAllAired)
+        assertEquals(setOf(EpisodeId.forMovie(film.id)), h.progress.seen.value)
         assertEquals(WatchStatus.WATCHED, deriveFor(movieDetails(film), seen = 1))
+    }
+
+    @Test
+    fun caught_up_never_ticks_an_aired_special_and_records_no_play_for_one() = runTest {
+        // ADR 0038: triage ticks regular seasons only, so a special stays unseen and its viewing is never recorded.
+        val withSpecial = show("1401", "Doctor Who")
+        val details = tvDetails(
+            summary = withSpecial,
+            seasons = listOf(
+                0 to listOf(TODAY_EPOCH_DAY - 40),
+                1 to listOf(TODAY_EPOCH_DAY - 30, TODAY_EPOCH_DAY - 23, TODAY_EPOCH_DAY + 4),
+            ),
+        )
+        val h = Harness(details = FakeTriageDetailsSource(byId = mapOf(withSpecial.id to details)))
+
+        h.useCase(withSpecial, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(
+            setOf(EpisodeId(withSpecial.id, 1, 1), EpisodeId(withSpecial.id, 1, 2)),
+            h.progress.seen.value,
+        )
+        assertEquals(
+            listOf(
+                com.codingpit.muviss.feature.progress.api.EpisodePlay.idOf(EpisodeId(withSpecial.id, 1, 1), NOW_EPOCH_MS),
+                com.codingpit.muviss.feature.progress.api.EpisodePlay.idOf(EpisodeId(withSpecial.id, 1, 2), NOW_EPOCH_MS),
+            ),
+            h.repository.decisions.value.getValue(withSpecial.id).tickedPlayIds,
+        )
     }
 
     // --- failure handling ---
@@ -213,6 +328,29 @@ class RecordDecisionUseCaseTest {
         assertTrue(h.repository.decisions.value.values.all { it.resolved })
     }
 
+    // --- the add, the claim and the ticks are one transaction (#1076) ---
+    // Atomicity needs a real database: the rollback is SQLite's, so it is tested in triage's data module against
+    // triggers that fail each write (RecordDecisionAtomicityTest). This fake only records that the verdict wrote inside
+    // one transaction, the structure the atomicity rests on.
+
+    @Test
+    fun a_verdict_writes_its_add_claim_and_ticks_inside_one_transaction() = runTest {
+        val h = harness()
+
+        assertTrue(h.useCase(endedShow, TriageVerdict.CAUGHT_UP).isSuccess)
+
+        assertEquals(1, h.progress.transactions, "the add, the claim and the ticks share one transaction")
+    }
+
+    @Test
+    fun a_skip_opens_no_transaction_because_it_writes_no_library_entry() = runTest {
+        val h = harness()
+
+        h.useCase(endedShow, TriageVerdict.SKIP)
+
+        assertEquals(0, h.progress.transactions)
+    }
+
     // --- undo ---
 
     @Test
@@ -223,7 +361,8 @@ class RecordDecisionUseCaseTest {
         UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
 
         assertEquals(listOf(endedShow.id), h.collection.removed)
-        assertEquals(listOf(endedShow.id), h.progress.cleared)
+        assertEquals(emptySet(), h.progress.seen.value, "the verdict's ticks are taken back")
+        assertEquals(emptyList(), h.progress.cleared, "undo takes back viewings, never the whole title")
         assertEquals(emptyMap(), h.repository.decisions.value)
     }
 
@@ -275,7 +414,7 @@ class RecordDecisionUseCaseTest {
         UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
 
         assertEquals(listOf(endedShow.id), h.collection.removed)
-        assertEquals(listOf(endedShow.id), h.progress.cleared)
+        assertEquals(emptyList(), h.progress.cleared, "undo takes back viewings, never the whole title")
     }
 
     @Test
@@ -288,18 +427,50 @@ class RecordDecisionUseCaseTest {
     }
 
     @Test
-    fun a_retry_keeps_the_claim_the_first_attempt_recorded() = runTest {
+    fun a_retry_retires_a_pre_stamp_claim_when_an_entry_is_already_there() = runTest {
         val h = harness()
-        // The first attempt recorded its claim before its side effects failed. The
-        // retry adds the entry itself, so re-reading the library would now say "already there".
+        // A claim recorded before the stamp column (#1058): it names no entry, so a present entry cannot be proven to be
+        // the one it made. The retry retires it, and undo leaves the entry alone.
+        h.repository.record(
+            TriageDecision.of(endedShow, TriageVerdict.CAUGHT_UP, NOW_EPOCH_MS, resolved = false, createdEntry = true),
+        )
+        h.collection.add(endedDetails)
+
+        h.useCase.retry(h.repository.decisions.value.getValue(endedShow.id)).getOrThrow()
+        assertFalse(h.repository.decisions.value.getValue(endedShow.id).createdEntry, "the retry retires a pre-stamp claim")
+        UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
+
+        assertEquals(emptyList(), h.collection.removed)
+    }
+
+    @Test
+    fun a_pre_stamp_claim_retried_with_no_entry_present_claims_the_entry_its_add_makes() = runTest {
+        val h = harness()
+        // A row written before the stamp column, and the entry it named is gone: the retry's add makes it now.
         h.repository.record(
             TriageDecision.of(endedShow, TriageVerdict.CAUGHT_UP, NOW_EPOCH_MS, resolved = false, createdEntry = true),
         )
 
         h.useCase.retry(h.repository.decisions.value.getValue(endedShow.id)).getOrThrow()
-        UndoDecisionUseCase(h.repository, h.collection, h.progress)(endedShow.id, TriageVerdict.CAUGHT_UP)
 
-        assertEquals(listOf(endedShow.id), h.collection.removed)
+        val retried = h.repository.decisions.value.getValue(endedShow.id)
+        assertTrue(retried.createdEntry, "an add that makes the entry keeps the claim")
+        assertNotNull(retried.entryAddedAtEpochMs)
+    }
+
+    @Test
+    fun a_retry_keeps_a_stamped_claim_the_first_attempt_recorded() = runTest {
+        val h = harness()
+        // The first attempt's add made the entry and stamped it. The retry finds that entry still there, so the
+        // claim, and the stamp it carries, stay as they were.
+        h.useCase(endedShow, TriageVerdict.CAUGHT_UP).getOrThrow()
+        val first = h.repository.decisions.value.getValue(endedShow.id)
+        assertNotNull(first.entryAddedAtEpochMs)
+        h.useCase.retry(first).getOrThrow()
+
+        val retried = h.repository.decisions.value.getValue(endedShow.id)
+        assertTrue(retried.createdEntry, "the retry keeps a stamped claim")
+        assertEquals(first.entryAddedAtEpochMs, retried.entryAddedAtEpochMs)
     }
 
     @Test

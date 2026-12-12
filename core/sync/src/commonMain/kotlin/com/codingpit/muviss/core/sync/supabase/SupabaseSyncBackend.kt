@@ -10,6 +10,7 @@ import com.codingpit.muviss.core.sync.MediaListChange
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.PULL_PAGE_ROWS
 import com.codingpit.muviss.core.sync.PUSH_CHUNK_ROWS
+import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
@@ -19,6 +20,7 @@ import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncTable
+import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.sync.TasteProfileItemChange
 import com.codingpit.muviss.core.sync.TriageDecisionChange
 import com.codingpit.muviss.core.sync.TriageSnoozeChange
@@ -26,12 +28,14 @@ import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.SupabaseCompanionBackend
 import com.codingpit.muviss.core.sync.newPkcePair
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 
 /**
@@ -60,6 +64,7 @@ internal class SupabaseSyncBackend(
 
     private val auth = SupabaseAuthClient(client, baseUrl, anonKey)
     private val postgrest = SupabasePostgrestClient(client, baseUrl, anonKey)
+    private val functions = SupabaseFunctionsClient(client, baseUrl, anonKey)
 
     /**
      * Co-watch's backend over this one's PostgREST client and tokens (EPIC 41).
@@ -74,6 +79,9 @@ internal class SupabaseSyncBackend(
     private val sessionState = MutableStateFlow<SyncSession?>(null)
     private val restoreMutex = Mutex()
     private val refreshMutex = Mutex()
+
+    /** Test checkpoint: runs when a sign-out or a confirmed deletion finds a renewal holding [refreshMutex] and waits for it. */
+    internal var onClearWaitingForRefresh: () -> Unit = {}
     private var restored = false
 
     /** The PKCE verifier for the OAuth attempt currently in flight, if any. See [beginOAuth]. */
@@ -111,11 +119,24 @@ internal class SupabaseSyncBackend(
 
     // Under the refresh lock: a refresh already in flight would otherwise finish after this and
     // persist() its new session, signing the device back in after the person chose to leave (#645).
-    override suspend fun signOut() = refreshMutex.withLock {
+    override suspend fun signOut() = withRefreshLockToClear {
         ensureRestored()
         sessionState.value?.let { current -> runCatching { auth.signOut(current.accessToken) } }
         sessionState.value = null
         sessionStore.clear()
+    }
+
+    /** [refreshMutex] for a session clear, telling [onClearWaitingForRefresh] when a renewal holds it. */
+    private suspend fun withRefreshLockToClear(block: suspend () -> Unit) {
+        if (!refreshMutex.tryLock()) {
+            onClearWaitingForRefresh()
+            refreshMutex.lock()
+        }
+        try {
+            block()
+        } finally {
+            refreshMutex.unlock()
+        }
     }
 
     /**
@@ -136,9 +157,21 @@ internal class SupabaseSyncBackend(
         pushRows(TABLE_DISPLAY_PREFERENCES, changes.displayPreferences, DisplayPreferencesChange.serializer())
     }
 
+    /**
+     * A row-level-security refusal is surfaced as [SyncWriteRefusedException]
+     * rather than a plain HTTP failure: since ADR 0019 it is what the server
+     * answers a push from a token without a live `sync_until` claim, which the
+     * engine shows as the paywall. Whether this particular refusal *was* that
+     * is the engine's to decide (see [SyncWriteRefusedException]).
+     */
     private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) {
         rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
-            withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
+            try {
+                withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
+            } catch (refused: SupabaseHttpException) {
+                if (refused.isRowLevelSecurityRefusal) throw SyncWriteRefusedException(refused)
+                throw refused
+            }
         }
     }
 
@@ -164,6 +197,66 @@ internal class SupabaseSyncBackend(
                 SyncTable.DISPLAY_PREFERENCES -> drain(RemoteTable(table, TABLE_DISPLAY_PREFERENCES, DisplayPreferencesChange.serializer()) { SyncChangeSet(displayPreferences = it) }, start, onPage)
             }
         }
+    }
+
+    /** The token's `sync_until` claim (ADR 0019); see [syncUntilClaimEpochMs] for why reading it unverified is enough. */
+    override suspend fun syncGrantedUntil(): Long? {
+        ensureRestored()
+        val current = sessionState.value ?: return null
+        // A token past its expiry grants nothing, whatever its claim: the server rejects it before
+        // reading the claim, and its renewal may carry none. Only actual expiry counts here, not the
+        // renewal leeway: a token close to expiry is still honoured (the check after a pull relies on
+        // that), and renewing early before a discard or merge is the engine's job.
+        val expiresAt = current.expiresAtEpochMs
+        if (expiresAt != null && clock.nowEpochMs() >= expiresAt) return null
+        return syncUntilClaimEpochMs(current.accessToken)
+    }
+
+    override suspend fun refreshSession(): Result<SyncSession> = runCatching {
+        ensureRestored()
+        val current = sessionState.value ?: error("Sync attempted while signed out")
+        renewSession(replacing = current.accessToken)
+    }
+
+    override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = runCatching {
+        val row = withAccessToken { token -> postgrest.selectEntitlement(token) } ?: return@runCatching null
+        val expiresAt = row.expiresAt?.let { raw -> parseInstantEpochMs(raw) ?: error("entitlement.expires_at is not an ISO-8601 instant") }
+        ServerEntitlement(active = row.active, expiresAtEpochMs = expiresAt)
+    }
+
+    /**
+     * Deletes [accountId], then forgets the session **locally only**, and only
+     * if it is still that account's. No `/logout`: the user and its sessions are
+     * already gone server-side, and the access token (valid for up to an hour
+     * longer) now addresses rows that no longer exist — a push with it would be
+     * a 409 on the missing user.
+     *
+     * The clear waits for the refresh lock, as [signOut] does (#645): a renewal
+     * already in flight would otherwise land after it and save the deleted
+     * account's credentials again. Only the clear: a 401 on the call renews the
+     * session once through [renewSession], which takes the same lock (and, if
+     * the refresh token is rejected, clears the session and fails).
+     */
+    override suspend fun deleteAccount(accountId: String): Result<Unit> = runCatching {
+        // Not withAccessToken: its 401 retry takes whatever session is stored by then, and a sign-in
+        // while the first request was out would make the retry delete that other account. Every
+        // request here carries the account that asked, and the session is cleared only if it is
+        // still that account's.
+        val token = requireAccessToken()
+        val account = sessionState.value?.takeIf { it.accessToken == token }?.userId ?: error(ACCOUNT_CHANGED_DURING_DELETION)
+        // The engine checked the account before calling in, but a sign-in can land in between.
+        check(account == accountId) { ACCOUNT_CHANGED_DURING_DELETION }
+        try {
+            functions.deleteAccount(token)
+        } catch (e: SupabaseHttpException) {
+            if (e.status != HTTP_UNAUTHORIZED) throw e
+            val renewed = renewSession(replacing = token)
+            check(renewed.userId == account) { ACCOUNT_CHANGED_DURING_DELETION }
+            functions.deleteAccount(renewed.accessToken)
+        }
+        // The server has deleted the account: a cancellation from here on must not turn that into a
+        // failure, or the engine skips erasing the library and recording its owner.
+        withContext(NonCancellable) { withRefreshLockToClear { if (sessionState.value?.userId == account) clearSession() } }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */
@@ -216,8 +309,9 @@ internal class SupabaseSyncBackend(
      * sync alive, since Supabase tokens last about an hour; the reactive
      * half covers the cases the expiry stamp cannot predict — a device clock
      * that is wrong, or a token revoked server-side before its time. Retrying
-     * is safe because both callers are idempotent: PostgREST upserts
-     * `merge-duplicates`, and a pull is a read.
+     * is safe because every caller is idempotent: PostgREST upserts
+     * `merge-duplicates`, a pull is a read, and a second `delete-account` for a
+     * user the first one already deleted is a 401 rather than a second delete.
      */
     override suspend fun <T> withAccessToken(block: suspend (String) -> T): T {
         val token = requireAccessToken()
@@ -225,7 +319,7 @@ internal class SupabaseSyncBackend(
             block(token)
         } catch (e: SupabaseHttpException) {
             if (e.status != HTTP_UNAUTHORIZED) throw e
-            block(refreshSession().accessToken)
+            block(renewSession(replacing = token).accessToken)
         }
     }
 
@@ -234,7 +328,7 @@ internal class SupabaseSyncBackend(
         val current = sessionState.value ?: error("Sync attempted while signed out")
         val expiresAt = current.expiresAtEpochMs ?: return current.accessToken
         if (clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return current.accessToken
-        return refreshSession().accessToken
+        return renewSession(replacing = current.accessToken).accessToken
     }
 
     /**
@@ -248,13 +342,20 @@ internal class SupabaseSyncBackend(
      * turned every stretch offline into a forced re-login — the more often
      * sync runs unattended, the more often that would have fired. The session
      * stays, the error propagates, and the next attempt tries again.
+     *
+     * [replacing] is the access token the caller found wanting. If the session
+     * no longer holds it, another caller renewed it while this one waited on
+     * the lock, and the result is reused rather than spending a second refresh
+     * token. Keying that off the token rather than the expiry stamp is what
+     * lets a *reactive* renewal happen at all: a 401 on a token with time left
+     * (revoked early, a wrong device clock) or a token minted before a purchase
+     * (ADR 0019) has a perfectly good expiry, and the stamp-based check this
+     * replaced returned the same rejected token straight back.
      */
-    private suspend fun refreshSession(): SyncSession = refreshMutex.withLock {
+    private suspend fun renewSession(replacing: String): SyncSession = refreshMutex.withLock {
         ensureRestored()
         val current = sessionState.value ?: error("Sync attempted while signed out")
-        // Another caller may have refreshed while this one waited on the lock.
-        val expiresAt = current.expiresAtEpochMs
-        if (expiresAt != null && clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return@withLock current
+        if (current.accessToken != replacing) return@withLock current
         val refreshToken = current.refreshToken
         if (refreshToken == null) {
             clearSession()
@@ -284,9 +385,16 @@ internal class SupabaseSyncBackend(
     }
 
     private suspend fun persist(session: SyncSession) {
-        sessionState.value = session
-        sessionStore.save(session)
-        restored = true
+        // Saved before it is published: a collector that restarts on new credentials (the entitlement
+        // flow's mapLatest) may be the very caller renewing, and publishing first would cancel this
+        // save, leaving the store with a refresh token the rotation already spent. Published even if
+        // the save fails, so the running process keeps the live session.
+        try {
+            sessionStore.save(session)
+        } finally {
+            sessionState.value = session
+            restored = true
+        }
     }
 
     private fun GoTrueSessionDto.toSession(): SyncSession = SyncSession(
@@ -312,6 +420,8 @@ internal class SupabaseSyncBackend(
 
         /** Refresh a minute early rather than at the stroke of expiry, so a request in flight cannot age out mid-round-trip. */
         const val REFRESH_LEEWAY_MS = 60_000L
+
+        const val ACCOUNT_CHANGED_DURING_DELETION = "The signed-in account changed while its deletion was in progress"
     }
 }
 
