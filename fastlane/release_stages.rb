@@ -317,17 +317,20 @@ module ReleaseStages
   # nobody can tell which stage that version is in until it is fixed.
   def plan(open:, issues:)
     stages = {}
+    states = {}
     adopt = []
     unreadable = []
     unreadable_slots = []
     open.each do |version|
       issue = issues.find { |i| i["title"] == title(version) }
       begin
-        stage = issue && stage_of(issue["body"])
+        state = issue && parse(issue["body"])
       rescue JSON::ParserError
         unreadable << version
         next
       end
+      stage = state && state.fetch("stage", nil)
+      states[version] = state
       # #1338: a hand-edited slot that is not a date reads as "no match" in cut_in_slot, so the slot would look uncut.
       # Nothing else reads it, so the train holds on it here, the same way it holds on an unreadable marker.
       if issue && unreadable_slot?(issue["body"])
@@ -350,8 +353,23 @@ module ReleaseStages
     unreadable_slots.each do |version|
       reasons << "the slot in issue \"#{title(version)}\" is not a real YYYY-MM-DD: fix it so the train knows which slot #{version} was cut for"
     end
+    # #1251: a version past internal whose marker has a date that does not read is held by its own promote step
+    # (unreadable_dates_reason), which nothing else reports. The train names it here, with the issue and the field,
+    # so the stagger plan shows why nothing ships. A version still in internal is already named by the hold above.
+    unreadable_dates = []
+    open.each do |version|
+      next unless stages[version] && stages[version] != INTERNAL
+
+      fields = unreadable_dates(states[version], PLAY_DATE_KEYS + IOS_DATE_KEYS)
+      next if fields.empty?
+
+      unreadable_dates << version
+      reasons << "the marker in issue \"#{title(version)}\" has a date that is not a real YYYY-MM-DD: #{fields.join(', ')}: " \
+                 "fix it so the train knows when #{version} is due"
+    end
     hold = reasons.empty? ? nil : reasons.join("; ")
-    { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable + unreadable_slots }
+    { "hold" => hold, "adopt" => adopt, "stages" => stages, "unreadable" => unreadable + unreadable_slots,
+      "unreadable_dates" => unreadable_dates }
   end
 
   # A `slot` that is set (not nil) and does not read as a date. An absent or null slot is not unreadable: it is
