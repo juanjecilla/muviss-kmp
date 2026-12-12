@@ -4,19 +4,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -25,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.ErrorState
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.component.PosterCard
 import com.codingpit.muviss.core.designsystem.component.posterGridCells
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
@@ -33,7 +32,6 @@ import com.codingpit.muviss.core.designsystem.text.resolveAsync
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.collection.domain.MediaListItem
 import com.codingpit.muviss.feature.collection.ui.generated.resources.Res
-import com.codingpit.muviss.feature.collection.ui.generated.resources.action_back
 import com.codingpit.muviss.feature.collection.ui.generated.resources.action_remove
 import com.codingpit.muviss.feature.collection.ui.generated.resources.list_contents_empty_body
 import com.codingpit.muviss.feature.collection.ui.generated.resources.list_contents_empty_title
@@ -57,16 +55,9 @@ fun ListContentsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(name) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.action_back))
-                    }
-                },
-            )
-        },
+        // ScreenInsets already pads the NavHost; see MuvissTopBar.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { MuvissTopBar(title = name, onBack = onBack) },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             when {
