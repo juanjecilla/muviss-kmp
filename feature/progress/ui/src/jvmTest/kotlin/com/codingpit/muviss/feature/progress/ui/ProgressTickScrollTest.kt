@@ -102,6 +102,7 @@ class ProgressTickScrollTest {
     }
 
     private fun ComposeUiTest.tick(show: Int) {
+        waitForIdle()
         mainClock.autoAdvance = false
         onNodeWithContentDescription("Mark Show $show next episode watched").performClick()
         mainClock.advanceTimeBy(2_000)
