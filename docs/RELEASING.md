@@ -530,9 +530,15 @@ so a hotfix cut now could never reach users through internal.
   `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
   `release_promote.rb` records nothing for it.
 - **A hotfix replaces a staged release.** When production has a release staged,
-  the hotfix takes it over at that release's fraction, and `release.yml` closes
-  the replaced version's issue as superseded (`record-superseded`), keeping the
-  iOS wait as `complete` does. With nothing staged the hotfix ships at 100%.
+  the hotfix takes it over at that release's fraction. The upload lane marks the
+  replaced version's issue before the upload (`mark-superseding`), and after
+  production holds the hotfix, whether it uploaded or found it already there, it
+  finalizes every issue marked by that version (`finalize-superseded`): the issue
+  closes as superseded, keeping the iOS wait as `complete` does. Each step checks
+  the end state, so rerunning the promote job finishes an interrupted supersede.
+  The promote job shares the `play-promote` group with the ramp, so a staged
+  fraction cannot move between the read and the upload. With nothing staged the
+  hotfix ships at 100%.
 - **A candidate at 20% is replaced** when the next version's Sunday step promotes
   beta to production. The fix must be forward-merged into every newer
   `release/*` branch before then (`release-forward.yml`, #573); an open forward

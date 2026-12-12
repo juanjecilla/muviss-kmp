@@ -78,8 +78,20 @@ class FakeGitHub
 
   def update_issue(number, body)
     @calls << [:update_issue, number]
+    raise_injected(:update_issue)
     fire_foreign_write
     @issues.find { |i| i["number"] == number }["body"] = body
+  end
+
+  # One-shot failure injection: the next call to `op` raises before it changes anything, as a
+  # step that was killed or failed would.
+  def fail_once(op, error = RuntimeError.new("injected: #{op}"))
+    (@fail_once ||= {})[op] = error
+  end
+
+  def raise_injected(op)
+    error = (@fail_once ||= {}).delete(op)
+    raise error if error
   end
 
   def fire_foreign_write
@@ -89,10 +101,12 @@ class FakeGitHub
 
   def comment(number, body)
     @calls << [:comment, number, body]
+    raise_injected(:comment)
   end
 
   def close_issue(number, body)
     @calls << [:close_issue, number, body]
+    raise_injected(:close_issue)
     issue = @issues.find { |i| i["number"] == number }
     issue["closed"] = true
     issue["state"] = "CLOSED"
@@ -1213,6 +1227,7 @@ class ReleasePromotionTest < Minitest::Test
   def test_superseding_a_release_already_done_records_nothing
     @github.issues.clear
     add_version("1.8.0", "done", "completed_on" => "2026-10-20")
+    issue_for("1.8.0")["state"] = "closed"
     supersede("1.8.0", "1.8.1")
     assert_includes @out.string, "already done"
     assert_empty @github.calls.select { |c| c.first == :close_issue }
@@ -1221,5 +1236,112 @@ class ReleasePromotionTest < Minitest::Test
   def test_superseding_a_version_with_no_issue_records_nothing
     supersede("9.9.9", "9.9.10")
     assert_includes @out.string, "no release issue for 9.9.9"
+  end
+
+  # ---- the supersede path from every partial state (CodeRabbit round 2, #1518) -------------
+  # A hotfix's lane runs mark-superseding, the upload, then finalize-superseded. A kill can land
+  # between any two of those, or inside either command, and a rerun is a fresh process with only
+  # the GitHub state to go on. Each test starts from one such state and checks the end state.
+
+  def mark(version, by)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).mark_superseding(version, by)
+  end
+
+  def finalize(by)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).finalize_superseded(by)
+  end
+
+  def closes
+    @github.calls.count { |c| c.first == :close_issue }
+  end
+
+  def test_killed_after_the_mark_before_any_upload_changes_nothing_visible
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    issue = issue_for("1.8.0")
+    refute issue["closed"], "a mark alone closes nothing"
+    assert_equal "production", ReleaseStages.stage_of(issue["body"])
+    assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseding"]
+    assert_equal 0, closes
+  end
+
+  def test_a_noop_rerun_after_an_upload_that_was_killed_before_finalize_still_closes
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    # The upload landed; the process died before finalize. The rerun is a noop: finalize only.
+    finalize("1.8.1")
+    issue = issue_for("1.8.0")
+    assert issue["closed"]
+    assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseded_by"]
+    assert_equal 1, closes
+  end
+
+  def test_a_close_that_fails_after_the_save_is_finished_by_the_rerun
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { finalize("1.8.1") }
+    issue = issue_for("1.8.0")
+    assert_equal "done", ReleaseStages.stage_of(issue["body"]), "the save landed before the close failed"
+    refute issue["closed"]
+    finalize("1.8.1")
+    assert issue_for("1.8.0")["closed"], "the rerun closes the issue the earlier run saved as done"
+  end
+
+  def test_a_rerun_after_everything_finished_closes_nothing_more
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    finalize("1.8.1")
+    before = closes
+    finalize("1.8.1")
+    finalize("1.8.1")
+    assert_equal before, closes
+  end
+
+  def test_a_failed_save_leaves_the_mark_and_the_rerun_finishes_it
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    @github.fail_once(:update_issue)
+    assert_raises(RuntimeError) { finalize("1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "1.8.1", ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
+    finalize("1.8.1")
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_an_ios_held_supersede_stays_open_and_is_not_commented_twice
+    @github.issues.clear
+    ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08", "ios" => ios)
+    mark("1.8.0", "1.8.1")
+    finalize("1.8.1")
+    finalize("1.8.1")
+    refute issue_for("1.8.0")["closed"], "iOS keeps its own track"
+    assert_equal 1, @github.calls.count { |c| c.first == :comment && c[2].include?("still on its own track") }
+    assert_equal 0, closes
+  end
+
+  def test_a_marked_issue_is_finalized_only_by_the_version_that_marked_it
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    finalize("1.9.0")
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "production", ReleaseStages.stage_of(issue_for("1.8.0")["body"])
+  end
+
+  def test_an_open_done_issue_from_an_earlier_save_is_closed_by_record_superseded_too
+    @github.issues.clear
+    add_version("1.8.0", "done", "superseded_by" => "1.8.1")
+    issue_for("1.8.0")["state"] = "open"
+    supersede("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"], "DONE with the issue open is an interrupted close, not a finished one"
   end
 end

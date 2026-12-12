@@ -222,6 +222,7 @@ platform :android do
   lane :upload do |options|
     track = options[:track] || UI.user_error!("pass track:<internal|beta|production>")
     aab = options[:aab] || UI.user_error!("pass aab:<the candidate's .aab>")
+    by = options[:by]
     # Plain Ruby in a lane runs under fastlane/, so a repo-relative path (artifacts/x.aab)
     # is resolved against the repo root here, not against the working directory.
     aab_path = File.expand_path(aab, REPO_ROOT)
@@ -240,13 +241,23 @@ platform :android do
                UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
              end]
     end
+    # Read here, in the same run as the upload, and the caller holds the `play-promote` group
+    # for the whole run, so no ramp can move the fraction between this read and the upload.
     staged = track == "production" ? staged_production_release : nil
     decision = PlayTarget.decide(candidate: code, branch: options[:branch] || "release",
                                  track_codes: track_codes, override: track, fraction: rollout,
                                  production_staged: staged && staged[:fraction])
-    case decision[:action]
-    when :refuse then UI.user_error!(decision[:reason])
-    when :noop then UI.important(decision[:reason])
+    UI.user_error!(decision[:reason]) if decision[:action] == :refuse
+    # The release this upload displaces, identified before anything is sent (see mark-superseding).
+    displaced_code = staged && staged[:codes].max
+    displaced_code = nil if displaced_code == code
+    displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
+    if displaced
+      by = by || UI.user_error!("pass by:<the version this upload ships> to record what it displaces")
+      release_promote("mark-superseding", displaced, by)
+    end
+    if decision[:action] == :noop
+      UI.important(decision[:reason])
     else
       UI.message(decision[:reason])
       stage_changelogs!(code)
@@ -270,12 +281,9 @@ platform :android do
         skip_upload_images: !listing,
         skip_upload_screenshots: !listing,
       )
-      # The release this upload took over (#1521 reconciliation): its tag, so the caller
-      # can record it as superseded on its own release issue. Written only after the
-      # upload succeeded; an empty file means nothing was replaced.
-      replaced = staged && staged[:codes].max && PlayRollout.tag_for(staged[:codes].max)
-      File.write(ENV["REPLACED_RESULT_FILE"], "#{replaced}\n") if replaced && ENV["REPLACED_RESULT_FILE"]
     end
+    # Production holds `by` now (uploaded, or it already did): the release it displaced is done.
+    release_promote("finalize-superseded", by) if track == "production" && by
   end
 
   desc "Change the rollout fraction of the release already in production"
@@ -380,6 +388,12 @@ platform :android do
   # Read-only: the edit is opened and aborted, so nothing changes on Play.
   # The production release that is staged (inProgress or halted) now: its user fraction
   # and its versionCodes, or nil. Read-only: the edit is opened and aborted.
+  # release_promote.rb's supersede commands. A failure raises, so the lane fails and the
+  # pending mark it wrote stays for the next run to finish.
+  def release_promote(*args)
+    sh("ruby", File.expand_path("release_promote.rb", __dir__), *args)
+  end
+
   def staged_production_release
     require "supply"
     Supply.config = FastlaneCore::Configuration.create(
