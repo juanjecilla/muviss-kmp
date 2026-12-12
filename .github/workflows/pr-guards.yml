@@ -209,6 +209,10 @@ jobs:
       # least-privilege posture lives in the file and not in a repo setting.
       - name: Workflows declare permissions
         run: ruby scripts/ci/test/check_workflow_permissions_test.rb && ruby scripts/ci/check-workflow-permissions.rb
+      # shellcheck is preinstalled on ubuntu-24.04. Every CI script and its tests are checked, so a warning
+      # cannot accumulate unseen (#1308); the default severity is the one a reviewer runs locally.
+      - name: Shell scripts pass shellcheck (#1308)
+        run: find scripts/ci -name '*.sh' -print0 | xargs -0 -r shellcheck
       - name: Release scripts
         run: scripts/release/test/release-scripts-test.sh
       # The device scripts refuse the local stack before any call, and a failed
