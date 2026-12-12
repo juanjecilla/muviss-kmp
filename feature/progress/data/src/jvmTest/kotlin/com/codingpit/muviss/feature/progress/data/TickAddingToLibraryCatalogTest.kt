@@ -39,16 +39,22 @@ import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+
+private const val TIMEOUT_MS = 5_000L
 
 private class TickImmediate(d: CoroutineDispatcher) : AppDispatchers {
     override val default = d
@@ -56,11 +62,16 @@ private class TickImmediate(d: CoroutineDispatcher) : AppDispatchers {
 }
 
 /** A library that holds one state for the title and records what the tick did to it. */
-private class StubLibrary(var state: LibraryState) : CollectionApi {
+private class StubLibrary(var state: LibraryState, private val removedJustAfterRead: Boolean = false) : CollectionApi {
     val added = mutableListOf<MediaId>()
     var restores = 0
 
-    override suspend fun presence(mediaId: MediaId): LibraryPresence = LibraryPresence(state, null)
+    /** Answers the state it held when asked; with [removedJustAfterRead], a removal lands right after this answer (#1314). */
+    override suspend fun presence(mediaId: MediaId): LibraryPresence {
+        val answer = state
+        if (removedJustAfterRead && state == LibraryState.SAVED) state = LibraryState.REMOVED
+        return LibraryPresence(answer, null)
+    }
 
     override suspend fun add(details: MediaDetails) {
         added += details.summary.id
@@ -104,13 +115,14 @@ class TickAddingToLibraryCatalogTest {
         override suspend fun save(mediaId: MediaId, seasons: List<Season>) = error("catalog write failed")
     }
 
-    private class Rig(
-        clock: FakeClock,
+    /** Inner, so it reads the test's [clock]: one parameter fewer than detekt's LongParameterList allows. */
+    private inner class Rig(
         library: StubLibrary,
         source: EpisodeCatalogSource,
         saveFails: Boolean = false,
         erasures: DataEraseFence = DataEraseFence(),
         refresher: WidgetRefresher = NoOpWidgetRefresher,
+        status: ((MediaId) -> WatchStatus?)? = null,
     ) {
         val database = inMemoryDatabase()
         val repository = SqlDelightProgressRepository(
@@ -122,6 +134,7 @@ class TickAddingToLibraryCatalogTest {
         )
         val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, TickImmediate(UnconfinedTestDispatcher()), clock)
         val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), if (saveFails) SaveFailsStore(store) else store, erasures)
+        val detector = CompletionDetector(TitleStatusSource { id -> status?.invoke(id) })
         val tick = TickAddingToLibraryUseCase(
             repository,
             { library },
@@ -139,7 +152,7 @@ class TickAddingToLibraryCatalogTest {
                 recordPlay = RecordPlayUseCase(repository),
                 clock = clock,
             ),
-            CompletionDetector(TitleStatusSource { null }),
+            detector,
             cache,
         )
     }
@@ -151,7 +164,7 @@ class TickAddingToLibraryCatalogTest {
     @Test
     fun a_tick_publishes_the_displayed_catalog_to_what_is_next() = runTest {
         val library = StubLibrary(LibraryState.ABSENT)
-        val rig = Rig(clock, library, NoNetwork)
+        val rig = Rig(library, NoNetwork)
         // What's next loaded the show's older catalog first: two episodes.
         rig.store.save(show, listOf(season(2)))
         rig.cache.loadMissing(listOf(show))
@@ -168,7 +181,7 @@ class TickAddingToLibraryCatalogTest {
     @Test
     fun a_tick_keeps_the_episodes_a_refresh_stored_after_the_screen_loaded() = runTest {
         val library = StubLibrary(LibraryState.SAVED)
-        val rig = Rig(clock, library, NoNetwork)
+        val rig = Rig(library, NoNetwork)
         // Detail loaded two episodes; a background refresh then stored three.
         rig.store.save(show, listOf(season(3)))
         rig.cache.loadMissing(listOf(show))
@@ -182,7 +195,7 @@ class TickAddingToLibraryCatalogTest {
     @Test
     fun a_tick_adds_what_the_screen_shows_and_keeps_every_stored_episode_as_stored() = runTest {
         val library = StubLibrary(LibraryState.SAVED)
-        val rig = Rig(clock, library, NoNetwork)
+        val rig = Rig(library, NoNetwork)
         val storedE2 = episode(2).copy(name = "Stored", airDateEpochDay = today - 1)
         rig.store.save(show, listOf(Season(1, "S1", listOf(episode(1), storedE2))))
         // On screen: an older copy of E2, a new E3, and a season the store does not have yet.
@@ -201,7 +214,7 @@ class TickAddingToLibraryCatalogTest {
     @Test
     fun a_failed_catalog_publish_does_not_discard_the_committed_tick() = runTest {
         val library = StubLibrary(LibraryState.ABSENT)
-        val rig = Rig(clock, library, NoNetwork, saveFails = true)
+        val rig = Rig(library, NoNetwork, saveFails = true)
         val tick = EpisodeId(show, 1, 2)
 
         val result = checkNotNull(rig.tick(show, details(listOf(season(3))), LibraryTick.Single(tick))) { "the committed tick still returns its result" }
@@ -217,7 +230,7 @@ class TickAddingToLibraryCatalogTest {
         val library = StubLibrary(LibraryState.ABSENT)
         val erasures = DataEraseFence()
         // The widget refresh runs after the commit and before the publish, so Delete all data can land in that gap.
-        val rig = Rig(clock, library, NoNetwork, erasures = erasures, refresher = WidgetRefresher { erasures.erase { } })
+        val rig = Rig(library, NoNetwork, erasures = erasures, refresher = WidgetRefresher { erasures.erase { } })
 
         val result = checkNotNull(rig.tick(show, details(listOf(season(3))), LibraryTick.Single(EpisodeId(show, 1, 2)))) { "the tick committed" }
 
@@ -229,7 +242,7 @@ class TickAddingToLibraryCatalogTest {
     @Test
     fun an_absent_title_without_details_is_refused_and_writes_nothing() = runTest {
         val library = StubLibrary(LibraryState.ABSENT)
-        val rig = Rig(clock, library, NoNetwork)
+        val rig = Rig(library, NoNetwork)
 
         val result = rig.tick(show, null, LibraryTick.Single(EpisodeId(show, 1, 1)))
 
@@ -238,10 +251,40 @@ class TickAddingToLibraryCatalogTest {
         assertEquals(0, library.restores)
     }
 
+    /**
+     * #1314: the library answers SAVED to the tick's first read, and the removal lands right after it. The status
+     * read then sees a removed title (no status), and the transaction restores it. The restore completes the show,
+     * so the tick must report it, not judge the title as complete-before because the first read said saved.
+     */
+    @Test
+    fun a_tick_that_restores_a_title_removed_mid_tick_still_reports_completion() = runTest {
+        val library = StubLibrary(LibraryState.SAVED, removedJustAfterRead = true)
+        val one = Season(1, "S1", listOf(episode(1)))
+        // Watched as soon as the one aired episode is seen, through the same status derivation the library uses.
+        // A removed title has no status; once the tick has restored and written, the one episode is seen.
+        val status = { _: MediaId ->
+            if (library.state == LibraryState.REMOVED) {
+                null
+            } else if (library.restores > 0) {
+                WatchStatus.FINISHED
+            } else {
+                WatchStatus.WATCHING
+            }
+        }
+        val rig = Rig(library, NoNetwork, status = status)
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { rig.detector.completions.first() }
+
+        rig.tick(show, details(listOf(one)), LibraryTick.Single(EpisodeId(show, 1, 1)))
+
+        assertEquals(1, library.restores)
+        // Bounded: a Completion that never comes fails here, not after the runner's own minute.
+        assertEquals(show, withTimeout(TIMEOUT_MS) { completion.await() }.mediaId)
+    }
+
     @Test
     fun the_add_button_adds_or_restores_without_ticking() = runTest {
         val library = StubLibrary(LibraryState.REMOVED)
-        val rig = Rig(clock, library, NoNetwork)
+        val rig = Rig(library, NoNetwork)
 
         val result = checkNotNull(rig.tick(show, null, LibraryTick.Add))
 
