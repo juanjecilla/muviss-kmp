@@ -167,4 +167,30 @@ class MutedGenresStoreTest {
         assertTrue(decisions.any { it.jsonObject.getValue("deleted").jsonPrimitive.boolean }, "the unmute is carried, as a tombstone")
         assertEquals(1, decisions.size)
     }
+
+    @Test
+    fun `the sync preparation converts a legacy list before a pulled marker can make the conversion a no-op`() = runTest {
+        // #812: the account's marker is pulled by a sync cycle that never opened the settings flow. The cycle runs the
+        // repository's preparation first, so this device's own list is converted before any marker lands.
+        val database = database()
+        database.setLegacy("movie:27:Horror")
+
+        repository(database).prepare()
+
+        assertEquals(listOf(horror), MutedGenresStore(database).effective(), "the device's own list survives, not the defaults")
+    }
+
+    @Test
+    fun `the sync preparation is idempotent and never converts a device that has chosen`() = runTest {
+        val database = database()
+        database.setLegacy("movie:27:Horror")
+        val repository = repository(database)
+
+        repository.prepare()
+        val afterFirst = database.mutedGenreQueries.selectAll().executeAsList()
+        database.setLegacy("movie:99:Western")
+        repository.prepare()
+
+        assertEquals(afterFirst, database.mutedGenreQueries.selectAll().executeAsList())
+    }
 }
