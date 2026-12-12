@@ -62,7 +62,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
 import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.layout.LightStatusBarIcons
@@ -94,6 +96,7 @@ import me.saket.telephoto.zoomable.ZoomableState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import me.saket.telephoto.zoomable.zoomable
 import org.jetbrains.compose.resources.stringResource
+import coil3.size.Size as CoilSize
 
 internal const val IMAGE_VIEWER_TAG = "imageViewer"
 internal const val IMAGE_VIEWER_POSITION_TAG = "imageViewerPosition"
@@ -304,7 +307,9 @@ private fun GalleryPage(
     LaunchedEffect(zoom) {
         snapshotFlow { zoom.userZoom() }.collect { zoomedDeep.value = wantsOriginal(it, zoomedDeep.value) }
     }
-    val original = rememberAsyncImagePainter(model = originalUrlOf(image.url).takeIf { zoomedDeep.value }, contentScale = ContentScale.Fit)
+    // Decoded at its own size: the default request decodes at the size the picture is drawn, which is the viewport, so
+    // a zoom would only magnify a viewport-sized bitmap. The original is the one load that asks for its full size.
+    val original = rememberAsyncImagePainter(model = originalRequest(originalUrlOf(image.url).takeIf { zoomedDeep.value }), contentScale = ContentScale.Fit)
     // Collecting the states is what recomposes this page when a load finishes; the sizes are read from the same loads.
     val replacementState = replacement.state.collectAsState().value
     val tappedState = tapped.state.collectAsState().value
@@ -388,6 +393,15 @@ private fun GalleryPage(
                 )
             }
         }
+    }
+}
+
+/** The request for a page's original file, at its full size, or null while it is not wanted (#998). */
+@Composable
+private fun originalRequest(url: String?): ImageRequest? {
+    val context = LocalPlatformContext.current
+    return remember(url, context) {
+        url?.let { ImageRequest.Builder(context).data(it).size(CoilSize.ORIGINAL).build() }
     }
 }
 
