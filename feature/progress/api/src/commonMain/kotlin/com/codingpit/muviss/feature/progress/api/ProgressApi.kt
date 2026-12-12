@@ -265,9 +265,10 @@ interface ProgressApi {
     suspend fun undoBulkMark(episodeIds: List<EpisodeId>)
 
     /**
-     * Marks every episode at or before [target] across [seasons] as seen — the "catch me up" action — and returns
-     * exactly the ids it ticked, so its undo can take back those and nothing else. Already-seen episodes keep the
-     * history they have and are not in the result, so a catch-up that ticks nothing returns an empty list.
+     * Marks every episode at or before [target] across [seasons] that has aired as seen — the "catch me up" action —
+     * and returns exactly the ids it ticked, so its undo can take back those and nothing else. Unaired and undated
+     * episodes are never ticked (ADR 0005, #1215). Already-seen episodes keep the history they have and are not in the
+     * result, so a catch-up that ticks nothing returns an empty list.
      */
     suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId): List<EpisodeId>
 
@@ -315,10 +316,11 @@ interface ProgressApi {
     /**
      * Applies [tick] to [mediaId], bringing the title into the library first when it is absent (from [details]) or back
      * when it was removed (its row is restored), in one transaction: a failure leaves neither (ADR 0037). [details] may
-     * be null only for a title that is saved or removed. Single and movie ticks report a Completion as [tickEpisode]
-     * and [tickMovie] do. Fakes that never tick an unsaved title need not implement it.
+     * be null only for a title that is saved or removed. Returns null, and writes nothing, when the title is absent and
+     * [details] is null: there is nothing to add it from (#1183). Single and movie ticks report a Completion as
+     * [tickEpisode] and [tickMovie] do. Fakes that never tick an unsaved title need not implement it.
      */
-    suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult = throw UnsupportedOperationException("tickAddingToLibrary")
+    suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? = throw UnsupportedOperationException("tickAddingToLibrary")
 
     /**
      * Runs [block] as one database transaction that the progress writes inside it join (ADR 0010, #1076). The triage

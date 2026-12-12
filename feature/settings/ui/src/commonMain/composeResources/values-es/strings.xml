@@ -198,4 +198,22 @@
     <string name="update_check">Buscar actualizaciones</string>
     <string name="update_check_body">Como mucho una vez al día, pregunta a GitHub si hay una versión nueva. No se envía ningún identificador. Desactivado por defecto.</string>
     <string name="update_available">Muviss %1$s está disponible</string>
+    <!-- Licencias de código abierto (#1219): búsqueda, filtro por licencia y orden. -->
+    <string name="licenses_search_label">Buscar bibliotecas</string>
+    <string name="licenses_filter_all">Todas</string>
+    <plurals name="licenses_results">
+        <item quantity="one">%1$d resultado</item>
+        <item quantity="other">%1$d resultados</item>
+    </plurals>
+    <string name="licenses_sort_name_asc">Nombre, de la A a la Z</string>
+    <string name="licenses_sort_name_desc">Nombre, de la Z a la A</string>
+    <string name="licenses_sort_license_asc">Licencia, de la A a la Z</string>
+    <string name="licenses_sort_license_desc">Licencia, de la Z a la A</string>
+    <string name="licenses_filter_button">Filtrar licencias, actual: %1$s</string>
+    <string name="licenses_sort_button">Ordenar licencias, actual: %1$s</string>
+    <string name="licenses_filter_sheet_title">Filtrar por licencia</string>
+    <string name="licenses_sort_sheet_title">Ordenar licencias</string>
+    <string name="licenses_empty">Ninguna licencia coincide con estos filtros</string>
+    <string name="licenses_clear">Limpiar</string>
+    <string name="licenses_clear_all">Limpiar búsqueda y filtros</string>
 </resources>

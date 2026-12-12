@@ -1,0 +1,171 @@
+name: Red fixtures
+
+# Runs the scripts that prove the blocking checks can go red (#490, #1299): the
+# licensee allow-list (against the real `muviss.licensee` convention), SQLDelight's
+# verifyMigrations, Android Lint a11y (against the app's own lint config and
+# lint-baseline.xml), and the :detekt-rules custom rules through the shipped
+# config/detekt/detekt.yml. Each builds a throwaway Gradle project at run time, so
+# they are slow, and each job runs only when a file its fixture depends on changes.
+#
+# Kept out of ci.yml so that PRs touching CI or the lanes there are not made
+# slower by this, and so that ci.yml's own `changes` job is left alone.
+#
+# A skipped job counts as passing for a ruleset's required checks, which is why
+# the gate below fails open: a diff that cannot be read runs every fixture.
+on:
+  pull_request:
+
+# Least privilege (#482): no job here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Which red fixtures need running
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      licensee: ${{ steps.filter.outputs.licensee }}
+      lint: ${{ steps.filter.outputs.lint }}
+      migrations: ${{ steps.filter.outputs.migrations }}
+      detekt: ${{ steps.filter.outputs.detekt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The three-dot diff below needs the merge base.
+          fetch-depth: 0
+
+      - name: Decide which fixtures the diff can affect
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          # Fail open: a fixture that is skipped by mistake is a check that cannot go red unnoticed.
+          decide_all() {
+            for name in licensee lint migrations detekt; do echo "$name=true" >> "$GITHUB_OUTPUT"; done
+            echo "Running every red fixture."
+            exit 0
+          }
+          if [ "$EVENT" != "pull_request" ]; then decide_all; fi
+          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD") || {
+            echo "::warning::Could not diff against origin/${BASE_REF}; running every red fixture."
+            decide_all
+          }
+          if [ -z "$changed" ]; then
+            echo "::warning::Empty diff against origin/${BASE_REF}; running every red fixture."
+            decide_all
+          fi
+          # Every fixture reads its tool versions from the catalogue, so a bump there is a real trigger.
+          # The wrapper is the build's Gradle, and this file is the gate itself. Other gradle/ churn
+          # (verification metadata, on nearly every dependency PR) does not move any fixture.
+          SHARED='^(gradle/libs\.versions\.toml$|gradle/wrapper/|gradlew$|\.github/workflows/red-fixtures\.yml$)'
+          decide() { # name, the fixture's own paths
+            if grep -E "$SHARED|$2" <<< "$changed" > /dev/null; then echo "$1=true" >> "$GITHUB_OUTPUT"; else echo "$1=false" >> "$GITHUB_OUTPUT"; fi
+          }
+          decide licensee '^(scripts/ci/test/licensee-allow-list-red-test\.sh|build-logic/src/main/kotlin/muviss\.licensee\.gradle\.kts$)'
+          decide lint '^(scripts/ci/test/android-lint-a11y-red-test\.sh|app/androidApp/(build\.gradle\.kts|lint-baseline\.xml)$)'
+          decide migrations '^(scripts/ci/test/verify-migrations-red-test\.sh|core/database/)'
+          # build-logic is here, not in the others: the :detekt-rules jar is built by the root build.
+          decide detekt '^(scripts/ci/test/detekt-custom-rules-red-test\.sh|config/detekt/|detekt-rules/|build-logic/)'
+          echo "Changed files:"
+          while IFS= read -r f; do echo "  $f"; done <<< "$changed"
+
+  licensee:
+    name: 'Red fixture: licensee allow-list'
+    needs: changes
+    if: needs.changes.outputs.licensee == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: licensee rejects a GPL licence and accepts the real allow-list's classes
+        run: scripts/ci/test/licensee-allow-list-red-test.sh
+
+  migrations:
+    name: 'Red fixture: verifyMigrations'
+    needs: changes
+    if: needs.changes.outputs.migrations == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: verifyMigrations fails a schema change with no .sqm
+        run: scripts/ci/test/verify-migrations-red-test.sh
+
+  lint:
+    name: 'Red fixture: Android Lint a11y'
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # The runner image ships the Android SDK and sets ANDROID_HOME, which the script reads.
+      - name: Lint fails an unlabelled ImageView with the app's config
+        run: scripts/ci/test/android-lint-a11y-red-test.sh
+
+  detekt:
+    name: 'Red fixture: Detekt custom rules'
+    needs: changes
+    if: needs.changes.outputs.detekt == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Custom Detekt rules fail through the shipped config
+        run: scripts/ci/test/detekt-custom-rules-red-test.sh
