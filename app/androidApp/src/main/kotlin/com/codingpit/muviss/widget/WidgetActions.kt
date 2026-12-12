@@ -1,6 +1,10 @@
 package com.codingpit.muviss.widget
 
 import android.content.Context
+import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
@@ -62,12 +66,44 @@ class TickAction :
             markedTitle = it[JustTickedTitleKey]
         }
         progressApi.setEpisodeSeen(episodeId, seen = true)
+        WidgetHaptic.tick(context)
         val keptTitle = rememberedTickTitle(episodeId.toString(), title, markedEpisode, markedTitle)
         updateAppWidgetState(context, glanceId) {
             it[JustTickedKey] = episodeId.toString()
             if (keptTitle != null) it[JustTickedTitleKey] = keptTitle else it.remove(JustTickedTitleKey)
         }
         MuvissWidget().update(context, glanceId)
+    }
+}
+
+/**
+ * The buzz a widget tick gives (#654). A widget tap has no activity of ours behind it, and Android 12+ may drop a
+ * vibration from a process with no foreground activity, so the buzz is best effort: a dropped one changes nothing, and
+ * nothing waits for it. Not gated by "Animate episode ticks" (EPIC 52): it is feedback, not motion.
+ */
+internal object WidgetHaptic {
+    private const val PULSE_MILLIS = 15L
+
+    /** Buzzes once for a widget tick. Any failure, a device without a vibrator included, is ignored. */
+    fun tick(context: Context) {
+        runCatching {
+            val vibrator = context.getSystemService(Vibrator::class.java) ?: return
+            if (!vibrator.hasVibrator()) return
+            // The app's own tick is a LongPress haptic (EpisodeRow), so the widget uses the closest predefined click.
+            // Predefined effects are Android 10 (API 29) and later; an older device gets a short plain pulse.
+            // On Android 13+ the touch usage makes the buzz follow the "touch feedback" setting, as the app's own taps do.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator.vibrate(
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(PULSE_MILLIS)
+            }
+        }
     }
 }
 
