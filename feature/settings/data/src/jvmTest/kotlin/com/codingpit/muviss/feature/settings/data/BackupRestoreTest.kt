@@ -4,6 +4,8 @@ import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -35,7 +37,23 @@ class BackupRestoreTest {
         AppVersion("1.2.3", 42L),
     )
 
-    private fun restorer(database: MuvissDatabase) = SqlDelightBackupRestorer(database, dispatchers)
+    private fun restorer(database: MuvissDatabase, widgets: WidgetRefresher = NoOpWidgetRefresher) = SqlDelightBackupRestorer(database, dispatchers, widgets)
+
+    /** A restore can add or remove a Watch next title, so it wakes the widgets once it has committed (#1375). */
+    @Test
+    fun `a restore that writes a title refreshes the widgets after it commits`() = runTest {
+        val widgets = object : WidgetRefresher {
+            var refreshes = 0
+            override suspend fun refresh() {
+                refreshes++
+            }
+        }
+        val backup = exportOf { seedEntry(it, updatedAt = 1_000L, note = "from the backup") }
+
+        restorer(newDatabase(), widgets).restore(backup)
+
+        assertEquals(1, widgets.refreshes)
+    }
 
     @Test
     fun `export, wipe, restore, export again gives the same backup`() = runTest {

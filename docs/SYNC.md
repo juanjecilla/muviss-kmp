@@ -6,15 +6,22 @@ the design rationale (multi-backend seam, plain Ktor over `supabase-kt`,
 last-write-wins conflict resolution) — this document is the concrete
 Supabase project setup and the SQL schema `SupabaseSyncBackend` talks to.
 
-Sync is entirely **optional**, and gated twice (ADR 0018). **Automatic** sync is
-gated three times (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0021):
+Sync is entirely **optional**, and gated by the build, a remote switch and the
+entitlement (ADR 0018). **Automatic** sync is additionally gated (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0021):
 
 1. **Build gate** — `SYNC_ENABLED` *and* both Supabase keys must be present.
    Miss any of the three and `SyncAvailability` reports unconfigured,
    `di/SyncModule.kt` binds `NoOpSyncBackend`, and the profile screen hides
    the sync section outright. Nothing else about the app changes. Release CI
-   sets none of them, which is what keeps sync out of production.
-2. **Entitlement gate** — sync is a paid feature. `SyncEngine.syncNow()`
+   sets `SYNC_ENABLED` and takes the keys from secrets (#1158).
+2. **Remote switch** (#1158) — Remote Config's `syncEnabled`, and
+   `coWatchEnabled` for co-watch, which needs both. Off hides the feature and
+   `SyncEngine` returns `Disabled` for every trigger, `Manual` included; the
+   session and local data are kept. The compiled defaults are off: set
+   `SYNC_FLAG_DEFAULT=true` and `COWATCH_FLAG_DEFAULT=true` in
+   `local.properties` to develop against sync. A fetched config overrides them,
+   so a build with a `CONFIGCAT_SDK_KEY` follows that environment's values.
+3. **Entitlement gate** — sync is a paid feature. `SyncEngine.syncNow()`
    consults an `EntitlementGate` and returns `NotEntitled` if the user has not
    paid, so no caller (the foreground hook included) can walk around it. There is
    no store wired up yet; the app graph binds an `EntitlementSource`, so
@@ -27,7 +34,19 @@ gated three times (ADR 0021), see [Automatic sync](#automatic-sync-epic-40-adr-0
    with those migrations the override alone is not enough, see
    [Entitlement](#entitlement-the-servers-half-of-the-paid-gate-epic-32-adr-0019).
 
-An unavailable build renders no sync UI at all; an unentitled one renders the
+Until a store SDK exists, the entitlement row is also the allow-list. Granting
+access by hand is one upsert, and `active = false` revokes it from the next
+token the hook mints: the server reads the token's `sync_until` claim, not the
+row, so a token already issued keeps access until it expires or its claim
+passes:
+
+```sql
+insert into public.entitlement (user_id, active, expires_at, source_event)
+values ('<auth uid>', true, null, 'MANUAL:allowlist')
+on conflict (user_id) do update set active = true, expires_at = null;
+```
+
+An unavailable or switched-off build renders no sync UI at all; an unentitled one renders the
 row and a paywall. Those are deliberately opposite, see ADR 0018.
 
 ## Setting up a Supabase project

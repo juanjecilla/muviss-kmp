@@ -2,7 +2,11 @@
 
 package com.codingpit.muviss.feature.triage.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -41,6 +45,17 @@ class SnoozedScreenTest {
             card.id to TriageSnooze.of(card, nowEpochMs = 0L, dueAtEpochDay = day)
         }.toMap()
         return SnoozedViewModel(ObserveSnoozedUseCase(repository), UnsnoozeUseCase(repository)) to repository
+    }
+
+    @Test
+    fun the_bar_names_the_screen_as_a_heading_and_its_back_leaves_it() = runComposeUiTest {
+        var backs = 0
+        val (viewModel, _) = harness()
+        setContent { MuvissTheme(darkTheme = false) { SnoozedScreen(viewModel, onBack = { backs++ }, onOpenDetail = {}) } }
+
+        onNode(hasText("Snoozed") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, backs)
     }
 
     @Test

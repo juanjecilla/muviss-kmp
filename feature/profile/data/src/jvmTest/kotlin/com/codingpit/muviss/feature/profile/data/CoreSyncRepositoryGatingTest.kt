@@ -18,6 +18,7 @@ import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncPage
 import com.codingpit.muviss.core.sync.SyncSession
+import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.SyncTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -84,6 +85,7 @@ class CoreSyncRepositoryGatingTest {
         configured: Boolean = true,
         entitlement: Entitlement = Entitlement.Active,
         session: SyncSession? = signedIn,
+        switchedOn: Boolean = true,
     ): CoreSyncRepository {
         val database = inMemoryDatabase()
         val backend = StubBackend(session)
@@ -99,7 +101,19 @@ class CoreSyncRepositoryGatingTest {
             redirectTarget = DeepLinkRedirectTarget(),
             flags = FakeFeatureFlags(),
             coordinator = idleCoordinator(engine, clock, CoroutineScope(Job())),
+            syncSwitch = object : SyncSwitch {
+                override val enabled = MutableStateFlow(switchedOn)
+
+                override suspend fun isOn() = switchedOn
+            },
         )
+    }
+
+    @Test
+    fun sync_switched_off_remotely_reports_unavailable_to_a_signed_in_account() = runTest {
+        val state = repository(entitlement = Entitlement.Active, switchedOn = false).observeAccount().first()
+
+        assertEquals(SyncAccountState.Unavailable, state)
     }
 
     @Test

@@ -128,6 +128,15 @@ class FakeGit
     @codes.fetch(tag)
   end
 
+  # #1332: what main carries that the candidate was not built from. [] unless a path is set; drift_error makes it unreadable.
+  attr_accessor :drift_paths, :drift_error
+
+  def drift(_main, _built_from, _version)
+    raise @drift_error if @drift_error
+
+    @drift_paths || []
+  end
+
   # #712: the merge check. Clean unless a path is set in conflict_paths; the
   # merge commit is built (and so pushable) only when every path is allow-listed.
   attr_accessor :conflict_paths, :merge_sha, :conflicts_error, :push_error
@@ -153,6 +162,15 @@ class FakeGit
     raise @push_error if @push_error
 
     @pushed << [sha, expected]
+  end
+
+  # #854: the read-back check of the union commit. nil passes; a string is the reason it holds.
+  attr_accessor :union_reason
+  attr_reader :verified
+
+  def verify_union(commit, main:, head:)
+    (@verified ||= []) << [commit, main, head]
+    @union_reason
   end
 end
 
@@ -512,6 +530,56 @@ class ReleasePromotionTest < Minitest::Test
     assert state["release_pr"], "the release PR is recorded, as after a normal merge"
     comments = @github.calls.select { |c| c.first == :comment }.map(&:last)
     assert(comments.any? { |body| body.include?("CHANGELOG.md resolved as a union") }, "the merge says how it landed")
+  end
+
+  def test_a_union_that_is_not_main_plus_changelog_is_never_pushed_and_holds_with_the_reason
+    beta_1_1_0_gated
+    refuse_as_not_mergeable!
+    @git.conflict_paths = ["CHANGELOG.md"]
+    @git.union_reason = "app/build.gradle.kts is changed on both sides of the merge, so it is not main's side alone"
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "not main's side plus CHANGELOG.md"
+    assert_includes outcome.reasons.join, "app/build.gradle.kts"
+    assert_equal [], @git.pushed, "main is never moved by a union that did not verify"
+    assert_equal [["merge-sha", "main-sha", "sha-1.1.0-rc3"]], @git.verified, "the same sha is the one verified"
+    assert_equal [], @play.calls
+    assert_nil state_of("1.1.0")["merged_on"], "nothing is recorded as merged"
+  end
+
+  def test_a_verified_union_is_the_sha_pushed_to_main
+    beta_1_1_0_gated
+    refuse_as_not_mergeable!
+    @git.conflict_paths = ["CHANGELOG.md"]
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :done, outcome.status, outcome.reasons.join("; ")
+    assert_equal [["merge-sha", "sha-1.1.0-rc3"]], @git.verified.map { |c, _m, h| [c, h] }
+    assert_equal [["merge-sha", "main-sha"]], @git.pushed
+  end
+
+  # ---- main carries what the RC was not built from (#1332) ----------------
+
+  def test_main_carrying_a_change_the_candidate_lacks_holds_before_any_pr_is_opened
+    beta_1_1_0_gated
+    @git.drift_paths = ["app/src/Hotfix.kt"]
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    reason = outcome.reasons.join
+    assert_includes reason, "app/src/Hotfix.kt"
+    assert_includes reason, "release/1.1.0"
+    assert_includes reason, "by hand"
+    refute @github.calls.any? { |c| c.first == :open_release_pr }, "no PR is opened for a merge that would ship the drift"
+    assert_equal [], @play.calls
+    assert_equal [], @git.pushed
+  end
+
+  def test_an_unreadable_drift_holds_rather_than_passing
+    beta_1_1_0_gated
+    @git.drift_error = RuntimeError.new("ls-tree broke")
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "could not be compared"
+    assert_equal [], @play.calls
   end
 
   def test_a_conflict_outside_the_allow_list_holds_before_any_pr_is_opened
@@ -983,5 +1051,46 @@ class ReleasePromotionTest < Minitest::Test
     assert_nil ReleaseGates.due_step(beta, Date.new(2026, 10, 24))
     assert_equal :production, ReleaseGates.due_step(beta, Date.new(2026, 10, 25))
     assert_nil ReleaseGates.due_step(internal.merge("stage" => "production"), Date.new(2027, 1, 1))
+  end
+
+  # #1231: the Play readers of a hand-edited date (ReleaseGates.due_step) and the run that holds on it.
+
+  def test_an_impossible_beta_on_or_beta_done_on_is_not_due_and_does_not_raise
+    internal = ReleaseStages.new_state("1.1.0", CUT).merge("stage" => "internal", "beta_on" => "2026-13-01")
+    assert_nil ReleaseGates.due_step(internal, SUNDAY_BETA)
+    beta = ReleaseStages.new_state("1.1.0", CUT).merge("stage" => "beta", "beta_done_on" => "2026-02-30")
+    assert_nil ReleaseGates.due_step(beta, Date.new(2026, 12, 31))
+  end
+
+  def test_an_impossible_beta_on_holds_that_version_and_says_why_without_promoting_it
+    add_version("1.0.0", "internal", "beta_on" => "2026-13-01")
+    outcomes = run_on(SUNDAY_BETA)
+    outcome = outcome_for(outcomes, "1.0.0")
+    assert_equal :held, outcome.status
+    assert_nil outcome.step
+    assert_includes outcome.reasons.first, "beta_on \"2026-13-01\""
+    assert_includes state_of("1.0.0")["holds"].first, "not a real YYYY-MM-DD"
+    assert_equal "internal", state_of("1.0.0")["stage"]
+    assert_equal [1_010_003], @play.calls # only 1.1.0 reached Play
+  end
+
+  def test_an_impossible_beta_done_on_holds_that_version_before_production_is_considered
+    add_version("1.0.0", "beta", "beta_done_on" => "2026-13-01")
+    outcomes = run_on(Date.new(2026, 12, 31))
+    assert_equal :held, outcome_for(outcomes, "1.0.0").status
+    assert_includes outcome_for(outcomes, "1.0.0").reasons.first, "beta_done_on"
+    assert_equal "beta", state_of("1.0.0")["stage"]
+  end
+
+  # An iOS-only date is read by the iOS track, not by Play: a bad one must not hold the Play step.
+  def test_an_impossible_ios_only_date_does_not_hold_play
+    state = ReleaseStages.new_state("1.0.0", CUT).merge("stage" => "internal")
+    state["ios"]["beta_done_on"] = "2026-02-30"
+    state["ios"]["ramp"]["paused_on"] = "2026-13-01"
+    @github.issues << { "number" => 200, "title" => ReleaseStages.title("1.0.0"), "body" => ReleaseStages.render(state) }
+    add_rc("1.0.0", rc: 1, code: 1_000_001)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.0.0")
+    refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
+    refute_includes outcome.reasons.join(" "), "ios."
   end
 end

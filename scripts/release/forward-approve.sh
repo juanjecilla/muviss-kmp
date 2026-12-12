@@ -1,0 +1,225 @@
+#!/bin/bash
+# The automatic approval of a forward PR (ADR 0030; #573). release-forward.yml
+# opens `forward/pr-N-to-TARGET` as the release App, a cherry-pick of the merged
+# fix #N into TARGET (develop, or a newer release/X.Y.Z). CodeRabbit skips
+# App-authored PRs, so nothing approved it. .github/workflows/forward-auto.yml
+# approves it as the approver App and merges it with a merge commit, and only
+# when this script says `merge`. GitHub calls go through `gh`, which reads GH_REPO.
+#
+#   forward-approve.sh decide     one line: `merge`, `hold: <why>` or `ignore: <why>`
+#                                 env: HEAD_REF BASE_REF AUTHOR SAME_REPO HEAD_SHA
+#                                      TESTED_SHA APP_LOGIN APP_EMAIL GH_REPO REPO_OWNER
+#                                      FORWARD_FETCH (1: fetch a missing commit by SHA)
+#
+# `decide` says `merge` only when the forward PR is the change of its original,
+# and nothing else. Every check is one of these; each failure is a `hold`:
+#
+#   - the branch is forward/pr-N-to-TARGET, into exactly the base TARGET names,
+#     from this repository, opened by the release App;
+#   - the head is still the commit CI ran on (TESTED_SHA);
+#   - the original #N is merged into a release or hotfix branch, was not opened
+#     by a bot, and has a standing approval from the repository owner or CodeRabbit
+#     (exact login and bot type; a later changes-request or dismissal voids it),
+#     and no standing approval from anyone else (the release branches' ruleset asks
+#     for no approval);
+#   - the head is exactly one commit on top of the base, whose parent is an
+#     ancestor of the base (so the PR's diff is that commit's diff), committed by
+#     the release App (its author is the original's, as cherry-pick keeps it);
+#   - recomputing the original's change on that parent, with git's three-way
+#     merge (the cherry-pick) and forward-fix.sh's release-notes rules, gives
+#     exactly the commit's tree. Those rules (#1209): a release note of another
+#     version than the target line's is the parent's, and so is a conflict on it;
+#     a note the target deleted takes the picked side. Anything else that
+#     conflicts, a person's edit, an extra commit, and a note kept or dropped
+#     against those rules all fail that: the PR is then new code and waits for a
+#     person.
+#
+# The required checks are read by the workflow, not here, as back-merge.sh does.
+# Only the forward PR's own commit is trusted, and it is checked against git
+# objects rather than against the PR's title, body or commit messages.
+set -euo pipefail
+
+hold() { echo "hold: $*"; exit 0; }
+
+# Set by expected_tree: the tree forward-fix.sh would commit, or why it has none.
+EXPECTED_TREE="" WHY=""
+
+# A commit is present locally, or (FORWARD_FETCH=1) fetched by its SHA. A SHA
+# that is not a 40-digit hex is refused before it reaches git.
+need_commit() {
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  [ "${FORWARD_FETCH:-}" = 1 ] || return 1
+  git fetch -q --no-tags origin "$1" 2>/dev/null || return 1
+  git cat-file -e "$1^{commit}" 2>/dev/null
+}
+
+# The release-notes rules of forward-fix.sh (#1209), mirrored so the expected tree
+# is the one forward-fix.sh would commit. The paths are the same as its skip
+# (grep) and its conflict resolution (the case globs in resolve_release_notes).
+notes_re='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
+
+notes_version() {
+  case "$1" in
+    fastlane/release-notes/v*/*) local v="${1#fastlane/release-notes/v}"; echo "${v%%/*}" ;;
+    docs/changelog/*.md) local f="${1#docs/changelog/}"; echo "${f%.md}" ;;
+  esac
+}
+
+# A note of another version than WANT's line, which forward-fix.sh drops on that
+# line. develop (WANT empty) takes every version, so nothing is dropped there.
+is_other_version_note() { # PATH WANT
+  [ -n "$2" ] || return 1
+  [[ "$1" =~ $notes_re ]] || return 1
+  [ "$(notes_version "$1")" != "$2" ]
+}
+
+is_release_notes_glob() {
+  case "$1" in fastlane/release-notes/*|docs/changelog/*.md) return 0 ;; *) return 1 ;; esac
+}
+
+# The index forward-fix.sh's merge is written into, when a path is not the tree's.
+index_git() { GIT_INDEX_FILE="$FA_INDEX" git "$@"; }
+
+# Puts PATH in the index as REV has it, or removes it where REV does not.
+take_from() { # REV PATH
+  local mode blob entry
+  entry="$(git ls-tree "$1" -- "$2")" || return 1
+  if [ -z "$entry" ]; then
+    index_git update-index --force-remove -- "$2"
+  else
+    read -r mode _ blob _ <<<"$entry"
+    index_git update-index --add --cacheinfo "$mode" "$blob" "$2"
+  fi
+}
+
+# Builds, in a temporary index, the tree forward-fix.sh commits for PICK onto
+# PARENT (the forward commit's parent, the target as it was when forwarded).
+build_expected() { # PARENT BASE PICK WANT
+  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree conflicted="" path p
+  out="$(git merge-tree --write-tree --name-only --no-messages --merge-base="$base" "$parent" "$pick")" || rc=$?
+  [ "$rc" -le 1 ] || { WHY="the original does not merge onto $parent"; return 1; }
+  tree="${out%%$'\n'*}"
+  [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || { WHY="the merge of the original gave no tree"; return 1; }
+  [ "$rc" = 0 ] || conflicted="$(tail -n +2 <<<"$out")"
+
+  index_git read-tree "$tree" || { WHY="could not read the merged tree"; return 1; }
+  # A conflict is settled as forward-fix.sh settles it: another version's note
+  # is the parent's (skip_other_version_notes), a note the target deleted and the
+  # pick changed takes the picked side (resolve_release_notes, a DU conflict).
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if is_other_version_note "$path" "$want"; then
+      take_from "$parent" "$path" || { WHY="could not restore $path"; return 1; }
+    elif is_release_notes_glob "$path" && ! git cat-file -e "$parent:$path" 2>/dev/null \
+      && git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$pick:$path" 2>/dev/null; then
+      take_from "$pick" "$path" || { WHY="could not take $path from the original"; return 1; }
+    else
+      WHY="the original conflicts on $path, which forward-fix.sh does not resolve"
+      return 1
+    fi
+  done <<<"$conflicted"
+
+  # Every other version's note is the parent's, whether the pick changed it, added
+  # it, or removed it: skip_other_version_notes restores it wherever it differs.
+  while IFS= read -r p; do
+    is_other_version_note "$p" "$want" || continue
+    take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
+  done < <({ git ls-tree -r --name-only "$tree"; git ls-tree -r --name-only "$parent"; } | sort -u)
+
+  EXPECTED_TREE="$(index_git write-tree)" || { WHY="could not write the expected tree"; return 1; }
+}
+
+# Sets EXPECTED_TREE, or WHY and a non-zero status.
+expected_tree() { # PARENT BASE PICK WANT
+  local rc=0
+  FA_INDEX="$(git rev-parse --git-dir)/forward-approve.$$.index"
+  build_expected "$@" || rc=$?
+  rm -f "$FA_INDEX"
+  return "$rc"
+}
+
+decide() {
+  if ! [[ "${HEAD_REF:-}" =~ ^forward/pr-([0-9]+)-to-(develop|release-[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    echo "ignore: not a forward branch"; return
+  fi
+  local orig="${BASH_REMATCH[1]}" target="${BASH_REMATCH[2]}" expect
+  if [ "$target" = develop ]; then expect=develop; else expect="release/${target#release-}"; fi
+
+  [ "${SAME_REPO:-}" = true ] || hold "the branch is in a fork"
+  [ -n "${APP_LOGIN:-}" ] && [ "${AUTHOR:-}" = "$APP_LOGIN" ] \
+    || hold "not opened by the release App"
+  [ "${BASE_REF:-}" = "$expect" ] || hold "the branch forwards to $expect, but the PR is into ${BASE_REF:-nothing}"
+  [ -n "${TESTED_SHA:-}" ] && [ "${HEAD_SHA:-}" = "$TESTED_SHA" ] \
+    || hold "the head moved after CI ran on it"
+
+  # The original, from GitHub's API: a merged fix, into a release or hotfix
+  # branch, that a person (not a bot) opened and that was approved.
+  local pr_json merge_sha login base
+  pr_json="$(gh api "repos/$GH_REPO/pulls/$orig")" || hold "could not read the original #$orig"
+  [ -n "$(jq -r '.merged_at // ""' <<<"$pr_json")" ] || hold "the original #$orig is not merged"
+  base="$(jq -r '.base.ref' <<<"$pr_json")"
+  [[ "$base" =~ ^(release|hotfix)/ ]] || hold "the original #$orig did not merge into a release or hotfix branch"
+  login="$(jq -r '.user.login' <<<"$pr_json")"
+  [[ "$login" != *"[bot]" ]] || hold "the original #$orig was opened by a bot"
+  merge_sha="$(jq -r '.merge_commit_sha // ""' <<<"$pr_json")"
+  # An approval by the original's own author is not a review of it.
+  # Only the repository owner (a User) or CodeRabbit (its exact bot login, a Bot)
+  # approves a fix on the owner's behalf. A reviewer's standing state is its last
+  # decisive review: a later CHANGES_REQUESTED or a dismissal voids it. Any other
+  # reviewer whose standing state is an approval holds the PR for a person.
+  local reviews counts trusted other
+  reviews="$(gh api --paginate "repos/$GH_REPO/pulls/$orig/reviews" \
+    --jq '.[] | {state, login: .user.login, type: .user.type}')" \
+    || hold "could not read the reviews of #$orig"
+  counts="$(printf '%s\n' "$reviews" | jq -rs --arg owner "${REPO_OWNER:-}" --arg author "$login" '
+    def trusted: (.login == $owner and .type == "User") or (.login == "coderabbitai[bot]" and .type == "Bot");
+    [ .[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+          | select(.login != $author) ]
+    | group_by([.login, .type]) | map(last)
+    | "\([.[] | select(trusted and .state == "APPROVED")] | length) \([.[] | select((trusted | not) and .state == "APPROVED")] | length)"')" \
+    || hold "could not read the reviews of #$orig"
+  read -r trusted other <<<"$counts"
+  [ "$other" = 0 ] || hold "the original #$orig has a standing approval from someone other than the owner or CodeRabbit"
+  [ "$trusted" -gt 0 ] || hold "the original #$orig has no standing approval from the owner or CodeRabbit"
+
+  # The change itself, from git objects.
+  need_commit "$merge_sha" || hold "could not read the original's merge commit $merge_sha"
+  git cat-file -e "origin/$expect^{commit}" 2>/dev/null || hold "could not read origin/$expect"
+  need_commit "${HEAD_SHA:-}" || hold "could not read the forward branch's commit"
+
+  local commits count commit parents parent
+  commits="$(git rev-list "origin/$expect..$HEAD_SHA")" || hold "could not list the commits of the forward branch"
+  count="$(grep -c . <<<"$commits" || true)"
+  [ "$count" = 1 ] || hold "the branch has $count commits beyond $expect, not one; a person pushed to it"
+  commit="$commits"
+  read -r -a parents <<<"$(git rev-list --parents -n 1 "$commit")"
+  [ "${#parents[@]}" = 2 ] || hold "the forward commit is a merge or a root commit"
+  parent="${parents[1]}"
+  git merge-base --is-ancestor "$parent" "origin/$expect" \
+    || hold "the forward commit does not sit on the current $expect"
+
+  # The author stays the original's (cherry-pick keeps it); the committer is the App.
+  [ -n "${APP_EMAIL:-}" ] && [ "$(git log -1 --format='%ce' "$commit")" = "$APP_EMAIL" ] \
+    || hold "the forward commit was not committed by the release App"
+
+  # Git's cherry-pick, as forward-fix.sh runs it: the original's change, taken
+  # against its first parent, applied to the forward commit's parent, then the
+  # release-notes rules. A conflict forward-fix.sh cannot settle, or a tree other
+  # than that one, is not the original's change.
+  local orig_parents orig_base want=""
+  read -r -a orig_parents <<<"$(git rev-list --parents -n 1 "$merge_sha")"
+  [ "${#orig_parents[@]}" -ge 2 ] || hold "the original's merge commit has no parent"
+  orig_base="${orig_parents[1]}"
+  [ "$target" = develop ] || want="${target#release-}"
+  if ! expected_tree "$parent" "$orig_base" "$merge_sha" "$want"; then hold "$WHY"; fi
+  [ "$EXPECTED_TREE" = "$(git rev-parse "$commit^{tree}")" ] \
+    || hold "the forward commit is not the original's change on $parent, with the release notes as forward-fix.sh leaves them (edited, or a note kept or dropped otherwise)"
+
+  echo merge
+}
+
+case "${1:-}" in
+  decide) decide ;;
+  *) echo "usage: $0 decide" >&2; exit 2 ;;
+esac

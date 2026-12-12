@@ -119,7 +119,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           bundler-cache: true
 
@@ -205,6 +205,17 @@ jobs:
 
       - name: Build desktop installer
         env:
+          # Sync (#1158). The build carries it, dark: Remote Config's `syncEnabled` and
+          # `coWatchEnabled` are what switch it on, and their compiled defaults are off
+          # because SYNC_FLAG_DEFAULT / COWATCH_FLAG_DEFAULT are never set here.
+          # SYNC_ENTITLEMENT_OVERRIDE is never set in a release build (ADR 0019).
+          # Without the two secrets the build stays unconfigured, as before. Add them
+          # only once the privacy and data-safety docs describe library data leaving
+          # the device (ADR 0018).
+          SYNC_ENABLED: 'true'
+          SYNC_BACKGROUND_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           # The v4 read token keeps the credential out of request URLs and wins
           # when set; the v3 key is the fallback (CLAUDE.md, #91, #197).
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
@@ -312,8 +323,8 @@ jobs:
             echo
             echo "### Not in this build"
             echo
-            echo "Sync is compiled out. The four flags that enable it are deliberately"
-            echo "absent from release builds, so no library data leaves the device"
+            echo "Sync and co-watch are switched off. Nothing about them leaves the"
+            echo "device unless they are switched on remotely and a person signs in"
             echo "(ADR 0018)."
             if [ -n "$PREV" ]; then
               echo
