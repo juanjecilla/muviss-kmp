@@ -6,7 +6,7 @@ import java.io.File
  *
  * What is checked, and against what:
  * - **npm**: the packages each web target (JS and Wasm) runs, from the `dependencies` of the package.json Kotlin/JS
- *   generates for `:app:webApp` (its runtime declarations, first-party `file:` links excluded), closed over the
+ *   generates for `:app:webApp` (its runtime declarations; a first-party `file:` link is not listed, its own dependencies are), closed over the
  *   checked-in yarn lock of that target. A lock entry's own `version` is what is installed: a lock key may name a
  *   range the lock resolves to a later version, and the entry must say which one, so the check uses that.
  * - **Sentry's browser SDK**: the CDN bundle `WebCrashBackend` loads, pinned by `SENTRY_BROWSER_SDK_VERSION`.
@@ -61,22 +61,28 @@ object OssNonMavenLicenses {
         """OssLicense\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"|null)\)""",
     )
 
-    /** The npm packages every target runs, deduplicated, sorted. First-party `file:` links are not third-party code. */
+    /**
+     * The npm packages every target runs, deduplicated, sorted. A first-party `file:` link (the SQLDelight worker) is not
+     * third-party code and is not listed, but its own dependencies are: the lock records them under the link's entry,
+     * whose key spells the path relative to the lock rather than as the generated package.json does, so it is found by
+     * name.
+     */
     fun npmRuntime(targets: List<WebTarget>): List<NpmPackage> {
         val installed = linkedSetOf<NpmPackage>()
         for (target in targets) {
             val lock = parseYarnLock(target.yarnLock)
-            val roots = packageJsonDependencies(target.generatedPackageJson).filterValues { !it.startsWith("file:") }
             val queue = ArrayDeque<Pair<String, String>>()
-            roots.forEach { (name, spec) -> queue.add(name to spec) }
+            packageJsonDependencies(target.generatedPackageJson).forEach { (name, spec) ->
+                val key = if (spec.startsWith("file:")) lock.keys.firstOrNull { it.startsWith("$name@file:") } else null
+                queue.add(name to (key?.removePrefix("$name@") ?: spec))
+            }
             val seen = mutableSetOf<String>()
             while (queue.isNotEmpty()) {
                 val (name, spec) = queue.removeFirst()
                 if (!seen.add("$name@$spec")) continue
                 val entry = lock["$name@$spec"]
                     ?: error("${target.label}: the yarn lock has no entry for $name@$spec, which the generated package.json needs")
-                if (entry.file) continue
-                installed += NpmPackage(name, entry.version)
+                if (!entry.file) installed += NpmPackage(name, entry.version)
                 entry.dependencies.forEach { (depName, depSpec) -> queue.add(depName to depSpec) }
             }
         }

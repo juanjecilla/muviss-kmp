@@ -131,6 +131,38 @@ class OssNonMavenLicensesTest {
     }
 
     @Test
+    fun a_dependency_only_the_local_worker_declares_is_runtime() {
+        // The worker's package.json can name a package no Gradle `npm(...)` declares; the lock still installs it.
+        val lock = lock(
+            """"muviss-sqljs-worker@file:../../core/database/src/webWorker":
+  version "1.0.0"
+  dependencies:
+    worker-only "2.0.0"""",
+            """worker-only@2.0.0:
+  version "2.0.0"
+  resolved "https://registry.yarnpkg.com/worker-only/-/worker-only-2.0.0.tgz"
+  integrity sha512-x""",
+        )
+        val target = OssNonMavenLicenses.WebTarget(
+            label = "web Wasm",
+            generatedPackageJson = packageJson(mapOf("muviss-sqljs-worker" to "file:/repo/core/database/src/webWorker")),
+            yarnLock = lock,
+        )
+        assertEquals(listOf(OssNonMavenLicenses.NpmPackage("worker-only", "2.0.0")), OssNonMavenLicenses.npmRuntime(listOf(target)))
+    }
+
+    @Test
+    fun red_a_local_package_the_lock_does_not_record_fails_loudly() {
+        val target = OssNonMavenLicenses.WebTarget(
+            label = "web JS",
+            generatedPackageJson = packageJson(mapOf("other-local" to "file:/repo/other")),
+            yarnLock = fixtureLock,
+        )
+        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.npmRuntime(listOf(target)) }
+        assertContains(error.message.orEmpty(), "other-local")
+    }
+
+    @Test
     fun optional_dependencies_are_runtime_and_devDependencies_are_not() {
         val npm = OssNonMavenLicenses.npmRuntime(listOf(webTarget)).map { it.name }
         assertTrue("bufferutil" in npm)
