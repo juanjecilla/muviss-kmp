@@ -337,6 +337,14 @@ class ReleasePromotion
     issue, state = find(version)
     return @out.puts("no release issue for #{version}; nothing to record") unless issue && state
 
+    # Judged against the marker as it is now, not the copy `find` read: a rerun of an older
+    # candidate's record job must not take the track back from a newer candidate (#1519 audit).
+    held = (ReleaseStages.parse(@github.issue_body(issue["number"])) || state)["rc_track"]
+    if held.is_a?(Hash) && held["tag"] && ReleaseStages.rc_number(held["tag"]) > ReleaseStages.rc_number(tag)
+      return @out.puts("#{tag} is older than the recorded #{held["tag"]}; keeping that record")
+    end
+    return @out.puts("#{tag} is already recorded on the #{track} track") if held == { "tag" => tag, "track" => track }
+
     state = state.merge("rc_track" => { "tag" => tag, "track" => track })
     ReleaseStages.save(@github, issue, state)
     @out.puts "recorded #{tag} on the #{track} track"
