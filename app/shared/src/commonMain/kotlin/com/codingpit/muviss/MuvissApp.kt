@@ -70,6 +70,7 @@ import com.codingpit.muviss.di.appModules
 import com.codingpit.muviss.di.rememberDatabaseDriverFactory
 import com.codingpit.muviss.feature.collection.ui.collectionSection
 import com.codingpit.muviss.feature.cowatch.ui.CompanionsRoute
+import com.codingpit.muviss.feature.cowatch.ui.ShortlistRoute
 import com.codingpit.muviss.feature.cowatch.ui.coWatchSection
 import com.codingpit.muviss.feature.nextpick.ui.CompletionPromptViewModel
 import com.codingpit.muviss.feature.nextpick.ui.CompletionSheetHost
@@ -355,6 +356,24 @@ private fun platformDatabaseModule(driverFactory: DatabaseDriverFactory): Module
  */
 internal fun coWatchEntry(availability: SyncAvailability, switchedOn: Boolean, open: () -> Unit): (() -> Unit)? = if (availability.isConfigured() && switchedOn) open else null
 
+/**
+ * Leaves co-watch when it is switched off remotely (#1245). [coWatchEntry] only removes the way *into* co-watch, so a
+ * Companions or Shortlist screen already open would keep its actions: invite, accept and pool edits. Popping the
+ * screens, not just the link to them, is what makes the switch mean something for the screen the person is on.
+ *
+ * Unknown (null, before the stored copy is read) leaves the stack alone, so a restored co-watch screen is not
+ * dropped on a cold start before the switch has a value.
+ */
+@Composable
+internal fun CoWatchSwitchGuard(enabled: Boolean?, navController: NavController) {
+    LaunchedEffect(enabled) {
+        if (enabled == false) {
+            navController.popBackStack<ShortlistRoute>(inclusive = true)
+            navController.popBackStack<CompanionsRoute>(inclusive = true)
+        }
+    }
+}
+
 @Composable
 private fun MuvissScaffold(
     controller: MuvissAppController,
@@ -374,6 +393,9 @@ private fun MuvissScaffold(
     val syncAvailability = koinInject<SyncAvailability>()
     val coWatchSwitch = koinInject<CoWatchSwitch>()
     val coWatchOn by coWatchSwitch.enabled.collectAsState(initial = false)
+    // Null until the stored copy is read (#1245): only a known "off" leaves a co-watch screen.
+    val coWatchKnown by coWatchSwitch.enabled.collectAsState<Boolean, Boolean?>(initial = null)
+    CoWatchSwitchGuard(enabled = coWatchKnown, navController = navController)
     // Next Pick's Deck result hands its titles to Triage through this seam before it opens the seeded deck (#554).
     val triageSeeds = koinInject<TriageDeckSeeds>()
     // The TMDB content language. Read at composition, so a Detail or Person link opens in the language its screen shows (#996).
