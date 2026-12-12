@@ -47,6 +47,13 @@ class UpdateBannerViewModelTest {
     }
 
     @Test
+    fun a_switched_off_notice_has_no_banner_even_with_a_newer_version_stored() = runTest {
+        val vm = viewModel(FakeStore(UpdateNoticeState(enabled = false, latestVersion = "2.0.0")), platformCanCheck = true)
+
+        assertNull(vm.version.first())
+    }
+
+    @Test
     fun a_newer_version_shows_on_desktop() = runTest {
         val vm = viewModel(FakeStore(UpdateNoticeState(enabled = true, latestVersion = "2.0.0")), platformCanCheck = true)
 

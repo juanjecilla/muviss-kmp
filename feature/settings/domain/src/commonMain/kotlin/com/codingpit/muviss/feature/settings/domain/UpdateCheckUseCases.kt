@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.map
 /** At most one request per this many milliseconds (#82: "at most daily"). */
 const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60 * 60 * 1000
 
-/** Settings' view of the notice: whether it is on, and the newer version to link, if there is one. */
+/**
+ * Settings' view of the notice: whether it is on, and the newer version to announce, if there is one. A switched-off
+ * notice announces nothing, so no version is offered while it is off, whatever an earlier check stored (the banner
+ * and the Settings row both read [UpdateNotice.availableVersion]).
+ */
 class ObserveUpdateNoticeUseCase(
     private val store: UpdateNoticeStore,
     private val appVersion: AppVersion,
@@ -19,7 +23,8 @@ class ObserveUpdateNoticeUseCase(
     operator fun invoke(): Flow<UpdateNotice> = store.observe().map { state ->
         UpdateNotice(
             enabled = state.enabled,
-            availableVersion = state.latestVersion?.takeIf { UpdateVersions.isNewer(it, appVersion.versionName) },
+            availableVersion = state.latestVersion
+                ?.takeIf { state.enabled && UpdateVersions.isNewer(it, appVersion.versionName) },
         )
     }.distinctUntilChanged()
 }
