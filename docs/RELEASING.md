@@ -509,7 +509,7 @@ so a hotfix cut now could never reach users through internal.
   a `hotfix/*` push, but skips the internal upload. iOS is unchanged.
 - **Merging.** Merging `hotfix/X.Y.Z` into `main` runs `release.yml`'s promote
   job. It downloads the candidate's AAB from its pre-release (never rebuilt) and
-  runs `fastlane android upload track:production branch:hotfix rollout:0.2`.
+  runs `fastlane android upload track:production branch:hotfix`.
   `PlayTarget.decide` (`fastlane/play_target.rb`) refuses before the upload if
   production holds a higher code, and does nothing if production already holds
   this one (a re-run). The release notes ride with the upload; listing and
@@ -529,7 +529,11 @@ so a hotfix cut now could never reach users through internal.
 - **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
   `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
   `release_promote.rb` records nothing for it.
-- **A hotfix at 20% is replaced** when the next version's Sunday step promotes
+- **A hotfix replaces a staged release.** When production has a release staged,
+  the hotfix takes it over at that release's fraction, and `release.yml` closes
+  the replaced version's issue as superseded (`record-superseded`), keeping the
+  iOS wait as `complete` does. With nothing staged the hotfix ships at 100%.
+- **A candidate at 20% is replaced** when the next version's Sunday step promotes
   beta to production. The fix must be forward-merged into every newer
   `release/*` branch before then (`release-forward.yml`, #573); an open forward
   PR holds that version's promotion.
