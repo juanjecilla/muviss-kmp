@@ -343,6 +343,16 @@ jobs:
           echo "::add-mask::$AUTH"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH"
+          # The approval is read again under this push token, on the head, just before the push (#1393): a withdrawn
+          # approval filed since the wait is seen here. GitHub takes no precondition on a review, so this narrows the
+          # window to the seconds between the two calls; it cannot be made atomic with the git push.
+          RC=0
+          GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" approved "$N" "$HEAD" 2>"$RUNNER_TEMP/approved.err" || RC=$?
+          case "$RC" in
+            0) ;;
+            2) MSG="#$N was not pushed: no approving review on $HEAD any more"; echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            *) cat "$RUNNER_TEMP/approved.err"; echo "::error::the approvals of #$N could not be read; nothing was pushed"; exit 1 ;;
+          esac
           RC=0
           COMMIT="$(ruby "$RM" union "$BRANCH" "$HEAD" 2>"$RUNNER_TEMP/union.err")" || RC=$?
           case "$RC" in

@@ -273,26 +273,51 @@ module ReleaseMerge
       git("rev-parse", "origin/main")
     end
 
-    # A plain push: git refuses it unless `sha` descends from main, so a main
-    # that moved is refused, never overwritten. `expected` is checked first, for
-    # a reason that names the move. With `branch:` and `head:`, origin's branch
-    # must still be at head, read in the same ls-remote just before the push: a
-    # union of an approved head is not pushed once the branch has moved past it
-    # (#1331 review). Not atomic with the push; the narrower window is recorded
-    # in the issue that tracks an atomic guard.
+    # The push that moves main, as one compare-and-swap (#1393). `expected` is main as the caller read it; the
+    # push names it as its lease (`--force-with-lease=refs/heads/main:EXPECTED`), so origin refuses the update
+    # when main is not there any more, in the same request that would move it. The lease turns force on for
+    # the ref it names, so `sha` must descend from `expected` (checked here): the push stays a fast-forward.
+    # With `branch:` and `head:`, origin's branch is a second lease in the same `--atomic` push: a branch that
+    # moved refuses the main update too. Git omits a ref whose value is unchanged from the request, so the
+    # branch lease is checked against the advertisement of this same connection, not by origin in the update;
+    # that is the tightest window git offers, and the residual is recorded in docs/RELEASING.md.
+    # The ls-remote before the push is kept only to name the guard that moved; a refused push re-reads origin
+    # and raises MainMoved or BranchMoved when one of them is no longer where it was read.
     def push_main(sha, expected:, branch: nil, head: nil)
       refs = ["refs/heads/main"]
       refs << "refs/heads/#{branch}" if branch
-      remote = git("ls-remote", "origin", *refs).lines.to_h { |line| line.split.reverse }
+      remote = remote_heads(refs)
       raise MainMoved, "main is at #{remote['refs/heads/main']}, not #{expected}" unless remote["refs/heads/main"] == expected
       if branch && remote["refs/heads/#{branch}"] != head
         raise BranchMoved, "#{branch} is at #{remote["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
       end
 
-      git("push", "--quiet", "origin", "#{sha}:refs/heads/main")
+      git("merge-base", "--is-ancestor", expected, sha)
+      leases = ["--force-with-lease=refs/heads/main:#{expected}"]
+      refspecs = ["#{sha}:refs/heads/main"]
+      if branch
+        leases << "--force-with-lease=refs/heads/#{branch}:#{head}"
+        refspecs << "#{head}:refs/heads/#{branch}"
+      end
+      begin
+        git("push", "--quiet", "--atomic", *leases, "origin", *refspecs)
+      rescue RuntimeError
+        now = remote_heads(refs)
+        raise MainMoved, "main is at #{now['refs/heads/main']}, not #{expected}" unless now["refs/heads/main"] == expected
+        if branch && now["refs/heads/#{branch}"] != head
+          raise BranchMoved, "#{branch} is at #{now["refs/heads/#{branch}"] || 'nothing'}, not #{head}"
+        end
+
+        raise
+      end
     end
 
     private
+
+    # origin's current value of each ref in `refs`, read from one ls-remote.
+    def remote_heads(refs)
+      git("ls-remote", "origin", *refs).lines.to_h { |line| line.split.reverse }
+    end
 
     # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts. With -z
     # the output is NUL-terminated records: the tree, then one conflicted path
