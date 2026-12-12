@@ -110,6 +110,9 @@ class SyncEngine(
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
     private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
+    // Resolved per call, not bound eagerly: the companion syncer takes this engine as its SyncIdleLock, so an eager
+    // reference here would close a construction cycle (the same reason WatchNextUseCase takes its peers as providers).
+    private val companion: () -> CompanionSync = { CompanionSync.None },
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -168,7 +171,21 @@ class SyncEngine(
      * [SyncOutcome.NotSignedIn] / [SyncOutcome.NotEntitled]) having touched
      * neither the database nor the network.
      */
-    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
+    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome {
+        val outcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
+        // Any cycle that got past the policy gates: the library may still have failed (Failed), and co-watch runs anyway.
+        // Its own failures never reach the outcome, and the library's never reach it. It runs after serialised has
+        // released syncMutex, never inside it (CompanionSync). The build gate is checked here too, since a manual run
+        // skips the automatic switch and the build flag and would otherwise reach co-watch in a build with no sync.
+        val gatesPassed = outcome is SyncOutcome.Success || outcome is SyncOutcome.Failed
+        if (gatesPassed && availability.isConfigured()) runCompanionCycle()
+        return outcome
+    }
+
+    /** Co-watch's own cycle. A failure here is co-watch's, not the library's: it is swallowed, and cancellation still propagates. */
+    private suspend fun runCompanionCycle() {
+        runCatching { companion().afterLibraryCycle() }.onFailure { if (it is CancellationException) throw it }
+    }
 
     /**
      * Where the last attempt stands, for the Profile status line: when this
