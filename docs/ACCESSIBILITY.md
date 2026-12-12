@@ -16,15 +16,23 @@ text that is too faint. Lint and the JVM Compose tests cannot see those.
   with `ANDROID_SERIAL` set to one emulator, so a physical phone on the same machine is not used.
 - Each test asserts a clickable node exists first, so a blank screen cannot pass.
 - Red proof (2026-12-05, Pixel_9a emulator): `contentDescription = null` on Detail's back
-  icon fails with `SpeakableTextPresentCheck` at bounds `[18,18][144,144]`.
+  icon fails with `SpeakableTextPresentCheck` at bounds `[18,18][144,144]`. Repeated on the v2
+  rule (2026-12-12, #1359): same finding, same bounds.
 - Why the test code looks the way it does:
   - Device tests take the fixtures only, not all of `commonTest`: backticked test names with
-    spaces are rejected by DEX (`Space characters in SimpleName`). Triage's fixtures live in
-    `src/commonTestSupport`. Search's fixtures sit beside its tests, so that module still
-    compiles `commonTest`; keep its test names free of spaces.
-  - Do not `Dispatchers.setMain(UnconfinedTestDispatcher())` in these tests. With the test
-    dispatcher as Main, the deck left a pending measure/layout and `waitForIdle` timed out
-    ("busy due to pending measure/layout") on an empty deck too.
+    spaces are rejected by DEX (`Space characters in SimpleName`). Both modules keep their fixtures
+    in `src/commonTestSupport` (search's were moved there in #1357), and neither device compilation
+    sees `commonTest`.
+  - Both device suites use the v2 rule, `androidx.compose.ui.test.junit4.v2.createComposeRule`
+    (#1359), not the deprecated v1 one. ATF still runs on it: the Detail red proof below fails on v2.
+  - Do not `Dispatchers.setMain(...)` in these tests, whatever the dispatcher (#1358). Probed on
+    the Pixel_9a emulator (2026-12-12), v2 rule: the Triage deck with no `setMain` settles;
+    the same deck with `setMain(UnconfinedTestDispatcher())` fails `waitForIdle` with "busy due to
+    pending measure/layout". A bare `Text` under the same `setMain` settles, and one
+    `LaunchedEffect { withFrameNanos { } }` under it does not. So the hang is the frame clock
+    under a replaced Main, not a layout write in `SwipeDeck`/`TriageScreen`: the deck's own
+    `withFrameNanos` in its focus effect also runs on the real Main without a hang. The
+    `setMain` is a test-only interaction and is not a product loop.
   - Compose's `enableAccessibilityChecks()` only runs on `perform*` actions, so a screen that is
     never acted on would pass vacuously. The explicit `tryPerformAccessibilityChecks()` is what runs the check.
 
