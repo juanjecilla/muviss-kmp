@@ -201,22 +201,54 @@ class ReleasePromotion
   # reports it). Play no longer rolls it out, so its issue is done: it closes, or it
   # waits for iOS exactly as `complete` does. A hotfix has no issue of its own, so this
   # is the only record of the release it replaced.
+  # A production upload took over the staged release `version` (the lane decides). Written
+  # BEFORE the upload: once Play has the new release the old one is no longer listed, so a
+  # rerun could not rediscover it. A pending mark is harmless (the lane finalizes only after
+  # production holds `by`); it changes no stage and closes nothing.
+  def mark_superseding(version, by)
+    issue, state = find(version)
+    return @out.puts("no release issue for #{version}; nothing to mark") unless issue && state
+    return if state["superseding"] == by || state["stage"] == ReleaseStages::DONE
+
+    ReleaseStages.save(@github, issue, state.merge("superseding" => by))
+  end
+
+  # Runs after production holds `by` (the lane's upload succeeded or it was a noop). Works from
+  # the marks alone, so a rerun that never saw the first attempt still finishes it.
+  def finalize_superseded(by)
+    @github.release_issues.each do |issue|
+      state = state_of(issue)
+      next unless state && state["superseding"] == by
+
+      record_superseded(issue["title"].delete_prefix(ReleaseStages.title("")), by)
+    end
+  end
+
+  # Idempotent from any partial state: the end state is checked, not the marker. DONE with the
+  # issue still open and not held for iOS means an earlier run saved the marker and its close
+  # never landed, so this run closes it. The `superseding` mark stays after the save, so
+  # finalize still finds the issue on that rerun. A comment lost after the save is not reposted.
   def record_superseded(version, by)
     issue, state = find(version)
     return @out.puts("no release issue for #{version}; nothing to record") unless issue && state
-    return @out.puts("#{version} is already done; nothing to record") if state["stage"] == ReleaseStages::DONE
+
+    if state["stage"] == ReleaseStages::DONE
+      closed = issue["state"].to_s.casecmp?("closed")
+      return @out.puts("#{version} is already done; nothing to record") if closed || ios_still_ramping?(state)
+
+      @github.close_issue(issue["number"], "#{version} was superseded in production by #{by}. Closed.")
+      return
+    end
 
     state = state.merge("stage" => ReleaseStages::DONE, "superseded_by" => by, "holds" => [])
+    ReleaseStages.save(@github, issue, state)
     if ios_still_ramping?(state)
       @github.comment(issue["number"], "#{version} was superseded in production by #{by}: Play no longer rolls it out. The iOS phased release is still on its own track; this issue closes when it finishes.")
-      ReleaseStages.save(@github, issue, state)
     else
-      ReleaseStages.save(@github, issue, state)
       @github.close_issue(issue["number"], "#{version} was superseded in production by #{by}. Closed.")
     end
   end
 
-  # The ramp reached 100%: the version is finished and its issue closes.
   def complete(version)
     issue, state = find(version)
     return @out.puts("no release issue for #{version}; nothing to close") unless issue
@@ -782,17 +814,19 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc", "record-superseded"
+  when "complete", "record-production", "record-testflight", "record-rc", "record-superseded", "mark-superseding", "finalize-superseded"
     promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true)
     case command
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
+    when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1))
+    when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0))
     when "record-rc" then promotion.record_rc(args.fetch(0))
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | record-superseded X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY | finalize-superseded BY | record-superseded X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN"
     exit 2
   end
 end

@@ -62,9 +62,12 @@ class HotfixPathTest < Minitest::Test
     # Fastlane lanes run under fastlane/: the AAB must be an absolute path (CodeRabbit, #1518).
     assert_includes script, %(aabs=("$PWD"/artifacts/*.aab))
     refute_includes script, "aabs=(artifacts/*.aab)"
-    # The release the hotfix took over is closed as superseded, not left stale (#1521).
-    assert_includes script, "REPLACED_RESULT_FILE="
-    assert_includes script, "record-superseded"
+    # The release the hotfix took over is closed as superseded (#1521). The lane owns the whole
+    # sequence (mark before the upload, finalize after), so the step passes the version and no
+    # result file; a file lost between the two steps was the round 2 hole.
+    assert_includes script, "by:$VERSION"
+    refute_includes script, "REPLACED"
+    refute_includes script, "record-superseded"
     refute_includes script, "rollout:0.2" # the fraction is the track check's, not the step's
     assert_includes script, "record-production"
     refute_includes script, "allow_internal"
@@ -98,11 +101,27 @@ class HotfixPathTest < Minitest::Test
     refute_includes lane, "File.exist?(aab)\n"
   end
 
-  def test_the_upload_lane_reports_the_release_it_replaced_only_after_the_upload
+  def test_the_upload_lane_marks_the_displaced_release_before_the_upload_and_finalizes_after_it
     lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    mark_at = lane.index('release_promote("mark-superseding"')
     upload_at = lane.index("upload_to_play_store(")
-    report_at = lane.index("REPLACED_RESULT_FILE")
-    assert upload_at && report_at && report_at > upload_at, "the replaced tag is written after the upload"
+    finalize_at = lane.index('release_promote("finalize-superseded"')
+    assert mark_at && upload_at && finalize_at, "the lane has all three steps"
+    assert mark_at < upload_at && upload_at < finalize_at, "mark, upload, finalize, in that order"
+    refute_includes lane, "REPLACED_RESULT_FILE", "no result file: the mark is durable on its own"
+  end
+
+  def test_finalize_runs_on_the_noop_path_as_well_as_after_an_upload
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    # Outside the if/else, so a noop (production already holds the candidate) finishes a supersede
+    # whose upload landed before a kill (round 2: a rerun saw noop and lost the replaced identity).
+    assert_match(/\n    release_promote\("finalize-superseded", by\) if track == "production" && by\n  end\n/, lane)
+  end
+
+  def test_the_promote_job_shares_the_play_promote_group_with_the_ramp
+    job = File.read(File.join(REPO, ".github/workflows/release.yml"))[/^  promote:\n.*?(?=^  android-dispatch:)/m]
+    assert_includes job, "group: play-promote"
+    assert_includes job, "cancel-in-progress: false"
   end
 
   def test_the_internal_lane_still_owns_listing_and_screenshots
