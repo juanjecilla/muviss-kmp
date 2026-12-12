@@ -56,6 +56,7 @@ class DetailRemovedSnapshotTest {
         runtimeMinutes = 136,
         productionStatus = ProductionStatus.RELEASED,
     )
+    private val fresh = snapshot.copy(summary = snapshot.summary.copy(overview = "Fresh from TMDB"))
 
     private fun viewModel(
         collection: FakeCollectionApi,
@@ -230,6 +231,99 @@ class DetailRemovedSnapshotTest {
     }
 
     @Test
+    fun an_earlier_retry_that_fails_after_a_later_one_started_leaves_no_notice_over_its_answer() = runTest {
+        // Retry A then Retry B over the removal banner; A fails, then B answers: B's fresh details, with no notice (#1256).
+        val (collection, progress) = removedOffline()
+        val repo = FakeDetailRepo(fresh, detailsFailure = MetadataError.Offline())
+        val vm = viewModelOver(repo, collection, progress)
+        advanceUntilIdle()
+        val a = CompletableDeferred<Result<MediaDetails>>()
+        val b = CompletableDeferred<Result<MediaDetails>>()
+        repo.heldAnswers.addAll(listOf(a, b))
+        vm.load()
+        vm.load()
+
+        a.complete(Result.failure(MetadataError.Offline()))
+        advanceUntilIdle()
+        b.complete(Result.success(fresh))
+        advanceUntilIdle()
+
+        val state = vm.state.value
+        assertEquals("Fresh from TMDB", state.details?.summary?.overview)
+        assertFalse(state.removedSnapshot)
+        assertFalse(state.loading)
+        assertNull(state.staleNotice)
+    }
+
+    @Test
+    fun only_the_latest_retry_decides_the_screen_whatever_order_they_answer_in() = runTest {
+        // B, the later Retry, fails first; A answers after it. The screen is B's outcome, and A's late answer is dropped.
+        val (collection, progress) = removedOffline()
+        val repo = FakeDetailRepo(fresh, detailsFailure = MetadataError.Offline())
+        val vm = viewModelOver(repo, collection, progress)
+        advanceUntilIdle()
+        val a = CompletableDeferred<Result<MediaDetails>>()
+        val b = CompletableDeferred<Result<MediaDetails>>()
+        repo.heldAnswers.addAll(listOf(a, b))
+        vm.load()
+        vm.load()
+
+        b.complete(Result.failure(MetadataError.RateLimited(retryAfterSeconds = 12)))
+        advanceUntilIdle()
+        a.complete(Result.success(fresh))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.removedSnapshot)
+        assertEquals(UiText.Resource(Res.string.removed_offline), vm.state.value.staleNotice)
+        vm.addToLibrary()
+        advanceUntilIdle()
+        assertEquals(MetadataError.RateLimited(retryAfterSeconds = 12).toUiText(UiText.Resource(Res.string.refresh_failed)), vm.state.value.staleNotice)
+    }
+
+    @Test
+    fun a_failed_first_load_still_reading_the_removed_copy_does_not_cover_a_later_answer() = runTest {
+        // The first load fails and suspends reading the snapshot; a Retry answers meanwhile. The snapshot must not land on top.
+        val (collection, progress) = removedOffline()
+        val readGate = CompletableDeferred<Unit>()
+        collection.onRemovedDetailsAnswered = { readGate.await() }
+        val repo = FakeDetailRepo(fresh, detailsFailure = MetadataError.Offline())
+        val vm = viewModelOver(repo, collection, progress)
+        advanceUntilIdle()
+
+        repo.detailsFailure = null
+        vm.load()
+        advanceUntilIdle()
+        readGate.complete(Unit)
+        advanceUntilIdle()
+
+        val state = vm.state.value
+        assertEquals("Fresh from TMDB", state.details?.summary?.overview)
+        assertFalse(state.removedSnapshot)
+        assertNull(state.staleNotice)
+        assertNull(state.error)
+    }
+
+    @Test
+    fun a_first_load_still_reading_the_saved_copy_does_not_cover_a_later_answer() = runTest {
+        // The first load's library read is held; a Retry answers meanwhile. The older saved copy must not replace it.
+        val collection = FakeCollectionApi().apply { saved = snapshot }
+        collection.add(snapshot)
+        val readGate = CompletableDeferred<Unit>()
+        collection.holdNextSavedRead = readGate
+        val repo = FakeDetailRepo(fresh)
+        val vm = viewModelOver(repo, collection, FakeProgressApi().over(collection))
+        advanceUntilIdle()
+
+        vm.load()
+        advanceUntilIdle()
+        readGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("Fresh from TMDB", vm.state.value.details?.summary?.overview)
+        assertFalse(vm.state.value.loading)
+    }
+
+    @Test
     fun a_title_removed_again_after_add_is_not_read_only() = runTest {
         val (collection, progress) = removedOffline()
         val vm = viewModel(collection, progress, detailsFailure = MetadataError.Offline())
@@ -267,7 +361,6 @@ class DetailRemovedSnapshotTest {
     @Test
     fun online_removed_title_shows_the_network_answer_and_is_not_read_only() = runTest {
         val (collection, progress) = removedOffline()
-        val fresh = snapshot.copy(summary = snapshot.summary.copy(overview = "Fresh from TMDB"))
 
         val vm = viewModel(collection, progress, detailsToLoad = fresh)
         advanceUntilIdle()

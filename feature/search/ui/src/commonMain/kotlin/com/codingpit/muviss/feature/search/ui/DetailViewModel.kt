@@ -243,6 +243,15 @@ class DetailViewModel(
     private var refreshNotice: UiText? = null
 
     /**
+     * Numbers each [load], so only the latest one started may write what a refresh decides (the copy, the removed
+     * snapshot, [refreshNotice], the error page). Refreshes overlap: Retry stays enabled over a copy, and a reconnection
+     * reloads while a request is in flight. An earlier load that answers after a later one started, in either order, is
+     * dropped, so no stale answer or failure lands on top of the latest one (#1256). Declared before [init] for the
+     * reason [refreshNotice] is.
+     */
+    private var loadGeneration = 0
+
+    /**
      * The notice a state shows, derived from the state itself rather than accumulated: the removal notice while a
      * removed snapshot is on screen, else the latest refresh failure over a copy, else none. Every write that changes
      * the copy or membership runs through here, so no write can leave a notice from an earlier state (#1256).
@@ -297,10 +306,12 @@ class DetailViewModel(
      * not an error — only a title with nothing on the device shows the error page.
      */
     fun load() {
+        val generation = ++loadGeneration
         viewModelScope.launchReporting {
             refreshNotice = null
             if (_state.value.details == null) {
                 val local = savedCopy()
+                if (generation != loadGeneration) return@launchReporting
                 _state.update { it.copy(loading = local == null, details = local, error = null).withNotice() }
             } else {
                 _state.update { it.copy(error = null).withNotice() }
@@ -310,13 +321,19 @@ class DetailViewModel(
             // Without a restart, a read that failed before reporting leaves its button loading for good.
             observeMembership()
             observeProgress()
-            loadDetail(mediaId).fold(
-                onSuccess = { d -> _state.update { it.copy(loading = false, details = d, removedSnapshot = false).withNotice() } },
+            val answer = loadDetail(mediaId)
+            if (generation != loadGeneration) return@launchReporting
+            answer.fold(
+                onSuccess = { d ->
+                    refreshNotice = null
+                    _state.update { it.copy(loading = false, details = d, removedSnapshot = false).withNotice() }
+                },
                 onFailure = { e ->
                     // A removed title has no saved copy, so it would fall through to the error page. Its snapshot is
                     // on the device: show it read-only instead, and say so (#1256). Every failure is recorded, not only
                     // the first, so a Retry that fails differently is the notice a later Add shows.
                     val removed = if (_state.value.details == null) removedCopy() else null
+                    if (generation != loadGeneration) return@launchReporting
                     refreshNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed))
                     _state.update {
                         // Decided from the current membership: a restore that landed while the copy was read is saved, so
