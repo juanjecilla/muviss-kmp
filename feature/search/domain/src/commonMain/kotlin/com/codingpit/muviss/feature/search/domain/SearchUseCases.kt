@@ -68,6 +68,16 @@ class DiscoverMediaUseCase(private val repository: SearchRepository) {
         shown: Set<MediaId> = emptySet(),
     ): Result<PagedResult<MediaSummary>> = repository.discover(type, page, genreId, excludedGenreIds)
         .map { it.copy(items = it.items.withoutShown(shown)) }
+
+    /** "On my services" (#1136): the same browse narrowed to titles on one of [services] (TMDB provider ids). */
+    suspend fun onServices(
+        type: MediaType,
+        page: Int,
+        services: Set<Int>,
+        excludedGenreIds: Set<String> = emptySet(),
+        shown: Set<MediaId> = emptySet(),
+    ): Result<PagedResult<MediaSummary>> = repository.discoverOnServices(type, page, services, excludedGenreIds)
+        .map { it.copy(items = it.items.withoutShown(shown)) }
 }
 
 /** Loads the localized genre list backing the discover chip rows. */

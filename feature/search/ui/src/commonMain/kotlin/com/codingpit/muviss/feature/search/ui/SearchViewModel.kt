@@ -24,6 +24,8 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.feature.settings.api.GenreMuting
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.triage.api.TriageApi
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaId
@@ -58,6 +60,9 @@ enum class SearchMode {
 
     /** Non-blank query: a paged grid of search results. */
     SEARCH_RESULTS,
+
+    /** Blank query, "On my services" tapped for one type: a paged grid of that type on the person's services (#1136). */
+    SERVICE_BROWSE,
 }
 
 data class SearchUiState(
@@ -77,6 +82,10 @@ data class SearchUiState(
     val popularTv: List<MediaSummary> = emptyList(),
     /** "For you" section (EPIC 16), seeded from library favorites/top-rated titles; empty hides the section (see [ForYouSeeding]). */
     val forYou: List<MediaSummary> = emptyList(),
+    /** "On my services" shelf (#1136): titles on the person's services, movies then shows. Empty hides it. */
+    val serviceShelf: List<MediaSummary> = emptyList(),
+    /** The person has at least one service in the Taste Profile, so the "On my services" chip and shelf are offered. */
+    val servicesAvailable: Boolean = false,
     // GENRE_BROWSE
     val selectedGenre: Genre? = null,
     val selectedGenreType: MediaType? = null,
@@ -135,6 +144,8 @@ class SearchViewModel(
     private val discoverFeed: DiscoverFeed,
     connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
     animateSkeleton: Flow<Boolean> = flowOf(true),
+    /** The Taste Profile's items; its services narrow "On my services" (#1136). */
+    tasteItems: Flow<List<TasteItem>> = flowOf(emptyList()),
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SearchUiState())
@@ -205,6 +216,21 @@ class SearchViewModel(
     /** What Settings and the session chip say right now. Read by every load below. */
     private var muting = GenreMuting()
 
+    /** The TMDB provider ids of the person's services in the Taste Profile (#1136). Empty: no chip, no shelf. */
+    private var services: Set<Int> = emptySet()
+
+    /** The first muting has arrived. The shelf waits for it, so it is never loaded unmuted (see [reloadServiceShelf]). */
+    private var mutingKnown = false
+
+    /**
+     * The device has a network (#249). Offline there is no "On my services": no chip, no shelf, no request (#1136). Starts
+     * false, so neither the chip nor the shelf appears before the monitor's first answer.
+     */
+    private var online = false
+
+    /** The shelf's request in flight; a newer one cancels it, so a late answer never replaces a newer shelf. */
+    private var shelfJob: Job? = null
+
     /**
      * A muting change that Discover has not been re-fetched under. It is owed a network refresh, and it is paid off
      * only by a refresh that succeeds, so a cancelled or failed one leaves it pending for the next reload.
@@ -223,12 +249,25 @@ class SearchViewModel(
                 val changed = muting.effective != next.effective || muting.forSearch != next.forSearch
                 muting = next
                 _state.update { it.copy(showMuted = next.showMuted, hasMuted = next.hasMuted) }
+                mutingKnown = true
                 if (firstMuting) {
                     loadDiscover()
+                    reloadServiceShelf()
                 } else if (changed) {
                     onMutingChanged()
+                    reloadServiceShelf()
                 }
                 firstMuting = false
+            }
+            .launchInReporting(viewModelScope)
+        // "On my services" (#1136): the chip and the shelf follow the Taste Profile's services, whenever they change.
+        tasteItems
+            .map { items -> items.filter { it.kind == TasteKind.SERVICE }.mapNotNullTo(linkedSetOf()) { it.value.toIntOrNull() } }
+            .distinctUntilChanged()
+            .onEach { ids ->
+                services = ids
+                _state.update { it.copy(servicesAvailable = ids.isNotEmpty() && online) }
+                reloadServiceShelf()
             }
             .launchInReporting(viewModelScope)
         // Independent of loadDiscover's one-shot load: the library can change
@@ -263,6 +302,17 @@ class SearchViewModel(
             .launchInReporting(viewModelScope)
         animateSkeleton
             .onEach { animate -> _state.update { it.copy(animateSkeleton = animate) } }
+            .launchInReporting(viewModelScope)
+        // "On my services" is online only (#1136): the chip is offered and the shelf loaded while the device is online.
+        // Every change of connectivity refreshes the shelf, so a connection that comes back fills it even when Discover
+        // shows no failure. The ViewModel's own reconnection below does not need to do it again.
+        connectivity.isOnline
+            .distinctUntilChanged()
+            .onEach { isOnline ->
+                online = isOnline
+                _state.update { it.copy(servicesAvailable = services.isNotEmpty() && isOnline) }
+                reloadServiceShelf()
+            }
             .launchInReporting(viewModelScope)
         // A failure shown while offline retries itself when the connection
         // comes back, rather than waiting for a tap on Retry (#249).
@@ -344,6 +394,50 @@ class SearchViewModel(
         }
     }
 
+    /** "On my services" for one [type] (#1136): switches to [SearchMode.SERVICE_BROWSE] and loads its first page. */
+    fun selectServices(type: MediaType) {
+        val ids = services
+        if (ids.isEmpty() || !online) return
+        loadJob?.cancel()
+        restartPaging()
+        loadJob = viewModelScope.launchReporting {
+            _state.update { it.copy(mode = SearchMode.SERVICE_BROWSE, selectedGenre = null, selectedGenreType = type, loading = true, error = null) }
+            val muted = muting.effective.without(type, null)
+            discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = muted.forType(type)).fold(
+                onSuccess = { page ->
+                    _state.update {
+                        it.copy(loading = false, genreResults = page.items.filterNot(muted::hides), genrePage = page.page, genreTotalPages = page.totalPages)
+                    }
+                },
+                onFailure = { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            )
+        }
+    }
+
+    /**
+     * Loads the "On my services" shelf on Discover: the first page of movies, then of shows, on the person's services.
+     * Online only and not stored: offline it is empty and nothing is requested. A failed request leaves the shelf empty without an error: the
+     * shelf is an extra row, and the rest of Discover already says what is wrong.
+     */
+    private fun reloadServiceShelf() {
+        val ids = services
+        shelfJob?.cancel()
+        if (ids.isEmpty() || !online) {
+            _state.update { it.copy(serviceShelf = emptyList()) }
+            return
+        }
+        // Like every Discover load, the shelf waits for the first muting; the settings collector calls this again then.
+        if (!mutingKnown) return
+        val mutedNow = muting.effective
+        shelfJob = viewModelScope.launchReporting {
+            val shelf = listOf(MediaType.MOVIE, MediaType.TV).flatMap { type ->
+                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type)).getOrNull()
+                    ?.items?.filterNot(mutedNow::hides).orEmpty().take(SERVICE_SHELF_PER_TYPE)
+            }
+            _state.update { it.copy(serviceShelf = shelf) }
+        }
+    }
+
     /** Leaves [SearchMode.GENRE_BROWSE] back to the discover carousels. */
     fun clearGenre() {
         loadJob?.cancel()
@@ -369,6 +463,7 @@ class SearchViewModel(
         when (s.mode) {
             SearchMode.SEARCH_RESULTS -> if (s.canLoadMoreResults) pageJob = viewModelScope.launchReporting { runSearch(s.query, s.resultsPage + 1) }
             SearchMode.GENRE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreGenreResults(s)
+            SearchMode.SERVICE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreServiceResults(s)
             SearchMode.DISCOVER -> Unit
         }
     }
@@ -419,7 +514,11 @@ class SearchViewModel(
         val s = _state.value
         when (s.mode) {
             // An explicit retry asks the network even when the stored copy is still fresh (#724).
-            SearchMode.DISCOVER -> loadDiscover(forced = true, userInitiated = userInitiated)
+            SearchMode.DISCOVER -> {
+                loadDiscover(forced = true, userInitiated = userInitiated)
+                // The shelf is the one Discover part that is never stored, so a reconnection or a Retry refills it (#1136).
+                reloadServiceShelf()
+            }
 
             SearchMode.SEARCH_RESULTS -> {
                 loadJob?.cancel()
@@ -431,6 +530,8 @@ class SearchViewModel(
                 val type = s.selectedGenreType
                 if (genre != null && type != null) selectGenre(genre, type)
             }
+
+            SearchMode.SERVICE_BROWSE -> s.selectedGenreType?.let { selectServices(it) }
         }
     }
 
@@ -569,6 +670,30 @@ class SearchViewModel(
         }
     }
 
+    private fun loadMoreServiceResults(current: SearchUiState) {
+        val type = current.selectedGenreType ?: return
+        val ids = services
+        if (ids.isEmpty()) return
+        pageJob = viewModelScope.launchReporting {
+            _state.update { it.copy(loadingMore = true) }
+            val muted = muting.effective.without(type, null)
+            val shown = current.genreResults.idSet()
+            discoverMedia.onServices(type, current.genrePage + 1, services = ids, excludedGenreIds = muted.forType(type), shown = shown).fold(
+                onSuccess = { page ->
+                    _state.update {
+                        it.copy(
+                            loadingMore = false,
+                            genreResults = it.genreResults + page.items.filterNot(muted::hides),
+                            genrePage = page.page,
+                            genreTotalPages = page.totalPages,
+                        )
+                    }
+                },
+                onFailure = { e -> _state.update { it.copy(loadingMore = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            )
+        }
+    }
+
     private suspend fun runSearch(query: String, page: Int) {
         if (page == 1) {
             restartPaging()
@@ -683,5 +808,8 @@ class SearchViewModel(
 
     private companion object {
         const val DEBOUNCE_MS = 300L
+
+        /** How many titles the "On my services" shelf takes from each of movies and shows (#1136). */
+        const val SERVICE_SHELF_PER_TYPE = 10
     }
 }
