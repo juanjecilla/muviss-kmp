@@ -24,9 +24,40 @@ class HotfixPathTest < Minitest::Test
     found.first
   end
 
-  def test_release_candidate_skips_internal_for_hotfixes_only
+  def test_release_candidate_uploads_to_the_track_its_stage_chose
     build = workflow("release-rc.yml").dig("jobs", "build", "with")
-    assert_equal "${{ !startsWith(github.ref_name, 'hotfix/') }}", build["upload_internal"]
+    assert_equal "${{ needs.tag.outputs.track }}", build["upload_track"]
+    assert_nil build["upload_internal"], "the old boolean is gone"
+  end
+
+  def test_the_tag_job_chooses_the_track_and_fails_rather_than_guess
+    rc = workflow("release-rc.yml")
+    assert_equal "${{ steps.track.outputs.track }}", rc.dig("jobs", "tag", "outputs", "track")
+    step = step_named(steps(rc.dig("jobs", "tag")), "Choose the Play track")
+    assert_equal "track", step["id"]
+    assert_includes step["run"], "rc-track"
+    assert_includes step["run"], "hotfix/*"
+    assert_includes step["run"], "$GITHUB_OUTPUT"
+    assert_equal "read", rc.dig("jobs", "tag", "permissions", "issues")
+  end
+
+  def test_a_candidate_is_recorded_on_its_track_only_after_the_upload
+    rc = workflow("release-rc.yml")
+    job = rc.dig("jobs", "record-track")
+    assert_equal "needs.build.outputs.uploaded == 'true'", job["if"]
+    assert_includes job["needs"], "build"
+    assert_equal "write", job.dig("permissions", "issues")
+    assert_includes step_named(steps(job), "Record the candidate's track")["run"], "record-track"
+  end
+
+  def test_the_reusable_build_uploads_to_the_named_track_and_reports_it
+    build = YAML.load_file(File.join(REPO, ".github/workflows/android-release-build.yml"))
+    assert_equal "none", build.dig(true, "workflow_call", "inputs", "upload_track", "default")
+    assert_equal "${{ jobs.build.outputs.uploaded }}", build.dig(true, "workflow_call", "outputs", "uploaded", "value")
+    step = step_named(steps(build.dig("jobs", "build")), "Upload to Google Play")
+    assert_includes step["run"], "fastlane android upload track:"
+    assert_equal "${{ steps.play.outputs.uploaded }}", build.dig("jobs", "build", "outputs", "uploaded")
+    assert_includes step["run"], %(echo "uploaded=true" >> "$GITHUB_OUTPUT")
   end
 
   def test_release_candidate_pre_release_says_a_hotfix_is_not_on_internal

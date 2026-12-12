@@ -336,7 +336,7 @@ the schedule, the gates and where a fix goes.
 | `ci.yml` | PRs into `develop`/`main`; pushes to `develop`, `main`, `release/**`, `hotfix/**` | build, tests, desktop, iOS, build-logic tests (versionCode) |
 | `pr-guards.yml` | PRs into `develop`/`main`, incl. retitle/relabel | `main-source-guard`, `release-notes-guard`, `landing-guard`, release tooling tests |
 | `release-train.yml` | nightly 23:00 UTC; the cut acts on `RELEASE_TRAIN_DAY` (default `1`, Monday), judged from the scheduled time, not the start (#714); dispatch | cut `release/<next>` if `develop` has new commits and no version is still in internal; create its milestone and "Release X.Y.Z" issue. The `mergeability` job runs every night, after the cut: each live release branch is merged onto main in memory, and a conflict git cannot resolve raises `release-blocker` (#713) |
-| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, build (`android-release-build.yml`), Play internal (not for a hotfix), pre-release |
+| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, choose its Play track (`release_promote.rb rc-track`), build (`android-release-build.yml`), upload to that track (none for a hotfix), record the track on the release issue, pre-release |
 | `release-promote.yml` | Sunday 10:00 UTC; dispatch (`dry_run` defaults on) | every gate, then internal → beta, or merge beta's release PR into `main` as the App and promote beta → production (20%). A merge GitHub refuses over `CHANGELOG.md` alone is resolved by the union of both sides and pushed as the App (#712) |
 | `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%; a hotfix goes to production at the staged fraction or 100%, from its pre-release), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
@@ -480,6 +480,22 @@ the schedule, the gates and where a fix goes.
   They were checked when they merged into main, not together with this head, and
   `release.yml` promotes the RC built from the branch head, which does not contain
   them. That gap is tracked in a follow-up issue; nothing here gates it.
+
+### The track a candidate goes to (#1519)
+
+Each candidate is uploaded to the track its version's stage calls for, and the
+release issue records where it reached (`rc_track`), once the upload succeeded:
+
+- a `release/*` candidate in the internal stage goes to **internal**;
+- a fix to a version already in the beta stage goes to **beta**, and the beta
+  week is not reset by it;
+- a hotfix is **not uploaded when pushed**: its merge sends the AAB to
+  production (see below);
+- a version with no release issue goes to internal (as before).
+
+The Sunday beta step reads the record: a candidate recorded on beta is already
+where that step puts it, so the step is a no-op and the beta week starts then.
+Production still checks that beta carries the candidate before it merges (#349).
 
 ### Hotfixes go straight to production (ADR 0030)
 

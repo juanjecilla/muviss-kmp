@@ -31,8 +31,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      # Reads the release issue's stage to choose the Play track (#1519).
+      issues: read
     outputs:
       tag: ${{ steps.next.outputs.tag }}
+      track: ${{ steps.track.outputs.track }}
     steps:
       - name: Check for the release App
         id: has-app
@@ -124,6 +127,23 @@ jobs:
           TAG: ${{ steps.next.outputs.tag }}
         run: ruby fastlane/release_promote.rb record-rc "$TAG"
 
+      # The Play track this candidate goes to, from its version's stage (#1519):
+      # internal for a release still in internal, beta for a fix to a version
+      # already on beta, and none for a hotfix (its merge uploads it, ADR 0030).
+      # It fails the run when the stage cannot be read, rather than guess a track.
+      - name: Choose the Play track for the candidate
+        id: track
+        if: steps.notes.outputs.changed != 'true'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${BRANCH#*/}"
+          KIND=release
+          [[ "$BRANCH" == hotfix/* ]] && KIND=hotfix
+          echo "track=$(ruby fastlane/release_promote.rb rc-track "$VERSION" "$KIND")" >> "$GITHUB_OUTPUT"
+
   build:
     needs: tag
     if: needs.tag.outputs.tag != ''
@@ -131,8 +151,35 @@ jobs:
     with:
       ref: ${{ needs.tag.outputs.tag }}
       release_tag: ${{ needs.tag.outputs.tag }}
-      upload_internal: ${{ !startsWith(github.ref_name, 'hotfix/') }}
+      upload_track: ${{ needs.tag.outputs.track }}
     secrets: inherit
+
+  # Records the track the candidate reached, after its upload succeeded (#1519), so the
+  # Sunday gates read it instead of assuming internal. Only a candidate that was uploaded.
+  record-track:
+    needs: [tag, build]
+    if: needs.build.outputs.uploaded == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.tag.outputs.tag }}
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+
+      - name: Record the candidate's track on the release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          TRACK: ${{ needs.tag.outputs.track }}
+        run: ruby fastlane/release_promote.rb record-track "$TAG" "$TRACK"
 
   prerelease:
     needs: [tag, build]

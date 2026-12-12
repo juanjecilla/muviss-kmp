@@ -8,6 +8,8 @@
 #   ruby fastlane/release_promote.rb record-production X.Y.Z   release.yml promoted it (the manual path)
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
+#   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
+#   ruby fastlane/release_promote.rb record-track vX.Y.Z-rcN TRACK     the candidate reached TRACK on Play (after its upload)
 #
 # ReleaseGates is pure. ReleasePromotion decides and acts through four adapters
 # (GitHub, git, Play, Sentry) that the tests replace with fakes; the real ones
@@ -20,6 +22,7 @@ require "tmpdir"
 require_relative "release_stages"
 require_relative "release_merge"
 require_relative "sentry_gate"
+require_relative "play_target"
 
 module ReleaseGates
   GREEN = %w[success skipped neutral].freeze
@@ -258,6 +261,35 @@ class ReleasePromotion
     @out.puts "recorded #{tag} as the latest RC of #{version}"
   end
 
+  # The Play track a new candidate goes to (release-rc.yml, #1519). A hotfix is
+  # not uploaded when it is pushed (its merge sends it to production); a release
+  # goes to the track of its stage, internal when it has no release issue yet.
+  def rc_track(version, branch_kind)
+    return "none" if branch_kind == "hotfix"
+
+    _issue, state = find(version)
+    stage = state && state["stage"] || ReleaseStages::INTERNAL
+    track = PlayTarget.resolve_track(branch: "release", stage: stage, override: nil)
+    return track if PlayTarget::TRACKS.include?(track) && track != "production"
+
+    warn "::warning::#{version} is in stage #{stage}: a new candidate is not uploaded to a track"
+    "none"
+  end
+
+  # The track the candidate reached, written after its upload succeeded (#1519).
+  def record_track(tag, track)
+    version = tag[/\Av(\d+\.\d+\.\d+)-rc\d+\z/, 1]
+    raise ArgumentError, "expected vX.Y.Z-rcN, got #{tag.inspect}" unless version
+    raise ArgumentError, "track must be internal or beta, got #{track.inspect}" unless %w[internal beta].include?(track)
+
+    issue, state = find(version)
+    return @out.puts("no release issue for #{version}; nothing to record") unless issue && state
+
+    state = state.merge("rc_track" => { "tag" => tag, "track" => track })
+    ReleaseStages.save(@github, issue, state)
+    @out.puts "recorded #{tag} on the #{track} track"
+  end
+
   # release.yml promoted the version itself (the manual path): record it.
   def record_production(version)
     issue, state = find(version)
@@ -313,6 +345,8 @@ class ReleasePromotion
     rc = safe("latest RC") { @git.latest_rc(version) }
     facts = {
       rc_tag: rc,
+      step: step,
+      rc_track: recorded_track(state, rc),
       others_in_beta: others_in_beta(version),
       blockers: safe("blockers") { @github.blockers(version) },
       fix_prs: safe("PRs into the branch") { @github.open_prs_into(branch) },
@@ -409,13 +443,19 @@ class ReleasePromotion
     version = state["version"]
     rc = facts[:rc_tag]
     if step == :beta
-      problem = act("promote #{rc} to open beta") { @play.promote_to_beta(facts[:rc_code]) }
-      return [problem, state] if problem
+      # A candidate that went straight to beta (a fix RC on a version whose stage is
+      # still internal, or a release cut to beta by hand) is already where this step
+      # puts it: the step is a no-op, and the beta week starts when it arrived.
+      already = facts[:rc_track] == "beta"
+      unless already
+        problem = act("promote #{rc} to open beta") { @play.promote_to_beta(facts[:rc_code]) }
+        return [problem, state] if problem
+      end
 
       done = ReleaseStages.beta_done_day(@today)
       state = state.merge("stage" => ReleaseStages::BETA, "beta_done_on" => done.iso8601,
                           "production_on" => ReleaseStages.production_on(done).iso8601, "rc_tag" => rc, "holds" => [])
-      persist(issue, state, "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta.")
+      persist(issue, state, already ? "#{rc} (versionCode #{facts[:rc_code]}) was already on open beta; the beta week starts now." : "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta.")
       [nil, state]
     else
       pr = nil
@@ -511,6 +551,14 @@ class ReleasePromotion
   def failure(what, error)
     detail = error.respond_to?(:reason) && !error.reason.to_s.empty? ? ": #{error.reason}" : ""
     "could not #{what} (#{error.class}#{detail})"
+  end
+
+  # The track a candidate was recorded on, or nil. Only the candidate the marker names.
+  def recorded_track(state, rc)
+    record = state["rc_track"]
+    return nil unless record.is_a?(Hash) && record["tag"] == rc
+
+    record["track"]
   end
 
   def hold!(issue, state, reasons)
@@ -762,16 +810,20 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc"
-    promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true)
+  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track"
+    # rc-track prints its answer on stdout for $(...): everything else goes to stderr.
+    promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true,
+                                     out: command == "rc-track" ? $stderr : $stdout)
     case command
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-rc" then promotion.record_rc(args.fetch(0))
+    when "record-track" then promotion.record_track(args.fetch(0), args.fetch(1))
+    when "rc-track" then puts promotion.rc_track(args.fetch(0), args.fetch(1, "release"))
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end

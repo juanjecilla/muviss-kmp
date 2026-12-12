@@ -1093,4 +1093,93 @@ class ReleasePromotionTest < Minitest::Test
     refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
     refute_includes outcome.reasons.join(" "), "ios."
   end
+
+  # ---- the Play track a candidate reached (#1519) --------------------------
+
+  def promotion_for_tracks
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 18), apply: true, out: @out)
+  end
+
+  def track_for(version, branch_kind)
+    promotion_for_tracks.rc_track(version, branch_kind)
+  end
+
+  def test_a_release_in_internal_stage_is_uploaded_to_internal
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    assert_equal "internal", track_for("1.1.0", "release")
+  end
+
+  def test_a_release_in_beta_stage_is_uploaded_to_beta_for_its_fix
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18")
+    assert_equal "beta", track_for("1.1.0", "release")
+  end
+
+  def test_a_hotfix_is_not_uploaded_when_pushed
+    @github.issues.clear
+    add_version("1.1.0", "production")
+    assert_equal "none", track_for("1.1.0", "hotfix")
+  end
+
+  def test_a_release_already_in_production_is_not_uploaded_when_pushed
+    @github.issues.clear
+    add_version("1.1.0", "production")
+    assert_output(nil, /not uploaded to a track/) do
+      assert_equal "none", track_for("1.1.0", "release")
+    end
+  end
+
+  def test_a_version_with_no_release_issue_goes_to_internal
+    @github.issues.clear
+    assert_equal "internal", track_for("9.9.9", "release")
+  end
+
+  def test_record_track_writes_the_track_on_the_marker
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18")
+    promotion_for_tracks.record_track("v1.1.0-rc4", "beta")
+    assert_equal({ "tag" => "v1.1.0-rc4", "track" => "beta" }, state_of("1.1.0")["rc_track"])
+  end
+
+  def test_record_track_rejects_production_and_unknown_tracks
+    assert_raises(ArgumentError) { promotion_for_tracks.record_track("v1.1.0-rc4", "production") }
+    assert_raises(ArgumentError) { promotion_for_tracks.record_track("v1.1.0", "beta") }
+  end
+
+  def test_an_rc_recorded_on_beta_makes_the_internal_stage_beta_step_a_no_op
+    @github.issues.clear
+    add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc3", "track" => "beta" })
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    refute(@play.calls.any? { |c| c.is_a?(Integer) }, "the candidate is not promoted to beta again")
+    state = state_of("1.1.0")
+    assert_equal "beta", state["stage"]
+    assert_equal SUNDAY_BETA.iso8601, state["beta_done_on"]
+    comments = @github.calls.select { |c| c.first == :comment }.map(&:last)
+    assert(comments.any? { |text| text.include?("already on open beta") }, "the issue says so")
+  end
+
+  def test_a_recorded_track_for_an_older_candidate_is_ignored
+    @github.issues.clear
+    add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc2", "track" => "beta" })
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_includes @play.calls, 1_010_003, "rc3 was never on beta, so it is promoted"
+  end
+
+  def test_a_beta_fix_does_not_reset_the_beta_week
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18",
+                "rc_track" => { "tag" => "v1.1.0-rc4", "track" => "beta" })
+    add_rc("1.1.0", rc: 4, code: 1_010_004)
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_equal "2026-10-18", state_of("1.1.0")["beta_done_on"],
+                 "a fix RC on beta is not a new beta step"
+    assert_equal "2026-10-25", state_of("1.1.0")["production_on"], "production stays on the original beta week"
+  end
 end
