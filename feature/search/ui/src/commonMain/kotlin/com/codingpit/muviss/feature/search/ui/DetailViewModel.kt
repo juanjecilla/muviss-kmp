@@ -235,6 +235,13 @@ class DetailViewModel(
         return primaryActionFor(state, next)
     }
 
+    /**
+     * The refresh notice a saved title shows when its refresh fails, kept from the failed load of a removed snapshot
+     * so that Add can show the same message a saved-offline title would (#1256). Declared before [init]: the first
+     * load can fail synchronously there, and a later initializer would reset the value it stored.
+     */
+    private var removedRefreshNotice: UiText = UiText.Resource(Res.string.refresh_failed)
+
     init {
         load()
         animateTicks
@@ -295,6 +302,7 @@ class DetailViewModel(
                     // A removed title has no saved copy, so it would fall through to the error page. Its snapshot is
                     // on the device: show it read-only instead, and say so (#1256).
                     val removed = if (_state.value.details == null) removedCopy() else null
+                    if (removed != null) removedRefreshNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed))
                     _state.update {
                         when {
                             removed != null -> it.copy(
@@ -326,11 +334,19 @@ class DetailViewModel(
         membershipObservation = collectionApi.observeMembership(mediaId)
             .onEach { membership ->
                 _state.update {
+                    // Saved again (Add) from a removed snapshot: it is writable now, so the "removed, read-only" notice
+                    // is wrong. Swap it for the notice a saved title gets when its refresh fails (#1256).
+                    val restoredFromRemoval = it.removedSnapshot && membership != null
                     it.copy(
                         membershipLoaded = true,
                         saved = membership != null,
                         // Saved again (Add): the snapshot is the library's now, and a later removal must not inherit it.
                         removedSnapshot = it.removedSnapshot && membership == null,
+                        staleNotice = if (restoredFromRemoval && it.staleNotice == UiText.Resource(Res.string.removed_offline)) {
+                            removedRefreshNotice
+                        } else {
+                            it.staleNotice
+                        },
                         favorite = membership?.favorite ?: false,
                         notificationsMuted = membership?.notificationsMuted ?: false,
                         rating = membership?.rating,

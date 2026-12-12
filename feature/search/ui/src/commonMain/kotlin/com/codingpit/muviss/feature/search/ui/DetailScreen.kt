@@ -1143,7 +1143,11 @@ private fun LazyListScope.seasonItems(context: DetailListContext, inset: Modifie
             SeasonsHeader(details.seasons.size)
             // Nothing aired means nothing to mark: the button is off and says so, rather than a silent no-op (#721).
             val anyAired = details.seasons.any { season -> season.episodes.any { it.hasAiredBy(viewModel.todayEpochDay) } }
-            MarkShowSeenButton(enabled = anyAired && !state.readOnly, onClick = { seasons.confirmMarkShow.value = true })
+            MarkShowSeenButton(
+                enabled = anyAired && !state.readOnly,
+                noneAired = !anyAired,
+                onClick = { seasons.confirmMarkShow.value = true },
+            )
         }
     }
     details.seasons.forEachIndexed { index, season ->
@@ -1232,13 +1236,15 @@ internal class SeasonActions(
 )
 
 @Composable
-private fun MarkShowSeenButton(enabled: Boolean, onClick: () -> Unit) {
+private fun MarkShowSeenButton(enabled: Boolean, noneAired: Boolean, onClick: () -> Unit) {
     Column {
         TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(MARK_SHOW_TAG)) {
             Icon(MuvissIcons.CaughtUp, contentDescription = null, modifier = Modifier.size(18.dp))
             Text(stringResource(Res.string.mark_show_seen), modifier = Modifier.padding(start = MuvissSpacing.s))
         }
-        if (!enabled) {
+        // The reason is for a show with nothing aired. A read-only show is disabled for another reason, and its
+        // banner already says why (#1256).
+        if (noneAired) {
             Text(
                 stringResource(Res.string.mark_show_seen_none_aired),
                 style = MaterialTheme.typography.bodySmall,
@@ -1472,6 +1478,8 @@ private fun SeasonEpisodeRow(
         seen = isSeen,
         // An unaired episode cannot be ticked: doing so pushes seen past
         // aired, which WatchProgress forbids and the library would throw on.
+        // The toggle is disabled rather than left live to do nothing (#1256).
+        toggleEnabled = hasAired && !actions.readOnly,
         onToggle = { if (hasAired && !actions.readOnly) actions.onTapEpisode(episode.id) },
         stillUrl = episode.stillUrl,
         nextUp = episode.id == nextUpId,

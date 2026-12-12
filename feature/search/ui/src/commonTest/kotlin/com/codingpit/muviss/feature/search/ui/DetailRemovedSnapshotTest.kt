@@ -153,6 +153,22 @@ class DetailRemovedSnapshotTest {
     }
 
     @Test
+    fun add_replaces_the_removal_notice_with_the_stale_copy_notice() = runTest {
+        // The title is writable again, so "Removed from your library, read-only" must not stay on screen (#1256).
+        val (collection, progress) = removedOffline()
+        val vm = viewModel(collection, progress, detailsFailure = MetadataError.Offline())
+        advanceUntilIdle()
+        assertEquals(UiText.Resource(Res.string.removed_offline), vm.state.value.staleNotice)
+
+        vm.addToLibrary()
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.readOnly)
+        // The same message a saved title offline gets (see a_saved_title_offline_keeps_its_refresh_notice).
+        assertEquals(MetadataError.Offline().userMessage, vm.state.value.staleNotice.text())
+    }
+
+    @Test
     fun a_title_removed_again_after_add_is_not_read_only() = runTest {
         val (collection, progress) = removedOffline()
         val vm = viewModel(collection, progress, detailsFailure = MetadataError.Offline())
