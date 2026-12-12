@@ -1,0 +1,2 @@
+What's new in Muviss 1.7.1:
+- Bug fixes and improvements.
