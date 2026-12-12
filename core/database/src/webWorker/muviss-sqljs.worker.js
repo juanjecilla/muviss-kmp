@@ -567,13 +567,6 @@ function isMutation(sql) {
   return !/^\s*(select|pragma\s+\w+\s*$|explain)/i.test(sql);
 }
 
-// A statement whose only effect is on rows, as INSERT, UPDATE, DELETE or REPLACE
-// (or a WITH that leads one) is saved only if a row changed: an INSERT OR IGNORE
-// that ignored its row, or an UPDATE that matched none, changed nothing the stored
-// snapshot lacks, so saving it would advance the generation for nothing. Anything
-// else that mutates (DDL, PRAGMA, ANALYZE, several statements) is always saved,
-// because total_changes() does not see a schema change and a migration must not be
-// lost on reload.
 // A single statement that writes rows and nothing else, whose row count the web
 // driver can read (see the exec case). A WITH counts only when it leads a write,
 // as in isMutation. The count is the change in total_changes(), which is the
@@ -585,6 +578,13 @@ function isSingleRowWrite(sql) {
   return /^\s*(insert|replace|update|delete)\b/i.test(sql);
 }
 
+// A statement whose only effect is on rows, as INSERT, UPDATE, DELETE or REPLACE
+// (or a WITH that leads one) is saved only if a row changed: an INSERT OR IGNORE
+// that ignored its row, or an UPDATE that matched none, changed nothing the stored
+// snapshot lacks, so saving it would advance the generation for nothing. Anything
+// else that mutates (DDL, PRAGMA, ANALYZE, several statements) is always saved,
+// because total_changes() does not see a schema change and a migration must not be
+// lost on reload.
 function isRowWriteOnly(sql) {
   if (/;\s*\S/.test(sql)) return false;
   return /^\s*(insert|replace|update|delete|with)\b/i.test(sql);
@@ -615,7 +615,6 @@ function onModuleReady() {
       }
       const before = totalChanges();
       let results;
-      let changed = false;
       try {
         const resultSets = db.exec(data.sql, data.params);
         results = resultSets[0] ?? { values: [] };
@@ -633,7 +632,7 @@ function onModuleReady() {
         // own, so the ones before the failing one are in the database already.
         // A statement that changed no row (an INSERT OR IGNORE on a row that
         // exists, say) is not a change this tab holds. See promote().
-        changed = totalChanges() > before;
+        const changed = totalChanges() > before;
         if (changed) localWrites = true;
         // A row-only write that changed no row is not saved (see isRowWriteOnly).
         if (changed || (isMutation(data.sql) && !isRowWriteOnly(data.sql))) markDirty();
