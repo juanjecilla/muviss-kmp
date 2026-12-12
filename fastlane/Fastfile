@@ -1,8 +1,10 @@
 # Store publishing (ADR 0024, EPIC 34 / #77; git flow and the train: ADR 0025).
 #
-#   push to release/* or hotfix/*  → release-rc.yml       → `android internal` (vX.Y.Z-rcN)
+#   push to release/*              → release-rc.yml       → `android internal` (vX.Y.Z-rcN)
 #   that branch merged into main   → release.yml          → `android promote` (20%, behind
 #                                                            the `production` environment)
+#   hotfix/* (never internal)      → release-rc.yml       → no internal upload; merged, its AAB
+#                                                            goes to production (`android upload`)
 #   daily                          → play-rollout-ramp.yml → `android ramp` (20 → 50 → 100%)
 #   push to release/* or hotfix/*  → release-rc.yml       → `ios beta` (TestFlight, WS3)
 #   by hand                        → `ios release` (App Store, submit only when asked)
@@ -15,6 +17,7 @@ require "tmpdir"
 require_relative "play_rollout"
 require_relative "sentry_gate"
 require_relative "ios_release"
+require_relative "play_target"
 
 default_platform(:android)
 
@@ -194,6 +197,61 @@ platform :android do
       skip_upload_images: true,
       skip_upload_screenshots: true,
     )
+  end
+
+  # One upload for any track (ADR 0030, amendment 2026-12-12). The track is what
+  # PlayTarget says it is, refusing before the upload a code Play would reject
+  # (a lower code than the track's newest) and doing nothing when the track
+  # already holds the exact code. Changelogs go with every upload; listing and
+  # screenshots only when listing:true (the newest line's internal upload).
+  desc "Upload the candidate AAB to a track: internal, beta or production (staged at rollout for production)"
+  lane :upload do |options|
+    track = options[:track] || UI.user_error!("pass track:<internal|beta|production>")
+    aab = options[:aab] || UI.user_error!("pass aab:<the candidate's .aab>")
+    UI.user_error!("No AAB at #{aab}") unless File.exist?(aab)
+    rollout = Float(options[:rollout] || "0.2")
+    UI.user_error!("rollout must be in (0, 1]") unless rollout > 0 && rollout <= 1
+    code = version_code
+    if options[:version_code] && Integer(options[:version_code]) != code
+      UI.user_error!("The RC is versionCode #{code}, not #{options[:version_code]}")
+    end
+
+    track_codes = PlayTarget::TRACKS.to_h do |name|
+      [name, begin
+               google_play_track_version_codes(track: name, json_key_data: json_key_data)
+             rescue StandardError => e
+               UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
+             end]
+    end
+    decision = PlayTarget.decide(candidate: code, branch: options[:branch] || "release",
+                                 track_codes: track_codes, override: track, fraction: rollout)
+    case decision[:action]
+    when :refuse then UI.user_error!(decision[:reason])
+    when :noop then UI.important(decision[:reason])
+    else
+      UI.message(decision[:reason])
+      stage_changelogs!(code)
+      draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
+      staged = track == "production" && !draft && rollout < 1
+      listing = options[:listing].to_s == "true"
+      upload_to_play_store(
+        track: track,
+        aab: File.expand_path(aab),
+        rollout: track == "production" && !draft ? rollout.to_s : nil,
+        release_status: if draft
+                          PlayRollout::DRAFT
+                        elsif staged
+                          PlayRollout::IN_PROGRESS
+                        else
+                          PlayRollout::COMPLETED
+                        end,
+        json_key_data: json_key_data,
+        metadata_path: ANDROID_METADATA_FOR_ACTIONS,
+        skip_upload_metadata: !listing,
+        skip_upload_images: !listing,
+        skip_upload_screenshots: !listing,
+      )
+    end
   end
 
   desc "Change the rollout fraction of the release already in production"

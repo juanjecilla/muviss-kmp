@@ -336,9 +336,9 @@ the schedule, the gates and where a fix goes.
 | `ci.yml` | PRs into `develop`/`main`; pushes to `develop`, `main`, `release/**`, `hotfix/**` | build, tests, desktop, iOS, build-logic tests (versionCode) |
 | `pr-guards.yml` | PRs into `develop`/`main`, incl. retitle/relabel | `main-source-guard`, `release-notes-guard`, `landing-guard`, release tooling tests |
 | `release-train.yml` | nightly 23:00 UTC; the cut acts on `RELEASE_TRAIN_DAY` (default `1`, Monday), judged from the scheduled time, not the start (#714); dispatch | cut `release/<next>` if `develop` has new commits and no version is still in internal; create its milestone and "Release X.Y.Z" issue. The `mergeability` job runs every night, after the cut: each live release branch is merged onto main in memory, and a conflict git cannot resolve raises `release-blocker` (#713) |
-| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, build (`android-release-build.yml`), Play internal, pre-release |
+| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, build (`android-release-build.yml`), Play internal (not for a hotfix), pre-release |
 | `release-promote.yml` | Sunday 10:00 UTC; dispatch (`dry_run` defaults on) | every gate, then internal → beta, or merge beta's release PR into `main` as the App and promote beta → production (20%). A merge GitHub refuses over `CHANGELOG.md` alone is resolved by the union of both sides and pushed as the App (#712) |
-| `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%), desktop installers, GitHub Release, back-merge PR |
+| `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%; a hotfix's AAB straight from its pre-release), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
@@ -480,6 +480,38 @@ the schedule, the gates and where a fix goes.
   They were checked when they merged into main, not together with this head, and
   `release.yml` promotes the RC built from the branch head, which does not contain
   them. That gap is tracked in a follow-up issue; nothing here gates it.
+
+### Hotfixes go straight to production (ADR 0030)
+
+A `hotfix/X.Y.Z` candidate never visits Play's internal track or open beta.
+Play refuses an upload whose versionCode is below the newest one already on
+the track it goes to ("does not allow any existing users to upgrade"). Internal
+held 1.9.0-rc1 (1090001) when the 1.7.1 and 1.8.0 candidates were refused there,
+so a hotfix cut now could never reach users through internal.
+
+- **Candidates.** `release-rc.yml` tags, builds and publishes the pre-release for
+  a `hotfix/*` push, but skips the internal upload. iOS is unchanged.
+- **Merging.** Merging `hotfix/X.Y.Z` into `main` runs `release.yml`'s promote
+  job. It downloads the candidate's AAB from its pre-release (never rebuilt) and
+  runs `fastlane android upload track:production branch:hotfix rollout:0.2`.
+  `PlayTarget.decide` (`fastlane/play_target.rb`) refuses before the upload if
+  production holds a higher code, and does nothing if production already holds
+  this one (a re-run). The release notes ride with the upload; listing and
+  screenshots stay on the internal lane.
+- **Other tracks.** `fastlane android upload track:<internal|beta>` places a
+  candidate on any track, with the same check. Overriding to a track that a
+  newer code shadows fails with the named track and code, not Play's error.
+- **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
+  `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
+  `release_promote.rb` records nothing for it.
+- **A hotfix at 20% is replaced** when the next version's Sunday step promotes
+  beta to production. The fix must be forward-merged into every newer
+  `release/*` branch before then (`release-forward.yml`, #573); an open forward
+  PR holds that version's promotion.
+
+The branch needs this change before its next candidate: a branch cut earlier
+keeps the old `release-rc.yml`, which still uploads to internal. Merge the change
+into `hotfix/X.Y.Z` (a PR into that branch) so the next candidate is built with it.
 
 ### A release branch conflicts with main
 
