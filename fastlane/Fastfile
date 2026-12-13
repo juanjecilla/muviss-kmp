@@ -249,8 +249,8 @@ platform :android do
     changes = %i[upload promote].include?(decision[:action])
     # The release this change displaces, marked before the change (see mark-superseding). A no-op changes
     # nothing, so it marks nothing: the mark of the change that did happen is already on the issue.
-    displaced_code = staged && staged[:codes].max
-    displaced_code = nil if displaced_code == code
+    # The same release under another rc code (1.8.0-rc1 under 1.8.0-rc2) displaces nothing: compare releases, not codes.
+    displaced_code = PlayRollout.displaced_code(staged && staged[:codes], code)
     displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
     if changes && displaced && !validate_only
       by = by || UI.user_error!("pass by:<the version this upload ships> to record what it displaces")

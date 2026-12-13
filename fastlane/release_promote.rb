@@ -207,6 +207,8 @@ class ReleasePromotion
   # `code` on production, which means that change really happened. A release with no issue has nothing to mark. A
   # release whose marker cannot be read is an error: the change must not go ahead with no recoverable identity.
   def mark_superseding(version, by, code)
+    return @out.puts("#{version} is #{by}'s own release; nothing to supersede") if same_version?(version, by)
+
     issue, state = find(version)
     return @out.puts("no release issue for #{version}; nothing to mark") unless issue
     raise "the release issue for #{version} has no readable marker; the supersede cannot be recorded" unless state
@@ -228,7 +230,13 @@ class ReleasePromotion
       mark = state && state["superseding"]
       next unless mark.is_a?(Hash) && listed.include?(Integer(mark["code"]))
 
-      record_superseded(issue["title"].delete_prefix(ReleaseStages.title("")), mark["by"])
+      version = issue["title"].delete_prefix(ReleaseStages.title(""))
+      if same_version?(version, mark["by"])
+        # A mark that names the release itself (an rc over its own release) supersedes nothing: drop it, close nothing.
+        ReleaseStages.save(@github, issue, state.reject { |key, _| key == "superseding" })
+        next
+      end
+      record_superseded(version, mark["by"])
     end
   end
 
@@ -237,6 +245,8 @@ class ReleasePromotion
   # never landed, so this run closes it. The `superseding` mark stays after the save, so
   # finalize still finds the issue on that rerun. A comment lost after the save is not reposted.
   def record_superseded(version, by)
+    return @out.puts("#{version} is #{by}'s own release; nothing to record") if same_version?(version, by)
+
     issue, state = find(version)
     return @out.puts("no release issue for #{version}; nothing to record") unless issue && state
 
@@ -255,6 +265,10 @@ class ReleasePromotion
     else
       @github.close_issue(issue["number"], "#{version} was superseded in production by #{by}. Closed.")
     end
+  end
+
+  def same_version?(version, other)
+    version.to_s.delete_prefix("v") == other.to_s.delete_prefix("v")
   end
 
   def complete(version)

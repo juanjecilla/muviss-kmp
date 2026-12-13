@@ -1126,6 +1126,46 @@ class ReleasePromotionTest < Minitest::Test
     assert(@github.calls.any? { |kind, _n, body| kind == :close_issue && body.include?("superseded in production by 1.8.1") })
   end
 
+  # An rc over its own release (1.8.0-rc1 under 1.8.0-rc2) names the release as its own replacement: it marks nothing,
+  # records nothing, and a mark left by an earlier build is dropped without closing the issue.
+  def test_a_mark_naming_the_release_itself_is_not_written
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.0", 1_080_002)
+    assert_nil ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_finalize_drops_an_earlier_self_mark_and_closes_nothing
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    issue = issue_for("1.8.0")
+    state = ReleaseStages.parse(issue["body"]).merge("superseding" => { "by" => "1.8.0", "code" => 1_080_002 })
+    ReleaseStages.save(@github, issue, state)
+    finalize([1_080_002])
+    assert_nil ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
+    refute issue_for("1.8.0")["closed"]
+    assert_equal 0, closes
+  end
+
+  def test_record_superseded_refuses_a_release_superseded_by_itself
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).record_superseded("1.8.0", "1.8.0")
+    refute issue_for("1.8.0")["closed"]
+    assert_equal 0, closes
+  end
+
+  def test_a_hotfix_over_1_8_0_is_still_marked_and_finalized
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    assert_equal "1.8.1", ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]["by"]
+    finalize([HOTFIX_CODE])
+    assert issue_for("1.8.0")["closed"]
+  end
+
   def test_superseding_keeps_the_issue_open_while_ios_is_still_ramping
     @github.issues.clear
     ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
