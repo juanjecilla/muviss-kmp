@@ -28,10 +28,12 @@ module PlayTarget
   #        production replaces that release and takes its fraction; with none
   #        staged it ships at 100% (owner decision, 2026-12-12).
   #
-  # Returns { track:, action: :upload | :noop | :refuse, reason:, fraction: }.
+  # Returns { track:, action: :upload | :promote | :noop | :refuse, reason:, fraction:, from: }.
   #   fraction is the user fraction to upload at; nil means a completed release
   #   (or a non-production track), so no rollout is set.
   #   :noop    the track already holds this exact code: nothing to upload.
+  #   :promote the code is on another track (from:): Play allows one versionCode per app, so it is promoted, not
+  #            uploaded again.
   #   :refuse  the track's newest code is above the candidate: Play would refuse it.
   def decide(candidate:, branch:, stage: nil, track_codes: {}, override: nil, fraction: 0.2, production_staged: nil)
     code = Integer(candidate)
@@ -46,17 +48,27 @@ module PlayTarget
                     "versionCode #{code} is below #{track}'s newest #{newest}; Play refuses a lower code on #{track}")
     end
 
-    if track == "production" && branch == "hotfix"
-      if production_staged
-        return result(track, :upload,
-                      "uploading #{code} to production, replacing the staged release at #{production_staged}",
-                      production_staged)
-      end
-      return result(track, :upload, "uploading #{code} to production at 100%: no release is staged", 1.0)
+    fraction = if track == "production" && branch == "hotfix"
+                 production_staged || 1.0
+               elsif track == "production"
+                 fraction
+               end
+    # Play allows one versionCode per app, across every track: a code already uploaded to another track cannot be
+    # uploaded again, only promoted there. So the artifact moves from the track that holds it.
+    from = TRACKS.find { |name| name != track && Array(track_codes[name]).map { |c| Integer(c) }.include?(code) }
+    if from
+      return result(track, :promote,
+                    "promoting #{code} from #{from} to #{track}#{fraction_note(track, fraction)}: Play has it already",
+                    fraction, from: from)
     end
 
-    result(track, :upload, "uploading #{code} to #{track}#{fraction_note(track, fraction)}",
-           track == "production" ? fraction : nil)
+    reason = if track == "production" && branch == "hotfix"
+               production_staged ? "uploading #{code} to production, replacing the staged release at #{production_staged}" :
+                                   "uploading #{code} to production at 100%: no release is staged"
+             else
+               "uploading #{code} to #{track}#{fraction_note(track, fraction)}"
+             end
+    result(track, :upload, reason, fraction)
   end
 
   # Whether the track already holds this exact code (#1520): a re-run or a second
@@ -80,7 +92,7 @@ module PlayTarget
     track == "production" ? " at #{fraction}" : ""
   end
 
-  def result(track, action, reason, fraction = nil)
-    { track: track, action: action, reason: reason, fraction: fraction }
+  def result(track, action, reason, fraction = nil, from: nil)
+    { track: track, action: action, reason: reason, fraction: fraction, from: from }
   end
 end

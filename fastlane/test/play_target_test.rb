@@ -153,4 +153,34 @@ class PlayTargetTest < Minitest::Test
     r = PlayTarget.decide(candidate: 1070102, branch: "hotfix", track_codes: codes)
     assert_equal :noop, r[:action]
   end
+
+  # CodeRabbit round 3 (#1518): Play allows one versionCode per app across all tracks. A fix RC already on internal
+  # must be promoted to beta, not uploaded again (the upload would be refused as a reused code).
+  def test_a_code_already_on_internal_is_promoted_to_beta_not_uploaded
+    state = { "internal" => [1080002], "beta" => [1080001], "production" => [1070000] }
+    r = PlayTarget.decide(candidate: 1080002, branch: "release", stage: "beta", track_codes: state, override: nil)
+    assert_equal :promote, r[:action]
+    assert_equal "internal", r[:from]
+    assert_equal "beta", r[:track]
+  end
+
+  def test_a_code_already_on_beta_is_promoted_to_production_for_a_hotfix_at_the_staged_fraction
+    state = { "beta" => [1070102], "internal" => [], "production" => [1070000] }
+    r = PlayTarget.decide(candidate: 1070102, branch: "hotfix", track_codes: state, production_staged: 0.5)
+    assert_equal :promote, r[:action]
+    assert_equal "beta", r[:from]
+    assert_equal 0.5, r[:fraction]
+  end
+
+  def test_a_code_already_on_the_target_is_a_noop_even_when_another_track_has_it
+    state = { "internal" => [1080002], "beta" => [1080002], "production" => [] }
+    assert_equal :noop, PlayTarget.decide(candidate: 1080002, branch: "release", stage: "beta", track_codes: state)[:action]
+  end
+
+  def test_a_fresh_code_is_still_uploaded
+    state = { "internal" => [1080001], "beta" => [], "production" => [] }
+    r = PlayTarget.decide(candidate: 1080002, branch: "release", stage: "internal", track_codes: state)
+    assert_equal :upload, r[:action]
+    assert_nil r[:from]
+  end
 end

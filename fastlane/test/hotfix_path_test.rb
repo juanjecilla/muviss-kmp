@@ -136,7 +136,7 @@ class HotfixPathTest < Minitest::Test
     lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
     mark_at = lane.index('release_promote("mark-superseding"')
     upload_at = lane.index("upload_to_play_store(")
-    finalize_at = lane.index('release_promote("finalize-superseded"')
+    finalize_at = lane.rindex('release_promote("finalize-superseded"')
     assert mark_at && upload_at && finalize_at, "the lane has all three steps"
     assert mark_at < upload_at && upload_at < finalize_at, "mark, upload, finalize, in that order"
     refute_includes lane, "REPLACED_RESULT_FILE", "no result file: the mark is durable on its own"
@@ -146,7 +146,10 @@ class HotfixPathTest < Minitest::Test
     lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
     # Outside the if/else, so a noop (production already holds the candidate) finishes a supersede
     # whose upload landed before a kill (round 2: a rerun saw noop and lost the replaced identity).
-    assert_match(/\n    release_promote\("finalize-superseded", by\) if track == "production" && by\n  end\n/, lane)
+    assert_match(/\n    release_promote\("finalize-superseded", \(track_codes\["production"\] .*\) if track == "production"\n  end\n/, lane)
+    # A no-op marks nothing (CodeRabbit round 3): the mark belongs to the change that happened.
+    assert_match(/if changes && displaced\n/, lane)
+    assert_includes lane, "when :noop"
   end
 
   def test_the_promote_job_shares_the_play_promote_group_with_the_ramp
