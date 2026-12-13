@@ -1,6 +1,7 @@
 package com.codingpit.muviss.widget
 
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
+import com.codingpit.muviss.feature.progress.api.withSpecialsLeft
 import com.codingpit.muviss.models.EpisodeId
 
 /** How many rows fit, decided from the widget's measured height. */
@@ -105,11 +106,13 @@ enum class EmptyAction {
  * "specials left" row (#842), so it is shown rather than dropped.
  */
 fun watchNextWidgetUi(
-    items: List<WatchNextItem>,
+    rawItems: List<WatchNextItem>,
     size: WidgetSize,
     justTicked: EpisodeId? = null,
     justTickedTitle: String? = null,
+    showSpecialsLeft: Boolean = true,
 ): WatchNextWidgetUi {
+    val items = rawItems.withSpecialsLeft(showSpecialsLeft)
     val retained = retainedTickRow(items, justTicked, justTickedTitle)
     if (items.isEmpty() && retained == null) return WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS
 

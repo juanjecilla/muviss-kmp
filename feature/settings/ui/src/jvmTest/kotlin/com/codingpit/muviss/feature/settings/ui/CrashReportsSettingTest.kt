@@ -234,6 +234,10 @@ internal object NoFlags : FeatureFlags {
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
     override val countSpecialsTowardProgress = MutableStateFlow(false)
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
+    override val showSpecialsLeft = MutableStateFlow(true)
+    override val specialsLeftInAssistant = MutableStateFlow(false)
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) = Unit
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = Unit
     override suspend fun setTriageControlScheme(scheme: TriageControlScheme) = Unit
     override suspend fun setAnimationsEnabled(enabled: Boolean) = Unit
     override suspend fun setTriageDeckAnimations(enabled: Boolean) = Unit

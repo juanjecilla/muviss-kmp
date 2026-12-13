@@ -259,6 +259,25 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun the_two_specials_left_switches_write_their_own_flags_and_the_rows_follow() = runTest {
+        // #842, #1459: "Show" is on by default and "in assistant" is off, and each switch writes only its own flag.
+        val flags = FakeFeatureFlags()
+        val vm = viewModel(FakeSettingsRepository(), flags = flags)
+        advanceUntilIdle()
+        assertEquals(true, vm.state.value.showSpecialsLeft)
+        assertEquals(false, vm.state.value.specialsLeftInAssistant)
+
+        vm.onShowSpecialsLeftToggled(false)
+        vm.onSpecialsLeftInAssistantToggled(true)
+        advanceUntilIdle()
+
+        assertEquals(false, flags.showLeft.value)
+        assertEquals(true, flags.assistantSpecials.value)
+        assertEquals(false, vm.state.value.showSpecialsLeft)
+        assertEquals(true, vm.state.value.specialsLeftInAssistant)
+    }
+
+    @Test
     fun onCountSpecialsToggled_sets_the_per_device_flag_and_the_row_follows_it() = runTest {
         // #938: off by default, and the switch writes the flag the progress reads take (ADR 0038).
         val flags = FakeFeatureFlags()
@@ -410,6 +429,16 @@ private class FakeFeatureFlags : FeatureFlags {
     override val countSpecialsTowardProgress: Flow<Boolean> = countSpecials
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) {
         countSpecials.value = enabled
+    }
+    val showLeft = MutableStateFlow(true)
+    override val showSpecialsLeft: Flow<Boolean> = showLeft
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) {
+        showLeft.value = enabled
+    }
+    val assistantSpecials = MutableStateFlow(false)
+    override val specialsLeftInAssistant: Flow<Boolean> = assistantSpecials
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) {
+        assistantSpecials.value = enabled
     }
 
     override suspend fun setTriageSnoozePeriod(period: SnoozePeriod) {

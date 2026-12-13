@@ -173,7 +173,9 @@ CREATE TABLE appSettings (
     reviewLastAskedVersion TEXT,
     displayPreferencesUpdatedAtEpochMs INTEGER,
     displayPreferencesDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
-    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    showSpecialsLeft INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    specialsLeftInAssistant INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
 );
 
 selectSettings:
@@ -273,6 +275,13 @@ UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch WHERE id = 0;
 -- outside the Display Preferences group: it changes how this device reads progress, not what the library holds.
 updateCountSpecialsTowardProgress:
 UPDATE appSettings SET countSpecialsTowardProgress = :countSpecialsTowardProgress WHERE id = 0;
+
+-- Specials-left Watch Next switches (#842, `36.sqm`). Per device, not synced, not exported.
+updateShowSpecialsLeft:
+UPDATE appSettings SET showSpecialsLeft = :showSpecialsLeft WHERE id = 0;
+
+updateSpecialsLeftInAssistant:
+UPDATE appSettings SET specialsLeftInAssistant = :specialsLeftInAssistant WHERE id = 0;
 
 updateDeviceBackupEnabled:
 UPDATE appSettings SET deviceBackupEnabled = :deviceBackupEnabled WHERE id = 0;

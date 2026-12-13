@@ -40,6 +40,10 @@
     <string name="tick_animations_body">Highlight an episode when you mark it seen</string>
     <string name="count_specials">Count specials toward progress</string>
     <string name="count_specials_body">Off: specials are listed but do not change the progress of a show. On: an aired special you have not watched keeps the show in progress. It turned on by itself only if you had already ticked a special. Importing specials never turns it on.</string>
+    <string name="show_specials_left">Show titles with only specials left</string>
+    <string name="show_specials_left_body">On: a show whose only unwatched aired episodes are specials stays in Watch Next, with a note that specials are left. Off: it leaves Watch Next until a new episode airs.</string>
+    <string name="specials_left_in_assistant">Include in assistant list</string>
+    <string name="specials_left_in_assistant_body">Lets an assistant see titles with only specials left in your Watch Next list. Off by default, because such a title has no next episode and an assistant could read it as caught up.</string>
     <string name="swipe_animations">Swipe animations</string>
     <string name="swipe_animations_body">Cards fly out when decided, and undo brings them back</string>
     <string name="import">Import</string>
