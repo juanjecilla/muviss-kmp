@@ -184,6 +184,17 @@ platform :android do
     # records what replaced it. Only with a code: without one Supply picks the source by status and this lane cannot
     # name what it displaces (#1540). Never under SUPPLY_VALIDATE_ONLY, where nothing is changed.
     validate_only = supply_validate_only?
+    # Reconcile first, as the upload lane does: a mark whose change confirmed but whose post-change read failed is
+    # finished now, while its code is still listed. Otherwise this promotion could take that code off the list and the
+    # mark would stay pending for good. A failed read stops the promotion, so it never starts on an unknown list.
+    unless validate_only
+      listed = begin
+                 google_play_track_version_codes(track: "production", json_key_data: json_key_data)
+               rescue StandardError => e
+                 UI.user_error!("Could not read production before the promotion (#{e.class}); not promoting blind")
+               end
+      release_promote("finalize-superseded", listed.join(","))
+    end
     if options[:version_code] && !validate_only
       promoted = Integer(options[:version_code])
       staged = staged_production_release

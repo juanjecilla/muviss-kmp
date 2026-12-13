@@ -167,12 +167,26 @@ class HotfixPathTest < Minitest::Test
   def test_the_promote_lane_finalizes_against_production_after_the_change
     lane = promote_lane
     upload_at = lane.index("upload_to_play_store(")
-    finalize_at = lane.index('release_promote("finalize-superseded"')
+    finalize_at = lane.rindex('release_promote("finalize-superseded"') # the last finalize is the one after the change
     refute_nil finalize_at, "promote never finalizes a confirmed mark"
     assert finalize_at > upload_at, "finalize reads production after the change"
-    read_at = lane.index('google_play_track_version_codes(track: "production"')
+    read_at = lane.rindex('google_play_track_version_codes(track: "production"')
     refute_nil read_at, "finalize reads the production codes Play lists"
     assert read_at < finalize_at && read_at > upload_at, "the codes are read after the change, then finalized"
+  end
+
+  # A failed post-change read leaves a mark pending while its code is still listed; the next promotion must finish it
+  # before it can change the list (round 9, #1518). The reconcile reads production before the change, under the
+  # validate-only guard, and a failed read stops the promotion rather than running it blind.
+  def test_the_promote_lane_reconciles_before_the_change
+    lane = promote_lane
+    reconcile_at = lane.index('release_promote("finalize-superseded", listed.join')
+    mark_at = lane.index('release_promote("mark-superseding"')
+    upload_at = lane.index("upload_to_play_store(")
+    refute_nil reconcile_at, "promote never finishes the marks a failed read left pending"
+    assert reconcile_at < mark_at && mark_at < upload_at, "reconcile, then mark, then the change"
+    refute_nil lane.rindex("unless validate_only", reconcile_at), "the reconcile is skipped under validate-only"
+    assert_includes lane, "not promoting blind"
   end
 
   def test_the_promote_mark_needs_a_code_and_no_validate_only

@@ -511,9 +511,9 @@ so a hotfix cut now could never reach users through internal.
   With nothing staged, it ships at 100%. A hotfix whose code is below the
   newest on production is refused whatever is staged. The fraction argument
   of `upload` applies to release promotions only.
-- **A fix on beta does not reset the beta week.** A fix RC placed on beta writes
-  its track to the release issue (`record-track`, which only moves forward), and
-  the Sunday step still counts beta from the original beta step.
+- **A fix on beta does not reset the beta week.** The Sunday step still counts
+  beta from the original beta step. The release issue does not yet record a fix
+  RC's beta placement: that lands with per-track recording (#1530).
 - **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
   `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
   `release_promote.rb` records nothing for it.
@@ -560,6 +560,12 @@ The triggers:
 - **`record_superseded`** (from finalize). It observes the issue's end state, not
   just the stage: DONE with the issue still open, and not held for iOS, is a close
   that did not land, so the next finalize closes it.
+
+Known limit: a mark whose post-change read failed stays pending while its code is
+still listed on production. Nothing reads production between releases, so it is
+finished by the next production change (an upload or a promotion, which both
+reconcile before they change anything), not by the clock. Until then the
+displaced release's issue stays open (#1544).
 
 Kill points, and what a rerun does from each:
 
