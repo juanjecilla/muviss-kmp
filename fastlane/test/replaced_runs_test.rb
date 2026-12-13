@@ -127,7 +127,9 @@ class ReplacedRunsCliTest < Minitest::Test
       in ["api", "--paginate", %r{\Arepos/owner/repo/actions/runs/(\d+)/jobs}, *] then
         id = args[2][%r{runs/(\d+)/jobs}, 1].to_i
         list = jobs.fetch(id) { started.include?(id) ? [{ "started_at" => NOW.iso8601, "conclusion" => "success" }] : [] }
-        [list.map { |j| JSON.generate(j) }.join("\n"), 0]
+        # The `--jq` projection of Cli#jobs, applied to each raw job: a field it does not name never reaches the adapter.
+        fields = args.last[/\{([\w,]+)\}/, 1]&.split(",")
+        [list.map { |j| JSON.generate(fields ? j.slice(*fields) : j) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/issues\?}, *] then
         [issues.map { |i| JSON.generate(i) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/issues/(\d+)/comments}, *] then
@@ -322,6 +324,33 @@ class ReplacedRunsCliTest < Minitest::Test
 
   def real_job(file, name: "promote")
     JSON.parse(File.read(File.join(FIXTURES, file))).merge("name" => name)
+  end
+
+  # The Jobs API reply goes through the `--jq` projection in `Cli#jobs`, which must keep runner_id: release.yml's
+  # verdict turns on it (CodeRabbit round 8, #1518). The fake applies that projection to the real payloads, so a
+  # projection that drops a field fails these tests and not a live run.
+  def release_run(id)
+    cancelled(id, event: "pull_request", title: "Merge pull request #1515")
+  end
+
+  def test_the_jobs_projection_asks_for_runner_id
+    calls = []
+    gh, _posts = fake_gh(runs: { "release.yml" => [release_run(30)] }, jobs: { 30 => [real_job("job_cancelled_while_queued.json")] }, issues: [release(1)], calls: calls)
+    run_cli(gh)
+    jq = calls.find { |args| args[2].to_s.include?("runs/30/jobs") }.last
+    assert_includes jq, "runner_id"
+  end
+
+  def test_a_release_promote_cancelled_while_queued_is_replaced_through_the_projection
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(31)] }, jobs: { 31 => [real_job("job_cancelled_while_queued.json")] }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal 1, posts.size, "queued: its promote never reached a runner, so the release was not replaced"
+  end
+
+  def test_a_release_promote_cancelled_after_its_runner_took_it_is_not_replaced_through_the_projection
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(32)] }, jobs: { 32 => [real_job("job_cancelled_after_start.json")] }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts, "its runner took the promote job, so it began and is not replaced"
   end
 
   def test_the_real_queued_cancelled_job_carries_a_started_at_but_did_not_begin

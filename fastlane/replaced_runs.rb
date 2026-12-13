@@ -174,7 +174,7 @@ module ReplacedRuns
     # stamps that skipped job with started_at although it never ran (observed live, #1339 review).
     def jobs(repo, run_id, gh)
       call!(gh, "api", "--paginate", "repos/#{repo}/actions/runs/#{run_id}/jobs",
-            "--jq", ".jobs[]|{name,started_at,conclusion}").map { |line| JSON.parse(line) }
+            "--jq", ".jobs[]|{name,started_at,conclusion,runner_id}").map { |line| JSON.parse(line) }
     end
 
     def started_job?(job)

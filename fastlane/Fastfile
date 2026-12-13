@@ -179,6 +179,20 @@ platform :android do
       end
     end
 
+    # A promotion to production displaces the release staged there (a different release, e.g. beta 1.9.0 over a
+    # still-staged 1.8.0). Mark it before the change, as the upload lane does, so the issue of the displaced release
+    # records what replaced it. Only with a code: without one Supply picks the source by status and this lane cannot
+    # name what it displaces (#1540). Never under SUPPLY_VALIDATE_ONLY, where nothing is changed.
+    validate_only = supply_validate_only?
+    if options[:version_code] && !validate_only
+      promoted = Integer(options[:version_code])
+      staged = staged_production_release
+      displaced_code = PlayRollout.displaced_code(staged && staged[:codes], promoted)
+      displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
+      by = PlayRollout.tag_for(promoted)&.delete_prefix("v")
+      release_promote("mark-superseding", displaced, by, promoted.to_s) if displaced && by
+    end
+
     # Until the app's first production release has been reviewed, Play only
     # accepts drafts — and a draft takes no rollout fraction. The owner sends
     # that first one for review in the Console (docs/RELEASING.md).
@@ -203,6 +217,16 @@ platform :android do
       skip_upload_images: true,
       skip_upload_screenshots: true,
     )
+    # Finish the marks production now confirms, read from Play after the change (as the upload lane does): a promotion
+    # that did not publish leaves its mark pending.
+    unless validate_only
+      after = begin
+                google_play_track_version_codes(track: "production", json_key_data: json_key_data)
+              rescue StandardError => e
+                UI.user_error!("Could not re-read production after the promotion (#{e.class}); the marks stay pending for the rerun")
+              end
+      release_promote("finalize-superseded", after.join(","))
+    end
   end
 
   # One upload for any track (ADR 0030, amendment 2026-12-12). The track is what
@@ -218,7 +242,7 @@ platform :android do
     # SUPPLY_VALIDATE_ONLY makes Supply validate the change without publishing it (CodeRabbit rounds 4-5, #1518). Then
     # nothing is displaced and nothing is confirmed by this run, so no supersede mark is written and none is finalized,
     # before the change or after it. Changelogs are still staged: Supply reads them to validate the listing.
-    validate_only = %w[true 1 yes].include?(ENV["SUPPLY_VALIDATE_ONLY"].to_s.strip.downcase)
+    validate_only = supply_validate_only?
     # Plain Ruby in a lane runs under fastlane/, so a repo-relative path (artifacts/x.aab)
     # is resolved against the repo root here, not against the working directory.
     aab_path = File.expand_path(aab, REPO_ROOT)
@@ -421,6 +445,11 @@ platform :android do
   # pending mark it wrote stays for the next run to finish.
   def release_promote(*args)
     sh("ruby", File.expand_path("release_promote.rb", __dir__), *args)
+  end
+
+  # SUPPLY_VALIDATE_ONLY: Supply validates a change without publishing it, so the supersede marks stay unwritten.
+  def supply_validate_only?
+    %w[true 1 yes].include?(ENV["SUPPLY_VALIDATE_ONLY"].to_s.strip.downcase)
   end
 
   def staged_production_release

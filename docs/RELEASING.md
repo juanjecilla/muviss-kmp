@@ -531,6 +531,12 @@ A production change (a hotfix upload, a promotion to production) can take over
 a staged release. Each displaced release's issue marker moves through these
 states. Every trigger is re-runnable, and each one observes only what it names.
 
+Both lanes write these marks: `upload` (a hotfix or a track change) and
+`promote` (the Sunday step, or `release.yml`, moving beta to production while
+an older release is still staged). A promotion displaces a staged release only
+when the caller names its code, since Supply otherwise picks the source by
+status; a promotion without a code therefore writes no mark. That gap is #1540.
+
 | State | Marker on the displaced release's issue | Reached by | Holds until |
 |---|---|---|---|
 | S0 staged | stage `production`, no `superseding` | the Sunday step or a hotfix | a production change is about to run |

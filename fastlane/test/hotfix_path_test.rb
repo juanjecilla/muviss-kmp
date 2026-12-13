@@ -150,6 +150,43 @@ class HotfixPathTest < Minitest::Test
     File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
   end
 
+  def promote_lane
+    File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :promote do.*?\n  end\n/m]
+  end
+
+  # A promotion to production displaces the staged release (round 8, #1518): the mark is written before the change,
+  # the finalize after it, both skipped under SUPPLY_VALIDATE_ONLY, and only when the caller names a code.
+  def test_the_promote_lane_marks_the_displaced_release_before_the_change
+    lane = promote_lane
+    mark_at = lane.index('release_promote("mark-superseding"')
+    upload_at = lane.index("upload_to_play_store(")
+    refute_nil mark_at, "promote never marks what it displaces"
+    assert mark_at < upload_at, "the mark must be written before production changes"
+  end
+
+  def test_the_promote_lane_finalizes_against_production_after_the_change
+    lane = promote_lane
+    upload_at = lane.index("upload_to_play_store(")
+    finalize_at = lane.index('release_promote("finalize-superseded"')
+    refute_nil finalize_at, "promote never finalizes a confirmed mark"
+    assert finalize_at > upload_at, "finalize reads production after the change"
+    read_at = lane.index('google_play_track_version_codes(track: "production"')
+    refute_nil read_at, "finalize reads the production codes Play lists"
+    assert read_at < finalize_at && read_at > upload_at, "the codes are read after the change, then finalized"
+  end
+
+  def test_the_promote_mark_needs_a_code_and_no_validate_only
+    lane = promote_lane
+    assert_includes lane, "if options[:version_code] && !validate_only"
+    assert_includes lane, "unless validate_only"
+  end
+
+  def test_both_lanes_read_validate_only_through_one_helper
+    fastfile = File.read(File.join(REPO, "fastlane/Fastfile"))
+    assert_equal 2, fastfile.scan("validate_only = supply_validate_only?").size
+    assert_equal 1, fastfile.scan('ENV["SUPPLY_VALIDATE_ONLY"]').size, "the env check lives only in the helper"
+  end
+
   def test_the_pre_change_finalize_is_skipped_under_validate_only
     lane = upload_lane
     pre = lane.index('release_promote("finalize-superseded", track_codes["production"]')
