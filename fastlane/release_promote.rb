@@ -341,7 +341,10 @@ class ReleasePromotion
   def rc_track(version, branch_kind)
     return "none" if branch_kind == "hotfix"
 
-    _issue, state = find(version)
+    issue, state = find(version)
+    # Only a missing issue defaults to internal. An issue whose marker cannot be read has an unknown stage, and
+    # guessing a track could send the fix to the wrong one (CodeRabbit round 1, #1530): fail, naming the issue.
+    raise "the release issue for #{version} (##{issue["number"]}) has an unreadable marker; no track is chosen until it is repaired" if issue && state.nil?
     stage = state && state["stage"] || ReleaseStages::INTERNAL
     track = PlayTarget.resolve_track(branch: "release", stage: stage, override: nil)
     return track if PlayTarget::TRACKS.include?(track) && track != "production"
@@ -357,7 +360,10 @@ class ReleasePromotion
     raise ArgumentError, "track must be internal or beta, got #{track.inspect}" unless %w[internal beta].include?(track)
 
     issue, state = find(version)
-    return @out.puts("no release issue for #{version}; nothing to record") unless issue && state
+    return @out.puts("no release issue for #{version}; nothing to record") unless issue
+    # The upload has already happened. An issue whose marker is unreadable cannot record it, so the job fails
+    # and a rerun records it once the marker is repaired, instead of finishing green without the track (CodeRabbit round 1).
+    raise "the release issue for #{version} (##{issue["number"]}) has an unreadable marker; the track was not recorded, repair the marker and rerun this job" unless state
 
     # Judged against the marker as it is now, not the copy `find` read: a rerun of an older
     # candidate's record job must not take the track back from a newer candidate (#1519 audit).

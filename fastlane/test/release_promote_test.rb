@@ -1419,6 +1419,36 @@ class ReleasePromotionTest < Minitest::Test
     assert issue_for("1.8.0")["closed"], "DONE with the issue open is an interrupted close, not a finished one"
   end
 
+  # A missing issue and an issue whose marker cannot be read are different: only the first may default to internal
+  # (CodeRabbit round 1, #1530). The second names the issue and chooses nothing.
+  def test_a_missing_issue_defaults_the_track_to_internal
+    @github.issues.clear
+    assert_equal "internal", track_for("1.1.0", "release")
+  end
+
+  def test_an_issue_whose_marker_cannot_be_read_chooses_no_track
+    ["", "not json", "{broken"].each do |body|
+      @github.issues.clear
+      @github.issues << { "number" => 200, "title" => ReleaseStages.title("1.1.0"), "body" => body }
+      err = assert_raises(RuntimeError, "body #{body.inspect}") { track_for("1.1.0", "release") }
+      assert_includes err.message, "#200", "the error names the issue"
+      assert_includes err.message, "unreadable marker"
+    end
+  end
+
+  def test_record_track_names_a_missing_issue_and_refuses_an_unreadable_marker
+    @github.issues.clear
+    record("v1.1.0-rc3", "beta")
+    assert_includes @out.string, "no release issue for 1.1.0; nothing to record"
+
+    @github.issues.clear
+    @github.issues << { "number" => 201, "title" => ReleaseStages.title("1.1.0"), "body" => "not json" }
+    err = assert_raises(RuntimeError) { record("v1.1.0-rc3", "beta") }
+    assert_includes err.message, "#201"
+    assert_includes err.message, "rerun this job", "the failed record is retried, not finished green"
+    assert_equal "not json", @github.issues.first["body"], "the unreadable marker is left as it was"
+  end
+
   # ---- record-track from every partial state (#1519 audit, round 3) ------------------------
   # The record job runs only after the upload (uploaded=true), and a failed record is finished
   # by rerunning the job. The marker it writes is what the Sunday beta step reads.
