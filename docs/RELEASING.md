@@ -481,6 +481,47 @@ the schedule, the gates and where a fix goes.
   `release.yml` promotes the RC built from the branch head, which does not contain
   them. That gap is tracked in a follow-up issue; nothing here gates it.
 
+### Hotfixes go straight to production (ADR 0030)
+
+A `hotfix/X.Y.Z` candidate never visits Play's internal track or open beta.
+Play refuses an upload whose versionCode is below the newest one already on
+the track it goes to ("does not allow any existing users to upgrade"). Internal
+held 1.9.0-rc1 (1090001) when the 1.7.1 and 1.8.0 candidates were refused there,
+so a hotfix cut now could never reach users through internal.
+
+- **Candidates.** `release-rc.yml` tags, builds and publishes the pre-release for
+  a `hotfix/*` push, but skips the internal upload. iOS is unchanged.
+- **Merging.** Merging `hotfix/X.Y.Z` into `main` runs `release.yml`'s promote
+  job. It downloads the candidate's AAB from its pre-release (never rebuilt) and
+  runs `fastlane android upload track:production branch:hotfix`.
+  `PlayTarget.decide` (`fastlane/play_target.rb`) refuses before the upload if
+  production holds a higher code, and does nothing if production already holds
+  this one (a re-run). The release notes ride with the upload; listing and
+  screenshots stay on the internal lane.
+- **Other tracks.** `fastlane android upload track:<internal|beta|production>`
+  places a candidate on any track, with the same check. Play allows one
+  versionCode per app across every track, so a code already on another track is
+  not uploaded again: the lane promotes it from the track that holds it
+  (`PlayTarget`'s `:promote`). Overriding to a track that a newer code shadows
+  fails with the named track and code, not Play's error. (That the rule holds
+  across tracks as Google documents it is still to be confirmed live, #1522.)
+- **The fraction** (owner decision, 2026-12-12). If production has a release
+  staged (in progress or halted), the hotfix replaces it and goes out at that
+  release's fraction, so 1.8.1 arriving during 1.8.0 at 50% goes out at 50%.
+  With nothing staged, it ships at 100%. A hotfix whose code is below the
+  newest on production is refused whatever is staged. The fraction argument
+  of `upload` applies to release promotions only.
+- **A fix on beta does not reset the beta week.** A fix RC placed on beta is
+  promoted there from internal, and the Sunday step still counts beta from the
+  original beta step.
+- **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
+  `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
+  `release_promote.rb` records nothing for it.
+- **A candidate at 20% is replaced** when the next version's Sunday step promotes
+  beta to production. The fix must be forward-merged into every newer
+  `release/*` branch before then (`release-forward.yml`, #573); an open forward
+  PR holds that version's promotion.
+
 ### A release branch conflicts with main
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
@@ -1412,6 +1453,25 @@ and the regenerate command. The comparison lives in build-logic's
 Not covered by licensee, so not in the list (#825): the npm packages the web
 bundle ships (`sql.js` and the SQLDelight worker), and any iOS framework pulled
 in through SPM or CocoaPods (Sentry's Cocoa SDK, for one).
+
+**Not Maven (#825).** licensee reads Maven artifacts only, so the runtime
+dependencies it cannot see are checked by the same task, against what the build
+declares. The npm packages each web target ships are the `dependencies` of the
+package.json Kotlin/JS generates for `:app:webApp` (`build/js` and
+`build/wasm`), closed over the checked-in `kotlin-js-store/yarn.lock` and
+`kotlin-js-store/wasm/yarn.lock`; a lock entry's own version is what counts, not
+the range that names it. Sentry's browser SDK is the version in
+`SENTRY_BROWSER_SDK_VERSION` (the CDN bundle `WebCrashBackend` loads), and the
+iOS native SDK is `sentryCocoa` in `gradle/libs.versions.toml`. The app has no
+Swift Package Manager or CocoaPods dependencies. Their entries are hand-written
+in the tail of `OssLicenses.kt`, with the version in the artifact id
+(`npm:sql.js@1.17.0`). A new or bumped package fails `verifyOssLicenses` until
+an entry says it, and an entry whose package no longer ships is stale. The
+check cannot fetch a licence, so read it from the package itself (its
+package.json and LICENSE, or the tag in the repository) when writing the entry.
+A licence outside Apache-2.0, MIT and BSD-3-Clause fails the check, and a
+package that needs one is a decision for the owner, not a silent entry. The
+decisions live in build-logic's `OssNonMavenLicenses` (unit-tested there).
 
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth
