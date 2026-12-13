@@ -331,7 +331,7 @@ class HotfixPathTest < Minitest::Test
     assert_equal "track=internal\n", output
   end
 
-  def pre_release_notes(track:, hotfix:)
+  def pre_release_notes(track:, hotfix:, uploaded: "")
     Dir.mktmpdir do |dir|
       bin = File.join(dir, "bin")
       Dir.mkdir(bin)
@@ -345,7 +345,7 @@ class HotfixPathTest < Minitest::Test
       File.chmod(0o755, File.join(bin, "gh"))
       script = step_named(steps(workflow("release-rc.yml").dig("jobs", "prerelease")), "Publish the GitHub pre-release")["run"]
       env = { "PATH" => "#{bin}:#{ENV['PATH']}", "GH_TOKEN" => "x", "TAG" => "v1.8.0-rc2",
-              "HOTFIX" => hotfix.to_s, "TRACK" => track }
+              "HOTFIX" => hotfix.to_s, "TRACK" => track, "UPLOADED" => uploaded }
       _out, err, status = Open3.capture3(env, "bash", "-e", "-c", script, chdir: dir)
       assert status.success?, err
       File.read(File.join(dir, "notes.out"))
@@ -353,8 +353,22 @@ class HotfixPathTest < Minitest::Test
   end
 
   def test_the_pre_release_names_the_track_it_was_uploaded_to
-    assert_includes pre_release_notes(track: "internal", hotfix: false), "uploaded to Google Play's internal track"
-    assert_includes pre_release_notes(track: "beta", hotfix: false), "uploaded to Google Play's beta track"
+    assert_includes pre_release_notes(track: "internal", hotfix: false, uploaded: "true"), "uploaded to Google Play's internal track"
+    assert_includes pre_release_notes(track: "beta", hotfix: false, uploaded: "true"), "uploaded to Google Play's beta track"
+  end
+
+  # The build skips the upload without store credentials and sets no `uploaded` output. The description must not
+  # claim the upload happened (CodeRabbit round 2, #1530), and says why nothing was uploaded.
+  def test_a_run_without_store_credentials_says_nothing_was_uploaded
+    notes = pre_release_notes(track: "internal", hotfix: false, uploaded: "")
+    assert_includes notes, "not uploaded to Google Play: no store credentials in this run"
+    refute_includes notes, "uploaded to Google Play's"
+  end
+
+  def test_an_upload_flag_other_than_true_does_not_claim_an_upload
+    notes = pre_release_notes(track: "beta", hotfix: false, uploaded: "false")
+    refute_includes notes, "uploaded to Google Play's"
+    assert_includes notes, "not uploaded to Google Play"
   end
 
   def test_the_pre_release_claims_no_track_when_nothing_was_uploaded
