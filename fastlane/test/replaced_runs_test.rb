@@ -287,4 +287,67 @@ class ReplacedRunsCliTest < Minitest::Test
     assert_includes err.string, "::warning::"
     refute called
   end
+
+  # CodeRabbit round 3 (#1518): release.yml's promote job waits in the play-promote group after its tag job ran.
+  def merge_run(id, promote_started:, conclusion: "cancelled")
+    ReplacedRuns::Run.new(id: id, workflow: "release.yml", conclusion: conclusion, created_at: NOW - 3600,
+                          url: "https://github.com/o/r/actions/runs/#{id}", started: true, event: "pull_request",
+                          title: "Release 1.7.1", promote_skipped: false, promote_started: promote_started)
+  end
+
+  def test_a_merge_whose_promote_job_was_replaced_after_its_tag_job_ran_is_reported
+    assert_equal [1], ReplacedRuns.replaced([merge_run(1, promote_started: false)], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_merge_whose_promote_job_started_is_not_reported_as_replaced
+    assert_empty ReplacedRuns.replaced([merge_run(1, promote_started: true)], current_id: 99, now: NOW)
+  end
+
+  def test_a_merge_whose_promote_job_was_skipped_is_not_reported
+    run = merge_run(1, promote_started: false)
+    run.promote_skipped = true
+    assert_empty ReplacedRuns.replaced([run], current_id: 99, now: NOW)
+  end
+
+  def test_the_notice_for_a_merge_says_to_rerun_the_promotion_not_dispatch_it
+    text = ReplacedRuns.notice(merge_run(7, promote_started: false))
+    assert_includes text, "gh run rerun 7 --failed"
+    assert_includes text, "before its production step began"
+  end
+
+  # CodeRabbit round 4 (#1518): the Jobs API gives a job a started_at even when it was cancelled while queued. The
+  # fixtures are real payloads from this repository's Actions API (a queued-cancelled job, and one cancelled after
+  # its runner took it); only the name is changed to `promote`, the one field the rule reads for the job's role.
+  FIXTURES = File.expand_path("fixtures", __dir__)
+
+  def real_job(file, name: "promote")
+    JSON.parse(File.read(File.join(FIXTURES, file))).merge("name" => name)
+  end
+
+  def test_the_real_queued_cancelled_job_carries_a_started_at_but_did_not_begin
+    job = real_job("job_cancelled_while_queued.json")
+    refute_nil job["started_at"], "the API gives it a started_at (the premise of the finding)"
+    assert_nil job["runner_id"]
+    refute ReplacedRuns::Cli.promote_began?(job)
+  end
+
+  def test_a_real_promote_job_cancelled_after_its_runner_took_it_began
+    assert ReplacedRuns::Cli.promote_began?(real_job("job_cancelled_after_start.json"))
+  end
+
+  def test_a_queued_cancelled_promote_is_reported_as_replaced
+    job = real_job("job_cancelled_while_queued.json")
+    run = merge_run(1, promote_started: ReplacedRuns::Cli.promote_began?(job))
+    assert_equal [1], ReplacedRuns.replaced([run], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_skipped_promote_job_did_not_begin_even_with_a_runner
+    job = real_job("job_cancelled_after_start.json").merge("conclusion" => "skipped")
+    refute ReplacedRuns::Cli.promote_began?(job)
+  end
+
+  def test_started_job_for_the_production_workflows_is_unchanged
+    queued = real_job("job_cancelled_while_queued.json", name: "rehearse")
+    assert ReplacedRuns::Cli.started_job?(queued), "release-promote and the ramp keep the timestamp rule"
+  end
 end
