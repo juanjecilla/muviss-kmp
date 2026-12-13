@@ -87,6 +87,31 @@ class HotfixPathTest < Minitest::Test
     refute_includes helper, "update_track"
   end
 
+  def test_the_hotfix_step_names_the_rc_tag_so_the_lane_does_not_read_head
+    # The promote job checks out the merged ref, not the RC commit: RELEASE_TAG is what keeps the version code right.
+    job = workflow("release.yml").dig("jobs", "promote")
+    step = step_named(steps(job), "Promote the hotfix candidate straight to production")
+    assert_equal "${{ needs.tag.outputs.rc_tag }}", step.dig("env", "RELEASE_TAG")
+  end
+
+  def test_the_promote_branch_of_upload_passes_the_candidate_code_to_supply
+    # Without version_code Supply takes the production source release whose status is `completed`, not the candidate.
+    lane = upload_lane
+    promote = lane[/when :promote\n.*?\n    else/m]
+    assert promote, "the promote branch exists"
+    assert_includes promote, "version_code: code,"
+  end
+
+  def test_the_develop_promote_and_beta_lanes_pass_the_expected_code_to_supply
+    fastfile = read("fastlane/Fastfile")
+    %w[beta promote].each do |name|
+      lane = fastfile[/  lane :#{name} do.*?\n  end\n/m]
+      assert lane, "the #{name} lane exists"
+      assert_includes lane, "version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}"
+      assert_includes lane, "**version_code_opt,"
+    end
+  end
+
   def test_the_upload_lane_records_nothing_on_its_own
     # The supersede bookkeeping is not part of the minimal hotfix path: the lane writes no release-issue state.
     refute_includes upload_lane, "release_promote("

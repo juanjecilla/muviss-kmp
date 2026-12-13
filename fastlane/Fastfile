@@ -120,6 +120,8 @@ platform :android do
   # Play's open testing track is called "beta" in its API.
   desc "Promote the internal release to open beta (the beta track)"
   lane :beta do |options|
+    # Pick the release by code: Supply otherwise takes the one whose status is `completed`, which may not be the RC.
+    version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}
     if options[:version_code]
       expected = Integer(options[:version_code])
       latest = google_play_track_version_codes(track: "internal", json_key_data: json_key_data).max
@@ -128,6 +130,7 @@ platform :android do
 
     draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
     upload_to_play_store(
+      **version_code_opt,
       track: "internal",
       track_promote_to: "beta",
       track_promote_release_status: draft ? PlayRollout::DRAFT : PlayRollout::COMPLETED,
@@ -190,6 +193,8 @@ platform :android do
     when :promote
       UI.message(decision[:reason])
       upload_to_play_store(
+        # Pick the candidate by code: Supply otherwise takes the release whose status is `completed`, which may be another one.
+        version_code: code,
         track: decision[:from],
         track_promote_to: track,
         rollout: rollout_arg,
@@ -230,6 +235,8 @@ platform :android do
     # manual merge (allow_internal:true) may ship an RC that never went to beta,
     # a hotfix or a version ahead of its Sunday; it is then taken from internal,
     # and only when internal's latest is that exact RC.
+    # Pick the release by code: Supply otherwise takes the one whose status is `completed`, which may not be the RC.
+    version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}
     source = "beta"
     if options[:version_code]
       expected = Integer(options[:version_code])
@@ -255,6 +262,7 @@ platform :android do
     # that first one for review in the Console (docs/RELEASING.md).
     draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
     upload_to_play_store(
+      **version_code_opt,
       track: source,
       track_promote_to: "production",
       rollout: draft ? nil : rollout.to_s,

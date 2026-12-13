@@ -163,6 +163,8 @@ jobs:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
           RC_TAG: ${{ needs.tag.outputs.rc_tag }}
+          # The job checks out the merged ref, not the RC commit, so the lane must not read the tag at HEAD.
+          RELEASE_TAG: ${{ needs.tag.outputs.rc_tag }}
           VERSION_CODE: ${{ needs.tag.outputs.rc_version_code }}
           VERSION: ${{ needs.tag.outputs.version }}
           GH_TOKEN: ${{ github.token }}
