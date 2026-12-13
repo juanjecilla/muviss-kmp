@@ -6,7 +6,7 @@ import java.io.File
  *
  * What is checked, and against what:
  * - **npm**: the packages each web target (JS and Wasm) runs, from the `dependencies` of the package.json Kotlin/JS
- *   generates for `:app:webApp` (its runtime declarations; a first-party `file:` link is not listed, its own dependencies are), closed over the
+ *   generates for `:app:webApp` (its runtime declarations; the first-party worker's `file:` link is not listed, its own dependencies are; any other `file:` package is listed like a registry one), closed over the
  *   checked-in yarn lock of that target. A lock entry's own `version` is what is installed: a lock key may name a
  *   range the lock resolves to a later version, and the entry must say which one, so the check uses that.
  * - **Sentry's browser SDK**: the CDN bundle `WebCrashBackend` loads, pinned by `SENTRY_BROWSER_SDK_VERSION`.
@@ -29,6 +29,9 @@ object OssNonMavenLicenses {
     const val COCOA_ARTIFACT = "Sentry-Dynamic.xcframework"
     const val SENTRY_BROWSER_PACKAGE = "@sentry/browser"
     const val SQLDELIGHT_WORKER_PACKAGE = "@cashapp/sqldelight-sqljs-worker"
+
+    /** Our fork of [SQLDELIGHT_WORKER_PACKAGE], linked as a `file:` package: the one local package that is not third-party. */
+    const val FIRST_PARTY_WORKER_PACKAGE = "muviss-sqljs-worker"
 
     /** The licence names an entry may carry: the classes `muviss.licensee` allows for every target. */
     val ALLOWED_LICENCES: Set<String> = setOf("Apache License 2.0", "MIT", "BSD 3-Clause \"New\" or \"Revised\" License")
@@ -66,10 +69,11 @@ object OssNonMavenLicenses {
     private val namedArgument = Regex("""^([A-Za-z_]\w*)\s*=\s*([\s\S]*)$""")
 
     /**
-     * The npm packages every target runs, deduplicated, sorted. A first-party `file:` link (the SQLDelight worker) is not
-     * third-party code and is not listed, but its own dependencies are: the lock records them under the link's entry,
-     * whose key spells the path relative to the lock rather than as the generated package.json does, so it is found by
-     * name.
+     * The npm packages every target runs, deduplicated, sorted. The first-party worker's `file:` link
+     * ([FIRST_PARTY_WORKER_PACKAGE]) is not third-party code and is not listed, but its own dependencies are. Any other
+     * `file:` package (a vendored `npm(name, File)`) is third-party code and is listed at its lock version, so it needs an
+     * entry like a registry one. A `file:` link's dependencies are recorded under its lock entry, whose key spells the
+     * path relative to the lock rather than as the generated package.json does, so it is found by name.
      */
     fun npmRuntime(targets: List<WebTarget>): List<NpmPackage> {
         val installed = linkedSetOf<NpmPackage>()
@@ -86,7 +90,7 @@ object OssNonMavenLicenses {
                 if (!seen.add("$name@$spec")) continue
                 val entry = lock["$name@$spec"]
                     ?: error("${target.label}: the yarn lock has no entry for $name@$spec, which the generated package.json needs")
-                if (!entry.file) installed += NpmPackage(name, entry.version)
+                if (!(entry.file && name == FIRST_PARTY_WORKER_PACKAGE)) installed += NpmPackage(name, entry.version)
                 entry.dependencies.forEach { (depName, depSpec) -> queue.add(depName to depSpec) }
             }
         }
@@ -278,9 +282,12 @@ object OssNonMavenLicenses {
         Regex("""(?m)^sentryCocoa\s*=\s*"([^"]+)"""").find(versionsToml)?.groupValues?.get(1)
             ?: error("gradle/libs.versions.toml pins no sentryCocoa version")
 
-    /** `SENTRY_BROWSER_SDK_VERSION` from `WebCrashBackend.kt`, the version of the CDN bundle that is loaded. */
+    /**
+     * `SENTRY_BROWSER_SDK_VERSION` from `WebCrashBackend.kt`, the version of the CDN bundle that is loaded. Comments are
+     * blanked first, so a commented-out older pin is never read in place of the live one.
+     */
     fun sentryBrowserVersion(webCrashBackendSource: String): String =
-        Regex("""SENTRY_BROWSER_SDK_VERSION\s*=\s*"([^"]+)"""").find(webCrashBackendSource)?.groupValues?.get(1)
+        Regex("""SENTRY_BROWSER_SDK_VERSION\s*=\s*"([^"]+)"""").find(withoutComments(webCrashBackendSource).first)?.groupValues?.get(1)
             ?: error("WebCrashBackend.kt declares no SENTRY_BROWSER_SDK_VERSION")
 
     /** The `dependencies` map of a package.json, as name to spec. Only the runtime section, never `devDependencies`. */

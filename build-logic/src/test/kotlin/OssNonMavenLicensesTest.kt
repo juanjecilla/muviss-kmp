@@ -152,6 +152,34 @@ class OssNonMavenLicensesTest {
     }
 
     @Test
+    fun red_a_third_party_file_link_is_runtime_and_missing_without_an_entry() {
+        // Only the first-party worker is exempt: a vendored `npm(name, File)` package ships third-party code.
+        val lock = lock(
+            """"vendored-lib@file:../../vendor/lib":
+  version "3.0.0"
+  dependencies:
+    worker-only "2.0.0"""",
+            """worker-only@2.0.0:
+  version "2.0.0"
+  resolved "https://registry.yarnpkg.com/worker-only/-/worker-only-2.0.0.tgz"
+  integrity sha512-x""",
+        )
+        val target = OssNonMavenLicenses.WebTarget(
+            label = "web JS",
+            generatedPackageJson = packageJson(mapOf("vendored-lib" to "file:/repo/vendor/lib")),
+            yarnLock = lock,
+        )
+        val npm = OssNonMavenLicenses.npmRuntime(listOf(target))
+        assertEquals(
+            listOf(OssNonMavenLicenses.NpmPackage("vendored-lib", "3.0.0"), OssNonMavenLicenses.NpmPackage("worker-only", "2.0.0")),
+            npm,
+        )
+        val drift = OssNonMavenLicenses.drift(OssNonMavenLicenses.expectedKeys(npm, "11.1.0", "2.4.1", "9.29.2"), tailMatchingLock)
+        assertContains(drift.missing, "npm:vendored-lib@3.0.0")
+        assertContains(OssNonMavenLicenses.failureMessage(drift), "npm:vendored-lib@3.0.0")
+    }
+
+    @Test
     fun red_a_local_package_the_lock_does_not_record_fails_loudly() {
         val target = OssNonMavenLicenses.WebTarget(
             label = "web JS",
@@ -253,6 +281,19 @@ class OssNonMavenLicensesTest {
         assertEquals("9.29.2", OssNonMavenLicenses.cocoaVersion("[versions]\nsentryKmp = \"0.30.0\"\nsentryCocoa = \"9.29.2\"\n"))
         assertEquals("2.4.1", OssNonMavenLicenses.sqlDelightVersion("[versions]\nsqldelight = \"2.4.1\"\n"))
         assertEquals("11.1.0", OssNonMavenLicenses.sentryBrowserVersion("internal const val SENTRY_BROWSER_SDK_VERSION = \"11.1.0\""))
+    }
+
+    @Test
+    fun red_a_commented_out_browser_sdk_pin_is_not_the_one_that_loads() {
+        val live = "internal const val SENTRY_BROWSER_SDK_VERSION = \"11.2.0\""
+        assertEquals(
+            "11.2.0",
+            OssNonMavenLicenses.sentryBrowserVersion("// was: SENTRY_BROWSER_SDK_VERSION = \"11.1.0\"\n$live"),
+        )
+        assertEquals(
+            "11.2.0",
+            OssNonMavenLicenses.sentryBrowserVersion("/* SENTRY_BROWSER_SDK_VERSION = \"11.1.0\" */\n$live"),
+        )
     }
 
     @Test
