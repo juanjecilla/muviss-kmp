@@ -211,6 +211,23 @@ class OnboardingViewModel(
         }
     }
 
+    /**
+     * The replay bar's Close: the same wait as [finish], but the introduction stays as it was. Leaving a replay
+     * pops this page, so a Taste or genre write still in flight has to land first (#1230 review). The page is
+     * reopened after leaving: the pop removes whatever is on top, which may be another screen (Import), and this
+     * page would otherwise stay on screen refusing every tap.
+     */
+    fun close(onLeave: () -> Unit) {
+        if (finishing) return
+        finishing = true
+        val accepted = pendingWrites.toList()
+        viewModelScope.launchReporting {
+            accepted.joinAll()
+            onLeave()
+            finishing = false
+        }
+    }
+
     fun onNotificationsToggled(enabled: Boolean) {
         if (finishing) return
         write {
@@ -241,17 +258,27 @@ class OnboardingViewModel(
             // As in Settings' TmdbKeyViewModel: a store failure throws out of save, and the
             // dialog is locked while `keyChecking`, so it is released whatever happens.
             var problem: TmdbKeyProblem? = TmdbKeyProblem.COULD_NOT_CHECK
+            var saved = false
             try {
                 problem = when (tmdbKey.save(raw)) {
-                    SaveTmdbKeyResult.SAVED -> null
+                    SaveTmdbKeyResult.SAVED -> {
+                        saved = true
+                        null
+                    }
+
                     SaveTmdbKeyResult.MALFORMED -> TmdbKeyProblem.MALFORMED
+
                     SaveTmdbKeyResult.REJECTED -> TmdbKeyProblem.REJECTED
+
                     SaveTmdbKeyResult.COULD_NOT_CHECK -> TmdbKeyProblem.COULD_NOT_CHECK
+
+                    // Delete all data cleared the key mid-check: no error, and not "saved" either.
+                    SaveTmdbKeyResult.ERASED -> null
                 }
             } finally {
                 _state.update { it.copy(keyChecking = false, keyProblem = problem) }
             }
-            if (problem == null) onSaved()
+            if (saved) onSaved()
         }
     }
 

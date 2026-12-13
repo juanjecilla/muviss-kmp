@@ -26,6 +26,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -108,10 +109,11 @@ private fun SpecialUnseenUnderTest() {
     val viewModel = DetailViewModel(
         specialShow,
         MediaDetailUseCase(repo),
-        DetailPeers(collection, progress, FakeTriageApi(), FakeMutingApi()),
+        DetailPeers(collection, progress.over(collection), FakeTriageApi(), FakeMutingApi()),
         WatchProvidersUseCase(repo),
         MoreLikeThisUseCase(RecommendationsUseCase(repo), SimilarMediaUseCase(repo)),
         SpecialClock(),
+        countSpecials = flowOf(true),
     )
     MuvissTheme(darkTheme = false) {
         GoldenSurface {

@@ -62,10 +62,14 @@ class NextPickResultModeWritersTest {
      * emission of the same flow runs that `ensureRow()` to completion first, which makes the starting state
      * deterministic. Without the wait the row appeared or did not depending on which thread won, the flake in #1026.
      */
-    private fun graphModules(directory: File, served: String): List<Module> = appModules + module {
-        single { DatabaseDriverFactory(directory) }
-        single<SecretStore> { InMemorySecretStore() }
-        single<RemoteConfig> { ServedRemoteConfig(served) }
+    private fun graphModules(directory: File, served: String): List<Module> {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
+        return appModules + module {
+            single { DatabaseDriverFactory(directory) }
+            single<SecretStore> { InMemorySecretStore() }
+            single<RemoteConfig> { ServedRemoteConfig(served) }
+        }
     }
 
     /**

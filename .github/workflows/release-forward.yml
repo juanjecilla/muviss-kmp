@@ -11,9 +11,11 @@ name: Forward a fix
 # forwarded again: its original already went to every line.
 #
 # pull_request_target, so a fix merged from a fork is forwarded too (a fork's
-# pull_request run gets no secrets, so no App token). It runs only on a merge,
-# and what it checks out is the merge commit: code already accepted into the
-# release branch, never an unmerged PR head.
+# pull_request run gets no secrets, so no App token). It runs only on a merge.
+# The forward script runs from the base branch's revision, as release-milestone.yml
+# does; the merged commit is data only, fetched and cherry-picked, never run. The
+# checkout keeps no credential, and the App's token reaches only the steps that
+# push, through git's environment-scoped config.
 on:
   pull_request_target:
     branches: [ 'release/**', 'hotfix/**' ]
@@ -34,7 +36,7 @@ jobs:
     steps:
       - name: Mint a release App token
         id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -59,12 +61,13 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Keeps the App's credentials, which the forward branches are pushed with.
+      # The base branch's revision: the script that runs below comes from here,
+      # never from the merged change. No credential is persisted in the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
         if: steps.own.outputs.skip != 'true'
 
       - name: Commit as the release App
@@ -85,4 +88,21 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SOURCE: ${{ github.event.pull_request.base.ref }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-        run: scripts/release/forward-fix.sh all "$PR" "$SOURCE" "$MERGE_SHA"
+        run: |
+          set -euo pipefail
+          # The merged commit is passed as data: it must be a full SHA, fetched
+          # from origin, before the script cherry-picks it.
+          if [[ ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::merge_commit_sha is not a full commit SHA" >&2
+            exit 1
+          fi
+          # Git authenticates to origin for this step only, from the App token in
+          # env; nothing is written to .git/config or to the job's environment file.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git fetch --quiet --no-tags origin "$MERGE_SHA"
+          git cat-file -e "$MERGE_SHA^{commit}"
+          scripts/release/forward-fix.sh all "$PR" "$SOURCE" "$MERGE_SHA"

@@ -21,11 +21,20 @@ fun localProperty(name: String): String? {
 
 val configCatSdkKey: String = localProperty("CONFIGCAT_SDK_KEY") ?: ""
 val byokEnabled: Boolean = localProperty("BYOK_ENABLED").toBoolean()
+// The remote switches for sync and co-watch (#1158). Unset reads as off, which is what a release build
+// must read until Remote Config serves true; set them locally to develop against sync offline.
+val syncFlagDefault: Boolean = localProperty("SYNC_FLAG_DEFAULT").toBoolean()
+val coWatchFlagDefault: Boolean = localProperty("COWATCH_FLAG_DEFAULT").toBoolean()
 // The Feature Request form (ADR 0035): blank URL keeps the Settings row hidden until the
 // owner has created the form; Remote Config overrides both without a release.
 val featureRequestUrl: String = localProperty("FEATURE_REQUEST_URL")?.trim() ?: ""
 val bugReportUrl: String = localProperty("BUG_REPORT_URL")?.trim() ?: ""
 val featureRequestProvider: String = localProperty("FEATURE_REQUEST_PROVIDER")?.trim()?.ifEmpty { null } ?: "tally"
+// Where the Discover Lineup is published (ADR 0040). A public URL, not a secret, so it has a real
+// default: Remote Config is dark without an SDK key. `off` means the bundled copy only; blank reads
+// as unset, so an empty CI variable cannot turn it off by accident.
+val lineupUrl: String = localProperty("LINEUP_URL")?.trim()?.ifEmpty { null }
+    ?: "https://muvissapp.com/lineup/v1.json"
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
@@ -33,16 +42,22 @@ val generateBuildConfig by tasks.registering {
     val outDir = buildConfigDir
     val sdkKey = configCatSdkKey
     val byok = byokEnabled
+    val syncFlag = syncFlagDefault
+    val coWatchFlag = coWatchFlagDefault
     val requestUrl = featureRequestUrl
     val bugUrl = bugReportUrl
     val requestProvider = featureRequestProvider
+    val lineup = lineupUrl
     // Inputs, so changing a property regenerates the file instead of being
     // ignored until a clean build.
     inputs.property("configCatSdkKey", sdkKey)
     inputs.property("byokEnabled", byok)
+    inputs.property("syncFlagDefault", syncFlag)
+    inputs.property("coWatchFlagDefault", coWatchFlag)
     inputs.property("featureRequestUrl", requestUrl)
     inputs.property("bugReportUrl", bugUrl)
     inputs.property("featureRequestProvider", requestProvider)
+    inputs.property("lineupUrl", lineup)
     outputs.dir(outDir)
     doLast {
         // A value ends up inside a Kotlin string literal, so a quote, a backslash or a `$` in it (a URL
@@ -59,9 +74,12 @@ val generateBuildConfig by tasks.registering {
             internal object MuvissBuildConfig {
                 const val CONFIGCAT_SDK_KEY: String = "${literal(sdkKey)}"
                 const val BYOK_ENABLED: Boolean = $byok
+                const val SYNC_FLAG_DEFAULT: Boolean = $syncFlag
+                const val COWATCH_FLAG_DEFAULT: Boolean = $coWatchFlag
                 const val FEATURE_REQUEST_URL: String = "${literal(requestUrl)}"
                 const val BUG_REPORT_URL: String = "${literal(bugUrl)}"
                 const val FEATURE_REQUEST_PROVIDER: String = "${literal(requestProvider)}"
+                const val LINEUP_URL: String = "${literal(lineup)}"
             }
             """.trimIndent() + "\n",
         )

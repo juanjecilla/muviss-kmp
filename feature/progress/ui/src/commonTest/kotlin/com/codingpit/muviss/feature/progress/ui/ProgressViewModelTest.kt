@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.progress.ui
 
 import app.cash.turbine.test
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.resolveAsync
 import com.codingpit.muviss.core.testing.FakeClock
@@ -83,7 +84,7 @@ internal class FakeProgressRepository : ProgressRepository {
 
     override fun observeSeenActivityEpochDays(): Flow<Set<Long>> = error("not used")
 
-    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean) {
+    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean, aired: Set<EpisodeId>?) {
         writeFailure?.let { throw it }
         tickedEpisodes += episodeId to seen
         lastWatched.value = if (seen) lastWatched.value + (episodeId.show to ++playClock) else lastWatched.value - episodeId.show
@@ -91,7 +92,7 @@ internal class FakeProgressRepository : ProgressRepository {
         flow.value = if (seen) flow.value + episodeId else flow.value - episodeId
     }
 
-    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean) {
+    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean, aired: Set<EpisodeId>?) {
         episodeIds.forEach { setSeen(it, seen) }
     }
 
@@ -111,9 +112,9 @@ internal class FakeProgressRepository : ProgressRepository {
 
     override fun observeRewatchTimestamps(sinceEpochMs: Long): Flow<List<Long>> = flowOf(emptyList())
 
-    override suspend fun recordPlay(episodeId: EpisodeId) = setSeen(episodeId, true)
+    override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = setSeen(episodeId, true)
 
-    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>): List<EpisodeId> {
+    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>, aired: Set<EpisodeId>?): List<EpisodeId> {
         val unseen = episodeIds.filterNot { it in flowFor(it.show).value }
         unseen.forEach { setSeen(it, true) }
         return unseen
@@ -126,6 +127,10 @@ internal class FakeProgressRepository : ProgressRepository {
     }
 
     override suspend fun clearPlays(episodeId: EpisodeId) = setSeen(episodeId, false)
+
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long, aired: Set<EpisodeId>?) = episodeIds.forEach { setSeen(it, true) }
+
+    override suspend fun removePlay(playId: String) = error("not used")
 }
 
 internal class FakeEpisodeCatalogSource(private val bySeasons: Map<MediaId, List<Season>>) : EpisodeCatalogSource {
@@ -177,7 +182,7 @@ class ProgressViewModelTest {
         catalogSource: FakeEpisodeCatalogSource = FakeEpisodeCatalogSource(mapOf(show to seasons)),
         flags: FakeFeatureFlags = FakeFeatureFlags(),
     ): Pair<ProgressViewModel, EpisodeCatalogCache> {
-        val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(catalogSource), InMemoryEpisodeCatalogStore())
+        val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(catalogSource), InMemoryEpisodeCatalogStore(), DataEraseFence())
         val vm = ProgressViewModel(
             WatchNextUseCase({ collectionApi }, ObserveSeenEpisodesUseCase(progressRepository), ObserveLastWatchedAtUseCase(progressRepository), cache, FakeClock(today)),
             TickEpisodeUseCase(ToggleEpisodeSeenUseCase(progressRepository), CompletionDetector.None),

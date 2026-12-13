@@ -26,9 +26,13 @@ val remoteConfigModule: Module = module {
     single<RemoteConfig> {
         val defaults = RemoteValues(
             byokEnabled = MuvissBuildConfig.BYOK_ENABLED,
+            syncEnabled = MuvissBuildConfig.SYNC_FLAG_DEFAULT,
+            coWatchEnabled = MuvissBuildConfig.COWATCH_FLAG_DEFAULT,
             featureRequestProvider = FeatureRequestProvider.fromStored(MuvissBuildConfig.FEATURE_REQUEST_PROVIDER),
             featureRequestUrl = MuvissBuildConfig.FEATURE_REQUEST_URL.takeIf { it.isNotBlank() },
             bugReportUrl = MuvissBuildConfig.BUG_REPORT_URL.takeIf { it.isNotBlank() },
+            // Not limited to https: a developer may point a local build at a plain http server.
+            lineupUrl = MuvissBuildConfig.LINEUP_URL.takeUnless { it.equals("off", ignoreCase = true) },
         )
         if (MuvissBuildConfig.CONFIGCAT_SDK_KEY.isBlank()) {
             DefaultsRemoteConfig(defaults)
@@ -39,6 +43,7 @@ val remoteConfigModule: Module = module {
                 cache = SqlDelightConfigCache(get<MuvissDatabase>().remoteConfigCacheQueries),
                 defaults = defaults,
                 clock = get(),
+                erasures = get(),
             )
         }
     }

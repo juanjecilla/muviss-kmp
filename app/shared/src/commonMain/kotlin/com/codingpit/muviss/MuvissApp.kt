@@ -20,7 +20,9 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
@@ -45,6 +48,7 @@ import com.codingpit.muviss.app.shared.generated.resources.persistence_reload_to
 import com.codingpit.muviss.app.shared.generated.resources.persistence_stale
 import com.codingpit.muviss.app.shared.generated.resources.persistence_write_failed
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
@@ -52,9 +56,13 @@ import com.codingpit.muviss.core.database.PersistenceState
 import com.codingpit.muviss.core.database.PersistenceStatus
 import com.codingpit.muviss.core.designsystem.component.LocalOpenTmdbKeySettings
 import com.codingpit.muviss.core.designsystem.component.PersistenceBanner
+import com.codingpit.muviss.core.designsystem.layout.LocalNavigationBarBottomInset
 import com.codingpit.muviss.core.designsystem.layout.ScreenInsets
+import com.codingpit.muviss.core.designsystem.layout.navigationBarBottomHeight
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
+import com.codingpit.muviss.core.network.MetadataLocale
+import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.SignInFeedback
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -76,6 +84,7 @@ import com.codingpit.muviss.feature.onboarding.ui.onboardingSection
 import com.codingpit.muviss.feature.profile.ui.profileSection
 import com.codingpit.muviss.feature.progress.ui.progressSection
 import com.codingpit.muviss.feature.search.ui.DetailRoute
+import com.codingpit.muviss.feature.search.ui.ImageViewerRoute
 import com.codingpit.muviss.feature.search.ui.SearchRoute
 import com.codingpit.muviss.feature.search.ui.searchSection
 import com.codingpit.muviss.feature.settings.api.SettingsApi
@@ -97,6 +106,17 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.module.Module
 import org.koin.dsl.module
+
+/**
+ * Leaves a replayed introduction by popping it, but only while it is the top entry. Import can be opened over it
+ * while a Taste or genre write is still saving; popping then would also remove Import and cancel an apply still
+ * running there. In that case the introduction stays, and the page takes its taps again once the leave returns.
+ */
+internal fun NavController.leaveReplayedIntroduction() {
+    if (currentDestination?.hasRoute(OnboardingRoute::class) == true) {
+        popBackStack<OnboardingRoute>(inclusive = true)
+    }
+}
 
 /**
  * Root entry point for every platform. Starts Koin (or, on Android, reuses
@@ -167,6 +187,8 @@ fun MuvissApp(
                 LocalSystemNotificationSettings provides koinInject<SystemNotificationSettings>(),
                 // "TMDB rejected your key" offers a way to Settings, where the key lives (#321).
                 LocalOpenTmdbKeySettings provides { controller.destinations.firstOrNull { it.route == SettingsRoute }?.let(controller::navigateTo) },
+                // Read here, where the window reports the navigation bar; modal sheets are their own windows (#1219 review).
+                LocalNavigationBarBottomInset provides navigationBarBottomHeight(),
             ) {
                 val startRoute = rememberStartRoute(hasDeepLink = deepLinkMediaId != null || openNextPick)
                 if (startRoute == null) {
@@ -330,10 +352,10 @@ private fun platformDatabaseModule(driverFactory: DatabaseDriverFactory): Module
 }
 
 /**
- * The way into co-watch, or null when this build has no sync to build it on.
- * Feature screens render their co-watch link only for a non-null callback.
+ * The way into co-watch, or null when this build has no sync to build it on or co-watch is switched off
+ * remotely (#1158). Feature screens render their co-watch link only for a non-null callback.
  */
-internal fun coWatchEntry(availability: SyncAvailability, open: () -> Unit): (() -> Unit)? = if (availability.isConfigured()) open else null
+internal fun coWatchEntry(availability: SyncAvailability, switchedOn: Boolean, open: () -> Unit): (() -> Unit)? = if (availability.isConfigured() && switchedOn) open else null
 
 @Composable
 private fun MuvissScaffold(
@@ -348,14 +370,18 @@ private fun MuvissScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
-    // Co-watch is built on sync, so a build without sync (every release build
-    // today, ADR 0018) shows no way into it — the same rule that hides the
-    // profile's sync row. The routes stay registered; nothing links to them.
+    // Co-watch is built on sync, so a build without sync (ADR 0018), or one where
+    // co-watch is switched off remotely (#1158), shows no way into it. The routes
+    // stay registered; nothing links to them.
     val syncAvailability = koinInject<SyncAvailability>()
+    val coWatchSwitch = koinInject<CoWatchSwitch>()
+    val coWatchOn by coWatchSwitch.enabled.collectAsState(initial = false)
     // Next Pick's Deck result hands its titles to Triage through this seam before it opens the seeded deck (#554).
     val triageSeeds = koinInject<TriageDeckSeeds>()
-    val openCoWatch = remember(syncAvailability, navController) {
-        coWatchEntry(syncAvailability) { navController.navigate(CompanionsRoute) }
+    // The TMDB content language. Read at composition, so a Detail or Person link opens in the language its screen shows (#996).
+    val metadataLocale = koinInject<MetadataLocale>()
+    val openCoWatch = remember(syncAvailability, coWatchOn, navController) {
+        coWatchEntry(syncAvailability, coWatchOn) { navController.navigate(CompanionsRoute) }
     }
 
     // The one place that observes the back stack, so the one place that can
@@ -367,6 +393,16 @@ private fun MuvissScaffold(
                 currentDestination?.hierarchy?.any { it.hasRoute(dest.route::class) } == true
             }
         controller.showingOnboarding = currentDestination?.hasRoute(OnboardingRoute::class) == true
+    }
+
+    // The screen a crash report was on (#907): a navigation breadcrumb with the route's class name only. The listener
+    // is removed with the composition, so a rebuilt NavController is never left feeding a stale one.
+    DisposableEffect(navController) {
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            CrashReporter.recordNavigation(destination.route)
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
 
     LaunchedEffect(deepLinkMediaId) {
@@ -395,6 +431,9 @@ private fun MuvissScaffold(
     val layoutType = when {
         // The introduction is full-screen: nothing in the bar is reachable until it ends.
         showingOnboarding -> NavigationSuiteType.None
+
+        // So is the Image Viewer: artwork edge to edge, nothing but its own controls on top.
+        currentDestination?.hasRoute(ImageViewerRoute::class) == true -> NavigationSuiteType.None
 
         windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) -> NavigationSuiteType.NavigationRail
 
@@ -488,6 +527,8 @@ private fun MuvissScaffold(
                         navController,
                         onOpenTriage = { navController.navigate(TriageRoute) },
                         onOpenNextPick = controller::openNextPickFrom,
+                        linkLanguage = { metadataLocale.language },
+                        refreshRequests = controller.refreshRequests,
                     )
                     collectionSection(
                         navController,
@@ -517,6 +558,8 @@ private fun MuvissScaffold(
                         // Import belongs to Settings' :ui, a peer (ADR 0004), so the shell makes the hop;
                         // finishing it pops back here with the page the user was on.
                         onOpenImport = { navController.navigate(ImportRoute) },
+                        // A replay from Settings leaves by popping back to it. Pop the introduction itself: Import may be on top (#1230).
+                        onLeave = { navController.leaveReplayedIntroduction() },
                     )
                     // Not a top-level destination — reached from Discover and Settings.
                     triageSection(navController, onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) })

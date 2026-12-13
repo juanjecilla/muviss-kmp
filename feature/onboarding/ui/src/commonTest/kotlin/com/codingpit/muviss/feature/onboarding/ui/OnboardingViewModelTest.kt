@@ -142,6 +142,20 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun a_bundled_genre_chip_is_written_as_the_same_taste_item_settings_writes() = runTest {
+        val vm = viewModel()
+        val drama = TasteChoices.tvGenres.first { it.value == "tv:18" }
+        val film = TasteChoices.movieGenres.first { it.value == "movie:28" }
+
+        vm.onTasteToggled(drama, liked = true)
+        vm.onTasteToggled(film, liked = true)
+
+        assertEquals(listOf(drama to true, film to true), taste.writes, "no catalogue is needed: the chips write straight away")
+        assertEquals("GENRE:tv:18", drama.id)
+        assertTrue(drama.id in vm.state.value.likedTaste)
+    }
+
+    @Test
     fun finishing_waits_for_a_taste_chip_still_being_written() = runTest {
         val vm = viewModel()
         val gate = CompletableDeferred<Unit>()
@@ -155,6 +169,34 @@ class OnboardingViewModelTest {
         gate.complete(Unit)
         assertTrue(finished)
         assertEquals(1, taste.writes.size)
+    }
+
+    @Test
+    fun closing_a_replay_waits_for_a_taste_chip_still_being_written_and_leaves_the_introduction_pending() = runTest {
+        val vm = viewModel()
+        val gate = CompletableDeferred<Unit>()
+        taste.gate = gate
+        var left = false
+
+        vm.onTasteToggled(TasteChoices.services.first(), liked = true)
+        vm.close { left = true }
+
+        assertFalse(left, "leaving pops the page and would cancel the chip still in flight")
+        gate.complete(Unit)
+        assertTrue(left)
+        assertEquals(1, taste.writes.size)
+        assertFalse(onboarding.completed.value, "closing a replay does not mark the introduction completed")
+    }
+
+    @Test
+    fun a_close_that_leaves_the_page_on_screen_reopens_it_for_writes() = runTest {
+        // Leaving may not remove this page (another screen can be on top), so the page must not stay inert.
+        val vm = viewModel()
+        vm.close {}
+        val item = TasteChoices.services.first()
+        vm.onTasteToggled(item, liked = true)
+        advanceUntilIdle()
+        assertEquals(1, taste.writes.size, "a page still showing after Close takes its taps again")
     }
 
     @Test
@@ -263,6 +305,18 @@ class OnboardingViewModelTest {
 
         vm.dismissKeyProblem()
         assertNull(vm.state.value.keyProblem)
+    }
+
+    @Test
+    fun a_key_erased_mid_check_shows_no_error_and_is_not_reported_as_saved() = runTest {
+        val vm = viewModel()
+        key.result = SaveTmdbKeyResult.ERASED
+        var done = false
+        vm.saveKey("a".repeat(32)) { done = true }
+        assertNull(vm.state.value.keyProblem, "an erase is not a failed check, so there is no error to show")
+        assertFalse(done, "a key that was not kept is not reported as saved")
+        assertFalse(vm.state.value.keyChecking, "the dialog must be released after an erase")
+        assertEquals(TmdbDataSource.MUVISS, vm.state.value.keySource, "an erased key must not become the one in use")
     }
 
     @Test

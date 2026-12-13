@@ -1,18 +1,23 @@
 package com.codingpit.muviss.feature.progress.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOne
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.localEpochDayOf
+import com.codingpit.muviss.core.common.widget.OpenTransaction
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.EpisodePlayQueries
 import com.codingpit.muviss.core.database.EpisodeProgressQueries
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.domain.EpisodeProgress
 import com.codingpit.muviss.feature.progress.domain.ProgressRepository
+import com.codingpit.muviss.feature.progress.domain.snapshotCount
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import kotlinx.coroutines.flow.Flow
@@ -83,41 +88,45 @@ class SqlDelightProgressRepository(
         .asFlow()
         .mapToList(dispatchers.io)
 
-    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean) = mutate {
+    override suspend fun setSeen(episodeId: EpisodeId, seen: Boolean, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             if (seen) recordFirstPlayIfUnseen(episodeId, now) else forget(episodeId, now)
+            raiseSnapshots(listOf(episodeId), aired)
         }
     }
 
-    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean) = mutate {
+    override suspend fun setSeenBulk(episodeIds: List<EpisodeId>, seen: Boolean, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             episodeIds.forEach { episodeId ->
                 if (seen) recordFirstPlayIfUnseen(episodeId, now) else forget(episodeId, now)
             }
+            raiseSnapshots(episodeIds, aired)
         }
     }
 
-    override suspend fun recordPlay(episodeId: EpisodeId) = mutate {
+    override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
-            insertPlay(episodeId, now)
+            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
             upsertSeen(episodeId, seen = true, now = now)
+            raiseSnapshots(listOf(episodeId), aired)
         }
     }
 
-    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>): List<EpisodeId> = mutate {
+    override suspend fun recordPlaysForUnseen(episodeIds: List<EpisodeId>, aired: Set<EpisodeId>?): List<EpisodeId> = mutate {
         val now = clock.nowEpochMs()
         val written = mutableListOf<EpisodeId>()
         queries.transaction {
             episodeIds.forEach { episodeId ->
                 if (playCountOf(episodeId) == 0L) {
-                    insertPlay(episodeId, now)
+                    insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
                     upsertSeen(episodeId, seen = true, now = now)
                     written += episodeId
                 }
             }
+            raiseSnapshots(episodeIds, aired)
         }
         written
     }
@@ -139,11 +148,41 @@ class SqlDelightProgressRepository(
         queries.transaction { forget(episodeId, now) }
     }
 
+    override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long, aired: Set<EpisodeId>?) = mutate {
+        val now = clock.nowEpochMs()
+        queries.transaction {
+            episodeIds.forEach { episodeId ->
+                if (playCountOf(episodeId) == 0L) insertPlay(episodeId, watchedAtEpochMs, updatedAtEpochMs = now)
+                upsertSeen(episodeId, seen = true, now = now)
+            }
+            raiseSnapshots(episodeIds, aired)
+        }
+    }
+
+    override suspend fun removePlay(playId: String) = mutate {
+        val now = clock.nowEpochMs()
+        queries.transaction { dropPlay(playId, now) }
+    }
+
     override suspend fun clearForMedia(mediaId: MediaId) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
             playQueries.deleteAllForMedia(updatedAtEpochMs = now, mediaId = mediaId.toString())
             queries.clearForMedia(now = now, mediaId = mediaId.toString())
+        }
+    }
+
+    /**
+     * Raises each written title's library snapshot to the size of the union of [aired] and its seen episodes
+     * (ADR 0037, ADR 0038). A union, not the larger of two counts: a seen episode the catalog does not list still
+     * counts. Only call it inside the write's transaction, after the write, so the seen ids include it.
+     */
+    private suspend fun raiseSnapshots(written: List<EpisodeId>, aired: Set<EpisodeId>?) {
+        if (aired == null) return
+        written.map { it.show }.distinct().forEach { show ->
+            val seen = queries.selectForMedia(show.toString()).awaitAsList().filter { it.seen }.map { toDomain(it).episodeId }
+            val count = snapshotCount(aired.filter { it.show == show }.toSet() + seen)
+            if (count > 0) queries.raiseSnapshotAired(aired = count.toLong(), mediaId = show.toString())
         }
     }
 
@@ -157,10 +196,11 @@ class SqlDelightProgressRepository(
      * than inside it, so a platform refresher is free to touch the main
      * thread — Glance's `updateAll` and `WidgetCenter` both do.
      */
-    private suspend fun <T> mutate(block: suspend () -> T): T {
-        val result = withContext(dispatchers.io) { block() }
-        widgetRefresher.refresh()
-        return result
+    private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
+
+    /** The write is one transaction; the refresh is made by [mutate] after it commits, not by the writes inside it (#1375). */
+    override suspend fun <T> inTransaction(block: suspend () -> T): T = mutate {
+        queries.transactionWithResult { withContext(OpenTransaction()) { block() } }
     }
 
     /**
@@ -168,8 +208,21 @@ class SqlDelightProgressRepository(
      * episode has any history — the distinct action is [recordPlay].
      */
     private suspend fun recordFirstPlayIfUnseen(episodeId: EpisodeId, now: Long) {
-        if (playCountOf(episodeId) == 0L) insertPlay(episodeId, now)
+        if (playCountOf(episodeId) == 0L) insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
         upsertSeen(episodeId, seen = true, now = now)
+    }
+
+    /**
+     * Soft-deletes the one viewing named by [playId], then sets `seen` from what remains of its episode, as
+     * [dropLatestPlay] does. A viewing that is missing or already removed changes nothing, which is what a legacy
+     * or stale id in a triage decision must do.
+     */
+    private suspend fun dropPlay(playId: String, now: Long) {
+        val row = playQueries.selectById(playId).awaitAsOneOrNull() ?: return
+        if (row.deleted) return
+        playQueries.deleteById(updatedAtEpochMs = now, id = playId)
+        val episodeId = EpisodeId.parse(row.episodeId)
+        upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
     }
 
     private suspend fun forget(episodeId: EpisodeId, now: Long) {
@@ -186,26 +239,17 @@ class SqlDelightProgressRepository(
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
 
-    private suspend fun insertPlay(episodeId: EpisodeId, now: Long) {
+    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long) {
         playQueries.upsert(
-            id = playId(episodeId, now),
+            id = EpisodePlay.idOf(episodeId, watchedAtEpochMs),
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
-            watchedAtEpochMs = now,
-            updatedAtEpochMs = now,
+            watchedAtEpochMs = watchedAtEpochMs,
+            updatedAtEpochMs = updatedAtEpochMs,
             isDirty = true,
             deleted = false,
         )
     }
-
-    /**
-     * A play's identity, derived from the viewing rather than allocated by the
-     * device that recorded it — the same expression `7.sqm` backfills with, and
-     * the reason rewatch history can cross devices at all (ADR 0013). Two
-     * viewings of one episode in the same millisecond therefore collapse into
-     * one row; that is not reachable by tapping.
-     */
-    private fun playId(episodeId: EpisodeId, watchedAtEpochMs: Long): String = "$episodeId@$watchedAtEpochMs"
 
     private suspend fun upsertSeen(episodeId: EpisodeId, seen: Boolean, now: Long) {
         queries.upsert(

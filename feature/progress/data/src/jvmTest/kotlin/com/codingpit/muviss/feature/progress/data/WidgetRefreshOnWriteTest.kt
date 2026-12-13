@@ -88,6 +88,14 @@ class WidgetRefreshOnWriteTest {
     }
 
     @Test
+    fun `a write that also raises the snapshot still refreshes once`() = runTest {
+        repository.setSeen(ep1, seen = true, aired = setOf(ep1, ep2))
+        repository.recordPlaysForUnseen(listOf(ep2), aired = setOf(ep1, ep2))
+
+        assertEquals(2, refresher.refreshes)
+    }
+
+    @Test
     fun `every mutation on the repository refreshes`() = runTest {
         repository.setSeen(ep1, seen = true)
         repository.setSeenBulk(listOf(ep2), seen = true)

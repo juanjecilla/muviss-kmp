@@ -19,6 +19,7 @@ plugins {
     alias(libs.plugins.kotlinJvm) apply false
     alias(libs.plugins.kotlinMultiplatform) apply false
     alias(libs.plugins.kotlinSerialization) apply false
+    alias(libs.plugins.ksp) apply false
     alias(libs.plugins.sqldelight) apply false
     alias(libs.plugins.spotless)
     alias(libs.plugins.detekt)
@@ -319,16 +320,23 @@ tasks.named("check") { dependsOn("verifyComposeStringEscapes") }
 // Kotlin's yarn (`~/.gradle/yarn/yarn-v1.22.22`), then copy it back.
 // serialize-javascript is fixed by bumping our own copy-webpack-plugin pin to 14
 // (which asks for ^7), not by a pin here. picomatch has no patched release yet.
+// cross-spawn, terser and http-proxy-middleware (#1191) are pinned the same way:
+// each is requested within its own major (^7.0.6, ^5.51.0, ^4.1.1), and the
+// patch sits inside it. ws and engine.io moved to the patches that clear their
+// alerts (#1191); both are only requested within ws 8 and engine.io 6.
 // Build-time tooling only; none of it ships in the app bundle.
 val yarnSecurityPins = mapOf(
     "fast-uri" to "3.1.9",
-    "ws" to "8.21.1",
+    "ws" to "8.23.0",
     "qs" to "6.16.1",
     "follow-redirects" to "1.16.2",
     "js-yaml" to "4.3.2",
     "source-map-js" to "1.2.2",
     "compression" to "1.8.2",
-    "engine.io" to "6.6.10",
+    "engine.io" to "6.6.12",
+    "cross-spawn" to "7.1.0",
+    "terser" to "5.51.3",
+    "http-proxy-middleware" to "4.2.2",
 )
 rootProject.plugins.withType<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin> {
     rootProject.extensions.configure<org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension> {

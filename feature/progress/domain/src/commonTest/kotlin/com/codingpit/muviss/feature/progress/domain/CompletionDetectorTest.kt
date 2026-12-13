@@ -104,8 +104,8 @@ class CompletionDetectorTest {
             gate.await()
             unseen--
         }
-        val first = launch { detector.around(show, seen = true, tick) }
-        val second = launch { detector.around(show, seen = true, tick) }
+        val first = launch { detector.around(show, seen = true, write = tick) }
+        val second = launch { detector.around(show, seen = true, write = tick) }
         testScheduler.runCurrent()
         gate.complete(Unit)
         first.join()

@@ -13,8 +13,8 @@ export const links = {
   // links to a form, not a way into anything.
   featureRequest: "https://tally.so/r/bZVJMg",
   bugReport: "https://tally.so/r/LD1rzy",
-  // Interim contact until support@muvissapp.com exists (#438). One place, so swapping it is one edit.
-  supportEmail: "codingpit@gmail.com",
+  // The support mailbox (#438). One place, so changing it is one edit.
+  supportEmail: "support@muvissapp.com",
 };
 
 export const issuesUrl = `${links.github}/issues`;

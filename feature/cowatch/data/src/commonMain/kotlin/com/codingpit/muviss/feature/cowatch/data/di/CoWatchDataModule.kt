@@ -36,7 +36,7 @@ import org.koin.dsl.module
  */
 val coWatchDataModule: Module = module {
     single<CoWatchRepository> { SqlDelightCoWatchRepository(get(), get(), get(), get()) }
-    single { CompanionSyncer(get(), get(), get(), get()) }
+    single { CompanionSyncer(get(), get(), get(), get(), get(), get()) }
     // #122 (EPIC 41 follow-up): the local cache and the TMDB-backed source
     // behind it, plus the bounded/TTL'd refresher that sits between them and
     // the pool use cases below.
@@ -46,9 +46,9 @@ val coWatchDataModule: Module = module {
     single<WatchProviderLookup> { get<SqlDelightWatchProviderCache>() }
     // #762: the same source and cache, for Next Pick's bounded fill of titles it has never seen.
     single { NotFoundTitles(get()) }
-    single<WatchProviderFill> { TmdbWatchProviderFill(get(), get(), get()) }
+    single<WatchProviderFill> { TmdbWatchProviderFill(get(), get(), get(), get()) }
     single<WatchProviderSource> { TmdbWatchProviderSource(get(), get(), get()) }
-    single { WatchProviderRefresher(get(), get(), get()) }
+    single { WatchProviderRefresher(get(), get(), get(), erasures = get()) }
     factory { PublishWatchPoolUseCase({ get<CollectionApi>() }, { get<ListsApi>() }, get(), get()) }
     factory { ObserveShortlistUseCase({ get<CollectionApi>() }, { get<ListsApi>() }, get(), get()) }
     factory { ObserveCompanionsUseCase(get()) }

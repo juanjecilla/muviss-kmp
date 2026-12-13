@@ -2,12 +2,16 @@
 
 package com.codingpit.muviss.feature.onboarding.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -44,6 +48,30 @@ class OnboardingScreenTest {
     private val taste = FakeTasteProfileApi()
 
     private fun viewModel() = OnboardingViewModel(onboarding, settings, key, flags, FakeSystemNotifications(), taste, canBackUp = true)
+
+    @Test
+    fun a_replay_names_the_introduction_in_a_heading_and_its_close_leaves_without_finishing() = runComposeUiTest {
+        var leaves = 0
+        var finishes = 0
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                OnboardingScreen(viewModel(), onFinished = { finishes++ }, onOpenImport = {}, replay = true, onLeave = { leaves++ })
+            }
+        }
+
+        onNode(hasText("Introduction") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        onNodeWithContentDescription("Close").performClick()
+        assertEquals(1, leaves)
+        assertEquals(0, finishes)
+    }
+
+    @Test
+    fun the_first_run_has_no_bar_so_the_introduction_opens_as_it_always_did() = runComposeUiTest {
+        screen()
+
+        onNode(hasText("Introduction") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertDoesNotExist()
+        onNodeWithContentDescription("Close").assertDoesNotExist()
+    }
 
     private fun androidx.compose.ui.test.ComposeUiTest.screen(onFinished: () -> Unit = {}, onOpenImport: () -> Unit = {}) = setContent {
         MuvissTheme(darkTheme = false) { OnboardingScreen(viewModel(), onFinished, onOpenImport) }
@@ -185,6 +213,24 @@ class OnboardingScreenTest {
 
         onNodeWithTag(onboardingTasteTag(netflix)).assertIsSelected()
         assertEquals(listOf(netflix to true), taste.writes)
+    }
+
+    @Test
+    fun the_taste_page_offers_the_bundled_genres_offline_and_a_tap_writes_one() = runComposeUiTest {
+        // No genre catalogue is wired into the page at all, so nothing here waits on the network (#807).
+        screen()
+        val pages = pagesFor(canNotify = true, byokOffered = true, canBackUp = true)
+        repeat(pages.indexOf(OnboardingPage.TASTE)) { onNodeWithTag(ONBOARDING_NEXT_TAG).performClick() }
+
+        val film = TasteChoices.movieGenres.first { it.value == "movie:28" }
+        val series = TasteChoices.tvGenres.first { it.value == "tv:10759" }
+        onNodeWithTag(onboardingTasteTag(film)).performScrollTo().assertIsNotSelected()
+        onNodeWithTag(onboardingTasteTag(series)).performScrollTo().assertIsNotSelected()
+
+        onNodeWithTag(onboardingTasteTag(series)).performClick()
+
+        onNodeWithTag(onboardingTasteTag(series)).assertIsSelected()
+        assertEquals(listOf(series to true), taste.writes)
     }
 
     private companion object {

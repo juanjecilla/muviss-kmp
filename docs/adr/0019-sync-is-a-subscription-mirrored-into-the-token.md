@@ -28,6 +28,15 @@ RevenueCat webhook calls a Supabase Edge Function, which checks a shared
 secret and writes `public.entitlement(user_id, active, expires_at)`. Clients
 may read their own row and nobody but that function may write it.
 
+Amended (#1232): the function does not derive the row from the event. The
+event only names the users it concerns; the function reads each one's
+current Customer Info from RevenueCat's REST API with a server-side secret
+key and writes that, ordered by the read's own timestamp. A single row per
+user mirrored event by event could not represent two overlapping purchases,
+and depended on delivery order for events with equal timestamps and for a
+transfer racing a renewal. The secret key lives only in the function's
+environment, never in a binary.
+
 This is **the project's first server-side code**. ADR 0022 counted the
 `discard_stale_write()` trigger as the only one and rejected a server-side
 join partly because standing up a compute tier was "a larger decision than
@@ -97,6 +106,28 @@ data, and it can only ever reach the caller. Play also wants a deletion path
 outside the app; that is a page on the website that explains the in-app
 path and offers an email request, not a second implementation.
 
+**Deleting the account erases the device's library.** Signing out keeps it
+(below); deleting does not. The erase takes the whole local library, whoever
+owns it: usually that is the deleted account, whose data the person asked to
+remove, and keeping a copy would make the deletion a sign-out with extra steps.
+It can also be another account's, when the person signed in over it and has
+not chosen yet what to do with it (see "When the account changes"); that
+account can still sync, so what it had uploaded stays on the server for it,
+and only what it never uploaded goes with the device's copy.
+The erase is Settings' "Delete all data", reached through the same use case,
+so the two cannot diverge, and it runs only after the server confirms: a
+failed call leaves the library's data alone (it can still sign the device out,
+if renewing the session finds the refresh token rejected). A library that never
+synced is adopted by the account before the call, as its first sync would be,
+so a process killed after the server confirms cannot leave a library with no
+owner for the next sign-in to take. The confirmation says so before the
+call. If the server confirmed and the erase then fails, the account is still
+gone, so the outcome says that (`DeletedLocalDataNotErased`) rather than
+reporting a failure the person would retry against an account that no longer
+exists. Cancelling the caller once the server has confirmed does not stop the
+erase, which runs non-cancellable like "Delete all data"; the caller gets the
+cancellation rather than an outcome.
+
 ## When the account changes
 
 **Signing out keeps the local library.** The app is offline-first and works
@@ -126,3 +157,10 @@ Everything lands dark behind ADR 0018's gates. The release workflow sets
 the App Store (EPIC 35), so Android and iOS gain sync in the same week —
 "syncs across your devices" should be true for an iPhone user on day one.
 `SYNC_ENTITLEMENT_OVERRIDE` is never set in a release build.
+
+**Amended 2026-11-29 (#1158).** Release builds carry sync before the iOS listing
+exists, switched off remotely (ADR 0018's amendment), so the wait is on the
+switch and no longer on the build. Until a store SDK exists, access is a manual
+`entitlement` row; there is no second allow-list. Serve `syncEnabled` only to builds that include the account-deletion UI
+(step 5 of `docs/proposals/sync-launch-readiness.md`); a configured build
+without it must never receive the switch on.

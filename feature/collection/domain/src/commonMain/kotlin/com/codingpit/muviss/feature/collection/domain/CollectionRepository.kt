@@ -18,9 +18,11 @@ interface CollectionRepository {
     /**
      * "Add to library": saves the denormalized snapshot for [details] as a user
      * action. Merges into any existing row — re-saving a removed title
-     * un-deletes it and keeps its favorite flag, rating, note and original add
-     * date. A title that is already in the library is left as it was apart from
-     * a snapshot refresh, since saving it again says nothing new.
+     * un-deletes it and keeps its favorite flag, rating, note, revisit answer and
+     * co-watch pin, but takes a new add date (a new stamp, #902) and rebuilds the
+     * Snapshot counts from [details], floored at the ticked episodes. A title that
+     * is already in the library is left as it was apart from a snapshot refresh,
+     * since saving it again says nothing new.
      *
      * A new or revived entry is a synced write. To keep a saved title's
      * provider data current, use [refreshSnapshot].
@@ -35,6 +37,16 @@ interface CollectionRepository {
     suspend fun restore(mediaId: MediaId) = Unit
 
     /**
+     * Soft-deletes the row only while it is the entry added at [addedAtEpochMs] and live (#1213), in one statement.
+     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
+     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
+     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
+     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405). Defaulted so fakes that never
+     * exercise it fail loudly.
+     */
+    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
+
+    /**
      * Brings a saved title's provider data (poster, title, episode counts,
      * production status...) up to date — and nothing else. **Not a synced
      * write**: it does not bump the row's timestamp, mark it dirty or touch a
@@ -47,6 +59,12 @@ interface CollectionRepository {
 
     /** Soft-deletes the entry (the row is kept for a future sync change-log). */
     suspend fun remove(mediaId: MediaId)
+
+    /**
+     * What the library holds for [mediaId] right now, as a single read that suspends without a Flow, so it may run
+     * inside a database transaction (ADR 0010, #1076). Defaulted so fakes that never need it fail loudly.
+     */
+    suspend fun presence(mediaId: MediaId): Presence = throw UnsupportedOperationException("presence")
 
     suspend fun setFavorite(mediaId: MediaId, favorite: Boolean)
 
@@ -64,3 +82,9 @@ interface CollectionRepository {
 
     suspend fun setCoWatchPinned(mediaId: MediaId, pinned: Boolean)
 }
+
+/** Whether the library holds a live entry, a removed one (its row is kept for undo and sync), or nothing. */
+enum class MembershipState { SAVED, REMOVED, ABSENT }
+
+/** [state], with the added-at stamp of the row when there is one (a removed row keeps its stamp). */
+data class Presence(val state: MembershipState, val addedAtEpochMs: Long?)

@@ -6,6 +6,11 @@
 # Gradle wrapper; it does not touch the repo's own gradle/verification-metadata.xml.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
+# The helpers behind update-verification.sh (#850's --prune, #859's stale-version guard) need no
+# Gradle, so they run first. The last one also checks the checked-in metadata has no stale entry.
+python3 -I "$root/scripts/gradle/test/strip_generated_checksums_test.py" || exit 1
+python3 -I "$root/scripts/gradle/test/check_hand_verified_test.py" || exit 1
+python3 -I "$root/scripts/gradle/test/check_pins_kept_test.py" || exit 1
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/gradle"
 
@@ -45,5 +50,25 @@ if gradle --write-verification-metadata sha256 resolveIt >/dev/null 2>&1 && grad
   echo "ok   writing the metadata records the checksum and the build passes"
 else
   echo "FAIL: writing the metadata did not make the build pass"; fail=1
+fi
+
+# A write run over a wrong pin does not fail: Gradle keeps the pin and adds the download's digest as
+# <also-trust>, and the strict run after it passes (#1267 review). check-pins-kept.py must catch it.
+before="$tmp/before.xml"
+sed -E '/name="commons-lang3-3\.14\.0\.jar"/{n;s/value="[0-9a-f]{64}"/value="'"$(printf '0%.0s' $(seq 64))"'"/;}' \
+  "$tmp/gradle/verification-metadata.xml" > "$before"
+cp "$before" "$tmp/gradle/verification-metadata.xml"
+if ! grep -q "value=\"$(printf '0%.0s' $(seq 64))\"" "$before"; then
+  echo "FAIL: could not plant a wrong pin for commons-lang3"; fail=1
+elif ! gradle --write-verification-metadata sha256 resolveIt >/dev/null 2>&1 || ! gradle resolveIt >/dev/null 2>&1; then
+  echo "FAIL: a write run over a wrong pin failed, or the strict run after it did; the premise changed"; fail=1
+elif ! grep -q "<also-trust " "$tmp/gradle/verification-metadata.xml"; then
+  echo "FAIL: the write run did not add an also-trust; the premise changed"; fail=1
+elif out="$(python3 -I "$root/scripts/gradle/check-pins-kept.py" "$before" "$tmp/gradle/verification-metadata.xml")"; then
+  echo "FAIL: check-pins-kept.py accepted a write run that added an also-trust to a wrong pin"; fail=1
+elif ! grep -q "commons-lang3:3.14.0 commons-lang3-3.14.0.jar sha256: the pin changed" <<<"$out"; then
+  echo "FAIL: check-pins-kept.py failed for another reason:"; echo "$out"; fail=1
+else
+  echo "ok   a write run over a wrong pin adds an also-trust, the strict run passes, and check-pins-kept.py fails"
 fi
 exit $fail

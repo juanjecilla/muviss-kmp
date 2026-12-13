@@ -8,6 +8,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import com.codingpit.muviss.core.common.SystemClock
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase
+import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MetadataError
@@ -65,7 +66,7 @@ private val episodeDetailId = EpisodeId(MediaId.tmdbTv("1399"), 3, 9)
 @Composable
 private fun EpisodeDetailWithFailure(failure: Throwable) {
     val repo = FakeEpisodeRepo(Result.failure(failure))
-    val viewModel = EpisodeDetailViewModel(episodeDetailId, EpisodeDetailUseCase(repo), FakeProgressApi(), SystemClock())
+    val viewModel = EpisodeDetailViewModel(episodeDetailId, EpisodeDetailUseCase(repo), MediaDetailUseCase(repo), FakeProgressApi(), FakeCollectionApi(), SystemClock())
     MuvissTheme(darkTheme = false) {
         EpisodeDetailScreen(viewModel = viewModel, onBack = {})
     }

@@ -81,7 +81,7 @@ class RatingBadgePosterFixturesTest {
             setContent { BadgeOverArtwork(artwork) }
             waitForIdle()
             val pixels: PixelMap = onNodeWithTag(RATING_BADGE_TAG).captureToImage().toPixelMap()
-            band = sampleBadgeBand(pixels, bucketShift = PHOTO_BUCKET_SHIFT, dominantShare = PHOTO_DOMINANT_SHARE)
+            band = sampleBadgeBand(pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_DOMINANT_SHARE)
         }
         val sampled = checkNotNull(band)
         return PosterRow(
@@ -143,14 +143,6 @@ class RatingBadgePosterFixturesTest {
         const val POSTER_DIR_ENV = "MUVISS_POSTER_DIR"
         val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         const val AA_TEXT = 4.5
-
-        /**
-         * Photographs do not repeat exact colours, so each channel is quantised to
-         * 32 levels and a tone must cover 2% of the band. Anti-aliasing spreads
-         * over many buckets and rarely clears that bar; see [sampleBadgeBand].
-         */
-        const val PHOTO_BUCKET_SHIFT = 3
-        const val PHOTO_DOMINANT_SHARE = 0.02
     }
 }
 

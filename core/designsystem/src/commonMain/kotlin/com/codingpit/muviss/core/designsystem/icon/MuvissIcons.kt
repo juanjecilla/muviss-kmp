@@ -51,6 +51,9 @@ object MuvissIcons {
     val Sort: ImageVector get() = stroked("Sort", "M4 6h16M7 12h10M10 18h4")
     val Filter: ImageVector get() = stroked("Filter", "M4 5h16l-6 7v5l-4 2v-7z")
 
+    /** A circular arrow, the Feather "rotate-cw" glyph in the outlined style of the rest of the set (#965). */
+    val Refresh: ImageVector get() = stroked("Refresh", "M23 4v6h-6", "M20.49 15a9 9 0 1 1-2.12-9.36L23 10")
+
     // Tracking
     val Check: ImageVector get() = stroked("Check", "M5 13l4 4L19 7")
     val CheckCircle: ImageVector get() = filled("CheckCircle", CHECK_CIRCLE_PATH)
@@ -70,6 +73,15 @@ object MuvissIcons {
 
     // Triage (ADR 0010) — the four verdicts plus undo
     val Skip: ImageVector get() = stroked("Skip", "M6 6l12 12M18 6L6 18")
+
+    /** Skip forward: the Skipped destination. [Skip] is a close X, which reads as dismiss. */
+    val SkipNext: ImageVector get() = stroked("SkipNext", "M5 6l8 6-8 6z", "M17 6v12")
+
+    /** Three dots in a column: the overflow menu. */
+    val More: ImageVector get() = filled("More", "M12 3.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2 M12 10.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2 M12 17.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2")
+
+    /** A question mark in a ring: the how-it-works help. */
+    val Help: ImageVector get() = stroked("Help", "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18", "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7", "M12 17.2v.3")
     val Later: ImageVector get() = stroked("Later", "M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z")
 
     /** The filled bookmark: the title is in the library (#721). [Later] is its outline. */

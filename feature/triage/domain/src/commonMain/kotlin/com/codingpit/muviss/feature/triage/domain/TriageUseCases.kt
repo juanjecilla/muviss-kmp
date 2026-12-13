@@ -6,17 +6,53 @@ import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.localTodayEpochDay
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
+import com.codingpit.muviss.feature.collection.api.LibraryState
+import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
+import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.triage.api.SkippedTitle
 import com.codingpit.muviss.feature.triage.api.SnoozedTitle
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
+import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Serialises a verdict's side effects with an Undo on the same title (#792).
+ *
+ * Undo and the verdict's apply both reach the library and the ticks, and the
+ * apply is suspended on a network fetch for seconds. Without this, an Undo
+ * could run while the fetch is pending, find nothing to reverse, and the apply
+ * would then add the title back. With it, Undo waits for an in-flight apply to
+ * finish, and an apply that starts after an Undo sees the decision is gone and
+ * writes nothing.
+ *
+ * Process-wide rather than injected: [RecordDecisionUseCase] and
+ * [UndoDecisionUseCase] are separate Koin factories, and a per-instance lock
+ * would protect nothing. The map keeps one small mutex per title for the life
+ * of the process, which is bounded by the titles the person has ruled on.
+ */
+internal object TriageTitleLocks {
+    private val guard = Mutex()
+    private val locks = mutableMapOf<MediaId, Mutex>()
+
+    suspend fun <T> withTitle(mediaId: MediaId, block: suspend () -> T): T {
+        val lock = guard.withLock { locks.getOrPut(mediaId) { Mutex() } }
+        return lock.withLock { block() }
+    }
+}
 
 /**
  * Records a verdict and applies what it means.
@@ -30,6 +66,13 @@ import kotlinx.coroutines.flow.map
  * No verdict ever writes a `WatchStatus` — [TriageVerdict.WATCHING] and
  * [TriageVerdict.CAUGHT_UP] write real ticks and let `WatchStatusCalculator`
  * derive the rest (ADR 0005).
+ *
+ * What the verdict *took* is recorded as it happens, so Undo can reverse
+ * exactly that and nothing else: whether it created the library entry (#767),
+ * the entry's added-at stamp (#902), and the viewings its ticks wrote (#790).
+ *
+ * The add, the claim and the ticks are one transaction (ADR 0010, #1076): nothing of a verdict's library and progress
+ * writes survives a failure or a crash, so an entry never exists without the claim that names it.
  */
 class RecordDecisionUseCase(
     private val repository: TriageDecisionRepository,
@@ -37,14 +80,14 @@ class RecordDecisionUseCase(
     private val progressApi: ProgressApi,
     private val detailsSource: TriageDetailsSource,
     private val clock: AppClock,
+    /** The device's "Count specials toward progress" setting (ADR 0037), read once per verdict. Off unless wired. */
+    private val countSpecials: Flow<Boolean> = flowOf(false),
 ) {
     suspend operator fun invoke(summary: MediaSummary, verdict: TriageVerdict): Result<Unit> {
         require(verdict in TriageVerdict.availableFor(summary.type)) {
             "$verdict is not a valid verdict for a ${summary.type}"
         }
-        // The claim is not decided here. It is taken in apply, against the library
-        // at the moment the add lands, so a verdict that never got that far holds
-        // no claim on an entry it did not make (#767).
+        // The claim is not decided here. It is taken in apply, against the library at the moment the add lands.
         val decision = TriageDecision.of(
             summary = summary,
             verdict = verdict,
@@ -53,81 +96,181 @@ class RecordDecisionUseCase(
         )
         repository.record(decision)
         if (!verdict.savesToCollection) return Result.success(Unit)
-        return apply(decision)
+        return apply(decision.mediaId)
     }
 
-    private suspend fun isInLibrary(mediaId: MediaId): Boolean = collectionApi.observeMembership(mediaId).first() != null
+    /**
+     * Re-runs the side effects of a decision that never completed. A stamped claim an earlier attempt recorded is kept;
+     * a pre-stamp claim is retired (#1058), since it cannot say which entry it is about.
+     */
+    suspend fun retry(decision: TriageDecision): Result<Unit> = apply(decision.mediaId)
+
+    private suspend fun apply(mediaId: MediaId): Result<Unit> = runSuspendCatchingUnlessCancelled {
+        // The fetch runs outside the lock, so an Undo that arrives while it is pending is not held up by it. That Undo
+        // restores the decision at once, and the critical section below sees the decision gone and writes nothing (#792).
+        val details = detailsSource.fetch(mediaId).getOrThrow()
+        TriageTitleLocks.withTitle(mediaId) { writeVerdict(mediaId, details) }
+    }
+
+    private suspend fun writeVerdict(mediaId: MediaId, details: MediaDetails) {
+        // Read live, under the lock. Gone means an Undo took the decision back, and writing anything would put the title back.
+        val stored = repository.observeDecision(mediaId).first() ?: return
+        // The seen set is a Flow read, so it is taken before the transaction (accepted residual, #1184). Only episodes not
+        // seen are planned, so undo can take back only what the verdict wrote. A viewing of one of these episodes made in
+        // the gap is planned again and its id lands in the claim, but recordFirstPlays skips an episode that already has a
+        // viewing, so the id names no row and undo leaves the person's viewing alone. Only an equal-timestamp collision
+        // makes undo remove it.
+        val seenBefore = progressApi.observeSeenEpisodes(mediaId).first()
+        val specialsCounted = countSpecials.first()
+        val now = clock.nowEpochMs()
+        // The add, the claim and the ticks are one transaction (#1076, #1154): a crash or a failure at any point leaves
+        // none of them, so there is no entry without its claim and no claim without its ticks. The presence read is inside
+        // it, so a person's own add from Detail cannot land between the read and this verdict's add.
+        progressApi.inTransaction {
+            // #791: the claim is the library's state immediately before the add that makes the entry. A stamped claim an
+            // earlier attempt recorded is kept, because that attempt's add made the entry and the entry being there now
+            // says nothing about who added it. Otherwise the library is read now.
+            val absentBeforeAdd = collectionApi.presence(mediaId).state != LibraryState.SAVED
+            // #1058: a claim recorded before the stamp column (createdEntry with no stamp) cannot say which entry it is
+            // about. If an entry is present now it may be a replacement the person added, so the claim is retired rather
+            // than transferred to it. Undo then leaves whatever is in the library alone (ADR 0010, #1064).
+            val legacyClaim = stored.createdEntry && stored.entryAddedAtEpochMs == null
+            val claimed = absentBeforeAdd || (stored.createdEntry && !legacyClaim)
+
+            collectionApi.add(details)
+            // #902: the stamp belongs to the entry the claim is about. This verdict's add made a new entry, so that entry's
+            // stamp is read; otherwise a retry keeps the stamp the claim recorded, never a replacement's (undo then sees a
+            // different stamp and leaves the replacement alone). A claim without its stamp is the pre-stamp shape #1058
+            // retires, so an add whose stamp cannot be read fails the attempt, and the transaction rolls it back.
+            val ownStamp = if (absentBeforeAdd) {
+                checkNotNull(collectionApi.presence(mediaId).addedAtEpochMs) { "the add did not leave a readable entry for $mediaId" }
+            } else {
+                null
+            }
+            val stamp = when {
+                absentBeforeAdd -> ownStamp
+                claimed -> stored.entryAddedAtEpochMs
+                else -> null
+            }
+            // SKIP and LATER plan nothing; WATCHING ticks the first aired episode, so the show derives Watching; a movie's
+            // Caught up ticks the film; a show's Caught up ticks every aired episode, specials included only when the
+            // setting counts them (#948). Both sets are aired-only, so no unaired episode is ever ticked.
+            val planned = plannedTicks(details, stored.verdict, seenBefore, clock.todayEpochDay(), specialsCounted)
+            // The viewings the ticks will carry are named now, so the claim holds the ids the ticks write (EpisodePlay.idOf).
+            repository.record(
+                stored.copy(
+                    createdEntry = claimed,
+                    entryAddedAtEpochMs = stamp,
+                    tickedPlayIds = (stored.tickedPlayIds + planned.map { EpisodePlay.idOf(it, now) }).distinct(),
+                ),
+            )
+            // One write for every planned tick: a whole show's Caught up is one transaction, and the viewings it writes
+            // carry the ids recorded above.
+            if (planned.isNotEmpty()) progressApi.recordFirstPlays(planned, watchedAtEpochMs = now)
+            repository.markResolved(mediaId, resolved = true)
+        }
+    }
 
     /**
-     * Re-runs the side effects of a decision that never completed. A claim an
-     * earlier attempt wrote is kept: that attempt's add made the entry, and the
-     * entry being there now says nothing about who added it.
+     * [runCatching] for suspending work that must not hand a cancelled caller a [Result] (#1079). After any failure the
+     * caller's coroutine is checked: if it has been cancelled (the person left the screen), the cancellation is thrown
+     * whatever the failure was, so the caller ends cancelled rather than running follow-up work on a dead scope. While the
+     * caller is still active every failure is returned, including a [CancellationException] from an inner source, so the
+     * retry UI still sees it.
      */
-    suspend fun retry(decision: TriageDecision): Result<Unit> = apply(decision)
+    private suspend inline fun <T> runSuspendCatchingUnlessCancelled(block: () -> T): Result<T> = runCatching(block).onFailure { currentCoroutineContext().ensureActive() }
 
-    private suspend fun apply(decision: TriageDecision): Result<Unit> = runCatching {
-        val details = detailsSource.fetch(decision.mediaId).getOrThrow()
-        // Decided against the library just before the add. A title the person
-        // added from Detail while the deck was open is theirs, not this verdict's.
-        val claimed = decision.createdEntry || !isInLibrary(decision.mediaId)
-        collectionApi.add(details)
-        // Persisted only after the add has landed: a failed fetch or a failed add
-        // leaves no claim behind for undo to act on later.
-        if (claimed && !decision.createdEntry) repository.record(decision.copy(createdEntry = true))
+    /**
+     * The episodes a verdict is about to tick, minus those already seen. Mirrors what [apply] writes: the first
+     * aired episode for Watching, the movie tick, or every aired episode for a show's Caught up.
+     */
+    private fun plannedTicks(
+        details: MediaDetails,
+        verdict: TriageVerdict,
+        seenBefore: Set<EpisodeId>,
+        today: Long,
+        specialsCounted: Boolean,
+    ): List<EpisodeId> {
+        val candidates = when (verdict) {
+            TriageVerdict.SKIP, TriageVerdict.LATER -> emptyList()
 
-        val today = clock.todayEpochDay()
-        when (decision.verdict) {
-            TriageVerdict.SKIP, TriageVerdict.LATER -> Unit
-
-            // One tick, so the show derives Watching and surfaces on the
-            // Progress screen with a genuine next episode. A show with nothing
-            // aired yet is simply saved unticked.
-            TriageVerdict.WATCHING -> details.firstAiredEpisode(today)?.let { progressApi.setEpisodeSeen(it.id, seen = true) }
+            TriageVerdict.WATCHING -> listOfNotNull(details.firstAiredEpisode(today)?.id)
 
             TriageVerdict.CAUGHT_UP -> when (details.type) {
-                MediaType.MOVIE -> progressApi.setMovieWatched(decision.mediaId, watched = true)
+                MediaType.MOVIE -> listOf(EpisodeId.forMovie(details.id))
 
-                // Exactly the aired episodes — see ProgressApi.markAllAiredSeen
-                // for why this is not markPreviousSeen.
-                MediaType.TV -> progressApi.markAllAiredSeen(details.seasons, today)
+                // Regular seasons, plus specials when the setting counts them (#948). EpisodeOrdering.airedBy drops an
+                // undated episode, so an undated special is never ticked. Setting off leaves specials unseen (ADR 0038).
+                MediaType.TV -> EpisodeOrdering.airedBy(if (specialsCounted) details.seasons else details.regularSeasons(), today)
             }
         }
-        repository.markResolved(decision.mediaId, resolved = true)
+        return candidates.filterNot { it in seenBefore }
     }
 }
 
 /**
- * Takes a verdict back.
+ * Takes a verdict back, completely, and only what it took.
  *
- * Restoring the decision alone is not enough when the verdict created the
- * library entry: it wrote a `CollectionEntry` and, for Watching/CaughtUp,
- * episode ticks, and undo has to reverse those, or the user is left with a
- * show sitting in their library still reading as fully watched.
+ * The library entry is removed only when the verdict created it (#767) **and**
+ * the entry is still the one it created: its added-at stamp must match the one
+ * recorded at decision time (#902). A title the person removed and added again
+ * while the undo was pending has a new stamp, so it stays.
  *
- * Only what the verdict created is reversed. When the entry was already in the
- * library before the card was ruled on (the person added it from Detail while
- * the deck was open, #767), the entry and its ticks are the person's, so they
- * are left alone. A verdict's own ticks on such an entry are not reversed
- * either: nothing records which episodes it ticked (issue #790).
+ * Ticks are reversed by viewing, not by episode (#790), on every path. Undo removes
+ * exactly the viewings the verdict wrote ([TriageDecision.tickedPlayIds]) through
+ * [ProgressApi.removePlay]. An episode the person has since rewatched keeps that
+ * rewatch and stays seen; an episode with no viewings left is un-ticked.
+ *
+ * Pre-stamp claims (#1058, #1064). A claim written before the stamp column can name no entry, so a retry retires it
+ * instead of transferring it. An entry the verdict created and then left behind by a retry is therefore kept by undo,
+ * even though it is the verdict's own. This is the accepted trade-off: the fail direction is the safe one, because
+ * the person keeps a title rather than losing one they added. No code path writes a claim without a stamp any more
+ * (#1071 made the add and the claim one guarded unit), so the case only arises from rows written by older builds and
+ * left unresolved, and the set can only shrink.
+ *
+ * This holds for an entry the verdict created too. Progress that was on the title
+ * before the verdict is kept, because the verdict did not write it: it is what a
+ * title removed earlier, with its ticks, comes back with. The entry is removed only
+ * when no viewing of the title was made at or after the decision. A viewing made
+ * since then means the person has engaged with the title, so the entry stays with
+ * it, and nothing they did is removed.
+ *
+ * Residual: the sync merge of near-duplicate plays (`RemoteApplier.mergeDuplicatePlays`,
+ * five minutes) can tombstone the verdict's viewing on another device before undo
+ * runs. The undo is then a no-op for that viewing and the tick stays. That is
+ * fail-safe: nothing the person made is removed.
+ *
+ * The cleanup runs before the decision is tombstoned, so a cleanup that fails
+ * leaves the decision readable and a retried undo finishes the job.
  */
 class UndoDecisionUseCase(
     private val repository: TriageDecisionRepository,
     private val collectionApi: CollectionApi,
     private val progressApi: ProgressApi,
 ) {
-    suspend operator fun invoke(mediaId: MediaId, verdict: TriageVerdict) {
-        // Read before the restore soft-deletes the row. A missing row claims
-        // nothing, so nothing is removed.
-        val createdEntry = repository.observeDecision(mediaId).first()?.createdEntry ?: false
-        if (verdict.savesToCollection && createdEntry) {
-            // Cleanup first: a failure or cancellation here leaves the decision
-            // readable, so a retried undo still sees createdEntry and finishes.
-            progressApi.clearProgress(mediaId)
-            collectionApi.remove(mediaId)
+    suspend operator fun invoke(mediaId: MediaId, verdict: TriageVerdict) = TriageTitleLocks.withTitle(mediaId) {
+        // Read before the restore soft-deletes the row. A missing row claims nothing, so nothing is removed.
+        val stored = repository.observeDecision(mediaId).first()
+        if (verdict.savesToCollection && stored != null) {
+            // Every path takes back the verdict's viewings and only those. The owned path used to clear the whole
+            // title here, which also erased a rewatch the person made after the verdict.
+            stored.tickedPlayIds.forEach { progressApi.removePlay(it) }
+            // Removed after the viewings, and only when the person has not watched the title since the decision. The
+            // stamp is compared inside the remove itself (#1213): a remove and re-add of the title since the decision
+            // carries a new stamp, so the conditional remove leaves the new entry alone, unless it got the same
+            // millisecond stamp (ADR 0037). The Boolean from `removeIfAddedAt` says only that the stamp matched when
+            // read, so this use case does not branch on it.
+            val addedAt = stored.entryAddedAtEpochMs
+            val ownsEntry = stored.createdEntry && addedAt != null
+            if (ownsEntry && !watchedSince(mediaId, stored.decidedAtEpochMs)) collectionApi.removeIfAddedAt(mediaId, addedAt)
         }
-        // Tombstoning the decision last: once it is soft-deleted, observeDecision
-        // reads null and the claim can no longer be read.
+        // Tombstoning last: once soft-deleted, observeDecision reads null and the claim can no longer be read.
         repository.restore(mediaId)
+    }
+
+    /** Whether any live viewing of [mediaId] was made at or after [sinceEpochMs]. Read after the verdict's viewings are gone. */
+    private suspend fun watchedSince(mediaId: MediaId, sinceEpochMs: Long): Boolean = progressApi.observePlayCounts(mediaId).first().keys.any { episodeId ->
+        progressApi.observePlays(episodeId).first().any { it.watchedAtEpochMs >= sinceEpochMs }
     }
 }
 

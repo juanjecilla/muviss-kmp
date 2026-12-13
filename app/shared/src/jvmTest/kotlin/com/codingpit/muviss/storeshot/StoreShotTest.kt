@@ -37,6 +37,7 @@ import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.profile.domain.ProfileRepository
@@ -116,6 +117,8 @@ class StoreShotTest {
     }
 
     private fun startGraph(catalog: StoreShotCatalog): Koin {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
         val directory = createTempDirectory("muviss-storeshot").toFile()
         return startKoin {
             modules(
@@ -173,7 +176,7 @@ class StoreShotTest {
     ) {
         val posters = AsyncImagePreviewHandler { request ->
             val name = request.data.toString().substringAfterLast(StoreShotCatalog.POSTER_PREFIX, "")
-            val titles = catalog.library + catalog.fresh
+            val titles = catalog.library + catalog.freshTitles
             val index = titles.indexOfFirst { name.isNotEmpty() && it.summary.posterUrl?.contains(name) == true }
             StoreShotPosters.render(titles.getOrNull(index)?.summary?.title ?: "Muviss", index.coerceAtLeast(0)).asImage()
         }

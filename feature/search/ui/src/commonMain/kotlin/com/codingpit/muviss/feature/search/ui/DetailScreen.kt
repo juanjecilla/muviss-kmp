@@ -25,7 +25,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,7 +59,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
@@ -70,6 +73,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -90,6 +94,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -114,7 +119,10 @@ import com.codingpit.muviss.core.designsystem.component.WhatsNextButton
 import com.codingpit.muviss.core.designsystem.component.measureSnackbarHeight
 import com.codingpit.muviss.core.designsystem.component.rememberSnackbarClearance
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.layout.MuvissModalBottomSheet
+import com.codingpit.muviss.core.designsystem.layout.extendIntoSideInsets
 import com.codingpit.muviss.core.designsystem.layout.extendIntoTopInset
+import com.codingpit.muviss.core.designsystem.layout.immersiveSideInsets
 import com.codingpit.muviss.core.designsystem.layout.immersiveTopPadding
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.dateText
@@ -122,6 +130,7 @@ import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.text.resolveAsync
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
+import com.codingpit.muviss.feature.search.domain.ExternalLinks
 import com.codingpit.muviss.feature.search.domain.JUSTWATCH_ATTRIBUTION_TEXT
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.a11y_collapsed
@@ -175,6 +184,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.season_aired_p
 import com.codingpit.muviss.feature.search.ui.generated.resources.seasons_header
 import com.codingpit.muviss.feature.search.ui.generated.resources.skipped_banner
 import com.codingpit.muviss.feature.search.ui.generated.resources.snoozed_until
+import com.codingpit.muviss.feature.search.ui.generated.resources.specials_unseen
 import com.codingpit.muviss.feature.search.ui.generated.resources.stale_notice
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_mistake
 import com.codingpit.muviss.feature.search.ui.generated.resources.tmdb_score
@@ -186,15 +196,18 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.where_to_watch
 import com.codingpit.muviss.feature.search.ui.generated.resources.your_rating
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.ImageKind
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.PersonId
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getString
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -208,14 +221,24 @@ fun DetailScreen(
     onBack: () -> Unit,
     onOpenDetail: (MediaId) -> Unit,
     onOpenEpisode: (EpisodeId) -> Unit = {},
+    /** Opens the Image Viewer on a backdrop or poster; the url is the one tapped (see [ImageViewerRoute]). */
+    onOpenImage: (ImageKind, String) -> Unit = { _, _ -> },
+    /** A cast or crew card opens this person; null leaves the cards plain (most tests). */
+    onOpenPerson: ((PersonId) -> Unit)? = null,
     // Null where there is nothing to offer (most tests): Detail works without it.
     nudge: NotificationNudgeViewModel? = null,
     /** "What's next?" (EPIC 51, #545), offered only on a Watched or Finished title. Null draws nothing. */
     onOpenNextPick: ((MediaId) -> Unit)? = null,
+    /** The app's content language (`MetadataLocale`), which the Wikipedia link opens in. Tests leave the default. */
+    linkLanguage: String = DEFAULT_LINK_LANGUAGE,
+    // Raw, because ScreenInsets already consumed the inset for this subtree; see immersiveTopPadding. A parameter because
+    // Skiko reports zero insets: tests pass a synthetic band.
+    topInset: Dp = immersiveTopPadding(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showAddToList by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf(false) }
+    var showCredits by rememberSaveable { mutableStateOf(false) }
     var tickedEpisode by remember { mutableStateOf<EpisodeId?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     // The snackbar's measured height, so the list's end clears a wrapped message too.
@@ -229,8 +252,13 @@ fun DetailScreen(
         if (result == SnackbarResult.ActionPerformed) viewModel.undoBulkMark(undo) else viewModel.dismissUndo(undo)
     }
 
-    // Raw, because ScreenInsets already consumed the inset for this subtree; see immersiveTopPadding.
-    val topInset = immersiveTopPadding()
+    // A write that did nothing says why (#1183). Shown without an action: there is nothing to undo.
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice.resolveAsync(), duration = SnackbarDuration.Short)
+        viewModel.consumeNotice()
+    }
+
     // The screen extends up into the band ScreenInsets padded, in every state, so its placement never changes
     // during a navigation transition. Only the details branch has artwork under the status bar, and its artwork
     // reports itself (trackImmersiveArtwork); loading and error report nothing, so they keep the theme's icons.
@@ -250,10 +278,10 @@ fun DetailScreen(
 
                 state.details != null -> BoxWithConstraints {
                     val callbacks = DetailCallbacks(
-                        onOpenDetail = onOpenDetail,
+                        navigation = DetailNavigation(onOpenDetail, onOpenEpisode, onOpenImage),
                         onAddToList = { showAddToList = true },
                         onEditNote = { editingNote = true },
-                        onOpenEpisode = onOpenEpisode,
+                        credits = CreditsCallbacks(onSeeAll = { showCredits = true }, onOpenPerson = onOpenPerson),
                         onTapSeenEpisode = { tickedEpisode = it },
                         notificationNudge = nudge?.let { vm -> { title -> NotificationNudge(vm, title) } },
                     )
@@ -261,9 +289,9 @@ fun DetailScreen(
                     // snackbar appears; more when a long title or a large font wraps it.
                     val bottomPadding = snackbarClearance.bottomPadding
                     if (maxWidth >= EXPANDED_BREAKPOINT) {
-                        DetailExpanded(state, viewModel, callbacks, bottomPadding, onOpenNextPick)
+                        DetailExpanded(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage, topInset)
                     } else {
-                        DetailCompact(state, viewModel, callbacks, bottomPadding, onOpenNextPick)
+                        DetailCompact(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage, topInset)
                     }
                 }
             }
@@ -320,10 +348,25 @@ fun DetailScreen(
         )
     }
 
+    val creditsDetails = state.details
+    if (showCredits && creditsDetails != null && creditsDetails.hasCredits()) {
+        CreditsSheet(
+            creditsDetails,
+            onDismiss = { showCredits = false },
+            // Close the list first: coming back to the title should not land on an open sheet.
+            onOpenPerson = onOpenPerson?.let { open ->
+                { id ->
+                    showCredits = false
+                    open(id)
+                }
+            },
+        )
+    }
+
     val detailsMediaId = state.details?.summary?.id
     if (showAddToList && detailsMediaId != null) {
         val addToListViewModel = koinViewModel<AddToListViewModel> { parametersOf(detailsMediaId) }
-        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false })
+        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false }, runWrite = viewModel::editLists)
     }
 }
 
@@ -355,10 +398,10 @@ internal const val BACK_BUTTON_TAG = "backButton"
 
 /** The callbacks the screen's body raises, bundled so the two layouts share one shape. */
 private class DetailCallbacks(
-    val onOpenDetail: (MediaId) -> Unit,
+    val navigation: DetailNavigation,
     val onAddToList: () -> Unit,
     val onEditNote: () -> Unit,
-    val onOpenEpisode: (EpisodeId) -> Unit,
+    val credits: CreditsCallbacks,
     val onTapSeenEpisode: (EpisodeId) -> Unit,
     /** The Notification Nudge (EPIC 47), given the title; draws nothing unless it is due. */
     val notificationNudge: (@Composable (title: String) -> Unit)? = null,
@@ -392,6 +435,8 @@ private fun DetailCompact(
     callbacks: DetailCallbacks,
     bottomPadding: Dp,
     onOpenNextPick: ((MediaId) -> Unit)?,
+    linkLanguage: String,
+    topInset: Dp,
 ) {
     val details = state.details!!
     val seasons = rememberSeasonsController(details, state, viewModel.todayEpochDay)
@@ -399,20 +444,17 @@ private fun DetailCompact(
     val listState = rememberLazyListState()
     val anchors = remember { DetailScrollAnchors() }
     val scrollToSpecials = rememberScrollToSpecials(listState, anchors, seasons)
-    LazyColumn(
-        Modifier.fillMaxSize().testTag(DETAIL_LIST_TAG),
-        state = listState,
-        contentPadding = PaddingValues(bottom = bottomPadding),
-    ) {
+    val sideInsets = immersiveSideInsets()
+    DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
-            item(key = "hero", contentType = "hero") { DetailHero(details) }
+            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets, topInset) }
             item(key = "actions", contentType = "actions") {
                 Column(inset.padding(top = MuvissSpacing.m), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
                     ActionRow(state, viewModel, callbacks, scrollToSpecials)
                     CompletedNextPickEntry(state, onOpenNextPick)
                 }
             }
-            detailBody(DetailListContext(state, viewModel, details, seasons, callbacks), inset)
+            detailBody(DetailListContext(state, viewModel, details, seasons, callbacks, linkLanguage), inset)
             item(key = "end", contentType = "spacer") { Spacer(Modifier.height(MuvissSpacing.xl)) }
         }
     }
@@ -427,6 +469,8 @@ private fun DetailExpanded(
     callbacks: DetailCallbacks,
     bottomPadding: Dp,
     onOpenNextPick: ((MediaId) -> Unit)?,
+    linkLanguage: String,
+    topInset: Dp,
 ) {
     val details = state.details!!
     val seasons = rememberSeasonsController(details, state, viewModel.todayEpochDay)
@@ -438,15 +482,12 @@ private fun DetailExpanded(
     val listState = rememberLazyListState()
     val anchors = remember { DetailScrollAnchors() }
     val scrollToSpecials = rememberScrollToSpecials(listState, anchors, seasons)
-    LazyColumn(
-        Modifier.fillMaxSize().testTag(DETAIL_LIST_TAG),
-        state = listState,
-        contentPadding = PaddingValues(bottom = bottomPadding),
-    ) {
+    val sideInsets = immersiveSideInsets()
+    DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
             item(key = "hero", contentType = "hero") {
                 Column {
-                    DetailBackdrop(details, height = 200.dp)
+                    DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
                     Row(
                         Modifier.padding(horizontal = MuvissSpacing.xxl).offset(y = (-56).dp),
                         horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xl),
@@ -456,7 +497,8 @@ private fun DetailExpanded(
                                 PosterImage(
                                     url = details.summary.posterUrl,
                                     title = details.summary.title,
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(MaterialTheme.shapes.medium),
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(MaterialTheme.shapes.medium)
+                                        .opensImageViewer(drawnImageUrl(details.summary.posterUrl, PosterSize.Detail), ImageKind.Poster, callbacks.navigation.onOpenImage),
                                 )
                             }
                             ActionRow(state, viewModel, callbacks, scrollToSpecials)
@@ -472,7 +514,7 @@ private fun DetailExpanded(
                     }
                 }
             }
-            detailBody(DetailListContext(state, viewModel, details, seasons, callbacks), bodyColumn)
+            detailBody(DetailListContext(state, viewModel, details, seasons, callbacks, linkLanguage), bodyColumn)
             item(key = "end", contentType = "spacer") { Spacer(Modifier.height(MuvissSpacing.xl)) }
         }
     }
@@ -480,6 +522,58 @@ private fun DetailExpanded(
 }
 
 private val POSTER_COLUMN_WIDTH = 150.dp
+
+/**
+ * The sideways bands a landscape cutout takes, read both ways the list needs them: [left]/[right] are the physical
+ * extension of the list itself, and [start]/[end] are the logical padding that puts every row back inside the safe
+ * area (#1067).
+ */
+internal class SideBands(val left: Dp, val right: Dp, val start: Dp, val end: Dp)
+
+/**
+ * The Detail list. It runs sideways into a landscape cutout, as the Image Viewer does (#1067), and pads its rows back
+ * inside the safe area, so only the hero draws into the band. A `LazyColumn` clips what it draws, so the hero cannot
+ * extend past the list on its own: the list has to.
+ */
+@Composable
+internal fun DetailList(
+    listState: LazyListState,
+    bottomPadding: Dp,
+    horizontalInsets: WindowInsets,
+    // The status-bar band the back control and the band sit in; a parameter because Skiko reports zero insets.
+    topInset: Dp = immersiveTopPadding(),
+    content: LazyListScope.() -> Unit,
+) {
+    val sides = sideBandsOf(horizontalInsets)
+    // Past the first item is the hero gone: content from here on runs under the status bar and the back control (#1221).
+    val artwork = LocalImmersiveArtwork.current ?: remember { ImmersiveArtwork() }
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
+    val isScrolled = scrolled
+    SideEffect { artwork.reportScrolled(isScrolled) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().extendIntoSideInsets(left = sides.left, right = sides.right).testTag(DETAIL_LIST_TAG),
+            state = listState,
+            contentPadding = PaddingValues(start = sides.start, end = sides.end, bottom = bottomPadding),
+            content = content,
+        )
+        ScrolledTopBar(artwork, topInset)
+    }
+}
+
+@Composable
+internal fun sideBandsOf(insets: WindowInsets): SideBands {
+    val padding = insets.asPaddingValues()
+    val layoutDirection = LocalLayoutDirection.current
+    return SideBands(
+        left = padding.calculateLeftPadding(layoutDirection),
+        right = padding.calculateRightPadding(layoutDirection),
+        start = padding.calculateStartPadding(layoutDirection),
+        end = padding.calculateEndPadding(layoutDirection),
+    )
+}
 
 internal const val DETAIL_LIST_TAG = "detailList"
 
@@ -489,6 +583,13 @@ internal const val DETAIL_ACTIONS_TAG = "detailActions"
 /** The bulk-mark undo snackbar's host, so a test can find where it sits over the list. */
 internal const val DETAIL_SNACKBAR_TAG = "detailSnackbar"
 
+/** Where Detail can send the person from its list: another title, one episode, or an image full screen (the Image Viewer). */
+private class DetailNavigation(
+    val onOpenDetail: (MediaId) -> Unit,
+    val onOpenEpisode: (EpisodeId) -> Unit,
+    val onOpenImage: (ImageKind, String) -> Unit,
+)
+
 /** What the list items read: one bundle, so the item builders keep short signatures. */
 private class DetailListContext(
     val state: DetailUiState,
@@ -496,6 +597,8 @@ private class DetailListContext(
     val details: MediaDetails,
     val seasons: SeasonsController,
     val callbacks: DetailCallbacks,
+    /** The app's content language for the Wikipedia link (see [DEFAULT_LINK_LANGUAGE]). */
+    val linkLanguage: String,
 )
 
 /** Everything below the hero/actions, shared by both layouts, as list items laid out with [inset]. */
@@ -548,6 +651,17 @@ private fun LazyListScope.detailBody(context: DetailListContext, inset: Modifier
         }
     }
 
+    if (details.hasCredits()) {
+        item(key = "credits", contentType = "credits") {
+            CreditsSection(details, callbacks.credits, modifier = section)
+        }
+    }
+
+    item(key = "links", contentType = "links") {
+        val language = context.linkLanguage
+        ExternalLinksRow(remember(details, language) { ExternalLinks.forTitle(details.id, details.anchors, language) }, modifier = section)
+    }
+
     // A movie's watched state is the primary action at the top (#721), so the body has no toggle of its own.
     if (details.type == MediaType.TV) seasonItems(context, inset)
 
@@ -555,20 +669,32 @@ private fun LazyListScope.detailBody(context: DetailListContext, inset: Modifier
         item(key = "providers", contentType = "providers") { Box(section) { WhereToWatchSection(providers) } }
     }
 
-    item(key = "moreLikeThis", contentType = "moreLikeThis") { Box(section) { MoreLikeThisSection(state.moreLikeThis, callbacks.onOpenDetail) } }
+    item(key = "moreLikeThis", contentType = "moreLikeThis") { Box(section) { MoreLikeThisSection(state.moreLikeThis, callbacks.navigation.onOpenDetail) } }
 }
 
 /** 16:9 backdrop with a gradient into the background color. */
 @Composable
-private fun DetailBackdrop(
+internal fun DetailBackdrop(
     details: MediaDetails,
     height: androidx.compose.ui.unit.Dp,
     // The hero draws under the status bar (the route is immersive), so it grows by the inset.
     // A parameter because Skiko reports zero insets: tests pass a synthetic value.
     topInset: androidx.compose.ui.unit.Dp = immersiveTopPadding(),
+    // The hero also follows the Image Viewer into the side bands of a landscape cutout (#1067).
+    horizontalInsets: WindowInsets = immersiveSideInsets(),
+    onOpenImage: (ImageKind, String) -> Unit = { _, _ -> },
 ) {
     val background = MaterialTheme.colorScheme.background
-    Box(Modifier.fillMaxWidth().height(height + topInset).trackImmersiveArtwork()) {
+    val sides = sideBandsOf(horizontalInsets)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(height + topInset)
+            .extendIntoSideInsets(left = sides.left, right = sides.right)
+            .trackImmersiveArtwork()
+            .testTag(DETAIL_BACKDROP_TAG)
+            .opensImageViewer(details.backdropUrl, ImageKind.Backdrop, onOpenImage),
+    ) {
         if (details.backdropUrl != null) {
             AsyncImage(
                 model = details.backdropUrl,
@@ -589,9 +715,14 @@ private fun DetailBackdrop(
 
 /** Compact hero: backdrop + poster overlapping down into the content. */
 @Composable
-private fun DetailHero(details: MediaDetails) {
+private fun DetailHero(
+    details: MediaDetails,
+    onOpenImage: (ImageKind, String) -> Unit,
+    horizontalInsets: WindowInsets,
+    topInset: Dp,
+) {
     Box(Modifier.fillMaxWidth()) {
-        DetailBackdrop(details, height = 200.dp)
+        DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
         Row(
             Modifier
                 .align(Alignment.BottomStart)
@@ -604,7 +735,9 @@ private fun DetailHero(details: MediaDetails) {
                 PosterImage(
                     url = details.summary.posterUrl,
                     title = details.summary.title,
-                    modifier = Modifier.width(72.dp).height(108.dp).clip(MaterialTheme.shapes.small),
+                    modifier = Modifier.width(72.dp).height(108.dp).clip(MaterialTheme.shapes.small)
+                        .testTag(DETAIL_POSTER_TAG)
+                        .opensImageViewer(drawnImageUrl(details.summary.posterUrl, PosterSize.Grid), ImageKind.Poster, onOpenImage),
                     size = PosterSize.Grid,
                 )
             }
@@ -908,7 +1041,7 @@ internal fun NoteField(note: String?, onEdit: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoteEditorSheet(initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    MuvissModalBottomSheet(onDismissRequest = onDismiss) {
         NoteEditorContent(initial = initial, onSave = onSave, onCancel = onDismiss)
     }
 }
@@ -1029,7 +1162,7 @@ private fun LazyListScope.seasonItems(context: DetailListContext, inset: Modifie
                     if (state.isSeen(episodeId)) callbacks.onTapSeenEpisode(episodeId) else viewModel.toggleEpisodeSeen(episodeId)
                 },
                 onCatchUp = viewModel::markPreviousSeen,
-                onOpenEpisode = callbacks.onOpenEpisode,
+                onOpenEpisode = callbacks.navigation.onOpenEpisode,
             ),
             inset = inset,
         )
@@ -1161,17 +1294,32 @@ internal fun LazyListScope.seasonSection(
     inset: Modifier = Modifier,
 ) {
     item(key = "season-${season.number}", contentType = "seasonHeader") {
-        // The gaps the seasons had as blocks of a Column: a section's own
-        // vertical padding either side of the list's spacing between sections.
-        SeasonHeader(
-            season,
-            summary,
-            expanded,
-            onExpandedChange,
-            actions,
-            inset.padding(top = MuvissSpacing.m + SEASON_PADDING, bottom = if (expanded) 0.dp else SEASON_PADDING),
-            animate = state.animateTicks,
-        )
+        Column {
+            // The gaps the seasons had as blocks of a Column: a section's own
+            // vertical padding either side of the list's spacing between sections.
+            SeasonHeader(
+                season,
+                summary,
+                expanded,
+                onExpandedChange,
+                actions,
+                inset.padding(top = MuvissSpacing.m + SEASON_PADDING, bottom = if (expanded) 0.dp else SEASON_PADDING),
+                animate = state.animateTicks,
+            )
+            // Specials are never "next" and not counted by default (#938): say how many aired ones are still unwatched,
+            // so a header does not read as finished while the show reads Caught up.
+            if (season.number == EpisodeOrdering.SPECIALS_SEASON) {
+                val unseen = season.episodes.count { it.hasAiredBy(todayEpochDay) && it.id !in state.seenEpisodes }
+                if (unseen > 0) {
+                    Text(
+                        pluralStringResource(Res.plurals.specials_unseen, unseen, unseen),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = inset.padding(bottom = SEASON_PADDING),
+                    )
+                }
+            }
+        }
     }
     if (expanded) {
         val last = season.episodes.lastOrNull()?.id

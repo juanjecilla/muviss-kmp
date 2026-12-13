@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.progress.domain
 
+import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.review.ReviewLedger
 import com.codingpit.muviss.feature.progress.api.Completion
 import com.codingpit.muviss.feature.progress.api.CompletionKind
@@ -66,10 +67,16 @@ class CompletionDetector(
     val completions: Flow<Completion> = emitted.asSharedFlow()
 
     /** Runs [write], then emits a [Completion] if it moved the title of [mediaId] to Watched or Finished. */
-    suspend fun around(mediaId: MediaId, seen: Boolean, write: suspend () -> Unit) {
+    suspend fun around(mediaId: MediaId, seen: Boolean, behind: suspend () -> Boolean = { false }, adding: Boolean = false, write: suspend () -> Unit) {
         // Unticking can never complete a title, so it skips the reads.
         if (!seen) return write()
-        val (before, myGeneration) = lock.withLock { statusOrNull(mediaId) to (generation[mediaId] ?: 0L) }
+        val (stored, myGeneration) = lock.withLock { statusOrNull(mediaId) to (generation[mediaId] ?: 0L) }
+        // A stale snapshot can read as complete while aired episodes are unseen; [write] raises it with the tick, so
+        // the status before has to be judged on what the write is about to count.
+        val complete = stored == WatchStatus.WATCHED || stored == WatchStatus.FINISHED
+        // A title [write] is about to add has no status yet; it is judged as incomplete if the tick has work to do.
+        val unreliable = complete || (adding && stored == null)
+        val before = if (unreliable && isBehind(behind)) WatchStatus.WATCHING else stored
         write()
         lock.withLock {
             val after = statusOrNull(mediaId)
@@ -80,6 +87,15 @@ class CompletionDetector(
             generation[mediaId] = (generation[mediaId] ?: 0L) + 1
             lastAfter[mediaId] = after
         }
+    }
+
+    @Suppress("TooGenericExceptionCaught", "SwallowedException") // As [statusOrNull]: unknown never fails a tick.
+    private suspend fun isBehind(behind: suspend () -> Boolean): Boolean = try {
+        behind()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     /** Counting is a side channel: a failure to count must never fail the tick, but cancellation still propagates. */
@@ -128,7 +144,11 @@ class CompletionDetector(
 
 /** [ToggleEpisodeSeenUseCase] for a tick the person makes by hand; finishing the title emits a Completion. */
 class TickEpisodeUseCase(private val toggle: ToggleEpisodeSeenUseCase, private val detector: CompletionDetector) {
-    suspend operator fun invoke(episodeId: EpisodeId, seen: Boolean) = detector.around(episodeId.show, seen) { toggle(episodeId, seen) }
+    suspend operator fun invoke(episodeId: EpisodeId, seen: Boolean, shown: Collection<EpisodeId> = emptyList()) = detector.around(
+        mediaId = episodeId.show,
+        seen = seen,
+        behind = { toggle.leavesBehind(episodeId, shown) },
+    ) { toggle(episodeId, seen, shown) }
 }
 
 /** [SetMovieWatchedUseCase] for a tick the person makes by hand; watching the movie emits a Completion. */
@@ -141,4 +161,9 @@ class ProgressTicks(
     val tickEpisode: TickEpisodeUseCase,
     val tickMovie: TickMovieUseCase,
     val detector: CompletionDetector,
+    /** Supplies "today" for the aired episodes of a displayed catalog (ADR 0037, #1125). */
+    val clock: AppClock,
+    val addingToLibrary: TickAddingToLibraryUseCase,
+    /** The transaction seam for a caller that writes progress and other tables together (ADR 0010, #1076). */
+    val repository: ProgressRepository,
 )
