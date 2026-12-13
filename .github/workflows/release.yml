@@ -5,8 +5,10 @@ name: Release
 #   tag            vX.Y.Z on the merge commit; delete the merged branch
 #   promote        on a manual merge: the RC (from beta, or internal if it never
 #                  went to beta) → production at 20%, behind the `production`
-#                  environment. The scheduled path (labelled auto-release) is
-#                  promoted by the Sunday step itself (ADR 0030).
+#                  environment. A hotfix never visits either track: its RC's AAB,
+#                  from the pre-release, goes straight to production (ADR 0030).
+#                  The scheduled path (labelled auto-release) is promoted by the
+#                  Sunday step itself (ADR 0030).
 #                  play-rollout-ramp.yml takes it to 100% from there.
 #   desktop        DMG / DEB / MSI built from the tag
 #   github-release the RC's own AAB (never rebuilt) + the desktop installers
@@ -111,6 +113,13 @@ jobs:
     if: needs.tag.result == 'success' && !contains(github.event.pull_request.labels.*.name, 'auto-release')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The same group as the production ramp and the Sunday step, so a staged release cannot change
+    # between the read that sizes a hotfix and its upload (#1518 round 2). A run that is only
+    # queued can be replaced by a newer one in the group; the lane is idempotent, so rerunning
+    # this job finishes whatever was left (docs/RELEASING.md, "A hotfix replaces a staged release").
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
     environment: production
     permissions:
       contents: read
@@ -124,6 +133,7 @@ jobs:
           bundler-cache: true
 
       - name: Promote the beta RC to production (20%)
+        if: ${{ !startsWith(github.head_ref, 'hotfix/') }}
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
@@ -140,7 +150,37 @@ jobs:
           # ahead of its Sunday): the lane then takes it from internal.
           bundle exec fastlane android promote rollout:0.2 "version_code:$VERSION_CODE" allow_internal:true
           # The release issue says so too (ADR 0030); a no-op without one.
-          ruby fastlane/release_promote.rb record-production "$VERSION"
+          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
+
+      # A hotfix never went to internal or beta (release-rc.yml does not upload it there),
+      # so its candidate's AAB is taken from the candidate's pre-release, the bundle that
+      # GitHub kept for it, and uploaded to production at the fraction a staged release has, or
+      # 100% when none is staged (ADR 0030, `android upload`). A candidate with no pre-release
+      # fails here, before anything reaches Play.
+      - name: Promote the hotfix candidate straight to production
+        if: ${{ startsWith(github.head_ref, 'hotfix/') }}
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
+          RC_TAG: ${{ needs.tag.outputs.rc_tag }}
+          # The job checks out the merged ref, not the RC commit, so the lane must not read the tag at HEAD.
+          RELEASE_TAG: ${{ needs.tag.outputs.rc_tag }}
+          VERSION_CODE: ${{ needs.tag.outputs.rc_version_code }}
+          VERSION: ${{ needs.tag.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::notice::PLAY_SERVICE_ACCOUNT_JSON is not set; skipping the hotfix promotion."
+            exit 0
+          fi
+          mkdir -p artifacts
+          gh release download "$RC_TAG" --pattern '*.aab' --dir artifacts
+          # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
+          aabs=("$PWD"/artifacts/*.aab)
+          [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$RC_TAG has ${#aabs[@]} AABs on its pre-release; expected one"; exit 1; }
+          bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" "version_code:$VERSION_CODE"
+          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
   # Sunday step merged the PR as the release App (labelled auto-release) and
