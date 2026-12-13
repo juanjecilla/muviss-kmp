@@ -559,10 +559,11 @@ The triggers:
 - **`mark-superseding X BY CODE`** (the lane, before the change; not for a
   no-op or a refusal). It observes the marker: an issue with no readable marker
   fails the command, so the change never goes ahead with no recoverable identity.
-  Writing the same mark again changes nothing.
+  Writing the same mark again changes nothing. Not written under `SUPPLY_VALIDATE_ONLY`.
 - **`finalize-superseded CODES`** (the lane, before a production change, to
   reconcile what is already confirmed, and after it, with the codes Play lists on
-  production plus the new one). It observes Play, not the marker's history: a
+  production when it re-reads them). A run under `SUPPLY_VALIDATE_ONLY` writes no
+  mark and finalizes nothing, since it publishes nothing. It observes Play, not the marker's history: a
   mark is finalized only when its own `code` is listed on production. So a
   change that failed before it reached Play stays at S1, and a later change never
   finishes a mark for a change that did not happen.

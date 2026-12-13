@@ -146,9 +146,9 @@ class HotfixPathTest < Minitest::Test
     lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
     # Outside the if/else, so a noop (production already holds the candidate) finishes a supersede
     # whose upload landed before a kill (round 2: a rerun saw noop and lost the replaced identity).
-    assert_match(/\n    release_promote\("finalize-superseded", \(track_codes\["production"\] .*\) if track == "production"\n  end\n/, lane)
+    assert_match(/\n    if track == "production" && !validate_only\n.*release_promote\("finalize-superseded", after\.join\(","\)\)\n    end\n  end\n/m, lane)
     # A no-op marks nothing (CodeRabbit round 3): the mark belongs to the change that happened.
-    assert_match(/if changes && displaced\n/, lane)
+    assert_match(/if changes && displaced && !validate_only\n/, lane)
     assert_includes lane, "when :noop"
   end
 
@@ -216,5 +216,18 @@ class HotfixPathTest < Minitest::Test
     assert_includes job["if"], "startsWith(github.head_ref, 'release/')"
     assert_includes job["if"], "startsWith(github.head_ref, 'hotfix/')"
     assert_includes job["if"], "!github.event.pull_request.draft"
+  end
+
+  # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for
+  # it, and the finalize after a change must use what Play lists then, not the candidate's code.
+  def test_the_upload_lane_writes_no_supersede_under_validate_only_and_reads_production_after_the_change
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    assert_includes lane, "SUPPLY_VALIDATE_ONLY"
+    assert_includes lane, "if changes && displaced && !validate_only"
+    refute_includes lane, "+ [code]", "the candidate's code is not assumed to be on production"
+    finalize_at = lane.rindex('release_promote("finalize-superseded"')
+    reread_at = lane.rindex('google_play_track_version_codes(track: "production"')
+    assert reread_at && finalize_at && reread_at < finalize_at, "production is read before it is finalized"
+    assert_includes lane[(reread_at - 200)...reread_at], "begin", "a failed re-read stops the finalize"
   end
 end

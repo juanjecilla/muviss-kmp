@@ -251,12 +251,15 @@ platform :android do
                                  production_staged: staged && staged[:fraction])
     UI.user_error!(decision[:reason]) if decision[:action] == :refuse
     changes = %i[upload promote].include?(decision[:action])
+    # SUPPLY_VALIDATE_ONLY makes Supply validate the change without publishing it (CodeRabbit round 4, #1518). Then
+    # nothing is displaced, so no supersede mark is written and none is finalized from this run.
+    validate_only = %w[true 1 yes].include?(ENV["SUPPLY_VALIDATE_ONLY"].to_s.strip.downcase)
     # The release this change displaces, marked before the change (see mark-superseding). A no-op changes
     # nothing, so it marks nothing: the mark of the change that did happen is already on the issue.
     displaced_code = staged && staged[:codes].max
     displaced_code = nil if displaced_code == code
     displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
-    if changes && displaced
+    if changes && displaced && !validate_only
       by = by || UI.user_error!("pass by:<the version this upload ships> to record what it displaces")
       release_promote("mark-superseding", displaced, by, code.to_s)
     end
@@ -305,8 +308,16 @@ platform :android do
         skip_upload_screenshots: !listing,
       )
     end
-    # Production now lists this code (uploaded, promoted, or already there): finish the marks it confirms.
-    release_promote("finalize-superseded", (track_codes["production"] + (track == "production" ? [code] : [])).uniq.join(",")) if track == "production"
+    # Finish the marks production now confirms. Read from Play after the change, not assumed from the candidate: a
+    # change that did not publish leaves production without the code, and its mark stays pending.
+    if track == "production" && !validate_only
+      after = begin
+                google_play_track_version_codes(track: "production", json_key_data: json_key_data)
+              rescue StandardError => e
+                UI.user_error!("Could not re-read production after the change (#{e.class}); the marks stay pending for the rerun")
+              end
+      release_promote("finalize-superseded", after.join(","))
+    end
   end
 
   desc "Change the rollout fraction of the release already in production"

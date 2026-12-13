@@ -314,4 +314,40 @@ class ReplacedRunsCliTest < Minitest::Test
     assert_includes text, "gh run rerun 7 --failed"
     assert_includes text, "before its production step began"
   end
+
+  # CodeRabbit round 4 (#1518): the Jobs API gives a job a started_at even when it was cancelled while queued. The
+  # fixtures are real payloads from this repository's Actions API (a queued-cancelled job, and one cancelled after
+  # its runner took it); only the name is changed to `promote`, the one field the rule reads for the job's role.
+  FIXTURES = File.expand_path("fixtures", __dir__)
+
+  def real_job(file, name: "promote")
+    JSON.parse(File.read(File.join(FIXTURES, file))).merge("name" => name)
+  end
+
+  def test_the_real_queued_cancelled_job_carries_a_started_at_but_did_not_begin
+    job = real_job("job_cancelled_while_queued.json")
+    refute_nil job["started_at"], "the API gives it a started_at (the premise of the finding)"
+    assert_nil job["runner_id"]
+    refute ReplacedRuns::Cli.promote_began?(job)
+  end
+
+  def test_a_real_promote_job_cancelled_after_its_runner_took_it_began
+    assert ReplacedRuns::Cli.promote_began?(real_job("job_cancelled_after_start.json"))
+  end
+
+  def test_a_queued_cancelled_promote_is_reported_as_replaced
+    job = real_job("job_cancelled_while_queued.json")
+    run = merge_run(1, promote_started: ReplacedRuns::Cli.promote_began?(job))
+    assert_equal [1], ReplacedRuns.replaced([run], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_skipped_promote_job_did_not_begin_even_with_a_runner
+    job = real_job("job_cancelled_after_start.json").merge("conclusion" => "skipped")
+    refute ReplacedRuns::Cli.promote_began?(job)
+  end
+
+  def test_started_job_for_the_production_workflows_is_unchanged
+    queued = real_job("job_cancelled_while_queued.json", name: "rehearse")
+    assert ReplacedRuns::Cli.started_job?(queued), "release-promote and the ramp keep the timestamp rule"
+  end
 end

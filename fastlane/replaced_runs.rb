@@ -162,7 +162,7 @@ module ReplacedRuns
                                 created_at: created, url: row["html_url"], event: row["event"],
                                 title: row["display_title"], started: jobs.any? { |job| started_job?(job) },
                                 promote_skipped: jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" },
-                                promote_started: jobs.any? { |job| job["name"] == "promote" && started_job?(job) })
+                                promote_started: jobs.any? { |job| promote_began?(job) })
         end
       end
     rescue JSON::ParserError, KeyError, ArgumentError
@@ -179,6 +179,13 @@ module ReplacedRuns
 
     def started_job?(job)
       !job["started_at"].nil? && job["conclusion"] != "skipped"
+    end
+
+    # Whether a release.yml promote job began executing. The Jobs API gives a job a started_at even when it was
+    # cancelled while still queued (CodeRabbit round 4, #1518; checked against 40 real cancelled jobs: started_at set,
+    # runner_id null, no steps), so the timestamp alone cannot tell. A runner taking the job is what starts it.
+    def promote_began?(job)
+      job["name"] == "promote" && !job["runner_id"].nil? && job["conclusion"] != "skipped"
     end
 
     # Numbers of the open issues labelled release whose title is "Release X.Y.Z".
