@@ -211,6 +211,9 @@ jobs:
           TAG: ${{ needs.tag.outputs.tag }}
           HOTFIX: ${{ startsWith(github.ref_name, 'hotfix/') }}
           TRACK: ${{ needs.tag.outputs.track }}
+          # What the build actually did: empty when it skipped the upload (no store credentials), so the description
+          # never claims an upload that did not happen (CodeRabbit round 2, #1530).
+          UPLOADED: ${{ needs.build.outputs.uploaded }}
         run: |
           VERSION="${TAG#v}"; VERSION="${VERSION%-rc*}"
           {
@@ -221,11 +224,18 @@ jobs:
               echo "sends it straight to Google Play's production track, at the fraction a"
               echo "staged release has, or 100% when none is staged; it is not rebuilt"
               echo "(ADR 0025, ADR 0030)."
-            elif [ "$TRACK" = internal ] || [ "$TRACK" = beta ]; then
+            elif [ "$UPLOADED" = true ] && { [ "$TRACK" = internal ] || [ "$TRACK" = beta ]; }; then
               echo "Release candidate for Muviss v$VERSION — uploaded to Google Play's $TRACK track."
               echo
               echo "The \`.aab\` is the exact bundle uploaded to Play. Merging the release"
               echo "branch into \`main\` promotes the newest candidate to production; it is"
+              echo "not rebuilt (ADR 0025)."
+            elif [ "$TRACK" = internal ] || [ "$TRACK" = beta ]; then
+              # The build fails when an upload fails, so a track that was chosen but not uploaded means the run had no
+              # store credentials and skipped the upload on purpose.
+              echo "Release candidate for Muviss v$VERSION — not uploaded to Google Play: no store credentials in this run."
+              echo
+              echo "The \`.aab\` is the exact bundle built from this tag. It is not on a track yet; it is"
               echo "not rebuilt (ADR 0025)."
             else
               echo "Release candidate for Muviss v$VERSION — not uploaded to Google Play by this run."
