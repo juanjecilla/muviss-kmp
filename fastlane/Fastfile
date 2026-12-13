@@ -13,6 +13,7 @@
 
 require "tmpdir"
 require_relative "play_rollout"
+require_relative "play_target"
 require_relative "sentry_gate"
 require_relative "ios_release"
 
@@ -119,6 +120,8 @@ platform :android do
   # Play's open testing track is called "beta" in its API.
   desc "Promote the internal release to open beta (the beta track)"
   lane :beta do |options|
+    # Pick the release by code: Supply otherwise takes the one whose status is `completed`, which may not be the RC.
+    version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}
     if options[:version_code]
       expected = Integer(options[:version_code])
       latest = google_play_track_version_codes(track: "internal", json_key_data: json_key_data).max
@@ -127,6 +130,7 @@ platform :android do
 
     draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
     upload_to_play_store(
+      **version_code_opt,
       track: "internal",
       track_promote_to: "beta",
       track_promote_release_status: draft ? PlayRollout::DRAFT : PlayRollout::COMPLETED,
@@ -140,6 +144,86 @@ platform :android do
     )
   end
 
+  # Uploads a candidate to one track (ADR 0030, amendment 2026-12-12). A hotfix goes to production at the fraction a
+  # staged release has, or 100% when none is staged. A code already on another track is promoted there, not uploaded
+  # again: Play allows one versionCode per app. A code below the track's newest is refused before anything is sent.
+  # Nothing is recorded here: the supersede bookkeeping is not part of this path.
+  desc "Upload a candidate AAB to a track (a hotfix goes to production)"
+  lane :upload do |options|
+    track = options[:track] || UI.user_error!("pass track:<internal|beta|production>")
+    aab = options[:aab] || UI.user_error!("pass aab:<the candidate's .aab>")
+    # Plain Ruby in a lane runs under fastlane/, so a repo-relative path is resolved against the repo root here.
+    aab_path = File.expand_path(aab, REPO_ROOT)
+    UI.user_error!("No AAB at #{aab_path}") unless File.exist?(aab_path)
+    rollout = Float(options[:rollout] || "0.2")
+    UI.user_error!("rollout must be in (0, 1]") unless rollout > 0 && rollout <= 1
+    code = version_code
+    if options[:version_code] && Integer(options[:version_code]) != code
+      UI.user_error!("The RC is versionCode #{code}, not #{options[:version_code]}")
+    end
+
+    track_codes = PlayTarget::TRACKS.to_h do |name|
+      [name, begin
+               google_play_track_version_codes(track: name, json_key_data: json_key_data)
+             rescue StandardError => e
+               UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
+             end]
+    end
+    # Read in the same run as the upload; the promote job holds the `play-promote` group, so no ramp moves the
+    # fraction between this read and the upload.
+    staged = track == "production" ? staged_production_fraction : nil
+    decision = PlayTarget.decide(candidate: code, branch: options[:branch] || "release",
+                                 track_codes: track_codes, override: track, fraction: rollout,
+                                 production_staged: staged)
+    UI.user_error!(decision[:reason]) if decision[:action] == :refuse
+    draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
+    fraction = decision[:fraction]
+    rollout_arg = fraction && !draft && fraction < 1 ? fraction.to_s : nil
+    status = if draft
+               PlayRollout::DRAFT
+             elsif fraction && fraction < 1
+               PlayRollout::IN_PROGRESS
+             else
+               PlayRollout::COMPLETED
+             end
+    listing = options[:listing].to_s == "true"
+    case decision[:action]
+    when :noop
+      UI.important(decision[:reason])
+    when :promote
+      UI.message(decision[:reason])
+      upload_to_play_store(
+        # Pick the candidate by code: Supply otherwise takes the release whose status is `completed`, which may be another one.
+        version_code: code,
+        track: decision[:from],
+        track_promote_to: track,
+        rollout: rollout_arg,
+        track_promote_release_status: status,
+        json_key_data: json_key_data,
+        skip_upload_aab: true,
+        skip_upload_apk: true,
+        skip_upload_metadata: true,
+        skip_upload_changelogs: true,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+      )
+    else
+      UI.message(decision[:reason])
+      stage_changelogs!(code)
+      upload_to_play_store(
+        track: track,
+        aab: aab_path,
+        rollout: rollout_arg,
+        release_status: status,
+        json_key_data: json_key_data,
+        metadata_path: ANDROID_METADATA_FOR_ACTIONS,
+        skip_upload_metadata: !listing,
+        skip_upload_images: !listing,
+        skip_upload_screenshots: !listing,
+      )
+    end
+  end
+
   desc "Promote the open-beta release to production at a staged rollout"
   lane :promote do |options|
     rollout = Float(options[:rollout] || "0.2")
@@ -151,6 +235,8 @@ platform :android do
     # manual merge (allow_internal:true) may ship an RC that never went to beta,
     # a hotfix or a version ahead of its Sunday; it is then taken from internal,
     # and only when internal's latest is that exact RC.
+    # Pick the release by code: Supply otherwise takes the one whose status is `completed`, which may not be the RC.
+    version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}
     source = "beta"
     if options[:version_code]
       expected = Integer(options[:version_code])
@@ -176,6 +262,7 @@ platform :android do
     # that first one for review in the Console (docs/RELEASING.md).
     draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
     upload_to_play_store(
+      **version_code_opt,
       track: source,
       track_promote_to: "production",
       rollout: draft ? nil : rollout.to_s,
@@ -295,6 +382,23 @@ platform :android do
   end
 
   # The versionCode of the completed (100%) production release, or nil.
+  # The user fraction of production's staged release (inProgress or halted), or nil when none is staged. Read-only:
+  # the edit is aborted, so nothing changes on Play.
+  def staged_production_fraction
+    require "supply"
+    Supply.config = FastlaneCore::Configuration.create(
+      Supply::Options.available_options,
+      package_name: CredentialsManager::AppfileConfig.try_fetch_value(:package_name),
+      json_key_data: json_key_data,
+    )
+    client = Supply::Client.make_from_config
+    client.begin_edit(package_name: Supply.config[:package_name])
+    track = client.get_edit_track("production")
+    client.abort_current_edit
+    release = Array(track&.releases).find { |r| [PlayRollout::IN_PROGRESS, PlayRollout::HALTED].include?(r.status) }
+    release&.user_fraction
+  end
+
   def completed_production_code
     require "supply"
     client = Supply::Client.make_from_config
