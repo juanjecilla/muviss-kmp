@@ -1243,14 +1243,19 @@ class ReleasePromotionTest < Minitest::Test
   # between any two of those, or inside either command, and a rerun is a fresh process with only
   # the GitHub state to go on. Each test starts from one such state and checks the end state.
 
-  def mark(version, by)
+  HOTFIX_CODE = 1_080_100 # 1.8.1's candidate
+
+  def mark(version, by, code = HOTFIX_CODE)
     ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
-                         today: Date.new(2026, 10, 12), apply: true, out: @out).mark_superseding(version, by)
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).mark_superseding(version, by, code)
   end
 
-  def finalize(by)
+  # Finalize with the codes Play lists on production (the lane passes exactly these).
+  def finalize(codes)
+    codes = Array(codes)
+    codes = [HOTFIX_CODE] if codes == ["1.8.1"]
     ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
-                         today: Date.new(2026, 10, 12), apply: true, out: @out).finalize_superseded(by)
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).finalize_superseded(codes)
   end
 
   def closes
@@ -1264,7 +1269,7 @@ class ReleasePromotionTest < Minitest::Test
     issue = issue_for("1.8.0")
     refute issue["closed"], "a mark alone closes nothing"
     assert_equal "production", ReleaseStages.stage_of(issue["body"])
-    assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseding"]
+    assert_equal({ "by" => "1.8.1", "code" => HOTFIX_CODE }, ReleaseStages.parse(issue["body"])["superseding"])
     assert_equal 0, closes
   end
 
@@ -1273,7 +1278,7 @@ class ReleasePromotionTest < Minitest::Test
     add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
     mark("1.8.0", "1.8.1")
     # The upload landed; the process died before finalize. The rerun is a noop: finalize only.
-    finalize("1.8.1")
+    finalize(HOTFIX_CODE)
     issue = issue_for("1.8.0")
     assert issue["closed"]
     assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseded_by"]
@@ -1285,11 +1290,11 @@ class ReleasePromotionTest < Minitest::Test
     add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
     mark("1.8.0", "1.8.1")
     @github.fail_once(:close_issue)
-    assert_raises(RuntimeError) { finalize("1.8.1") }
+    assert_raises(RuntimeError) { finalize(HOTFIX_CODE) }
     issue = issue_for("1.8.0")
     assert_equal "done", ReleaseStages.stage_of(issue["body"]), "the save landed before the close failed"
     refute issue["closed"]
-    finalize("1.8.1")
+    finalize(HOTFIX_CODE)
     assert issue_for("1.8.0")["closed"], "the rerun closes the issue the earlier run saved as done"
   end
 
@@ -1297,10 +1302,10 @@ class ReleasePromotionTest < Minitest::Test
     @github.issues.clear
     add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
     mark("1.8.0", "1.8.1")
-    finalize("1.8.1")
+    finalize(HOTFIX_CODE)
     before = closes
-    finalize("1.8.1")
-    finalize("1.8.1")
+    finalize(HOTFIX_CODE)
+    finalize(HOTFIX_CODE)
     assert_equal before, closes
   end
 
@@ -1309,10 +1314,10 @@ class ReleasePromotionTest < Minitest::Test
     add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
     mark("1.8.0", "1.8.1")
     @github.fail_once(:update_issue)
-    assert_raises(RuntimeError) { finalize("1.8.1") }
+    assert_raises(RuntimeError) { finalize(HOTFIX_CODE) }
     refute issue_for("1.8.0")["closed"]
-    assert_equal "1.8.1", ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
-    finalize("1.8.1")
+    assert_equal "1.8.1", ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]["by"]
+    finalize(HOTFIX_CODE)
     assert issue_for("1.8.0")["closed"]
   end
 
@@ -1321,20 +1326,49 @@ class ReleasePromotionTest < Minitest::Test
     ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
     add_version("1.8.0", "production", "production_started_on" => "2026-10-08", "ios" => ios)
     mark("1.8.0", "1.8.1")
-    finalize("1.8.1")
-    finalize("1.8.1")
+    finalize(HOTFIX_CODE)
+    finalize(HOTFIX_CODE)
     refute issue_for("1.8.0")["closed"], "iOS keeps its own track"
     assert_equal 1, @github.calls.count { |c| c.first == :comment && c[2].include?("still on its own track") }
     assert_equal 0, closes
   end
 
-  def test_a_marked_issue_is_finalized_only_by_the_version_that_marked_it
+  def test_a_mark_is_not_finalized_while_production_does_not_list_its_code
     @github.issues.clear
     add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
     mark("1.8.0", "1.8.1")
-    finalize("1.9.0")
+    finalize([1_090_000]) # production lists some other code: the 1.8.1 change never reached it
     refute issue_for("1.8.0")["closed"]
     assert_equal "production", ReleaseStages.stage_of(issue_for("1.8.0")["body"])
+  end
+
+  # CodeRabbit round 3 (#1518): a later hotfix must finish an earlier one's confirmed mark, not just its own.
+  def test_a_later_change_finishes_an_earlier_confirmed_mark_too
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.7.5", "production", "production_started_on" => "2026-10-01")
+    mark("1.8.0", "1.7.1", 1_070_102)
+    mark("1.7.5", "1.8.1", HOTFIX_CODE) # later change displaced the other one
+    finalize([1_070_102, HOTFIX_CODE]) # production lists both
+    assert issue_for("1.8.0")["closed"], "the confirmed mark of the earlier change is finished"
+    assert issue_for("1.7.5")["closed"]
+  end
+
+  def test_a_mark_whose_change_never_reached_production_stays_pending
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.7.1", 1_070_102) # its upload failed; production never listed 1_070_102
+    finalize([HOTFIX_CODE])
+    refute issue_for("1.8.0")["closed"]
+    assert_equal({ "by" => "1.7.1", "code" => 1_070_102 }, ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"])
+  end
+
+  # CodeRabbit round 3 (#1518): an unreadable marker must stop the change, not report a mark that was never saved.
+  def test_a_mark_on_an_unreadable_marker_fails_and_saves_nothing
+    @github.issues.clear
+    @github.issues << { "number" => 300, "title" => ReleaseStages.title("1.8.0"), "body" => "a hand edit, no marker" }
+    assert_raises(RuntimeError) { mark("1.8.0", "1.8.1") }
+    assert_empty @github.calls.select { |c| c.first == :update_issue }
   end
 
   def test_an_open_done_issue_from_an_earlier_save_is_closed_by_record_superseded_too

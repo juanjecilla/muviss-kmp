@@ -241,40 +241,63 @@ platform :android do
                UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
              end]
     end
-    # Read here, in the same run as the upload, and the caller holds the `play-promote` group
-    # for the whole run, so no ramp can move the fraction between this read and the upload.
+    # Reconcile first: any supersede already confirmed on production is finished before production moves again.
+    release_promote("finalize-superseded", track_codes["production"].join(",")) if track == "production"
+    # Read here, in the same run as the change, and the caller holds the `play-promote` group for the whole run,
+    # so no ramp can move the fraction between this read and the change.
     staged = track == "production" ? staged_production_release : nil
     decision = PlayTarget.decide(candidate: code, branch: options[:branch] || "release",
                                  track_codes: track_codes, override: track, fraction: rollout,
                                  production_staged: staged && staged[:fraction])
     UI.user_error!(decision[:reason]) if decision[:action] == :refuse
-    # The release this upload displaces, identified before anything is sent (see mark-superseding).
+    changes = %i[upload promote].include?(decision[:action])
+    # The release this change displaces, marked before the change (see mark-superseding). A no-op changes
+    # nothing, so it marks nothing: the mark of the change that did happen is already on the issue.
     displaced_code = staged && staged[:codes].max
     displaced_code = nil if displaced_code == code
     displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
-    if displaced
+    if changes && displaced
       by = by || UI.user_error!("pass by:<the version this upload ships> to record what it displaces")
-      release_promote("mark-superseding", displaced, by)
+      release_promote("mark-superseding", displaced, by, code.to_s)
     end
-    if decision[:action] == :noop
+    draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
+    fraction = decision[:fraction]
+    rollout_arg = fraction && !draft && fraction < 1 ? fraction.to_s : nil
+    status = if draft
+               PlayRollout::DRAFT
+             elsif fraction && fraction < 1
+               PlayRollout::IN_PROGRESS
+             else
+               PlayRollout::COMPLETED
+             end
+    listing = options[:listing].to_s == "true"
+    case decision[:action]
+    when :noop
       UI.important(decision[:reason])
+    when :promote
+      # Play allows one versionCode per app, so a code already on another track moves there, it is not uploaded again.
+      UI.message(decision[:reason])
+      upload_to_play_store(
+        track: decision[:from],
+        track_promote_to: track,
+        rollout: rollout_arg,
+        track_promote_release_status: status,
+        json_key_data: json_key_data,
+        skip_upload_aab: true,
+        skip_upload_apk: true,
+        skip_upload_metadata: true,
+        skip_upload_changelogs: true,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+      )
     else
       UI.message(decision[:reason])
       stage_changelogs!(code)
-      draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
-      fraction = decision[:fraction]
-      listing = options[:listing].to_s == "true"
       upload_to_play_store(
         track: track,
         aab: aab_path,
-        rollout: fraction && !draft && fraction < 1 ? fraction.to_s : nil,
-        release_status: if draft
-                          PlayRollout::DRAFT
-                        elsif fraction && fraction < 1
-                          PlayRollout::IN_PROGRESS
-                        else
-                          PlayRollout::COMPLETED
-                        end,
+        rollout: rollout_arg,
+        release_status: status,
         json_key_data: json_key_data,
         metadata_path: ANDROID_METADATA_FOR_ACTIONS,
         skip_upload_metadata: !listing,
@@ -282,8 +305,8 @@ platform :android do
         skip_upload_screenshots: !listing,
       )
     end
-    # Production holds `by` now (uploaded, or it already did): the release it displaced is done.
-    release_promote("finalize-superseded", by) if track == "production" && by
+    # Production now lists this code (uploaded, promoted, or already there): finish the marks it confirms.
+    release_promote("finalize-superseded", (track_codes["production"] + (track == "production" ? [code] : [])).uniq.join(",")) if track == "production"
   end
 
   desc "Change the rollout fraction of the release already in production"
