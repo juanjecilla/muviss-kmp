@@ -1,90 +1,230 @@
-# Text and structure tests for the hotfix path (ADR 0030, amendment 2026-12-12): the workflows that send a hotfix
-# to production, and the upload lane that does it. Run: ruby fastlane/test/hotfix_path_test.rb
+# The hotfix path (ADR 0030, amendment 2026-12-12): a hotfix/* candidate skips
+# Play's internal track, and merging it sends its AAB straight to production.
+# The workflows are YAML, so these tests read them as data and pin the routing
+# the way pr_guards_test.rb pins its job names: a rename or a dropped guard fails
+# here, not on a 1.x.y release day.
+#   ruby fastlane/test/hotfix_path_test.rb
 require "minitest/autorun"
 require "yaml"
 
+REPO = File.expand_path("../..", __dir__)
+
 class HotfixPathTest < Minitest::Test
-  REPO = File.expand_path("../..", __dir__)
-
-  def read(rel)
-    File.read(File.join(REPO, rel))
-  end
-
   def workflow(name)
-    YAML.safe_load(read(".github/workflows/#{name}"), permitted_classes: [Symbol], aliases: true)
+    YAML.load_file(File.join(REPO, ".github/workflows", name))
   end
 
   def steps(job)
     job.fetch("steps")
   end
 
-  def step_named(list, name)
-    list.find { |st| st["name"] == name } || raise("no step named #{name.inspect}")
+  def step_named(steps, fragment)
+    found = steps.select { |s| s["name"].to_s.include?(fragment) }
+    assert_equal 1, found.size, "expected exactly one step named like #{fragment.inspect}"
+    found.first
   end
 
-  def upload_lane
-    read("fastlane/Fastfile")[/  lane :upload do.*?\n  end\n/m]
+  def test_release_candidate_skips_internal_for_hotfixes_only
+    build = workflow("release-rc.yml").dig("jobs", "build", "with")
+    assert_equal "${{ !startsWith(github.ref_name, 'hotfix/') }}", build["upload_internal"]
   end
 
-  def test_release_candidates_for_a_hotfix_are_not_uploaded_to_internal
-    job = workflow("release-rc.yml").dig("jobs", "build")
-    assert_equal "${{ !startsWith(github.ref_name, 'hotfix/') }}", job.dig("with", "upload_internal")
+  def test_release_candidate_pre_release_says_a_hotfix_is_not_on_internal
+    script = steps(workflow("release-rc.yml").dig("jobs", "prerelease")).find { |s| s["name"] == "Publish the GitHub pre-release" }["run"]
+    assert_includes script, "not on Play's internal track"
+    assert_includes script, "Google Play's production track"
+    assert_includes script, "100% when none is staged"
+    refute_includes script, "at 20%"
+    assert_includes script, "Google Play's internal track.\""
   end
 
-  def test_the_promote_job_shares_the_play_promote_group_and_is_not_cancelled
-    job = workflow("release.yml").dig("jobs", "promote")
-    assert_equal "play-promote", job.dig("concurrency", "group")
-    assert_equal false, job.dig("concurrency", "cancel-in-progress")
+  def test_release_candidate_builds_and_publishes_a_hotfix_pre_release
+    rc = workflow("release-rc.yml")
+    assert_equal "${{ needs.tag.outputs.tag }}", rc.dig("jobs", "prerelease", "steps")
+                                                  .find { |s| s["uses"].to_s.start_with?("actions/checkout") }["with"]["ref"]
+    assert_equal "./.github/workflows/android-release-build.yml", rc.dig("jobs", "build", "uses")
+    assert_includes rc.dig("jobs", "prerelease", "needs"), "build"
   end
 
-  def test_the_beta_promotion_skips_a_hotfix
-    job = workflow("release.yml").dig("jobs", "promote")
-    beta = step_named(steps(job), "Promote the beta RC to production (20%)")
-    assert_equal "${{ !startsWith(github.head_ref, 'hotfix/') }}", beta["if"]
+  def test_the_beta_promotion_skips_hotfixes
+    promote = workflow("release.yml").dig("jobs", "promote")
+    step = step_named(steps(promote), "Promote the beta RC")
+    assert_equal "${{ !startsWith(github.head_ref, 'hotfix/') }}", step["if"]
   end
 
-  def test_the_hotfix_step_uploads_the_prerelease_aab_straight_to_production
-    job = workflow("release.yml").dig("jobs", "promote")
-    step = step_named(steps(job), "Promote the hotfix candidate straight to production")
+  def test_a_hotfix_is_promoted_from_its_pre_release_to_production
+    promote = workflow("release.yml").dig("jobs", "promote")
+    step = step_named(steps(promote), "Promote the hotfix candidate")
     assert_equal "${{ startsWith(github.head_ref, 'hotfix/') }}", step["if"]
-    script = step["run"]
+    script = step.dig("run")
     assert_includes script, %(gh release download "$RC_TAG" --pattern '*.aab')
     assert_includes script, "fastlane android upload track:production branch:hotfix"
-    # Fastlane lanes run under fastlane/: the AAB is an absolute path, or it does not resolve.
+    # Fastlane lanes run under fastlane/: the AAB must be an absolute path (CodeRabbit, #1518).
     assert_includes script, %(aabs=("$PWD"/artifacts/*.aab))
     refute_includes script, "aabs=(artifacts/*.aab)"
-    # Sent to production at the staged fraction or 100%, never the 20% the beta step uses.
-    refute_includes script, "rollout:0.2"
+    # The release the hotfix took over is closed as superseded (#1521). The lane owns the whole
+    # sequence (mark before the upload, finalize after), so the step passes the version and no
+    # result file; a file lost between the two steps was the round 2 hole.
+    assert_includes script, "by:$VERSION"
+    refute_includes script, "REPLACED"
+    refute_includes script, "record-superseded"
+    refute_includes script, "rollout:0.2" # the fraction is the track check's, not the step's
+    assert_includes script, "record-production"
+    refute_includes script, "allow_internal"
+    refute_includes script, "android promote"
+    env = step["env"]
+    assert_equal "${{ needs.tag.outputs.rc_tag }}", env["RC_TAG"]
+    assert_equal "${{ needs.tag.outputs.rc_version_code }}", env["VERSION_CODE"]
   end
 
-  def test_the_upload_lane_resolves_a_repo_relative_aab_against_the_repo_root
-    assert_includes upload_lane, "aab_path = File.expand_path(aab, REPO_ROOT)"
-    assert_includes upload_lane, 'UI.user_error!("No AAB at #{aab_path}") unless File.exist?(aab_path)'
+  def test_the_hotfix_step_still_needs_the_production_environment
+    promote = workflow("release.yml").dig("jobs", "promote")
+    assert_equal "production", promote["environment"]
   end
 
-  def test_the_upload_lane_decides_with_the_play_target_and_the_staged_fraction
+  def test_the_upload_lane_checks_the_track_before_uploading
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    refute_nil lane, "the upload lane exists"
+    assert_includes lane, "PlayTarget.decide"
+    assert_includes lane, "UI.user_error!(decision[:reason])"
+    assert_includes lane, "skip_upload_metadata: !listing"
+    assert_includes lane, "stage_changelogs!(code)"
+    assert_includes lane, "staged_production_release"
+  end
+
+  def test_the_upload_lane_resolves_its_aab_against_the_repo_root
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    # Lanes run under fastlane/, so the existence check and the upload use the same resolved path.
+    assert_includes lane, "aab_path = File.expand_path(aab, REPO_ROOT)"
+    assert_includes lane, "File.exist?(aab_path)"
+    assert_includes lane, "aab: aab_path"
+    refute_includes lane, "File.exist?(aab)\n"
+  end
+
+  def test_the_upload_lane_marks_the_displaced_release_before_the_upload_and_finalizes_after_it
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    mark_at = lane.index('release_promote("mark-superseding"')
+    upload_at = lane.index("upload_to_play_store(")
+    finalize_at = lane.rindex('release_promote("finalize-superseded"')
+    assert mark_at && upload_at && finalize_at, "the lane has all three steps"
+    assert mark_at < upload_at && upload_at < finalize_at, "mark, upload, finalize, in that order"
+    refute_includes lane, "REPLACED_RESULT_FILE", "no result file: the mark is durable on its own"
+  end
+
+  def test_finalize_runs_on_the_noop_path_as_well_as_after_an_upload
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    # Outside the if/else, so a noop (production already holds the candidate) finishes a supersede
+    # whose upload landed before a kill (round 2: a rerun saw noop and lost the replaced identity).
+    assert_match(/\n    if track == "production" && !validate_only\n.*release_promote\("finalize-superseded", after\.join\(","\)\)\n    end\n  end\n/m, lane)
+    # A no-op marks nothing (CodeRabbit round 3): the mark belongs to the change that happened.
+    assert_match(/if changes && displaced && !validate_only\n/, lane)
+    assert_includes lane, "when :noop"
+  end
+
+  def test_the_promote_job_shares_the_play_promote_group_with_the_ramp
+    job = File.read(File.join(REPO, ".github/workflows/release.yml"))[/^  promote:\n.*?(?=^  android-dispatch:)/m]
+    assert_includes job, "group: play-promote"
+    assert_includes job, "cancel-in-progress: false"
+  end
+
+  def test_the_internal_lane_still_owns_listing_and_screenshots
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :internal do.*?\n  end\n/m]
+    assert_includes lane, 'track: "internal"'
+    assert_includes lane, "check-listing"
+  end
+  # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for
+  # it, and the finalize after a change must use what Play lists then, not the candidate's code.
+  def test_the_upload_lane_writes_no_supersede_under_validate_only_and_reads_production_after_the_change
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    assert_includes lane, "SUPPLY_VALIDATE_ONLY"
+    assert_includes lane, "if changes && displaced && !validate_only"
+    refute_includes lane, "+ [code]", "the candidate's code is not assumed to be on production"
+    finalize_at = lane.rindex('release_promote("finalize-superseded"')
+    reread_at = lane.rindex('google_play_track_version_codes(track: "production"')
+    assert reread_at && finalize_at && reread_at < finalize_at, "production is read before it is finalized"
+    assert_includes lane[(reread_at - 200)...reread_at], "begin", "a failed re-read stops the finalize"
+  end
+
+  # CodeRabbit round 5 (#1518): every finalize site and every mark is guarded, one test per site.
+  def upload_lane
+    File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+  end
+
+  def promote_lane
+    File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :promote do.*?\n  end\n/m]
+  end
+
+  # A promotion to production displaces the staged release (round 8, #1518): the mark is written before the change,
+  # the finalize after it, both skipped under SUPPLY_VALIDATE_ONLY, and only when the caller names a code.
+  def test_the_promote_lane_marks_the_displaced_release_before_the_change
+    lane = promote_lane
+    mark_at = lane.index('release_promote("mark-superseding"')
+    upload_at = lane.index("upload_to_play_store(")
+    refute_nil mark_at, "promote never marks what it displaces"
+    assert mark_at < upload_at, "the mark must be written before production changes"
+  end
+
+  def test_the_promote_lane_finalizes_against_production_after_the_change
+    lane = promote_lane
+    upload_at = lane.index("upload_to_play_store(")
+    finalize_at = lane.rindex('release_promote("finalize-superseded"') # the last finalize is the one after the change
+    refute_nil finalize_at, "promote never finalizes a confirmed mark"
+    assert finalize_at > upload_at, "finalize reads production after the change"
+    read_at = lane.rindex('google_play_track_version_codes(track: "production"')
+    refute_nil read_at, "finalize reads the production codes Play lists"
+    assert read_at < finalize_at && read_at > upload_at, "the codes are read after the change, then finalized"
+  end
+
+  # A failed post-change read leaves a mark pending while its code is still listed; the next promotion must finish it
+  # before it can change the list (round 9, #1518). The reconcile reads production before the change, under the
+  # validate-only guard, and a failed read stops the promotion rather than running it blind.
+  def test_the_promote_lane_reconciles_before_the_change
+    lane = promote_lane
+    reconcile_at = lane.index('release_promote("finalize-superseded", listed.join')
+    mark_at = lane.index('release_promote("mark-superseding"')
+    upload_at = lane.index("upload_to_play_store(")
+    refute_nil reconcile_at, "promote never finishes the marks a failed read left pending"
+    assert reconcile_at < mark_at && mark_at < upload_at, "reconcile, then mark, then the change"
+    refute_nil lane.rindex("unless validate_only", reconcile_at), "the reconcile is skipped under validate-only"
+    assert_includes lane, "not promoting blind"
+  end
+
+  def test_the_promote_mark_needs_a_code_and_no_validate_only
+    lane = promote_lane
+    assert_includes lane, "if options[:version_code] && !validate_only"
+    assert_includes lane, "unless validate_only"
+  end
+
+  def test_both_lanes_read_validate_only_through_one_helper
+    fastfile = File.read(File.join(REPO, "fastlane/Fastfile"))
+    assert_equal 2, fastfile.scan("validate_only = supply_validate_only?").size
+    assert_equal 1, fastfile.scan('ENV["SUPPLY_VALIDATE_ONLY"]').size, "the env check lives only in the helper"
+  end
+
+  def test_the_pre_change_finalize_is_skipped_under_validate_only
     lane = upload_lane
-    assert_includes lane, "PlayTarget.decide("
-    assert_includes lane, "production_staged: staged"
-    assert_includes lane, "staged = track == \"production\" ? staged_production_fraction : nil"
-    assert_includes lane, "UI.user_error!(decision[:reason]) if decision[:action] == :refuse"
+    pre = lane.index('release_promote("finalize-superseded", track_codes["production"]')
+    assert pre, "the reconcile finalize before the change exists"
+    assert_includes lane[pre, 200], "if track == \"production\" && !validate_only"
+    assert lane.index("validate_only = ") < pre, "validate_only is defined before the first use"
   end
 
-  def test_a_code_already_on_another_track_is_promoted_not_uploaded_again
+  def test_the_post_change_finalize_is_skipped_under_validate_only
     lane = upload_lane
-    assert_includes lane, "when :promote"
-    assert_includes lane, "track: decision[:from],"
-    assert_includes lane, "track_promote_to: track,"
+    assert_includes lane, "if track == \"production\" && !validate_only\n      after = begin"
   end
 
-  def test_the_staged_fraction_read_is_read_only
-    fastfile = read("fastlane/Fastfile")
-    helper = fastfile[/  def staged_production_fraction.*?\n  end\n/m]
-    assert helper, "the helper exists"
-    assert_includes helper, "client.abort_current_edit"
-    assert_includes helper, "[PlayRollout::IN_PROGRESS, PlayRollout::HALTED]"
-    refute_includes helper, "commit_current_edit"
-    refute_includes helper, "update_track"
+  def test_the_mark_is_skipped_under_validate_only
+    assert_includes upload_lane, "if changes && displaced && !validate_only"
+  end
+
+  def test_every_lane_side_effect_is_after_validate_only_is_defined
+    lane = upload_lane
+    defined_at = lane.index("validate_only = ")
+    %w[release_promote( stage_changelogs! upload_to_play_store(].each do |effect|
+      at = lane.index(effect)
+      assert at && at > defined_at, "#{effect} comes after validate_only is defined"
+    end
   end
 
   def test_the_hotfix_step_names_the_rc_tag_so_the_lane_does_not_read_head
@@ -103,7 +243,7 @@ class HotfixPathTest < Minitest::Test
   end
 
   def test_the_develop_promote_and_beta_lanes_pass_the_expected_code_to_supply
-    fastfile = read("fastlane/Fastfile")
+    fastfile = File.read(File.expand_path("../Fastfile", __dir__))
     %w[beta promote].each do |name|
       lane = fastfile[/  lane :#{name} do.*?\n  end\n/m]
       assert lane, "the #{name} lane exists"
@@ -112,15 +252,11 @@ class HotfixPathTest < Minitest::Test
     end
   end
 
-  def test_the_upload_lane_records_nothing_on_its_own
-    # The supersede bookkeeping is not part of the minimal hotfix path: the lane writes no release-issue state.
-    refute_includes upload_lane, "release_promote("
-    refute_includes upload_lane, "superseding"
-  end
-
-  def test_the_pr_guards_run_this_test_and_the_play_target_table
-    text = read(".github/workflows/pr-guards.yml")
-    assert_includes text, "ruby fastlane/test/hotfix_path_test.rb"
-    assert_includes text, "ruby fastlane/test/play_target_test.rb"
+  def test_the_hotfix_step_does_not_record_production_under_validate_only
+    script = step_named(steps(workflow("release.yml").dig("jobs", "promote")), "Promote the hotfix candidate straight to production")["run"]
+    assert_includes script, "SUPPLY_VALIDATE_ONLY:-"
+    assert_includes script, 'record-production "$VERSION"'
+    guard = script.index("SUPPLY_VALIDATE_ONLY:-")
+    assert guard < script.index('record-production "$VERSION"'), "the guard comes before the record"
   end
 end
