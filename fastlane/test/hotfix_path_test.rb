@@ -5,6 +5,8 @@
 # here, not on a 1.x.y release day.
 #   ruby fastlane/test/hotfix_path_test.rb
 require "minitest/autorun"
+require "open3"
+require "tmpdir"
 require "yaml"
 
 REPO = File.expand_path("../..", __dir__)
@@ -66,7 +68,7 @@ class HotfixPathTest < Minitest::Test
     assert_includes script, "Google Play's production track"
     assert_includes script, "100% when none is staged"
     refute_includes script, "at 20%"
-    assert_includes script, "Google Play's internal track.\""
+    assert_includes script, "uploaded to Google Play's $TRACK track", "the description names the track it reached, not a fixed one"
   end
 
   def test_release_candidate_builds_and_publishes_a_hotfix_pre_release
@@ -289,5 +291,81 @@ class HotfixPathTest < Minitest::Test
     assert_includes script, 'record-production "$VERSION"'
     guard = script.index("SUPPLY_VALIDATE_ONLY:-")
     assert guard < script.index('record-production "$VERSION"'), "the guard comes before the record"
+  end
+  # ---- the release-rc steps, run as the runner runs them (CodeRabbit round 1, #1530) -------------
+  # GitHub runs `run:` with bash -e. A fake `ruby` or `gh` on PATH stands in for the real tools, so these tests exercise
+  # the script text itself: a failing track read must stop the step before it writes an output.
+
+  def run_step(job, name, env:, fakes: {})
+    script = step_named(steps(workflow("release-rc.yml").dig("jobs", job)), name)["run"]
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      fakes.each do |tool, body|
+        path = File.join(bin, tool)
+        File.write(path, "#!/bin/sh\n#{body}\n")
+        File.chmod(0o755, path)
+      end
+      out = File.join(dir, "github_output")
+      File.write(out, "")
+      full = { "PATH" => "#{bin}:#{ENV['PATH']}", "GITHUB_OUTPUT" => out }.merge(env)
+      stdout, stderr, status = Open3.capture3(full, "bash", "-e", "-c", script, chdir: dir)
+      [status, File.read(out), stderr + stdout, dir]
+    end
+  end
+
+  def test_a_failed_track_read_fails_the_step_and_writes_no_output
+    status, output, log, = run_step("tag", "Choose the Play track",
+                                    env: { "BRANCH" => "release/1.8.0" },
+                                    fakes: { "ruby" => "echo boom >&2; exit 7" })
+    refute status.success?, "a failed track read must fail the step"
+    assert_equal "", output, "no track= line may reach the build"
+    assert_includes log, "Could not read the Play track"
+  end
+
+  def test_a_read_track_is_written_as_the_output
+    status, output, = run_step("tag", "Choose the Play track",
+                               env: { "BRANCH" => "release/1.8.0" },
+                               fakes: { "ruby" => "echo internal" })
+    assert status.success?
+    assert_equal "track=internal\n", output
+  end
+
+  def pre_release_notes(track:, hotfix:)
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      # `gh release view` finds nothing, so the step creates the release and the fake keeps the notes file it was given.
+      File.write(File.join(bin, "gh"), <<~SH)
+        #!/bin/sh
+        if [ "$1" = release ] && [ "$2" = view ]; then exit 1; fi
+        while [ $# -gt 0 ]; do [ "$1" = --notes-file ] && cp "$2" "#{dir}/notes.out"; shift; done
+        exit 0
+      SH
+      File.chmod(0o755, File.join(bin, "gh"))
+      script = step_named(steps(workflow("release-rc.yml").dig("jobs", "prerelease")), "Publish the GitHub pre-release")["run"]
+      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "GH_TOKEN" => "x", "TAG" => "v1.8.0-rc2",
+              "HOTFIX" => hotfix.to_s, "TRACK" => track }
+      _out, err, status = Open3.capture3(env, "bash", "-e", "-c", script, chdir: dir)
+      assert status.success?, err
+      File.read(File.join(dir, "notes.out"))
+    end
+  end
+
+  def test_the_pre_release_names_the_track_it_was_uploaded_to
+    assert_includes pre_release_notes(track: "internal", hotfix: false), "uploaded to Google Play's internal track"
+    assert_includes pre_release_notes(track: "beta", hotfix: false), "uploaded to Google Play's beta track"
+  end
+
+  def test_the_pre_release_claims_no_track_when_nothing_was_uploaded
+    notes = pre_release_notes(track: "", hotfix: false)
+    assert_includes notes, "not uploaded to Google Play by this run"
+    refute_includes notes, "internal track"
+    refute_includes notes, "beta track"
+  end
+
+  def test_a_hotfix_pre_release_keeps_its_own_description
+    notes = pre_release_notes(track: "none", hotfix: true)
+    assert_includes notes, "a hotfix, not on Play's internal track"
   end
 end

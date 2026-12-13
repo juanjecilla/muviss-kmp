@@ -142,7 +142,13 @@ jobs:
           VERSION="${BRANCH#*/}"
           KIND=release
           [[ "$BRANCH" == hotfix/* ]] && KIND=hotfix
-          echo "track=$(ruby fastlane/release_promote.rb rc-track "$VERSION" "$KIND")" >> "$GITHUB_OUTPUT"
+          # Assign first: inside echo's argument the substitution's exit status is lost, so a failed read still wrote
+          # an empty track and the build went on to the upload lane (CodeRabbit round 1, #1530).
+          if ! TRACK=$(ruby fastlane/release_promote.rb rc-track "$VERSION" "$KIND"); then
+            echo "::error::Could not read the Play track for $BRANCH; no build or upload" >&2
+            exit 1
+          fi
+          echo "track=$TRACK" >> "$GITHUB_OUTPUT"
 
   build:
     needs: tag
@@ -204,6 +210,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
           HOTFIX: ${{ startsWith(github.ref_name, 'hotfix/') }}
+          TRACK: ${{ needs.tag.outputs.track }}
         run: |
           VERSION="${TAG#v}"; VERSION="${VERSION%-rc*}"
           {
@@ -214,12 +221,17 @@ jobs:
               echo "sends it straight to Google Play's production track, at the fraction a"
               echo "staged release has, or 100% when none is staged; it is not rebuilt"
               echo "(ADR 0025, ADR 0030)."
-            else
-              echo "Release candidate for Muviss v$VERSION — on Google Play's internal track."
+            elif [ "$TRACK" = internal ] || [ "$TRACK" = beta ]; then
+              echo "Release candidate for Muviss v$VERSION — uploaded to Google Play's $TRACK track."
               echo
               echo "The \`.aab\` is the exact bundle uploaded to Play. Merging the release"
               echo "branch into \`main\` promotes the newest candidate to production; it is"
               echo "not rebuilt (ADR 0025)."
+            else
+              echo "Release candidate for Muviss v$VERSION — not uploaded to Google Play by this run."
+              echo
+              echo "The \`.aab\` is the exact bundle built from this tag. This run did not upload"
+              echo "it to Play, so it is not on a track; it is not rebuilt (ADR 0025)."
             fi
             echo
             for f in "fastlane/release-notes/v$VERSION"/*.txt; do
