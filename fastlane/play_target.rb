@@ -71,6 +71,12 @@ module PlayTarget
     result(track, :upload, reason, fraction)
   end
 
+  # Whether the track already holds this exact code (#1520): a re-run or a second
+  # promotion asks again, and must not upload or promote the same code twice.
+  def already_on?(track_codes:, track:, code:)
+    Array(track_codes[track]).map { |c| Integer(c) }.include?(Integer(code))
+  end
+
   def resolve_track(branch:, stage:, override:)
     if override && override != "auto"
       raise ArgumentError, "unknown track #{override.inspect}" unless TRACKS.include?(override)

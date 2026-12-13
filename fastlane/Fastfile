@@ -122,28 +122,35 @@ platform :android do
   # Play's open testing track is called "beta" in its API.
   desc "Promote the internal release to open beta (the beta track)"
   lane :beta do |options|
+    # Idempotent (#1520): a candidate the beta track already carries is not promoted
+    # again; the Sunday step and a dispatch may both ask for it.
+    expected = options[:version_code] && Integer(options[:version_code])
     # Pick the release by code: Supply otherwise takes the one whose status is `completed`, which may not be the RC.
-    version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}
-    if options[:version_code]
-      expected = Integer(options[:version_code])
-      latest = google_play_track_version_codes(track: "internal", json_key_data: json_key_data).max
-      UI.user_error!("Internal track's latest is #{latest}, but the RC for the beta step is #{expected}") unless latest == expected
-    end
+    version_code_opt = expected ? { version_code: expected } : {}
+    beta_codes = expected ? google_play_track_version_codes(track: "beta", json_key_data: json_key_data) : []
+    if expected && PlayTarget.already_on?(track_codes: { "beta" => beta_codes }, track: "beta", code: expected)
+      UI.important("#{expected} is already on the beta track; nothing to promote")
+    else
+      if expected
+        latest = google_play_track_version_codes(track: "internal", json_key_data: json_key_data).max
+        UI.user_error!("Internal track's latest is #{latest}, but the RC for the beta step is #{expected}") unless latest == expected
+      end
 
-    draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
-    upload_to_play_store(
-      **version_code_opt,
-      track: "internal",
-      track_promote_to: "beta",
-      track_promote_release_status: draft ? PlayRollout::DRAFT : PlayRollout::COMPLETED,
-      json_key_data: json_key_data,
-      skip_upload_aab: true,
-      skip_upload_apk: true,
-      skip_upload_metadata: true,
-      skip_upload_changelogs: true,
-      skip_upload_images: true,
-      skip_upload_screenshots: true,
-    )
+      draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
+      upload_to_play_store(
+        **version_code_opt,
+        track: "internal",
+        track_promote_to: "beta",
+        track_promote_release_status: draft ? PlayRollout::DRAFT : PlayRollout::COMPLETED,
+        json_key_data: json_key_data,
+        skip_upload_aab: true,
+        skip_upload_apk: true,
+        skip_upload_metadata: true,
+        skip_upload_changelogs: true,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+      )
+    end
   end
 
   desc "Promote the open-beta release to production at a staged rollout"
@@ -179,10 +186,8 @@ platform :android do
       end
     end
 
-    # A promotion to production displaces the release staged there (a different release, e.g. beta 1.9.0 over a
-    # still-staged 1.8.0). Mark it before the change, as the upload lane does, so the issue of the displaced release
-    # records what replaced it. Only with a code: without one Supply picks the source by status and this lane cannot
-    # name what it displaces (#1540). Never under SUPPLY_VALIDATE_ONLY, where nothing is changed.
+    # Idempotent (#1520): production already holding this candidate is a no-op, so a
+    # re-run of release.yml or a Sunday step does not upload it twice.
     validate_only = supply_validate_only?
     # Reconcile first, as the upload lane does: a mark whose change confirmed but whose post-change read failed is
     # finished now, while its code is still listed. Otherwise this promotion could take that code off the list and the
@@ -195,41 +200,50 @@ platform :android do
                end
       release_promote("finalize-superseded", listed.join(","))
     end
-    if options[:version_code] && !validate_only
-      promoted = Integer(options[:version_code])
-      staged = staged_production_release
-      displaced_code = PlayRollout.displaced_code(staged && staged[:codes], promoted)
-      displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
-      by = PlayRollout.tag_for(promoted)&.delete_prefix("v")
-      release_promote("mark-superseding", displaced, by, promoted.to_s) if displaced && by
-    end
+    production_codes = options[:version_code] ? google_play_track_version_codes(track: "production", json_key_data: json_key_data) : []
+    if options[:version_code] && PlayTarget.already_on?(track_codes: { "production" => production_codes }, track: "production", code: Integer(options[:version_code]))
+      UI.important("#{options[:version_code]} is already on production; nothing to promote")
+    else
+      # A promotion to production displaces the release staged there (a different release, e.g. beta 1.9.0 over a
+      # still-staged 1.8.0). Mark it before the change, as the upload lane does, so the displaced issue records what
+      # replaced it. Only with a code (without one Supply picks the source by status, #1540). Not under
+      # SUPPLY_VALIDATE_ONLY, where nothing changes.
+      if options[:version_code] && !validate_only
+        promoted = Integer(options[:version_code])
+        staged = staged_production_release
+        displaced_code = PlayRollout.displaced_code(staged && staged[:codes], promoted)
+        displaced = displaced_code && PlayRollout.tag_for(displaced_code)&.delete_prefix("v")
+        by = PlayRollout.tag_for(promoted)&.delete_prefix("v")
+        release_promote("mark-superseding", displaced, by, promoted.to_s) if displaced && by
+      end
 
-    # Until the app's first production release has been reviewed, Play only
-    # accepts drafts — and a draft takes no rollout fraction. The owner sends
-    # that first one for review in the Console (docs/RELEASING.md).
-    draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
-    upload_to_play_store(
-      **version_code_opt,
-      track: source,
-      track_promote_to: "production",
-      rollout: draft ? nil : rollout.to_s,
-      # On a promote, release_status describes the *source* release; the
-      # promoted one takes this option instead.
-      track_promote_release_status: if draft
-                                      PlayRollout::DRAFT
-                                    else
-                                      (rollout < 1 ? PlayRollout::IN_PROGRESS : PlayRollout::COMPLETED)
-                                    end,
-      json_key_data: json_key_data,
-      skip_upload_aab: true,
-      skip_upload_apk: true,
-      skip_upload_metadata: true,
-      skip_upload_changelogs: true,
-      skip_upload_images: true,
-      skip_upload_screenshots: true,
-    )
-    # Finish the marks production now confirms, read from Play after the change (as the upload lane does): a promotion
-    # that did not publish leaves its mark pending.
+      # Until the app's first production release has been reviewed, Play only
+      # accepts drafts — and a draft takes no rollout fraction. The owner sends
+      # that first one for review in the Console (docs/RELEASING.md).
+      draft = ENV.fetch("PLAY_RELEASE_STATUS", "completed") == PlayRollout::DRAFT
+      upload_to_play_store(
+        **version_code_opt,
+        track: source,
+        track_promote_to: "production",
+        rollout: draft ? nil : rollout.to_s,
+        # On a promote, release_status describes the *source* release; the
+        # promoted one takes this option instead.
+        track_promote_release_status: if draft
+                                        PlayRollout::DRAFT
+                                      else
+                                        (rollout < 1 ? PlayRollout::IN_PROGRESS : PlayRollout::COMPLETED)
+                                      end,
+        json_key_data: json_key_data,
+        skip_upload_aab: true,
+        skip_upload_apk: true,
+        skip_upload_metadata: true,
+        skip_upload_changelogs: true,
+        skip_upload_images: true,
+        skip_upload_screenshots: true,
+      )
+    end
+    # Finish the marks production now confirms, read from Play after the change (as the upload lane does). Also on the
+    # no-op path, where production already holds the candidate.
     unless validate_only
       after = begin
                 google_play_track_version_codes(track: "production", json_key_data: json_key_data)
