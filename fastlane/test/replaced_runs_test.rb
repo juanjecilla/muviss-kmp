@@ -287,4 +287,31 @@ class ReplacedRunsCliTest < Minitest::Test
     assert_includes err.string, "::warning::"
     refute called
   end
+
+  # CodeRabbit round 3 (#1518): release.yml's promote job waits in the play-promote group after its tag job ran.
+  def merge_run(id, promote_started:, conclusion: "cancelled")
+    ReplacedRuns::Run.new(id: id, workflow: "release.yml", conclusion: conclusion, created_at: NOW - 3600,
+                          url: "https://github.com/o/r/actions/runs/#{id}", started: true, event: "pull_request",
+                          title: "Release 1.7.1", promote_skipped: false, promote_started: promote_started)
+  end
+
+  def test_a_merge_whose_promote_job_was_replaced_after_its_tag_job_ran_is_reported
+    assert_equal [1], ReplacedRuns.replaced([merge_run(1, promote_started: false)], current_id: 99, now: NOW).map(&:id)
+  end
+
+  def test_a_merge_whose_promote_job_started_is_not_reported_as_replaced
+    assert_empty ReplacedRuns.replaced([merge_run(1, promote_started: true)], current_id: 99, now: NOW)
+  end
+
+  def test_a_merge_whose_promote_job_was_skipped_is_not_reported
+    run = merge_run(1, promote_started: false)
+    run.promote_skipped = true
+    assert_empty ReplacedRuns.replaced([run], current_id: 99, now: NOW)
+  end
+
+  def test_the_notice_for_a_merge_says_to_rerun_the_promotion_not_dispatch_it
+    text = ReplacedRuns.notice(merge_run(7, promote_started: false))
+    assert_includes text, "gh run rerun 7 --failed"
+    assert_includes text, "before its production step began"
+  end
 end
