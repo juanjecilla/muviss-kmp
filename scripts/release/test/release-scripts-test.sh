@@ -1433,5 +1433,32 @@ expect_eq "a release tag (no rc) is refused as a candidate" "$rc" "2"
 out="$(cn_run v9.9.9-rc1 2>&1)" && rc=0 || rc=$?
 expect_eq "a candidate tag not in the clone fails" "$rc" "1"
 
+# CodeRabbit round 3 (#1531): the version's directory is replaced as a whole, so a locale only the checkout
+# has cannot survive a tag that lacks it, and no other version's notes are touched.
+cn2="$(new_repo)"; commit "$cn2" "chore: develop"
+mkdir -p "$cn2/fastlane/release-notes/v2.0.0"; echo "EN one." >"$cn2/fastlane/release-notes/v2.0.0/en-US.txt"
+git -C "$cn2" add -A; commit "$cn2" "chore: 2.0.0 notes, en only"; git -C "$cn2" tag v2.0.0-rc1
+echo "ES two." >"$cn2/fastlane/release-notes/v2.0.0/es-ES.txt"; echo "EN two." >"$cn2/fastlane/release-notes/v2.0.0/en-US.txt"
+git -C "$cn2" add -A; commit "$cn2" "chore: 2.0.0 notes, both"; git -C "$cn2" tag v2.0.0-rc2
+git -C "$cn2" switch -q --detach v2.0.0-rc1
+cn2_run() { (cd "$cn2" && "$SCRIPTS/candidate-notes.sh" "$@"); }
+echo "Checkout-only Spanish." >"$cn2/fastlane/release-notes/v2.0.0/es-ES.txt"
+mkdir -p "$cn2/fastlane/release-notes/v1.0.0"; echo "Another version." >"$cn2/fastlane/release-notes/v1.0.0/es-ES.txt"
+cn2_run v2.0.0-rc1 >/dev/null
+expect_eq "a locale only the checkout has is gone when the tag lacks it" "$(test -e "$cn2/fastlane/release-notes/v2.0.0/es-ES.txt" && echo kept || echo gone)" "gone"
+expect_eq "the tag's own locale is written from the tag" "$(cat "$cn2/fastlane/release-notes/v2.0.0/en-US.txt")" "EN one."
+expect_eq "another version's notes are untouched" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
+cn2_run v2.0.0-rc2 >/dev/null
+expect_eq "a tag with both locales writes both from the tag" "$(cat "$cn2/fastlane/release-notes/v2.0.0/es-ES.txt")" "ES two."
+expect_eq "and the English is the tag's too" "$(cat "$cn2/fastlane/release-notes/v2.0.0/en-US.txt")" "EN two."
+expect_eq "another version's notes still untouched after a second run" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
+out="$(cn2_run "" 2>&1)" && rc=0 || rc=$?
+expect_eq "an empty version argument is refused" "$rc" "2"
+out="$(cn2_run v2.0.0../../x-rc1 2>&1)" && rc=0 || rc=$?
+expect_eq "an odd tag that would escape the notes tree is refused" "$rc" "2"
+out="$(cn2_run v2.0.0-rc1/../../../ 2>&1)" && rc=0 || rc=$?
+expect_eq "a path-like tag is refused" "$rc" "2"
+expect_eq "refusals delete nothing" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
