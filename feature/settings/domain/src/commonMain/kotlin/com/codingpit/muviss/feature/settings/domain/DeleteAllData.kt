@@ -14,8 +14,18 @@ package com.codingpit.muviss.feature.settings.domain
  */
 interface LocalDataEraser {
     suspend fun deleteAllData()
+
+    /**
+     * The erase that follows a server-confirmed account deletion (#1442). The backend has already ended the
+     * deleted account's session if it was still the stored one, so this does not sign out, and it does not
+     * clear the session row: a session another account signed in with since the confirmation stays.
+     */
+    suspend fun eraseAfterAccountDeletion()
 }
 
 class DeleteAllDataUseCase(private val eraser: LocalDataEraser) {
     suspend operator fun invoke() = eraser.deleteAllData()
+
+    /** See [LocalDataEraser.eraseAfterAccountDeletion]. */
+    suspend fun afterAccountDeletion() = eraser.eraseAfterAccountDeletion()
 }

@@ -105,6 +105,7 @@ class FeatureRequestRowTest {
             DeleteAllDataUseCase(
                 object : LocalDataEraser {
                     override suspend fun deleteAllData() = Unit
+                    override suspend fun eraseAfterAccountDeletion() = Unit
                 },
             ),
             FakeClock(0L),
