@@ -7,6 +7,9 @@ REPO_ROOT="$(cd "$SCRIPTS/../.." && pwd)"
 failures=0
 pass() { printf '  \033[32mok\033[0m   %s\n' "$1"; }
 fail() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; failures=$((failures + 1)); }
+# A setup command that fails must stop the run: a fixture built on the wrong state passes its assertions
+# without testing anything (CodeRabbit round 2 on #1548).
+must() { "$@" || { printf '  \033[31mSETUP FAILED\033[0m %s\n' "$*" >&2; exit 1; }; }
 expect_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: expected '$3', got '$2'"; fi; }
 
 new_repo() {
@@ -351,6 +354,7 @@ cat >"$ffbin/gh" <<'FAKEGH'
 echo "gh $*" >>"$FAKE_GH_LOG"
 case "$*" in
   "pr list"*) printf '%s' "${FAKE_OPEN_PR:-}" ;;
+  "pr view"*) printf '%s' "${FAKE_CROSS:-false}" ;;
 esac
 exit 0
 FAKEGH
@@ -375,6 +379,7 @@ git -C "$f" push -q origin release/1.4.0; git -C "$f" switch -q develop
 ff() { (cd "$f" && PATH="$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" "$@"); }
 expect_eq "a hotfix forwards to every newer release line, then develop" "$(ff targets hotfix/1.0.1 | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
 expect_eq "a release forwards only to newer ones and develop" "$(ff targets release/1.2.0 | tr '\n' ' ')" "release/1.3.0 release/1.4.0 develop "
+expect_eq "a fix made on main forwards to every open line, then develop" "$(ff targets main | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
 : >"$FAKE_GH_LOG"; expect_eq "a clean cherry-pick opens its PR" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: opened (clean)"
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
@@ -385,8 +390,87 @@ expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo
 expect_eq "a merge commit is forwarded as its branch's change (-m 1)" "$(ff forward 8 release/1.1.0 "$MERGESHA" release/1.2.0 >/dev/null && git -C "$fo" show forward/pr-8-to-release-1.2.0:side.txt)" "side"
 : >"$FAKE_GH_LOG"; expect_eq "an open forward PR is not opened twice" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: already open as #9"
 expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
-: >"$FAKE_GH_LOG"; expect_eq "a target that already has the fix is skipped" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already there, skipped"
+: >"$FAKE_GH_LOG"; expect_eq "a target that already has the fix is skipped" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, no PR and no RC"
 expect_eq "and gets no PR or branch" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.4.0 >/dev/null && echo pushed)" "0"
+: >"$FAKE_GH_LOG"; expect_eq "a present fix closes the open forward for that line" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, closed #9 (no RC)"
+expect_eq "closed with a pr close, and no PR is opened" "$(grep -c 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c 'pr create' "$FAKE_GH_LOG")" "10"
+# Partly present: release/1.31.0 has two.txt as the fix does, but not three.txt. Every
+# path must match, so the line still gets the forward (and its RC) rather than a skip.
+must git -C "$f" switch -q -c release/1.31.0 develop; echo two >"$f/two.txt"; must git -C "$f" add -A; commit "$f" "chore: the 1.31.0 line has the first file"
+must git -C "$f" push -q origin release/1.31.0; must git -C "$f" switch -q develop
+git -C "$f" switch -q -c split release/1.1.0; echo two >"$f/two.txt"; echo three >"$f/three.txt"; git -C "$f" add -A
+commit "$f" "fix: touches two files"; SPLITSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a line that differs on one path is not present: forwarded" "$(ff forward 30 release/1.1.0 "$SPLITSHA" release/1.31.0)" "forward #30 to release/1.31.0: opened (clean)"
+expect_eq "and it gets its PR" "$(grep -c -- '--base release/1.31.0 --head forward/pr-30-to-release-1.31.0' "$FAKE_GH_LOG")" "1"
+# CodeRabbit round 1 (#1548): presence reads the paths NUL-separated and compares the mode as well as the blob.
+# forward() leaves the repo on its forward branch, so each block starts from develop.
+git -C "$f" switch -q develop
+git -C "$f" switch -q -c accent release/1.1.0; printf 'caf\n' >"$f/caf\303\251.txt"; git -C "$f" add -A
+commit "$f" "fix: a non-ASCII path"; ACCENTSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.23.0 develop; printf 'caf\n' >"$f/caf\303\251.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.23.0 line has the accented file"; git -C "$f" push -q origin release/1.23.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.24.0 develop; git -C "$f" push -q origin release/1.24.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII path already on the line is present: no PR" "$(ff forward 40 release/1.1.0 "$ACCENTSHA" release/1.23.0)" "forward #40 to release/1.23.0: already on release/1.23.0, no PR and no RC"
+expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII path missing from the line is not present: forwarded" "$(ff forward 40 release/1.1.0 "$ACCENTSHA" release/1.24.0)" "forward #40 to release/1.24.0: opened (clean)"
+# A fix that only changes a file's executable bit: the blob is the same on both lines, only the mode differs.
+git -C "$f" switch -q develop
+echo "run" >"$f/run.sh"; git -C "$f" add -A; commit "$f" "chore: a script with no executable bit"; git -C "$f" push -q origin develop
+git -C "$f" switch -q -c modefix develop; chmod +x "$f/run.sh"; git -C "$f" add -A; commit "$f" "fix: make the script executable"
+MODESHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.21.0 modefix; git -C "$f" push -q origin release/1.21.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.25.0 develop; git -C "$f" push -q origin release/1.25.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a mode-only fix already on the line (same blob, same mode) is present" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.21.0)" "forward #41 to release/1.21.0: already on release/1.21.0, no PR and no RC"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a mode-only fix the line lacks (same blob, other mode) is not present: forwarded" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.25.0)" "forward #41 to release/1.25.0: opened (clean)"
+git -C "$f" switch -q develop
+# CodeRabbit (#1548): the presence lookup takes the entry named exactly as the fix names it (ls-tree
+# matches patterns), and the release notes count only where they are forwarded.
+git -C "$f" switch -q develop
+echo x >"$f/a*b.txt"; git -C "$f" add -A; commit "$f" "fix: a path with a glob character"; GLOBSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" reset -q --hard HEAD~1; git -C "$f" switch -q -c release/1.26.0 develop; echo x >"$f/axb.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.26.0 line has a similar file"; git -C "$f" push -q origin release/1.26.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a similar name with the same blob is not the fix's path: forwarded" "$(ff forward 42 release/1.1.0 "$GLOBSHA" release/1.26.0)" "forward #42 to release/1.26.0: opened (clean)"
+git -C "$f" switch -q develop
+# A path that ls-tree would read as pathspec magic (":/x.txt" is the top-level x.txt) is not the target's entry of that name.
+git -C "$f" switch -q develop; mkdir -p "$f/:"; echo x >"$f/:/x.txt"; git -C "$f" add -A; commit "$f" "fix: a file under a directory named colon"
+COLONSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" reset -q --hard HEAD~1
+git -C "$f" switch -q -c release/1.30.0 develop; echo x >"$f/x.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.30.0 line has x.txt at the top"; git -C "$f" push -q origin release/1.30.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a magic-looking name resolves to another entry: not present, forwarded" "$(ff forward 44 release/1.1.0 "$COLONSHA" release/1.30.0)" "forward #44 to release/1.30.0: opened (clean)"
+git -C "$f" switch -q develop
+# CodeRabbit round 2 (#1548): a fix that DELETES a literal ":/x.txt". The target that still has the file gets the
+# deletion (the file is not a deletion already made); a target that lacks it already has the deletion.
+must git -C "$f" switch -q -c colon develop; mkdir -p "$f/:"; echo x >"$f/:/x.txt"; must git -C "$f" add -A
+commit "$f" "chore: a literal colon-named file"
+must git -C "$f" switch -q -c colondel; rm -f "$f/:/x.txt"; must git -C "$f" add -A; commit "$f" "fix: delete the literal colon-named file"
+DELSHA="$(git -C "$f" rev-parse HEAD)"
+must git -C "$f" switch -q -c release/1.32.0 colon; must git -C "$f" push -q origin release/1.32.0
+must git -C "$f" switch -q -c release/1.33.0 colondel; must git -C "$f" push -q origin release/1.33.0; must git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a deletion of a literal path the target still has is forwarded" "$(ff forward 46 release/1.1.0 "$DELSHA" release/1.32.0)" "forward #46 to release/1.32.0: opened (clean)"
+: >"$FAKE_GH_LOG"; expect_eq "a deletion the target already made is present" "$(ff forward 46 release/1.1.0 "$DELSHA" release/1.33.0)" "forward #46 to release/1.33.0: already on release/1.33.0, no PR and no RC"
+git -C "$f" switch -q develop
+# The fix changes code and the 1.27.0 notes. Its own line lacks the notes: not present. Another line that
+# has the code and no 1.27.0 notes: present, since those notes are never forwarded there.
+git -C "$f" switch -q -c notesfix release/1.1.0; mkdir -p "$f/fastlane/release-notes/v1.27.0"; echo code27 >"$f/code27.txt"
+echo "Notes 1.27.0." >"$f/fastlane/release-notes/v1.27.0/en-US.txt"; git -C "$f" add -A; commit "$f" "fix: code and the 1.27.0 notes"
+NOTESSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.27.0 develop; echo code27 >"$f/code27.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.27.0 line has the code, not the notes"
+git -C "$f" push -q origin release/1.27.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.29.0 develop; echo code27 >"$f/code27.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.29.0 line has the code and no notes"
+git -C "$f" push -q origin release/1.29.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "the line's own version's notes are missing: forwarded, notes and all" "$(ff forward 43 release/1.1.0 "$NOTESSHA" release/1.27.0)" "forward #43 to release/1.27.0: opened (clean)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "another version's notes are never forwarded: the code is there, so present" "$(ff forward 43 release/1.1.0 "$NOTESSHA" release/1.29.0)" "forward #43 to release/1.29.0: already on release/1.29.0, no PR and no RC"
+git -C "$f" switch -q develop
+# A forward closed as present: its head branch goes too, but only when the PR is this repository's own.
+: >"$FAKE_GH_LOG"; FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0 >/dev/null
+expect_eq "a same-repository forward is closed with its branch deleted" "$(grep -c -- 'pr close --repo muviss/test 9 --delete-branch' "$FAKE_GH_LOG")" "1"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; FAKE_OPEN_PR=9 FAKE_CROSS=true ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0 >/dev/null
+expect_eq "a fork's PR is closed but its branch is left alone" "$(grep -c -- 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c -- '--delete-branch' "$FAKE_GH_LOG")" "10"
+git -C "$f" switch -q develop
 ff bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
 # #526/#527 (#529): a hand edit to the release notes exists only on the release
