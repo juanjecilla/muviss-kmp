@@ -130,4 +130,13 @@
         <item quantity="one">El inicio de sesión caducó tras %1$d minuto. Inténtalo de nuevo.</item>
         <item quantity="other">El inicio de sesión caducó tras %1$d minutos. Inténtalo de nuevo.</item>
     </plurals>
+    <!-- Eliminar la cuenta (#1412). Las frases de la biblioteca nombran la de este dispositivo, nunca la cuenta. -->
+    <string name="account_deletion_deleted">Tu cuenta y sus datos se han eliminado, y este dispositivo ha cerrado la sesión.</string>
+    <string name="account_deletion_deleted_library_kept">Tu cuenta se ha eliminado y este dispositivo ha cerrado la sesión. La biblioteca de este dispositivo pertenece a otra cuenta, así que se ha conservado.</string>
+    <string name="account_deletion_library_not_erased">Tu cuenta se ha eliminado y este dispositivo ha cerrado la sesión, pero no se pudo borrar la biblioteca de este dispositivo. «Borrar todos los datos» la elimina.</string>
+    <string name="account_deletion_failed">No se ha eliminado la cuenta. Inténtalo de nuevo.</string>
+    <string name="account_deletion_not_signed_in">No hay ninguna cuenta con sesión iniciada.</string>
+    <string name="account_deletion_account_changed">Otra cuenta ha iniciado sesión antes, así que no se ha eliminado nada.</string>
+    <string name="account_deletion_confirm_erase">La biblioteca de este dispositivo se borra de este dispositivo. Tu cuenta y sus datos del servidor también se eliminan. No se puede deshacer.</string>
+    <string name="account_deletion_confirm_keep">La biblioteca de este dispositivo pertenece a otra cuenta, así que se queda en este dispositivo. Solo se eliminan tu cuenta y sus datos del servidor. No se puede deshacer.</string>
 </resources>
