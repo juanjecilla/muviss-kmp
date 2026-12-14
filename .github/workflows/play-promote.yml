@@ -58,6 +58,9 @@ jobs:
       contents: read
       # Downloads the candidate's AAB from its run (upload with run_id).
       actions: read
+      # A production upload that replaces a staged release records it on that release's issue before the change
+      # (the upload lane's mark-superseding). This job only; the workflow keeps contents: read.
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

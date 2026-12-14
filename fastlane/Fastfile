@@ -158,36 +158,15 @@ platform :android do
     rollout = Float(options[:rollout] || "0.2")
     UI.user_error!("rollout must be in (0, 1]") unless rollout > 0 && rollout <= 1
 
-    # release.yml passes the RC's versionCode: promoting "the beta release" must
-    # mean the candidate this merge approved, not whatever was promoted last.
-    # Production promotes from beta, a week after the beta step (ADR 0030). A
-    # manual merge (allow_internal:true) may ship an RC that never went to beta,
-    # a hotfix or a version ahead of its Sunday; it is then taken from internal,
-    # and only when internal's latest is that exact RC.
+    # release.yml passes the RC's versionCode: promoting "the beta release" must mean the candidate this merge approved,
+    # not whatever was promoted last. Production promotes from beta, a week after the beta step (ADR 0030). A manual
+    # merge (allow_internal:true) may ship an RC that never went to beta; it is then taken from internal, and only when
+    # internal's latest is that exact RC. The decision is PlayTarget.promotion_plan: production holding the candidate is
+    # checked first, so a rerun is a no-op even after beta or internal have moved on (CodeRabbit round 1, #1531).
     # Pick the release by code: Supply otherwise takes the one whose status is `completed`, which may not be the RC.
     version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}
-    source = "beta"
-    if options[:version_code]
-      expected = Integer(options[:version_code])
-      latest_on = lambda do |track|
-        google_play_track_version_codes(track: track, json_key_data: json_key_data).max
-      rescue StandardError => e
-        UI.message("Could not read the #{track} track (#{e.class}); treating it as empty")
-        nil
-      end
-      beta_latest = latest_on.call("beta")
-      unless beta_latest == expected
-        internal_latest = options[:allow_internal].to_s == "true" ? latest_on.call("internal") : nil
-        unless internal_latest == expected
-          UI.user_error!("Beta track's latest is #{beta_latest.inspect}#{internal_latest ? ", internal's is #{internal_latest}" : ''}, but the approved RC is #{expected}")
-        end
-        source = "internal"
-        UI.important("#{expected} is not on beta; promoting it from internal (manual release)")
-      end
-    end
-
-    # Idempotent (#1520): production already holding this candidate is a no-op, so a
-    # re-run of release.yml or a Sunday step does not upload it twice.
+    expected = options[:version_code] && Integer(options[:version_code])
+    allow_internal = options[:allow_internal].to_s == "true"
     validate_only = supply_validate_only?
     # Reconcile first, as the upload lane does: a mark whose change confirmed but whose post-change read failed is
     # finished now, while its code is still listed. Otherwise this promotion could take that code off the list and the
@@ -200,8 +179,24 @@ platform :android do
                end
       release_promote("finalize-superseded", listed.join(","))
     end
-    production_codes = options[:version_code] ? google_play_track_version_codes(track: "production", json_key_data: json_key_data) : []
-    if options[:version_code] && PlayTarget.already_on?(track_codes: { "production" => production_codes }, track: "production", code: Integer(options[:version_code]))
+    production_codes = expected ? google_play_track_version_codes(track: "production", json_key_data: json_key_data) : []
+    latest_on = lambda do |track|
+      google_play_track_version_codes(track: track, json_key_data: json_key_data).max
+    rescue StandardError => e
+      UI.message("Could not read the #{track} track (#{e.class}); treating it as empty")
+      nil
+    end
+    plan = PlayTarget.promotion_plan(
+      expected: expected,
+      production_codes: production_codes,
+      beta_latest: expected ? latest_on.call("beta") : nil,
+      internal_latest: expected && allow_internal ? latest_on.call("internal") : nil,
+      allow_internal: allow_internal,
+    )
+    UI.user_error!(plan[:reason]) if plan[:action] == :refuse
+    source = plan[:source] || "beta"
+    UI.important("#{expected} is not on beta; promoting it from internal (manual release)") if plan[:source] == "internal"
+    if plan[:action] == :noop
       UI.important("#{options[:version_code]} is already on production; nothing to promote")
     else
       # A promotion to production displaces the release staged there (a different release, e.g. beta 1.9.0 over a

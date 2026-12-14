@@ -191,8 +191,10 @@ class HotfixPathTest < Minitest::Test
     promote = fastfile[/  lane :promote do \|options\|.*?\n  end\n/m]
     assert_includes beta, "PlayTarget.already_on?"
     assert_includes beta, "nothing to promote"
-    assert_includes promote, "PlayTarget.already_on?"
-    assert_includes promote, 'track: "production"'
+    # The production check decides before any source track is required (CodeRabbit round 1, #1531): the plan is
+    # PlayTarget.promotion_plan, and it reads production before the lane refuses for a missing source.
+    assert_includes promote, "plan = PlayTarget.promotion_plan("
+    assert_operator promote.index('google_play_track_version_codes(track: "production"'), :<, promote.index("plan = PlayTarget.promotion_plan(")
   end
 
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for
@@ -411,5 +413,13 @@ class HotfixPathTest < Minitest::Test
   def test_a_hotfix_pre_release_keeps_its_own_description
     notes = pre_release_notes(track: "none", hotfix: true)
     assert_includes notes, "a hotfix, not on Play's internal track"
+  end
+  # The supersede marks write the displaced release's issue, so the promote job needs issues: write. Pinned exactly, on
+  # that job only, so a later broadening fails here (token-scope widening, for the owner to confirm at merge).
+  def test_the_promote_job_has_exactly_the_scopes_it_needs
+    workflow = workflow("play-promote.yml")
+    assert_equal({ "contents" => "read" }, workflow["permissions"], "the workflow-level scope stays read-only")
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" },
+                 workflow.dig("jobs", "promote", "permissions"))
   end
 end
