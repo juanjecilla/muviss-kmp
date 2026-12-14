@@ -398,6 +398,29 @@ git -C "$f" switch -q -c split release/1.1.0; echo two >"$f/two.txt"; echo three
 commit "$f" "fix: touches two files"; SPLITSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; expect_eq "a line that differs on one path is not present: forwarded" "$(ff forward 30 release/1.1.0 "$SPLITSHA" release/1.6.0)" "forward #30 to release/1.6.0: opened (clean)"
 expect_eq "and it gets its PR" "$(grep -c -- '--base release/1.6.0 --head forward/pr-30-to-release-1.6.0' "$FAKE_GH_LOG")" "1"
+# CodeRabbit round 1 (#1548): presence reads the paths NUL-separated and compares the mode as well as the blob.
+# forward() leaves the repo on its forward branch, so each block starts from develop.
+git -C "$f" switch -q develop
+git -C "$f" switch -q -c accent release/1.1.0; printf 'caf\n' >"$f/caf\303\251.txt"; git -C "$f" add -A
+commit "$f" "fix: a non-ASCII path"; ACCENTSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.23.0 develop; printf 'caf\n' >"$f/caf\303\251.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.23.0 line has the accented file"; git -C "$f" push -q origin release/1.23.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.24.0 develop; git -C "$f" push -q origin release/1.24.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII path already on the line is present: no PR" "$(ff forward 40 release/1.1.0 "$ACCENTSHA" release/1.23.0)" "forward #40 to release/1.23.0: already on release/1.23.0, no PR and no RC"
+expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII path missing from the line is not present: forwarded" "$(ff forward 40 release/1.1.0 "$ACCENTSHA" release/1.24.0)" "forward #40 to release/1.24.0: opened (clean)"
+# A fix that only changes a file's executable bit: the blob is the same on both lines, only the mode differs.
+git -C "$f" switch -q develop
+echo "run" >"$f/run.sh"; git -C "$f" add -A; commit "$f" "chore: a script with no executable bit"; git -C "$f" push -q origin develop
+git -C "$f" switch -q -c modefix develop; chmod +x "$f/run.sh"; git -C "$f" add -A; commit "$f" "fix: make the script executable"
+MODESHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.21.0 modefix; git -C "$f" push -q origin release/1.21.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.25.0 develop; git -C "$f" push -q origin release/1.25.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a mode-only fix already on the line (same blob, same mode) is present" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.21.0)" "forward #41 to release/1.21.0: already on release/1.21.0, no PR and no RC"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a mode-only fix the line lacks (same blob, other mode) is not present: forwarded" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.25.0)" "forward #41 to release/1.25.0: opened (clean)"
+git -C "$f" switch -q develop
 ff bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
 # #526/#527 (#529): a hand edit to the release notes exists only on the release

@@ -138,21 +138,39 @@ pick_args() {
   if [ "$parents" -gt 2 ]; then echo "-m 1"; fi
 }
 
-# True when the fix is already on origin/$target (the rule above). Paths outside
-# the release-only notes are compared; a fix that touches only notes is never
+# True when the fix is already on origin/$target. Every path the fix changes, outside
+# the release-only notes, must have the same file mode and blob on the target (or be
+# absent there, for a deletion). The records are read NUL-separated from `git diff
+# --raw -z`, so a non-ASCII or otherwise quoted path is compared as the bytes it is. The
+# check fails closed: a lookup that fails, or a path the target does not have while the
+# fix adds or changes it, is not present. A fix that touches only notes is never
 # "present" here, because the notes rule (skip_other_version_notes) decides those.
 fix_present() {
-  local target="$1" sha="$2" path want have paths
-  paths="$(git diff --no-renames --name-only "$sha^1" "$sha" \
-    | grep -vE '^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)' || true)"
-  [ -n "$paths" ] || return 1
-  while read -r path; do
-    [ -n "$path" ] || continue
-    want="$(git rev-parse -q --verify "$sha:$path" 2>/dev/null || true)"
-    have="$(git rev-parse -q --verify "origin/$target:$path" 2>/dev/null || true)"
-    [ "$want" = "$have" ] || return 1
-  done <<<"$paths"
-  return 0
+  local target="$1" sha="$2" records meta path m_new b_new have h_mode h_sha
+  local counted=0 present=1
+  records="$(mktemp)" || return 1
+  if ! git diff --raw -z --no-renames --no-abbrev "$sha^1" "$sha" >"$records"; then
+    rm -f "$records"
+    return 1
+  fi
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    [[ "$path" =~ ^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$) ]] && continue
+    counted=$((counted + 1))
+    # meta is ":<old mode> <new mode> <old blob> <new blob> <status>"
+    read -r _ m_new _ b_new _ <<<"${meta#:}" || { present=0; break; }
+    have="$(git ls-tree "origin/$target" -- "$path" 2>/dev/null)" || { present=0; break; }
+    if [ "$m_new" = 000000 ]; then
+      # A deletion is present when the target does not have the path.
+      [ -z "$have" ] || { present=0; break; }
+    else
+      # "<mode> <type> <blob><TAB><path>": the mode and the blob must both match.
+      [ -n "$have" ] || { present=0; break; }
+      read -r h_mode _ h_sha <<<"${have%%$'\t'*}"
+      [ "$h_mode" = "$m_new" ] && [ "$h_sha" = "$b_new" ] || { present=0; break; }
+    fi
+  done <"$records"
+  rm -f "$records"
+  [ "$counted" -gt 0 ] && [ "$present" -eq 1 ]
 }
 
 forward() {

@@ -755,11 +755,14 @@ checks the beta track before it waits, so the missed promotion fails early.
 - **Present or not (the one rule).** `forward-fix.sh` decides per target, before
   it cherry-picks anything. A fix is **present** on a target when every path the
   fix changes, outside the release-only notes and the changelog, holds the same
-  blob on the target as in the fix commit; a path the fix deletes must be absent
-  there too. The comparison is on the resulting state, so a fix that landed by
-  another route (a squash, a copy) counts, and a target that differs on any one
-  path does not, so a line lacking the fix is never skipped. A fix that touches
-  only notes is never present by this rule; the notes rule decides those.
+  file mode and blob on the target as in the fix commit (so a mode-only change, such
+  as an executable bit, counts); a path the fix deletes must be absent there too.
+  The paths are read NUL-separated from `git diff --raw -z`, so a non-ASCII or quoted
+  path is compared as the bytes it is. The comparison is on the resulting state, so a
+  fix that landed by another route (a squash, a copy) counts, and a target that differs
+  on any one path does not, so a line lacking the fix is never skipped. A lookup that
+  fails is not present either (the check fails closed). A fix that touches only notes
+  is never present by this rule; the notes rule decides those.
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
     carrier. An open forward PR for that line is closed with a comment.
   - Not present: the forward opens (a conflict still opens it, empty, for a
