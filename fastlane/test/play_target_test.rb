@@ -215,4 +215,41 @@ class PlayTargetTest < Minitest::Test
   def test_without_a_code_the_source_is_beta_and_nothing_is_checked
     assert_equal({ action: :promote, source: "beta" }, plan(expected: nil, production: [], beta: nil, internal: nil))
   end
+
+  # (c), ADR 0030: a propagated or ordinary RC goes to the track of its own line, and Play accepts it only when
+  # its versionCode is above that track's newest AND above production's newest. The table pins each case.
+  RC_ON_OWN_TRACK = [
+    # [name, candidate, stage, track_codes, expected track, expected action, reason fragment or nil]
+    ["a beta RC above beta and production uploads to beta", 1080002, "beta",
+     { "production" => [1070000], "beta" => [1080001], "internal" => [] }, "beta", :upload, nil],
+    ["an internal RC above internal and production uploads to internal", 1090002, "internal",
+     { "production" => [1070000], "beta" => [1080001], "internal" => [1090001] }, "internal", :upload, nil],
+    ["a first RC on an empty internal track uploads", 1080001, "internal",
+     { "production" => [1070000], "beta" => [], "internal" => [] }, "internal", :upload, nil],
+    ["an RC below its own track's newest is refused on that track", 1080001, "internal",
+     { "production" => [1070000], "beta" => [], "internal" => [1090001] }, "internal", :refuse, "internal's newest 1090001"],
+    ["a beta RC below production's newest is refused by name, not uploaded", 1060500, "beta",
+     { "production" => [1070000], "beta" => [], "internal" => [] }, "beta", :refuse, "production's newest 1070000"],
+    ["an internal RC below production's newest is refused too", 1060500, "internal",
+     { "production" => [1070000], "beta" => [], "internal" => [] }, "internal", :refuse, "production's newest 1070000"],
+    ["an RC already on its own track is a noop", 1080001, "beta",
+     { "production" => [1070000], "beta" => [1080001], "internal" => [] }, "beta", :noop, nil],
+    ["a beta RC below beta's newest is refused on beta even when internal is higher", 1080001, "beta",
+     { "production" => [1070000], "beta" => [1080002], "internal" => [1090001] }, "beta", :refuse, "beta's newest 1080002"],
+  ].freeze
+
+  def test_rc_on_its_own_track_table
+    RC_ON_OWN_TRACK.each do |name, candidate, stage, state, track, action, fragment|
+      r = PlayTarget.decide(candidate: candidate, branch: "release", stage: stage, track_codes: state)
+      assert_equal [track, action], [r[:track], r[:action]], name
+      assert_includes r[:reason], fragment, name if fragment
+    end
+  end
+
+  def test_a_refused_rc_names_the_track_it_was_placed_on
+    r = PlayTarget.decide(candidate: 1060500, branch: "release", stage: "beta",
+                          track_codes: { "production" => [1070000], "beta" => [], "internal" => [] })
+    assert_equal "beta", r[:track]
+    assert_includes r[:reason], "needs a person"
+  end
 end
