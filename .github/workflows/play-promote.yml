@@ -5,6 +5,7 @@ name: Play promote
 # (release.yml) and play-rollout-ramp.yml raises the fraction daily.
 #
 #   promote  internal → production at a fraction (release.yml does this itself)
+#            (manual actions that change production wait for the production environment's approval, #1545)
 #   rollout  set the production fraction by hand
 #   halt     stop a staged rollout; the daily ramp leaves it alone from then on
 #   resume   restart a halted rollout at the fraction it stopped at
@@ -51,7 +52,73 @@ permissions:
   contents: read
 
 jobs:
-  promote:
+  # Manual actions that change Google Play's production track wait for the `production` environment's required
+  # reviewers (#1545). The routine release paths (release.yml, the Sunday step, the daily ramp) never run here.
+  promote-production:
+    if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      # Downloads the candidate's AAB from its run (upload with run_id).
+      actions: read
+      # A production upload that replaces a staged release records it on that release's issue before the change
+      # (the upload lane's mark-superseding). Only the job-level scope; the workflow keeps contents: read.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          bundler-cache: true
+
+      - name: Run fastlane
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
+          ACTION: ${{ inputs.action }}
+          FRACTION: ${{ inputs.fraction }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          TRACK: ${{ inputs.track }}
+          BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$ACTION" in
+            promote) bundle exec fastlane android promote "rollout:$FRACTION" ;;
+            rollout) bundle exec fastlane android rollout "fraction:$FRACTION" ;;
+            halt|resume) bundle exec fastlane android "$ACTION" ;;
+            upload)
+              [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$ ]] || { echo "::error::upload needs a candidate tag, vX.Y.Z-rcN (got '$TAG')"; exit 1; }
+              mkdir -p artifacts
+              if [ -n "$RUN_ID" ]; then
+                gh run download "$RUN_ID" --name "muviss-android-$TAG" --dir artifacts
+              else
+                gh release download "$TAG" --pattern '*.aab' --dir artifacts
+              fi
+              # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
+              aabs=("$PWD"/artifacts/*.aab)
+              [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$TAG has ${#aabs[@]} AABs to upload; expected one"; exit 1; }
+              # The candidate's notes come from its own tag: develop has them only after the back-merge, so a fresh
+              # candidate dispatched from develop would fail the lane's notes check. Candidates already on Play never
+              # reach that check (a noop or a promote stages nothing).
+              git fetch --no-tags --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
+              scripts/release/candidate-notes.sh "$TAG"
+              # The lane records the release a production upload displaces before the upload, and
+              # finalizes it after (#1521): a rerun from any point finishes the supersede.
+              BY="${TAG%-rc*}"
+              RELEASE_TAG="$TAG" bundle exec fastlane android upload "track:$TRACK" "aab:${aabs[0]}" "rollout:$FRACTION" "branch:$BRANCH" "by:${BY#v}" listing:false
+              ;;
+          esac
+
+  # Halt, resume, and uploads to internal or beta: no environment, so no approval click.
+  promote-ungated:
+    if: inputs.action == 'halt' || inputs.action == 'resume' || (inputs.action == 'upload' && (inputs.track == 'internal' || inputs.track == 'beta'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -59,7 +126,7 @@ jobs:
       # Downloads the candidate's AAB from its run (upload with run_id).
       actions: read
       # A production upload that replaces a staged release records it on that release's issue before the change
-      # (the upload lane's mark-superseding). This job only; the workflow keeps contents: read.
+      # (the upload lane's mark-superseding). Only the job-level scope; the workflow keeps contents: read.
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

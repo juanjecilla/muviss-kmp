@@ -171,7 +171,7 @@ class HotfixPathTest < Minitest::Test
     assert_includes dispatch["action"]["options"], "upload"
     assert_equal %w[internal beta production], dispatch["track"]["options"]
     assert_equal "", dispatch["run_id"]["default"]
-    run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote")), "Run fastlane")["run"]
+    run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-ungated")), "Run fastlane")["run"]
     assert_includes run, "fastlane android upload \"track:$TRACK\""
     assert_includes run, "gh run download"
     assert_includes run, "gh release download"
@@ -419,7 +419,71 @@ class HotfixPathTest < Minitest::Test
   def test_the_promote_job_has_exactly_the_scopes_it_needs
     workflow = workflow("play-promote.yml")
     assert_equal({ "contents" => "read" }, workflow["permissions"], "the workflow-level scope stays read-only")
-    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" },
-                 workflow.dig("jobs", "promote", "permissions"))
+    %w[promote-production promote-ungated].each do |job|
+      assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" },
+                   workflow.dig("jobs", job, "permissions"), job)
+    end
+  end
+  # ---- the manual production gate (#1545) -----------------------------------------------------
+  # play-promote.yml runs a manual action in exactly one of two jobs: the production-gated job or the ungated one. The
+  # `if:` conditions are read here with the same operators GitHub accepts (==, !=, &&, ||, parentheses), so a
+  # combination that lands in neither or both fails the build, not a dispatch.
+  PLAY_PROMOTE_ACTIONS = %w[promote rollout halt resume upload].freeze
+  PLAY_PROMOTE_TRACKS = %w[internal beta production].freeze
+  PLAY_PROMOTE_GATED = {
+    %w[promote internal] => true, %w[promote beta] => true, %w[promote production] => true,
+    %w[rollout internal] => true, %w[rollout beta] => true, %w[rollout production] => true,
+    %w[upload production] => true,
+  }.freeze
+
+  def run_if(expr, action, track)
+    raise "unexpected if: #{expr}" unless expr.match?(/\A[\w\s.'=!&|()]+\z/)
+
+    eval(expr.gsub("inputs.action", action.inspect).gsub("inputs.track", track.inspect)) ? true : false
+  end
+
+  def jobs_for(workflow, action, track)
+    workflow["jobs"].select { |_, job| run_if(job["if"], action, track) }.keys
+  end
+
+  def test_every_manual_action_lands_in_exactly_one_job
+    workflow = workflow("play-promote.yml")
+    PLAY_PROMOTE_ACTIONS.product(PLAY_PROMOTE_TRACKS).each do |action, track|
+      landed = jobs_for(workflow, action, track)
+      assert_equal 1, landed.size, "#{action}/#{track} lands in #{landed.inspect}, expected exactly one job"
+      expected = PLAY_PROMOTE_GATED.fetch([action, track], false) ? "promote-production" : "promote-ungated"
+      assert_equal expected, landed.first, "#{action}/#{track}"
+    end
+  end
+
+  def test_the_gated_job_waits_for_the_production_environment_and_the_ungated_job_does_not
+    jobs = workflow("play-promote.yml")["jobs"]
+    assert_equal "production", jobs.fetch("promote-production")["environment"]
+    refute jobs.fetch("promote-ungated").key?("environment"), "the ungated job must not reference any environment"
+  end
+
+  def test_both_manual_jobs_have_identical_permissions_and_steps
+    jobs = workflow("play-promote.yml")["jobs"]
+    gated = jobs.fetch("promote-production")
+    ungated = jobs.fetch("promote-ungated")
+    expected = { "contents" => "read", "actions" => "read", "issues" => "write" }
+    assert_equal expected, gated["permissions"]
+    assert_equal expected, ungated["permissions"]
+    assert_equal gated["steps"], ungated["steps"], "the two jobs run the same steps"
+    assert_equal gated["runs-on"], ungated["runs-on"]
+  end
+
+  def test_the_manual_actions_share_one_concurrency_group_and_keep_the_workflow_read_only
+    workflow = workflow("play-promote.yml")
+    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, workflow["concurrency"])
+    assert_equal({ "contents" => "read" }, workflow["permissions"])
+  end
+
+  # The routine release paths are not gated (their approval is the owner's, or none): only play-promote.yml's gated
+  # job and release.yml's existing production job may name an environment.
+  def test_no_routine_release_workflow_gains_an_environment
+    %w[release-promote.yml release-train.yml release-forward.yml ship-release.yml release-rc.yml].each do |name|
+      refute_match(/^\s*environment:/, File.read(File.join(REPO, ".github/workflows", name)), "#{name} must stay automatic")
+    end
   end
 end
