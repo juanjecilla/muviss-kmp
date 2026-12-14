@@ -719,7 +719,9 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   device's library is **erased** if it belongs to the account being deleted. If it
   belongs to another account (signed in over and not yet resolved), nothing local
   is erased and the library keeps its owner (`DeletedOtherAccountsLibraryKept`):
-  that account can still sync and its unsent edits are not lost (#1372). The
+  that account can still sync and its unsent edits are not lost (#1372). Only the
+  last failure is cleared, so a session-expired notice does not outlive the
+  deleted sign-in. The
   erase goes through `AccountLocalDataEraser` — the same
   erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
   `accountDeletionBridgeModule` in `:app:shared`, the same join as
