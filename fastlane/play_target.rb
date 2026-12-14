@@ -71,6 +71,26 @@ module PlayTarget
     result(track, :upload, reason, fraction)
   end
 
+  # Whether the track already holds this exact code (#1520): a re-run or a second
+  # promotion asks again, and must not upload or promote the same code twice.
+  def already_on?(track_codes:, track:, code:)
+    Array(track_codes[track]).map { |c| Integer(c) }.include?(Integer(code))
+  end
+
+  # The promote lane's source decision (CodeRabbit round 1, #1531). Production already holding the candidate is a
+  # no-op, and it is checked first: a rerun must succeed after beta or internal have moved on. Otherwise the candidate
+  # comes from beta, or from internal when the caller allows it and internal's latest is that exact code; anything
+  # else is refused. Without a code there is nothing to check, so the source is beta as before.
+  def promotion_plan(expected:, production_codes:, beta_latest:, internal_latest:, allow_internal:)
+    return { action: :promote, source: "beta" } if expected.nil?
+    return { action: :noop } if already_on?(track_codes: { "production" => production_codes }, track: "production", code: expected)
+    return { action: :promote, source: "beta" } if beta_latest == expected
+    return { action: :promote, source: "internal" } if allow_internal && internal_latest == expected
+
+    shown = allow_internal && internal_latest ? ", internal's is #{internal_latest}" : ""
+    { action: :refuse, reason: "Beta track's latest is #{beta_latest.inspect}#{shown}, but the approved RC is #{expected}" }
+  end
+
   def resolve_track(branch:, stage:, override:)
     if override && override != "auto"
       raise ArgumentError, "unknown track #{override.inspect}" unless TRACKS.include?(override)
