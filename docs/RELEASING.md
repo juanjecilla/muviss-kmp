@@ -336,9 +336,9 @@ the schedule, the gates and where a fix goes.
 | `ci.yml` | PRs into `develop`/`main`; pushes to `develop`, `main`, `release/**`, `hotfix/**` | build, tests, desktop, iOS, build-logic tests (versionCode) |
 | `pr-guards.yml` | PRs into `develop`/`main`, incl. retitle/relabel | `main-source-guard`, `release-notes-guard`, `landing-guard`, release tooling tests |
 | `release-train.yml` | nightly 23:00 UTC; the cut acts on `RELEASE_TRAIN_DAY` (default `1`, Monday), judged from the scheduled time, not the start (#714); dispatch | cut `release/<next>` if `develop` has new commits and no version is still in internal; create its milestone and "Release X.Y.Z" issue. The `mergeability` job runs every night, after the cut: each live release branch is merged onto main in memory, and a conflict git cannot resolve raises `release-blocker` (#713) |
-| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, build (`android-release-build.yml`), Play internal, pre-release |
+| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, choose its Play track (`release_promote.rb rc-track`), build (`android-release-build.yml`), upload to that track (none for a hotfix), record the track on the release issue, pre-release |
 | `release-promote.yml` | Sunday 10:00 UTC; dispatch (`dry_run` defaults on) | every gate, then internal → beta, or merge beta's release PR into `main` as the App and promote beta → production (20%). A merge GitHub refuses over `CHANGELOG.md` alone is resolved by the union of both sides and pushed as the App (#712) |
-| `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%), desktop installers, GitHub Release, back-merge PR |
+| `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%; a hotfix goes to production at the staged fraction or 100%, from its pre-release), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
@@ -481,6 +481,132 @@ the schedule, the gates and where a fix goes.
   `release.yml` promotes the RC built from the branch head, which does not contain
   them. That gap is tracked in a follow-up issue; nothing here gates it.
 
+### The track a candidate goes to (#1519)
+
+Each candidate is uploaded to the track its version's stage calls for, and the
+release issue records where it reached (`rc_track`), once the upload succeeded:
+
+- a `release/*` candidate in the internal stage goes to **internal**;
+- a fix to a version already in the beta stage goes to **beta**, and the beta
+  week is not reset by it;
+- a hotfix is **not uploaded when pushed**: its merge sends the AAB to
+  production (see below);
+- a version with no release issue goes to internal (as before).
+
+The Sunday beta step reads the record: a candidate recorded on beta is already
+where that step puts it, so the step is a no-op and the beta week starts then.
+Production still checks that beta carries the candidate before it merges (#349).
+
+### Hotfixes go straight to production (ADR 0030)
+
+A `hotfix/X.Y.Z` candidate never visits Play's internal track or open beta.
+Play refuses an upload whose versionCode is below the newest one already on
+the track it goes to ("does not allow any existing users to upgrade"). Internal
+held 1.9.0-rc1 (1090001) when the 1.7.1 and 1.8.0 candidates were refused there,
+so a hotfix cut now could never reach users through internal.
+
+- **Candidates.** `release-rc.yml` tags, builds and publishes the pre-release for
+  a `hotfix/*` push, but skips the internal upload. iOS is unchanged.
+- **Merging.** Merging `hotfix/X.Y.Z` into `main` runs `release.yml`'s promote
+  job. It downloads the candidate's AAB from its pre-release (never rebuilt) and
+  runs `fastlane android upload track:production branch:hotfix`.
+  `PlayTarget.decide` (`fastlane/play_target.rb`) refuses before the upload if
+  production holds a higher code, and does nothing if production already holds
+  this one (a re-run). The release notes ride with the upload; listing and
+  screenshots stay on the internal lane.
+- **Other tracks.** `fastlane android upload track:<internal|beta|production>`
+  places a candidate on any track, with the same check. Play allows one
+  versionCode per app across every track, so a code already on another track is
+  not uploaded again: the lane promotes it from the track that holds it
+  (`PlayTarget`'s `:promote`). Overriding to a track that a newer code shadows
+  fails with the named track and code, not Play's error. (That the rule holds
+  across tracks as Google documents it is still to be confirmed live, #1522.)
+- **The fraction** (owner decision, 2026-12-12). If production has a release
+  staged (in progress or halted), the hotfix replaces it and goes out at that
+  release's fraction, so 1.8.1 arriving during 1.8.0 at 50% goes out at 50%.
+  With nothing staged, it ships at 100%. A hotfix whose code is below the
+  newest on production is refused whatever is staged. The fraction argument
+  of `upload` applies to release promotions only.
+- **A fix on beta does not reset the beta week.** The Sunday step still counts
+  beta from the original beta step. The release issue does not yet record a fix
+  RC's beta placement: that lands with per-track recording (#1530).
+- **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
+  `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
+  `release_promote.rb` records nothing for it.
+- **A hotfix replaces a staged release.** When production has a release staged,
+  the hotfix takes it over at that release's fraction. The supersede is a small
+  state machine, below; the lane runs it around every production change.
+- **A candidate at 20% is replaced** when the next version's Sunday step promotes
+  beta to production. The fix must be forward-merged into every newer
+  `release/*` branch before then (`release-forward.yml`, #573); an open forward
+  PR holds that version's promotion.
+
+#### The supersede state machine (CodeRabbit round 3, #1518)
+
+A production change (a hotfix upload, a promotion to production) can take over
+a staged release. Each displaced release's issue marker moves through these
+states. Every trigger is re-runnable, and each one observes only what it names.
+
+Both lanes write these marks: `upload` (a hotfix or a track change) and
+`promote` (the Sunday step, or `release.yml`, moving beta to production while
+an older release is still staged). A promotion displaces a staged release only
+when the caller names its code, since Supply otherwise picks the source by
+status; a promotion without a code therefore writes no mark. That gap is #1540.
+
+| State | Marker on the displaced release's issue | Reached by | Holds until |
+|---|---|---|---|
+| S0 staged | stage `production`, no `superseding` | the Sunday step or a hotfix | a production change is about to run |
+| S1 marked | `superseding: {by, code}`, stage unchanged | `mark-superseding`, **before** the change | Play lists `code` on production (S2), or it never does |
+| S2 confirmed | as S1; Play lists `code` on production | the change happened | `finalize-superseded` runs |
+| S3 done | stage `done`, `superseded_by`; issue closed (or open while iOS is still ramping) | `finalize-superseded` → `record_superseded` | nothing: a rerun closes an open issue and does nothing else |
+
+The triggers:
+
+- **`mark-superseding X BY CODE`** (the lane, before the change; not for a
+  no-op or a refusal). It observes the marker: an issue with no readable marker
+  fails the command, so the change never goes ahead with no recoverable identity.
+  Writing the same mark again changes nothing. Not written under `SUPPLY_VALIDATE_ONLY`.
+- **`finalize-superseded CODES`** (the lane, before a production change, to
+  reconcile what is already confirmed, and after it, with the codes Play lists on
+  production when it re-reads them). A run under `SUPPLY_VALIDATE_ONLY` writes no
+  mark and finalizes nothing, since it publishes nothing. It observes Play, not the marker's history: a
+  mark is finalized only when its own `code` is listed on production. So a
+  change that failed before it reached Play stays at S1, and a later change never
+  finishes a mark for a change that did not happen.
+- **`record_superseded`** (from finalize). It observes the issue's end state, not
+  just the stage: DONE with the issue still open, and not held for iOS, is a close
+  that did not land, so the next finalize closes it.
+
+Known limit: a mark whose post-change read failed stays pending while its code is
+still listed on production. Nothing reads production between releases, so it is
+finished by the next production change (an upload or a promotion, which both
+reconcile before they change anything), not by the clock. Until then the
+displaced release's issue stays open (#1544).
+
+Kill points, and what a rerun does from each:
+
+1. Killed before the mark: nothing changed. The next run plans the change again.
+2. Killed after the mark, before the change: S1. A rerun marks the same code
+   again (no-op), then makes the change.
+3. Killed after the change, before finalize: S2. The next run's first finalize
+   (or the noop path) reaches S3.
+4. Killed after the save to DONE, before the close: S3 with the issue open. The
+   next finalize closes it.
+5. Killed between the mark of an earlier change and a later one: each mark is
+   finalized by its own code, so a later change cannot finish or lose an earlier
+   one.
+
+Limits (documented, with issues): a mark whose change never reached Play stays
+S1 until someone removes it by hand (#1528); a comment lost after the save to DONE
+is not reposted (#1529); the track a candidate uploads to is read at tag time, so
+a stage that moves between tag and upload can misplace it (#1527); whether Play
+still lists a long-superseded release on the production track is not confirmed
+live (#1522).
+
+The branch needs this change before its next candidate: a branch cut earlier
+keeps the old `release-rc.yml`, which still uploads to internal. Merge the change
+into `hotfix/X.Y.Z` (a PR into that branch) so the next candidate is built with it.
+
 ### A release branch conflicts with main
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
@@ -569,7 +695,8 @@ checks the beta track before it waits, so the missed promotion fails early.
   without running a job, and nothing else says so. Both schedules stay: the ramp runs
   daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
   `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
-  that were cancelled before any job began, and posts one comment per run on every open
+  that were cancelled before their production step began (for release.yml, its promote
+  job: a merge's promotion can be replaced after its tag job ran), and posts one comment per run on every open
   "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
   and its link. **Nothing re-dispatches it:** a person decides whether the step is still
   due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
@@ -1412,6 +1539,25 @@ and the regenerate command. The comparison lives in build-logic's
 Not covered by licensee, so not in the list (#825): the npm packages the web
 bundle ships (`sql.js` and the SQLDelight worker), and any iOS framework pulled
 in through SPM or CocoaPods (Sentry's Cocoa SDK, for one).
+
+**Not Maven (#825).** licensee reads Maven artifacts only, so the runtime
+dependencies it cannot see are checked by the same task, against what the build
+declares. The npm packages each web target ships are the `dependencies` of the
+package.json Kotlin/JS generates for `:app:webApp` (`build/js` and
+`build/wasm`), closed over the checked-in `kotlin-js-store/yarn.lock` and
+`kotlin-js-store/wasm/yarn.lock`; a lock entry's own version is what counts, not
+the range that names it. Sentry's browser SDK is the version in
+`SENTRY_BROWSER_SDK_VERSION` (the CDN bundle `WebCrashBackend` loads), and the
+iOS native SDK is `sentryCocoa` in `gradle/libs.versions.toml`. The app has no
+Swift Package Manager or CocoaPods dependencies. Their entries are hand-written
+in the tail of `OssLicenses.kt`, with the version in the artifact id
+(`npm:sql.js@1.17.0`). A new or bumped package fails `verifyOssLicenses` until
+an entry says it, and an entry whose package no longer ships is stale. The
+check cannot fetch a licence, so read it from the package itself (its
+package.json and LICENSE, or the tag in the repository) when writing the entry.
+A licence outside Apache-2.0, MIT and BSD-3-Clause fails the check, and a
+package that needs one is a decision for the owner, not a silent entry. The
+decisions live in build-logic's `OssNonMavenLicenses` (unit-tested there).
 
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth
