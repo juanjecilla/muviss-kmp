@@ -36,6 +36,22 @@ internal fun syncUntilClaimEpochMs(accessToken: String): Long? {
 /** An ISO-8601 instant — `2026-11-09T00:16:15Z` from the hook, `2026-11-09T00:16:15.289+00:00` from PostgREST — as epoch milliseconds, or null. */
 internal fun parseInstantEpochMs(raw: String): Long? = runCatching { Instant.parse(raw).toEpochMilliseconds() }.getOrNull()
 
+private val httpDateMonths = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+/**
+ * An RFC 9110 HTTP-date (`Tue, 15 Nov 1994 08:12:31 GMT`, the `Date` response header) as epoch milliseconds, or
+ * null. Whole seconds, as the header has them. Only the IMF-fixdate form is read: that is what Supabase sends.
+ */
+internal fun parseHttpDateEpochMs(raw: String): Long? {
+    val parts = raw.trim().split(' ').filter { it.isNotEmpty() }
+    if (parts.size != 6 || parts[5] != "GMT") return null
+    val day = parts[1].toIntOrNull() ?: return null
+    val month = httpDateMonths.indexOf(parts[2]).takeIf { it >= 0 } ?: return null
+    val year = parts[3].toIntOrNull() ?: return null
+    val iso = "${year.toString().padStart(4, '0')}-${(month + 1).toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}T${parts[4]}Z"
+    return parseInstantEpochMs(iso)
+}
+
 /** JWT segments are base64url with the padding stripped (RFC 7515 §2); tolerate it being present anyway. */
 private val jwtSegment = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
 

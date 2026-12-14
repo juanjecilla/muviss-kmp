@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncDeletionCleanupException
 import com.codingpit.muviss.core.sync.SyncFailureReason
 import com.codingpit.muviss.core.sync.SyncSession
+import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.testing.FakeClock
@@ -598,6 +599,55 @@ class SupabaseSyncBackendTest {
         val cleanup = assertIs<SyncDeletionCleanupException>(failure)
         assertIs<IllegalStateException>(cleanup.cause)
         assertNull(backend.session.first(), "the running process is signed out whatever the store did")
+    }
+
+    @Test
+    fun a_device_clock_behind_the_server_does_not_read_an_expired_grant_as_live() = runTest {
+        // #1236: the claim ends at 10 s by the server's clock. The device is at 5 s, where it still looks live, and
+        // the server, whose Date header says 12 s, has already refused it. The grant is read on the server's clock.
+        val token = FakeSupabaseServer.accessToken("user-1", syncUntil = "1970-01-01T00:00:10Z")
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null).copy(accessToken = token))
+        val (backend, _) = backend(store, FakeClock(5_000L)) {
+            respond(
+                "[]",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Date to listOf("Thu, 01 Jan 1970 00:00:12 GMT")),
+            )
+        }
+        assertEquals(10_000L, backend.syncGrantedUntil(), "before any response the device's own clock is all there is")
+
+        backend.pull(emptyMap(), accountId = "user-1") {}
+
+        assertFalse(backend.syncGrantedUntil()!! > 5_000L, "the server's 12 s is past the claim's 10 s, whatever the device says")
+    }
+
+    @Test
+    fun a_retry_after_a_lost_response_finds_the_account_gone_and_erases_the_session() = runTest {
+        // #1242: the first call deleted the account and its answer was lost. The retry's token is still live but its user
+        // is gone, which the function reports as 410: that is a confirmed deletion, not an expired session.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val (backend, _) = backend(store, FakeClock(1_000L)) {
+            respond("""{"error":"account already deleted"}""", HttpStatusCode.Gone, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+
+        assertTrue(backend.deleteAccount("user-1").isSuccess)
+        assertNull(backend.session.first())
+        assertTrue(store.cleared)
+    }
+
+    @Test
+    fun an_expired_session_the_server_refuses_erases_nothing_and_reports_a_failure() = runTest {
+        // The same refusal from the function, but the token is no longer valid and its renewal is rejected too.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
+            if (request.url.encodedPath.endsWith("/auth/v1/token")) {
+                respond("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respond("""{"error":"invalid session"}""", HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+
+        assertIs<SyncSessionExpiredException>(backend.deleteAccount("user-1").exceptionOrNull())
     }
 
     @Test

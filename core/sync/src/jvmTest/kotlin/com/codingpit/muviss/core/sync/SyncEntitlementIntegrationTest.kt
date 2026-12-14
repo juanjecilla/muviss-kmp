@@ -85,6 +85,24 @@ class SyncEntitlementIntegrationTest {
         assertEquals(listOf("tmdb:movie:603"), server.rows("collection_entry", "alice").map { it.getValue("media_id").toString().trim('"') }, "a lapse read-locks the account; it purges nothing (ADR 0019)")
     }
 
+    @Test
+    fun a_device_clock_behind_the_server_does_not_count_a_lapsed_grant_as_live() = runTest {
+        // #1236: the claim ends at 10 s by the server's clock. The device is at 5 s, where the grant still looks live,
+        // and the server is at 12 s, where it is over and refuses the push. The cycle is not entitled, and nothing is recorded.
+        val token = FakeSupabaseServer.accessToken("bob", syncUntil = "1970-01-01T00:00:10Z")
+        val device = TestDevice(server, userId = "bob", startMillis = 5_000L)
+        server.signUp("bob", accessToken = token)
+        device.sessionStore.save(sessionFor("bob", accessToken = token))
+        device.saveEntry("tmdb:movie:603")
+        serverNow = 12_000L
+
+        val outcome = device.sync()
+
+        assertEquals(SyncOutcome.NotEntitled, outcome)
+        assertNull(lastSyncedAt(device), "a cycle the server refused must not read as one that synced")
+        assertNull(state(device)?.lastOutcome, "the paywall is not a failure")
+    }
+
     // --- 403 / 42501 -------------------------------------------------------
 
     @Test
@@ -269,6 +287,8 @@ class SyncEntitlementIntegrationTest {
     @Test
     fun refreshing_the_session_picks_up_a_grant_the_old_token_predates() = runTest {
         val device = TestDevice(server, entitled = false)
+        // One clock for both ends: the claim is read on the server's time, so a device on another one would read it shifted.
+        serverNow = device.clock.nowEpochMs()
         assertNull(device.backend.syncGrantedUntil())
         server.grantEntitlement("alice")
 

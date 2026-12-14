@@ -120,6 +120,9 @@ interface SyncBackend {
      * "nothing new"). [SyncEngine] asks this before a cycle so neither of those
      * ever reads as a successful sync. A backend with no server-side gate
      * returns [Long.MAX_VALUE] for any session.
+     *
+     * The end is in **this device's** clock (#1236): the server decides the
+     * grant by its own, so a backend corrects the claim by the server's offset.
      */
     suspend fun syncGrantedUntil(): Long?
 
