@@ -165,6 +165,38 @@ class HotfixPathTest < Minitest::Test
     assert_includes lane, 'track: "internal"'
     assert_includes lane, "check-listing"
   end
+
+  def test_play_promote_has_an_upload_action_that_goes_through_the_upload_lane
+    dispatch = workflow("play-promote.yml").dig(true, "workflow_dispatch", "inputs")
+    assert_includes dispatch["action"]["options"], "upload"
+    assert_equal %w[internal beta production], dispatch["track"]["options"]
+    assert_equal "", dispatch["run_id"]["default"]
+    run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote")), "Run fastlane")["run"]
+    assert_includes run, "fastlane android upload \"track:$TRACK\""
+    assert_includes run, "gh run download"
+    assert_includes run, "gh release download"
+    assert_includes run, "muviss-android-$TAG"
+    # Fastlane lanes run under fastlane/: the AAB is absolute (#1518 review).
+    assert_includes run, %(aabs=("$PWD"/artifacts/*.aab))
+    refute_includes run, "aabs=(artifacts/*.aab)"
+    # The supersede belongs to the lane (mark before, finalize after), not to a result file.
+    refute_includes run, "REPLACED"
+    refute_includes run, "record-superseded"
+    assert_includes run, %(by:${BY#v})
+  end
+
+  def test_the_promote_and_beta_lanes_are_idempotent
+    fastfile = File.read(File.join(REPO, "fastlane/Fastfile"))
+    beta = fastfile[/  lane :beta do \|options\|.*?\n  end\n/m]
+    promote = fastfile[/  lane :promote do \|options\|.*?\n  end\n/m]
+    assert_includes beta, "PlayTarget.already_on?"
+    assert_includes beta, "nothing to promote"
+    # The production check decides before any source track is required (CodeRabbit round 1, #1531): the plan is
+    # PlayTarget.promotion_plan, and it reads production before the lane refuses for a missing source.
+    assert_includes promote, "plan = PlayTarget.promotion_plan("
+    assert_operator promote.index('google_play_track_version_codes(track: "production"'), :<, promote.index("plan = PlayTarget.promotion_plan(")
+  end
+
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for
   # it, and the finalize after a change must use what Play lists then, not the candidate's code.
   def test_the_upload_lane_writes_no_supersede_under_validate_only_and_reads_production_after_the_change
@@ -203,7 +235,7 @@ class HotfixPathTest < Minitest::Test
     finalize_at = lane.rindex('release_promote("finalize-superseded"') # the last finalize is the one after the change
     refute_nil finalize_at, "promote never finalizes a confirmed mark"
     assert finalize_at > upload_at, "finalize reads production after the change"
-    read_at = lane.rindex('google_play_track_version_codes(track: "production"')
+    read_at = lane.rindex('google_play_track_version_codes(track: "production"') # the last read is the one after the change
     refute_nil read_at, "finalize reads the production codes Play lists"
     assert read_at < finalize_at && read_at > upload_at, "the codes are read after the change, then finalized"
   end
@@ -280,7 +312,7 @@ class HotfixPathTest < Minitest::Test
     %w[beta promote].each do |name|
       lane = fastfile[/  lane :#{name} do.*?\n  end\n/m]
       assert lane, "the #{name} lane exists"
-      assert_includes lane, "version_code_opt = options[:version_code] ? { version_code: Integer(options[:version_code]) } : {}"
+      assert_match(/version_code_opt = .*\{ version_code: /, lane)
       assert_includes lane, "**version_code_opt,"
     end
   end
@@ -381,5 +413,13 @@ class HotfixPathTest < Minitest::Test
   def test_a_hotfix_pre_release_keeps_its_own_description
     notes = pre_release_notes(track: "none", hotfix: true)
     assert_includes notes, "a hotfix, not on Play's internal track"
+  end
+  # The supersede marks write the displaced release's issue, so the promote job needs issues: write. Pinned exactly, on
+  # that job only, so a later broadening fails here (token-scope widening, for the owner to confirm at merge).
+  def test_the_promote_job_has_exactly_the_scopes_it_needs
+    workflow = workflow("play-promote.yml")
+    assert_equal({ "contents" => "read" }, workflow["permissions"], "the workflow-level scope stays read-only")
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" },
+                 workflow.dig("jobs", "promote", "permissions"))
   end
 end

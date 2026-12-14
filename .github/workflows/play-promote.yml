@@ -8,18 +8,40 @@ name: Play promote
 #   rollout  set the production fraction by hand
 #   halt     stop a staged rollout; the daily ramp leaves it alone from then on
 #   resume   restart a halted rollout at the fraction it stopped at
+#   upload   put a candidate's AAB on a track (internal, beta or production) (#1520):
+#            the AAB comes from the candidate's pre-release, or from the run that
+#            built it (run_id). A candidate the track already holds is a no-op, and
+#            a candidate below the track's newest is refused before the upload.
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'promote = internal → production; rollout = set the fraction; halt / resume the staged rollout'
+        description: 'promote = internal → production; rollout = set the fraction; halt / resume the staged rollout; upload = put a candidate on a track'
         type: choice
-        options: [promote, rollout, halt, resume]
+        options: [promote, rollout, halt, resume, upload]
         default: promote
       fraction:
-        description: 'Rollout fraction in (0, 1]; 1 completes the rollout (ignored by halt/resume)'
+        description: 'Rollout fraction in (0, 1]; 1 completes the rollout (ignored by halt/resume; for upload, production only, and ignored for a hotfix)'
         type: string
         default: '0.2'
+      tag:
+        description: 'upload: the candidate tag, vX.Y.Z-rcN'
+        type: string
+        default: ''
+      run_id:
+        description: 'upload (optional): the release-rc run that built the candidate; without it the AAB comes from the candidate pre-release'
+        type: string
+        default: ''
+      track:
+        description: 'upload: the track to put the candidate on'
+        type: choice
+        options: [internal, beta, production]
+        default: internal
+      branch:
+        description: 'upload: release (a normal candidate) or hotfix (a hotfix: production takes a staged rollout over, otherwise 100%)'
+        type: choice
+        options: [release, hotfix]
+        default: release
 
 concurrency:
   group: play-promote
@@ -32,6 +54,13 @@ jobs:
   promote:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Downloads the candidate's AAB from its run (upload with run_id).
+      actions: read
+      # A production upload that replaces a staged release records it on that release's issue before the change
+      # (the upload lane's mark-superseding). This job only; the workflow keeps contents: read.
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,9 +77,36 @@ jobs:
           PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'draft' }}
           ACTION: ${{ inputs.action }}
           FRACTION: ${{ inputs.fraction }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          TRACK: ${{ inputs.track }}
+          BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           case "$ACTION" in
             promote) bundle exec fastlane android promote "rollout:$FRACTION" ;;
             rollout) bundle exec fastlane android rollout "fraction:$FRACTION" ;;
             halt|resume) bundle exec fastlane android "$ACTION" ;;
+            upload)
+              [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$ ]] || { echo "::error::upload needs a candidate tag, vX.Y.Z-rcN (got '$TAG')"; exit 1; }
+              mkdir -p artifacts
+              if [ -n "$RUN_ID" ]; then
+                gh run download "$RUN_ID" --name "muviss-android-$TAG" --dir artifacts
+              else
+                gh release download "$TAG" --pattern '*.aab' --dir artifacts
+              fi
+              # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
+              aabs=("$PWD"/artifacts/*.aab)
+              [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$TAG has ${#aabs[@]} AABs to upload; expected one"; exit 1; }
+              # The candidate's notes come from its own tag: develop has them only after the back-merge, so a fresh
+              # candidate dispatched from develop would fail the lane's notes check. Candidates already on Play never
+              # reach that check (a noop or a promote stages nothing).
+              git fetch --no-tags --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
+              scripts/release/candidate-notes.sh "$TAG"
+              # The lane records the release a production upload displaces before the upload, and
+              # finalizes it after (#1521): a rerun from any point finishes the supersede.
+              BY="${TAG%-rc*}"
+              RELEASE_TAG="$TAG" bundle exec fastlane android upload "track:$TRACK" "aab:${aabs[0]}" "rollout:$FRACTION" "branch:$BRANCH" "by:${BY#v}" listing:false
+              ;;
           esac

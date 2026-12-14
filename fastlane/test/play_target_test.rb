@@ -139,6 +139,21 @@ class PlayTargetTest < Minitest::Test
     assert_nil r[:fraction]
   end
 
+  def test_already_on_is_true_only_for_the_exact_code_on_that_track
+    codes = { "beta" => [1080001, 1080002], "production" => [1070000] }
+    assert PlayTarget.already_on?(track_codes: codes, track: "beta", code: 1080002)
+    assert PlayTarget.already_on?(track_codes: codes, track: "beta", code: "1080001")
+    refute PlayTarget.already_on?(track_codes: codes, track: "beta", code: 1080003)
+    refute PlayTarget.already_on?(track_codes: codes, track: "production", code: 1080002)
+    refute PlayTarget.already_on?(track_codes: {}, track: "internal", code: 1080002)
+  end
+
+  def test_a_second_upload_of_an_on_track_code_is_a_noop_not_an_upload
+    codes = { "production" => [1070102], "beta" => [], "internal" => [] }
+    r = PlayTarget.decide(candidate: 1070102, branch: "hotfix", track_codes: codes)
+    assert_equal :noop, r[:action]
+  end
+
   # CodeRabbit round 3 (#1518): Play allows one versionCode per app across all tracks. A fix RC already on internal
   # must be promoted to beta, not uploaded again (the upload would be refused as a reused code).
   def test_a_code_already_on_internal_is_promoted_to_beta_not_uploaded
@@ -167,5 +182,37 @@ class PlayTargetTest < Minitest::Test
     r = PlayTarget.decide(candidate: 1080002, branch: "release", stage: "internal", track_codes: state)
     assert_equal :upload, r[:action]
     assert_nil r[:from]
+  end
+  # The promote lane's source decision (CodeRabbit round 1, #1531): production holding the candidate is checked first.
+  def plan(expected:, production:, beta:, internal:, allow_internal: false)
+    PlayTarget.promotion_plan(expected: expected, production_codes: production, beta_latest: beta,
+                              internal_latest: internal, allow_internal: allow_internal)
+  end
+
+  def test_a_candidate_already_on_production_is_a_noop_even_after_beta_and_internal_moved_on
+    assert_equal({ action: :noop }, plan(expected: 1080002, production: [1080002], beta: 1090001, internal: 1090001, allow_internal: true))
+    assert_equal({ action: :noop }, plan(expected: 1080002, production: [1080002], beta: 1090001, internal: nil))
+  end
+
+  def test_a_candidate_on_beta_is_promoted_from_beta
+    assert_equal({ action: :promote, source: "beta" }, plan(expected: 1080002, production: [1080001], beta: 1080002, internal: nil))
+  end
+
+  def test_a_candidate_neither_on_production_nor_beta_is_refused_naming_both_tracks
+    result = plan(expected: 1080002, production: [1080001], beta: 1080001, internal: 1080002)
+    assert_equal :refuse, result[:action]
+    assert_includes result[:reason], "approved RC is 1080002"
+    assert_includes result[:reason], "Beta track's latest is 1080001"
+    refute_includes result[:reason], "internal's is", "internal is not a source unless allowed"
+  end
+
+  def test_internal_is_a_source_only_when_the_caller_allows_it
+    refused = plan(expected: 1080002, production: [], beta: 1080001, internal: 1080002, allow_internal: false)
+    assert_equal :refuse, refused[:action]
+    assert_equal({ action: :promote, source: "internal" }, plan(expected: 1080002, production: [], beta: 1080001, internal: 1080002, allow_internal: true))
+  end
+
+  def test_without_a_code_the_source_is_beta_and_nothing_is_checked
+    assert_equal({ action: :promote, source: "beta" }, plan(expected: nil, production: [], beta: nil, internal: nil))
   end
 end
