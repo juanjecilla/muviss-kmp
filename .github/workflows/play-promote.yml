@@ -44,21 +44,36 @@ on:
         options: [release, hotfix]
         default: release
 
-concurrency:
-  group: play-promote
-  cancel-in-progress: false
-
+# No workflow-level concurrency: it would hold the whole run, so a production run waiting for approval would hold
+# halt and resume too. Each work job takes the play-promote group itself, and only after its gate has passed.
 permissions:
   contents: read
 
 jobs:
   # Manual actions that change Google Play's production track wait for the `production` environment's required
-  # reviewers (#1545). The routine release paths (release.yml, the Sunday step, the daily ramp) never run here.
+  # reviewers (#1545). The approval is a job of its own, with no concurrency group, so a run waiting for it holds
+  # nothing: halt and resume and the daily ramp keep running. The work job below needs it, and takes the group.
+  approve-production:
+    if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Production approved
+        run: echo "The production environment approved this run."
+
+  # The production change. Shares the play-promote group with halt, resume and the daily ramp (the same staged
+  # release, one edit at a time), and never waits on the approval itself.
   promote-production:
+    needs: approve-production
     if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: production
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
     permissions:
       contents: read
       # Downloads the candidate's AAB from its run (upload with run_id).
@@ -121,6 +136,9 @@ jobs:
     if: inputs.action == 'halt' || inputs.action == 'resume' || (inputs.action == 'upload' && (inputs.track == 'internal' || inputs.track == 'beta'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
     permissions:
       contents: read
       # Downloads the candidate's AAB from its run (upload with run_id).

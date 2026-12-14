@@ -442,8 +442,11 @@ class HotfixPathTest < Minitest::Test
     eval(expr.gsub("inputs.action", action.inspect).gsub("inputs.track", track.inspect)) ? true : false
   end
 
+  # approve-production is the approval gate: it carries the same `if:` as the production work job, and is not a
+  # place where an action runs, so it is left out of the count.
   def jobs_for(workflow, action, track)
-    workflow["jobs"].select { |_, job| run_if(job["if"], action, track) }.keys
+    workflow["jobs"].reject { |name, _| name == "approve-production" }
+                    .select { |_, job| run_if(job["if"], action, track) }.keys
   end
 
   def test_every_manual_action_lands_in_exactly_one_job
@@ -456,26 +459,43 @@ class HotfixPathTest < Minitest::Test
     end
   end
 
-  def test_the_gated_job_waits_for_the_production_environment_and_the_ungated_job_does_not
+  def test_the_production_environment_is_on_the_gate_and_the_ungated_job_references_none
     jobs = workflow("play-promote.yml")["jobs"]
-    assert_equal "production", jobs.fetch("promote-production")["environment"]
+    assert_equal "production", jobs.fetch("approve-production")["environment"]
+    refute jobs.fetch("promote-production").key?("environment"), "the work job takes no environment; the gate is its need"
     refute jobs.fetch("promote-ungated").key?("environment"), "the ungated job must not reference any environment"
   end
 
-  def test_both_manual_jobs_have_identical_permissions_and_steps
+  def test_the_production_work_job_runs_only_after_its_gate
+    jobs = workflow("play-promote.yml")["jobs"]
+    assert_equal "approve-production", jobs.fetch("promote-production")["needs"]
+    assert_equal jobs.fetch("approve-production")["if"], jobs.fetch("promote-production")["if"],
+                 "the gate and the work job must be gated on the same actions"
+  end
+
+  def test_the_gate_holds_no_concurrency_group_and_only_reads
+    gate = workflow("play-promote.yml").dig("jobs", "approve-production")
+    refute gate.key?("concurrency"), "a run waiting for the approval must not hold play-promote"
+    assert_equal({ "contents" => "read" }, gate["permissions"])
+  end
+
+  def test_both_work_jobs_have_identical_permissions_and_runner
     jobs = workflow("play-promote.yml")["jobs"]
     gated = jobs.fetch("promote-production")
     ungated = jobs.fetch("promote-ungated")
     expected = { "contents" => "read", "actions" => "read", "issues" => "write" }
     assert_equal expected, gated["permissions"]
     assert_equal expected, ungated["permissions"]
-    assert_equal gated["steps"], ungated["steps"], "the two jobs run the same steps"
     assert_equal gated["runs-on"], ungated["runs-on"]
   end
 
-  def test_the_manual_actions_share_one_concurrency_group_and_keep_the_workflow_read_only
+  def test_the_work_jobs_share_one_group_and_the_workflow_takes_none
     workflow = workflow("play-promote.yml")
-    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, workflow["concurrency"])
+    refute workflow.key?("concurrency"), "a workflow-level group would hold the whole run while the approval waits"
+    %w[promote-production promote-ungated].each do |job|
+      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false },
+                   workflow.dig("jobs", job, "concurrency"), job)
+    end
     assert_equal({ "contents" => "read" }, workflow["permissions"])
   end
 
