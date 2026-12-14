@@ -1408,5 +1408,30 @@ print bad.empty? ? "yes" : bad.join("; ")' "$PROMOTE_WF")" "yes"
 # The Sunday recovery command must act: dry_run defaults to true, so a bare re-run only evaluates.
 expect_eq "RELEASING.md's Sunday recovery passes dry_run=false" "$(grep -c 'gh workflow run release-promote.yml -f dry_run=false' "$SCRIPTS/../../docs/RELEASING.md")" "1"
 
+# #1531 (CodeRabbit round 2): a fresh candidate dispatched from develop has no notes
+# in its checkout; they come from the candidate's own tag, and the tag wins.
+echo "candidate-notes.sh (#1531)"
+cn="$(new_repo)"
+commit "$cn" "chore: develop before the release"
+git -C "$cn" switch -q -c release/1.9.1; mkdir -p "$cn/fastlane/release-notes/v1.9.1"
+echo "Notes for 1.9.1." >"$cn/fastlane/release-notes/v1.9.1/en-US.txt"; git -C "$cn" add -A; commit "$cn" "chore(release): cut the 1.9.1 notes"
+git -C "$cn" tag v1.9.1-rc1; git -C "$cn" switch -q develop
+cn_run() { (cd "$cn" && "$SCRIPTS/candidate-notes.sh" "$@"); }
+expect_eq "a fresh candidate's notes are not on develop" "$(test -e "$cn/fastlane/release-notes/v1.9.1/en-US.txt" && echo yes || echo no)" "no"
+expect_eq "the tag's notes are written from the tag" "$(cn_run v1.9.1-rc1 >/dev/null && cat "$cn/fastlane/release-notes/v1.9.1/en-US.txt")" "Notes for 1.9.1."
+expect_eq "the script reports how many files it wrote" "$(cn_run v1.9.1-rc1)" "wrote 1 release-note file(s) from v1.9.1-rc1"
+echo "Stale develop copy." >"$cn/fastlane/release-notes/v1.9.1/en-US.txt"
+cn_run v1.9.1-rc1 >/dev/null
+expect_eq "a copy already in the checkout is overwritten by the tag's" "$(cat "$cn/fastlane/release-notes/v1.9.1/en-US.txt")" "Notes for 1.9.1."
+rm -rf "$cn/fastlane/release-notes/v1.9.1"
+git -C "$cn" tag v1.9.2-rc1 develop
+out="$(cn_run v1.9.2-rc1 2>&1)" && rc=0 || rc=$?
+expect_eq "a tag with no notes for its version fails" "$rc" "1"
+expect_eq "and says so" "$(tail -n 1 <<<"$out")" "v1.9.2-rc1 has no release notes under fastlane/release-notes/v1.9.2/"
+out="$(cn_run v1.9.1 2>&1)" && rc=0 || rc=$?
+expect_eq "a release tag (no rc) is refused as a candidate" "$rc" "2"
+out="$(cn_run v9.9.9-rc1 2>&1)" && rc=0 || rc=$?
+expect_eq "a candidate tag not in the clone fails" "$rc" "1"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

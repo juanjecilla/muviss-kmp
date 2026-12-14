@@ -99,6 +99,11 @@ jobs:
               # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
               aabs=("$PWD"/artifacts/*.aab)
               [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$TAG has ${#aabs[@]} AABs to upload; expected one"; exit 1; }
+              # The candidate's notes come from its own tag: develop has them only after the back-merge, so a fresh
+              # candidate dispatched from develop would fail the lane's notes check. Candidates already on Play never
+              # reach that check (a noop or a promote stages nothing).
+              git fetch --no-tags --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
+              scripts/release/candidate-notes.sh "$TAG"
               # The lane records the release a production upload displaces before the upload, and
               # finalizes it after (#1521): a rerun from any point finishes the supersede.
               BY="${TAG%-rc*}"
