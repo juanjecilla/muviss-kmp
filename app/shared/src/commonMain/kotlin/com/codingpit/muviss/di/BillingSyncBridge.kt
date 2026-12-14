@@ -59,9 +59,13 @@ internal class SyncBackendEntitlementSource(private val backend: SyncBackend) : 
 
     override val account: Flow<String?> = backend.session.map { it?.userId }
 
-    override suspend fun credentialsGrantUntil(): Long? = backend.syncGrantedUntil()
+    override suspend fun credentialsGrantUntil(): Long? = backend.session.first()?.userId?.let { backend.syncGrantedUntil(it) }
 
-    override suspend fun fetchRecord(): Result<EntitlementRecord?> = backend.fetchEntitlement().map { record -> record?.let { EntitlementRecord(it.active, it.expiresAtEpochMs) } }
+    override suspend fun fetchRecord(): Result<EntitlementRecord?> {
+        // Read for the account signed in now, so the answer is that account's whatever sign-in follows (#1415).
+        val me = backend.session.first()?.userId ?: return Result.success(null)
+        return backend.fetchEntitlement(me).map { record -> record?.let { EntitlementRecord(it.active, it.expiresAtEpochMs) } }
+    }
 
     override suspend fun refreshCredentials(): Result<Unit> = backend.refreshSession().map { }
 }

@@ -26,20 +26,21 @@ internal class SupabaseCompanionBackend(
     private val tokens: SupabaseTokenSource,
 ) : CompanionBackend {
 
-    override suspend fun push(changes: CompanionChangeSet): Result<Unit> = runCatching {
+    override suspend fun push(changes: CompanionChangeSet, accountId: String): Result<Unit> = runCatching {
         // Links before pool rows: a pool row addressed to someone this account
         // has not yet stated a link with is meaningless, and on a first sync the
         // two go out together.
-        pushRows(CompanionTable.LINK.wireName, changes.links, CompanionLinkChange.serializer())
-        pushRows(CompanionTable.POOL_ENTRY.wireName, changes.poolEntries, CompanionPoolEntryChange.serializer())
+        pushRows(CompanionTable.LINK.wireName, changes.links, CompanionLinkChange.serializer(), accountId)
+        pushRows(CompanionTable.POOL_ENTRY.wireName, changes.poolEntries, CompanionPoolEntryChange.serializer(), accountId)
     }
 
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
+        accountId: String,
         onPage: suspend (CompanionPage) -> Unit,
     ): Result<Unit> = runCatching {
-        drainTable(CompanionTable.LINK, after, CompanionLinkChange.serializer(), { CompanionChangeSet(links = it) }, onPage)
-        drainTable(CompanionTable.POOL_ENTRY, after, CompanionPoolEntryChange.serializer(), { CompanionChangeSet(poolEntries = it) }, onPage)
+        drainTable(CompanionTable.LINK, after, accountId, CompanionLinkChange.serializer(), { CompanionChangeSet(links = it) }, onPage)
+        drainTable(CompanionTable.POOL_ENTRY, after, accountId, CompanionPoolEntryChange.serializer(), { CompanionChangeSet(poolEntries = it) }, onPage)
     }
 
     /**
@@ -47,11 +48,11 @@ internal class SupabaseCompanionBackend(
      * server answers a push from a token without a live `sync_until` claim (ADR 0019), and the syncer
      * decides whether it is the paywall.
      */
-    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) {
+    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>, accountId: String) {
         if (rows.isEmpty()) return
         rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
             try {
-                tokens.withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
+                tokens.withAccessTokenOf(accountId) { token -> postgrest.upsert(table, token, chunk, serializer) }
             } catch (refused: SupabaseHttpException) {
                 if (refused.isRowLevelSecurityRefusal) throw SyncWriteRefusedException(refused)
                 throw refused
@@ -70,16 +71,18 @@ internal class SupabaseCompanionBackend(
      * arbitrary subset, and taking its highest `server_seq` as the cursor would
      * skip everything below it permanently.
      */
+    @Suppress("LongParameterList") // the table, its cursor, the account and the page sink are one pull's inputs; a holder would only rename them
     private suspend fun <T> drainTable(
         table: CompanionTable,
         after: Map<CompanionTable, SyncCursor>,
+        accountId: String,
         serializer: KSerializer<T>,
         wrap: (List<T>) -> CompanionChangeSet,
         onPage: suspend (CompanionPage) -> Unit,
     ) {
         var position = after[table]?.position ?: 0L
         while (true) {
-            val rows = tokens.withAccessToken { token ->
+            val rows = tokens.withAccessTokenOf(accountId) { token ->
                 postgrest.selectPage(table.wireName, token, position, PULL_PAGE_ROWS, serializer)
             }
             if (rows.isEmpty()) return

@@ -183,6 +183,7 @@ internal class FakeSyncBackend(
                 delivered++
             }
         }
+        onPulled()
         return Result.success(Unit)
     }
 
@@ -207,7 +208,11 @@ internal class FakeSyncBackend(
     var deletions = 0
         private set
 
-    override suspend fun syncGrantedUntil(): Long? = if (sessionState.value == null) null else grantedUntil
+    /** Runs after the pull's pages are delivered, so a test can sign another account in while the pull is still open (#1415). */
+    var onPulled: () -> Unit = {}
+
+    // Pinned like the real backend (#1415): another account's grant is not read for this one.
+    override suspend fun syncGrantedUntil(accountId: String): Long? = if (sessionState.value?.userId != accountId) null else grantedUntil
 
     override suspend fun refreshSession(): Result<SyncSession> {
         refreshes++
@@ -216,7 +221,7 @@ internal class FakeSyncBackend(
         return Result.success(checkNotNull(sessionState.value))
     }
 
-    override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = entitlementRecord
+    override suspend fun fetchEntitlement(accountId: String): Result<ServerEntitlement?> = entitlementRecord
 
     override suspend fun deleteAccount(accountId: String): Result<Unit> {
         deletions++

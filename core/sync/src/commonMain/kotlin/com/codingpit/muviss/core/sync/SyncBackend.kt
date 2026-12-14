@@ -123,8 +123,11 @@ interface SyncBackend {
      *
      * The end is in **this device's** clock (#1236): the server decides the
      * grant by its own, so a backend corrects the claim by the server's offset.
+     *
+     * Read for [accountId] only: null when another account is the one stored (#1415), so a
+     * caller that started for one account never judges another's grant.
      */
-    suspend fun syncGrantedUntil(): Long?
+    suspend fun syncGrantedUntil(accountId: String): Long?
 
     /**
      * Replaces the session's credentials with fresh ones, so that they carry
@@ -139,9 +142,9 @@ interface SyncBackend {
      * The server's own record of this account's sync entitlement, or null when
      * it has none (the account never paid). This is the mirror the store's
      * webhook writes, readable by its owner only — so a device that never sells
-     * (desktop) can still learn that its user paid on a phone.
+     * (desktop) can still learn that its user paid on a phone. Read for [accountId] only (#1415).
      */
-    suspend fun fetchEntitlement(): Result<ServerEntitlement?>
+    suspend fun fetchEntitlement(accountId: String): Result<ServerEntitlement?>
 
     /**
      * Deletes the signed-in **account** and everything the server holds for it,

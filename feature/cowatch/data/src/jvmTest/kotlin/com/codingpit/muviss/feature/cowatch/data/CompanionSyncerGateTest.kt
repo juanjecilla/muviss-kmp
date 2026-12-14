@@ -53,7 +53,7 @@ private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant:
     override val id = SyncBackendId.SUPABASE
     override val session: Flow<SyncSession?> = current
 
-    override suspend fun syncGrantedUntil(): Long? = grantedUntil
+    override suspend fun syncGrantedUntil(accountId: String): Long? = grantedUntil
 
     override suspend fun refreshSession(): Result<SyncSession> {
         refreshes++
@@ -68,7 +68,7 @@ private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant:
     override suspend fun signOut() = Unit
     override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> = error("not used by the syncer")
     override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = error("not used by the syncer")
-    override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = error("not used by the syncer")
+    override suspend fun fetchEntitlement(accountId: String): Result<ServerEntitlement?> = error("not used by the syncer")
     override suspend fun deleteAccount(accountId: String): Result<Unit> = error("not used by the syncer")
 }
 
@@ -84,7 +84,7 @@ private class ScriptedCompanionBackend(
     var pulls = 0
     val pushed = mutableListOf<CompanionChangeSet>()
 
-    override suspend fun push(changes: CompanionChangeSet): Result<Unit> {
+    override suspend fun push(changes: CompanionChangeSet, accountId: String): Result<Unit> {
         pushes++
         pushed += changes
         onPush()
@@ -94,6 +94,7 @@ private class ScriptedCompanionBackend(
 
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
+        accountId: String,
         onPage: suspend (CompanionPage) -> Unit,
     ): Result<Unit> {
         pulls++

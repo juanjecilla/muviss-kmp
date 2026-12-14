@@ -39,7 +39,7 @@ interface CompanionBackend {
      * (auth.uid() = user_id)` refuses anything else, which is what stops a
      * client forging a row as somebody else.
      */
-    suspend fun push(changes: CompanionChangeSet): Result<Unit>
+    suspend fun push(changes: CompanionChangeSet, accountId: String): Result<Unit>
 
     /**
      * Pages both tables from [after], handing each page to [onPage] as it
@@ -47,7 +47,7 @@ interface CompanionBackend {
      * back **empty**: a server-side `max_rows` truncates silently, so a short
      * page proves nothing (ADR 0020).
      */
-    suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<Unit>
+    suspend fun pull(after: Map<CompanionTable, SyncCursor>, accountId: String, onPage: suspend (CompanionPage) -> Unit): Result<Unit>
 }
 
 /** The two co-watch tables, paged independently, each with its own cursor. */

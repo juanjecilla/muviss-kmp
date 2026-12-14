@@ -168,7 +168,7 @@ class SyncEngine(
      * [SyncOutcome.NotSignedIn] / [SyncOutcome.NotEntitled]) having touched
      * neither the database nor the network.
      */
-    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
+    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome = serialised(trigger) { userId -> guarded(userId) { syncCycle(userId) } }
 
     /**
      * Where the last attempt stands, for the Profile status line: when this
@@ -213,10 +213,10 @@ class SyncEngine(
      * the library.
      */
     suspend fun resolveAccountChange(resolution: AccountChangeResolution): SyncOutcome = serialised(SyncTrigger.Manual, boundToCaller = true) { userId ->
-        guarded {
+        guarded(userId) {
             // Before either choice touches the library: Discard erases it and Merge marks it all for
             // upload, and neither may happen for a cycle the server will refuse (ADR 0019).
-            if (!serverWillAcceptSync()) return@guarded SyncOutcome.NotEntitled
+            if (!serverWillAcceptSync(userId)) return@guarded sessionMovedFrom(userId) ?: SyncOutcome.NotEntitled
             // Asked again after the renewal, which can wait on the network: Discard erases the library and
             // Merge marks it all for upload, and neither may follow a switch turned off meanwhile (#1158).
             if (!syncSwitch.isOn()) return@guarded SyncOutcome.Disabled
@@ -240,7 +240,7 @@ class SyncEngine(
      * Idempotent, and slow in proportion to the library.
      */
     suspend fun resyncEverything(): SyncOutcome = serialised(SyncTrigger.Manual) { userId ->
-        guarded {
+        guarded(userId) {
             syncCycle(userId) {
                 database.transaction {
                     changeLog.markAllDirty()
@@ -318,7 +318,7 @@ class SyncEngine(
      * stop, so swallowing it into a "failed" result both lies to the caller
      * and counts a user backing out as a sync failure.
      */
-    private suspend fun guarded(block: suspend () -> SyncOutcome): SyncOutcome = runCatching { block() }.getOrElse { failure ->
+    private suspend fun guarded(userId: String, block: suspend () -> SyncOutcome): SyncOutcome = runCatching { block() }.getOrElse { failure ->
         if (failure is CancellationException) throw failure
         // The backend sent nothing for another account (#1313): the cycle stops here, as a sign-in found before it started would.
         if (failure is SyncAccountChangedException) {
@@ -328,7 +328,7 @@ class SyncEngine(
         // carry no live grant (ADR 0019). The same refusal answers a write the
         // policy forbids for any other reason — a forged co-watch row is the
         // known one — and that stays a failure.
-        if (failure.isSyncWriteRefusal() && !credentialsGrantSync()) return@getOrElse SyncOutcome.NotEntitled
+        if (failure.isSyncWriteRefusal() && !credentialsGrantSync(userId)) return@getOrElse SyncOutcome.NotEntitled
         val reason = SyncFailureReason.classify(failure)
         val detail = failure.message ?: failure::class.simpleName ?: "Sync failed"
         recordFailure(reason, detail)
@@ -339,7 +339,7 @@ class SyncEngine(
         // Before anything, including adopting the account: a server that will
         // refuse every push and answer every pull with nothing must not be
         // talked to as though it were syncing (ADR 0019).
-        if (!serverWillAcceptSync()) return SyncOutcome.NotEntitled
+        if (!serverWillAcceptSync(userId)) return sessionMovedFrom(userId) ?: SyncOutcome.NotEntitled
         // Asked again after the renewal, which can wait on the network: nothing is adopted or pushed once
         // the switch is off (#1158).
         if (!syncSwitch.isOn()) return SyncOutcome.Disabled
@@ -395,7 +395,10 @@ class SyncEngine(
         // stay applied; what must not happen is "last synced" advancing over
         // a pull that could not see anything. Not renewed first: a renewal now
         // could grant again and hide that the pages above were read without one.
-        if (!credentialsGrantSync()) return SyncOutcome.NotEntitled
+        // Read for the cycle's account, and only after checking the stored session is still it: a sign-in during
+        // the pull must not have the grant of the account that signed in judged, nor a success recorded for this one.
+        sessionMovedFrom(userId)?.let { return it }
+        if (!credentialsGrantSync(userId)) return SyncOutcome.NotEntitled
 
         // "Last synced" answers "when did this device last complete a cycle",
         // and must advance even when the pull came back empty.
@@ -408,7 +411,7 @@ class SyncEngine(
     /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
     private suspend fun credentialsExpireSoon(): Boolean = backend.session.first()?.expiresAtEpochMs?.let { clock.nowEpochMs() >= it - RENEW_BEFORE_EXPIRY_MS } ?: false
 
-    private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
+    private suspend fun credentialsGrantSync(userId: String): Boolean = backend.syncGrantedUntil(userId)?.let { it > clock.nowEpochMs() } ?: false
 
     /**
      * Null while the session still belongs to [userId], the account this cycle started for. A renewal
@@ -433,12 +436,12 @@ class SyncEngine(
      * cycle's first request would renew them anyway, and a renewal without the
      * claim must be found here, before a discard or merge touches the library.
      */
-    private suspend fun serverWillAcceptSync(): Boolean {
+    private suspend fun serverWillAcceptSync(userId: String): Boolean {
         // Expiry first, grant last: a renewal landing between the two reads would otherwise pair the
         // old token's grant with the new token's expiry. Read last, the grant is the current token's.
-        if (!credentialsExpireSoon() && credentialsGrantSync()) return true
+        if (!credentialsExpireSoon() && credentialsGrantSync(userId)) return true
         backend.refreshSession().getOrThrow()
-        return credentialsGrantSync()
+        return credentialsGrantSync(userId)
     }
 
     /**
