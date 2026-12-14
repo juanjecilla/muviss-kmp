@@ -48,6 +48,16 @@ module PlayTarget
                     "versionCode #{code} is below #{track}'s newest #{newest}; Play refuses a lower code on #{track}")
     end
 
+    # A candidate for a line that is not production must be above production's newest too. Whether Play
+    # refuses a lower code on one track because another track holds a higher one is not established (the
+    # header), so the rule is kept conservative: a line behind production is refused by name, not uploaded.
+    production_newest = Array(track_codes["production"]).map { |c| Integer(c) }.max
+    if track != "production" && production_newest && code < production_newest
+      return result(track, :refuse,
+                    "versionCode #{code} is below production's newest #{production_newest}; a #{track} candidate " \
+                    "must be above what production has, so the line is behind production and needs a person")
+    end
+
     fraction = if track == "production" && branch == "hotfix"
                  production_staged || 1.0
                elsif track == "production"
