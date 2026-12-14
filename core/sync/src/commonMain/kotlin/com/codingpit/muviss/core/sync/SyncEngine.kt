@@ -500,7 +500,7 @@ class SyncEngine(
         val libraryIsRequesters = currentOwner() == requestedBy
         return backend.deleteAccount(requestedBy).fold(
             onSuccess = {
-                if (libraryIsRequesters) eraseAfterAccountDeleted() else AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
+                if (libraryIsRequesters) eraseAfterAccountDeleted() else keepOtherAccountsLibrary()
             },
             onFailure = { failure ->
                 if (failure is CancellationException) throw failure
@@ -526,6 +526,20 @@ class SyncEngine(
         if (erasure is CancellationException) throw erasure
         refreshWidgets()
         return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
+    }
+
+    /**
+     * The library belongs to an account that is still here, so nothing is erased. The deleted account's
+     * last failure can still go: a session-expired notice describes the sign-in that failed, and with the
+     * deleted session gone it would read as a sign-out nobody chose ([CoreSyncRepository] reads it so). The
+     * owner, the cursors and unsent edits are the other account's and stay exactly as they are.
+     */
+    private suspend fun keepOtherAccountsLibrary(): AccountDeletionOutcome {
+        withContext(NonCancellable) {
+            database.syncStateQueries.ensureRow()
+            database.syncStateQueries.clearFailure()
+        }
+        return AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
     }
 
     /**
