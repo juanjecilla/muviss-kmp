@@ -13,7 +13,7 @@ ADR 0025 gave each release a Monday cut, an internal RC, and a hand-merged PR in
 | Sunday (week 1) | production | `release/X.Y.Z` is merged into `main` (`release.yml` tags `vX.Y.Z`), and the same run promotes the beta release to production at 20%. The daily ramp takes it to 100%. |
 
 - **Up to three versions are in flight**, at most one per stage: on a Monday, one version is ramping in production, one is in beta, and the train cuts a new one for internal. The train no longer skips because a `release/*` branch exists; it skips only when `develop` has nothing new, or when a version is still sitting in internal (it was held, so the new cut would collide on that track).
-- **The production step is fully automatic.** The `production` environment approval is dropped from the scheduled path; the gates below and the crash-gated ramp are what stop a bad version. The manual brakes stay: `play-promote.yml` halts and resumes, and a `release-blocker` issue stops the next step.
+- **The production step is fully automatic.** The `production` environment approval is dropped from the scheduled path; the gates below and the crash-gated ramp are what stop a bad version. The manual brakes stay: `play-promote.yml` halts and resumes, and a `release-blocker` issue stops the next step. A manual dispatch that changes production (`promote`, `rollout`, `upload` to production) waits for the `production` environment's approval; halt, resume, and internal or beta uploads do not (#1545).
 
 **A promotion happens only when every gate passes.** The Sunday job checks each version due a step, and holds it (and says why on its release issue) if any of these fail:
 - an open issue or PR in the version's milestone labelled `release-blocker`;

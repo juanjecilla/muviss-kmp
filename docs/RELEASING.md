@@ -346,6 +346,10 @@ the schedule, the gates and where a fix goes.
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand); `upload` puts a candidate on a track (`tag`, optional `run_id`, `track`, `fraction`, `branch`), a no-op when the track already holds it (#1520) |
 
+A manual dispatch that changes production (`promote`, `rollout`, and `upload` with `track=production`) waits for the `production` environment's approval; `halt`, `resume`, and uploads to internal or beta do not (#1545). The routine release paths are not gated.
+
+The approval is its own job (`approve-production`) with no concurrency group, and the production change (`promote-production`) takes the `play-promote` group only after that approval passes. A run waiting for approval therefore holds nothing: a `halt` dispatched meanwhile runs at once, and the daily ramp is not blocked by it. Halt, resume, rollout and promote all edit the same staged production release, so they share `play-promote` and never overlap. GitHub keeps one pending run per group (see "A production run replaced before it started" above), so a `halt` queued behind a production change that is itself queued can cancel a `halt` that is waiting: dispatch it again when a halt shows as cancelled.
+
 ### Staged releases (ADR 0030)
 
 | When | Stage | What happens |
