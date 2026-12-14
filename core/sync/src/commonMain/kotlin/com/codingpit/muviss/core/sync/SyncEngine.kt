@@ -510,9 +510,13 @@ class SyncEngine(
      * The server has confirmed the deletion. The library is erased when it is the requester's, and the outcome
      * is not a success while either the erasure or the session clear failed: [sessionNotCleared] is the clear's
      * failure, if it had one.
+     *
+     * When the library is another account's it is kept, but the deleted account's last failure goes with the
+     * session: a session-expired notice describes the sign-in that failed, and with that session gone it would
+     * read as a sign-out nobody chose ([CoreSyncRepository] reads it so). Owner, cursors and unsent edits stay.
      */
     private suspend fun confirmedDeletion(libraryIsRequesters: Boolean, sessionNotCleared: Throwable?): AccountDeletionOutcome {
-        val erasure = if (libraryIsRequesters) eraseLibraryAfterAccountDeleted() else null
+        val erasure = if (libraryIsRequesters) eraseLibraryAfterAccountDeleted() else forgetObsoleteSessionExpiry()
         refreshWidgets()
         val notErased = erasure ?: sessionNotCleared
         return when {
@@ -520,6 +524,15 @@ class SyncEngine(
             libraryIsRequesters -> AccountDeletionOutcome.Deleted
             else -> AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
         }
+    }
+
+    /** Clears the last failure only, non-cancellably: the server has confirmed the deletion whatever the caller does. Returns null, as an erasure that did not fail does. */
+    private suspend fun forgetObsoleteSessionExpiry(): Throwable? {
+        withContext(NonCancellable) {
+            database.syncStateQueries.ensureRow()
+            database.syncStateQueries.clearFailure()
+        }
+        return null
     }
 
     /**
