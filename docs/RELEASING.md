@@ -774,7 +774,10 @@ checks the beta track before it waits, so the missed promotion fails early.
   it meanwhile opens no PR; this narrows the window in which two forwards of one fix can
   both open, it does not close it (#1561).
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
-    carrier. An open forward PR for that line is closed with a comment.
+    carrier. An open forward PR for that line is closed with a comment. Present
+    means the line has the fix's code, not that a candidate was built from it: if
+    that line's latest RC run failed before it published, rerun that run before
+    relying on the line (the rerun builds from the branch, which has the fix).
   - Not present: the forward opens (a conflict still opens it, empty, for a
     person), and the merged forward is a push to the release branch, so it is a
     new RC on that line's own track.
@@ -1117,6 +1120,22 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   waits for a person. Not yet run on a real bump.
 - **Forward PRs are covered only when they are the same change.** See
   **Forward PRs** below (#573).
+
+### Who does what (propagation, #1493)
+
+The routine flow is automatic. The one human gate is the `production` approval on
+`release.yml`. Everything else below is automatic, or a person is needed only
+where the table says so.
+
+| Event | Automatic | A person |
+|---|---|---|
+| A release or hotfix merged into `main` | `release.yml` ships a manual merge; its promotion waits on the `production` environment. The Sunday step's merge (labelled `auto-release`) is promoted by `release-promote.yml` with no environment, on the stage gates | Approves the `production` deployment for a manual merge, the only approval the routine flow needs; the Sunday path asks for none |
+| A push to `release/*` or `hotfix/*` | `release-rc.yml` builds the RC. A release still in internal or beta uploads it to **its own track** (beta stays beta, internal stays internal), refusing a candidate below its track's or production's newest by name. A hotfix, or a release already in production, gets a pre-release with no Play upload (track `none`) | Nothing |
+| A fix merged into `release/*` or `hotfix/*` | `release-forward.yml` forwards it; a line that already has it gets no PR and no RC; a clean forward that meets every criterion (see Forward PRs below) is approved and merged by `forward-auto.yml`, and its merge is a new RC on a release line (none on `develop`) | Nothing for a clean forward that meets the criteria; a person approves or resolves the rest |
+| A PR merged into `main` from another head (a production fix) | `release-forward.yml` forwards it to every open `release/*` line and `develop`, by the same presence rule. `forward-auto.yml` does not approve these: it approves only originals merged into a release or hotfix branch (#1559) | Approves and merges each clean forward |
+| A forward that conflicts | Opened, empty, and held (a forward into a release line holds its promotion) | Resolve it on its branch and merge it |
+| The back-merge of a shipped release | `release.yml` opens it; `back-merge-auto.yml` approves and merges it when it is untouched | A conflict on a non-notes path is resolved by hand, then merged with `ship-release`. Resolving the release-already-on-develop case is #1550 |
+| The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was replaced before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
 
 ### Forward PRs (#573)
 
