@@ -350,6 +350,27 @@ A manual dispatch that changes production (`promote`, `rollout`, and `upload` wi
 
 The approval is its own job (`approve-production`) with no concurrency group, and the production change (`promote-production`) takes the `play-promote` group only after that approval passes. A run waiting for approval therefore holds nothing: a `halt` dispatched meanwhile runs at once, and the daily ramp is not blocked by it. Halt, resume, rollout and promote all edit the same staged production release, so they share `play-promote` and never overlap. GitHub keeps one pending run per group (see "A production run replaced before it started" above), so a `halt` queued behind a production change that is itself queued can cancel a `halt` that is waiting: dispatch it again when a halt shows as cancelled.
 
+**Recheck after the approval (#1562).** A production change can wait for days, so the
+state the approver saw may be gone by the time it runs. Right after the dispatch, a
+read-only job (`snapshot-production`, no environment) records production: its staged
+release (the versionCodes, the status, the fraction) and the newest versionCode on the
+track. After the approval, the work job reads production again and runs
+`fastlane/production_guard.rb`, and it refuses the change, before anything is changed,
+when:
+
+- **halted**: the staged release is halted now and was not halted at the dispatch (a
+  release already halted when the dispatch ran is acted on as before; resume is the
+  separate action);
+- **replaced**: the staged release's versionCodes differ (another release was staged, or
+  the staged one completed and left the track), or the newest versionCode on production
+  differs.
+
+A change of the fraction alone, from the daily ramp, is not a replacement. A refusal
+names the reason and exits non-zero; dispatch the action again to act on the current
+state. Halt and resume are not rechecked: they are not gated, and the work job holds the
+`play-promote` group from the recheck to its end, so a halt cannot land between the
+check and the change.
+
 ### Staged releases (ADR 0030)
 
 | When | Stage | What happens |

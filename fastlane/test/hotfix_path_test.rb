@@ -431,6 +431,36 @@ class HotfixPathTest < Minitest::Test
     assert_includes run, '"$BASE_REF" == main && "$HEAD_REPO" == "$REPO" && ( "$HEAD_REF" == release/*'
   end
 
+  # #1562: after the approval the work job re-reads production and refuses the change if it was halted or replaced since
+  # the dispatch. The snapshot is read at dispatch, before the approval, by a job with no environment and no group.
+  def test_the_snapshot_is_read_at_dispatch_by_a_read_only_job_with_no_environment
+    jobs = workflow("play-promote.yml")["jobs"]
+    snap = jobs.fetch("snapshot-production")
+    refute snap.key?("environment"), "the snapshot runs before the approval, so it must not wait on the environment"
+    refute snap.key?("concurrency"), "a read holds no group"
+    assert_equal({ "contents" => "read" }, snap["permissions"])
+    assert_equal snap["if"], jobs.fetch("promote-production")["if"]
+    assert_equal "${{ steps.snapshot.outputs.state }}", snap.dig("outputs", "state")
+    assert_includes steps(snap).find { |s| s["id"] == "snapshot" }["run"], "production_state out:"
+  end
+
+  def test_the_work_job_refuses_a_changed_production_before_it_runs_fastlane
+    steps = steps(workflow("play-promote.yml").dig("jobs", "promote-production"))
+    recheck = steps.index { |s| s["name"] == "Recheck production since the dispatch" }
+    run = steps.index { |s| s["name"] == "Run fastlane" }
+    refute_nil recheck
+    assert recheck < run, "the recheck must run before the change"
+    step = steps[recheck]
+    assert_equal "${{ needs.snapshot-production.outputs.state }}", step.dig("env", "BEFORE")
+    assert_includes step["run"], "production_guard.rb check"
+    assert_includes step["run"], "production_state out:"
+  end
+
+  def test_the_ungated_job_has_no_recheck_and_no_snapshot
+    ungated = workflow("play-promote.yml").dig("jobs", "promote-ungated")
+    refute_match(/production_guard|production_state/, YAML.dump(ungated), "halt and resume are not rechecked")
+  end
+
   # ---- the manual production gate (#1545) -----------------------------------------------------
   # play-promote.yml runs a manual action in exactly one of two jobs: the production-gated job or the ungated one. The
   # `if:` conditions are read here with the same operators GitHub accepts (==, !=, &&, ||, parentheses), so a
@@ -452,7 +482,7 @@ class HotfixPathTest < Minitest::Test
   # approve-production is the approval gate: it carries the same `if:` as the production work job, and is not a
   # place where an action runs, so it is left out of the count.
   def jobs_for(workflow, action, track)
-    workflow["jobs"].reject { |name, _| name == "approve-production" }
+    workflow["jobs"].reject { |name, _| %w[approve-production snapshot-production].include?(name) }
                     .select { |_, job| run_if(job["if"], action, track) }.keys
   end
 
@@ -475,7 +505,7 @@ class HotfixPathTest < Minitest::Test
 
   def test_the_production_work_job_runs_only_after_its_gate
     jobs = workflow("play-promote.yml")["jobs"]
-    assert_equal "approve-production", jobs.fetch("promote-production")["needs"]
+    assert_equal %w[approve-production snapshot-production], jobs.fetch("promote-production")["needs"]
     assert_equal jobs.fetch("approve-production")["if"], jobs.fetch("promote-production")["if"],
                  "the gate and the work job must be gated on the same actions"
   end

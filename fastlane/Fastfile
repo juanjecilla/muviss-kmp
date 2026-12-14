@@ -13,6 +13,7 @@
 # (not a path), so CI never writes it to disk. The iOS lanes read the App Store
 # Connect API key from APP_STORE_CONNECT_KEY_ID / _ISSUER_ID / _KEY_P8 (contents).
 
+require "json"
 require "tmpdir"
 require_relative "play_rollout"
 require_relative "play_target"
@@ -484,7 +485,38 @@ platform :android do
     track = client.get_edit_track("production")
     client.abort_current_edit
     release = Array(track&.releases).find { |r| [PlayRollout::IN_PROGRESS, PlayRollout::HALTED].include?(r.status) }
-    release && { fraction: release.user_fraction, codes: Array(release.version_codes).map(&:to_i) }
+    release && { fraction: release.user_fraction, codes: Array(release.version_codes).map(&:to_i), status: release.status }
+  end
+
+  desc "Write production's state (its staged release, and the newest versionCode on it) to out:<file>; read-only"
+  lane :production_state do |options|
+    out = options[:out] || UI.user_error!("pass out:<file>")
+    File.write(out, JSON.generate(read_production_state))
+  end
+
+  # One read of the production track, with the edit aborted: the staged release (inProgress or halted, with its
+  # status and fraction) and the newest versionCode on the track. production_guard.rb compares two of these.
+  def read_production_state
+    require "supply"
+    Supply.config = FastlaneCore::Configuration.create(
+      Supply::Options.available_options,
+      package_name: CredentialsManager::AppfileConfig.try_fetch_value(:package_name),
+      json_key_data: json_key_data,
+    )
+    client = Supply::Client.make_from_config
+    client.begin_edit(package_name: Supply.config[:package_name])
+    track = client.get_edit_track("production")
+    client.abort_current_edit
+    releases = Array(track&.releases)
+    staged = releases.find { |r| [PlayRollout::IN_PROGRESS, PlayRollout::HALTED].include?(r.status) }
+    {
+      "newest" => releases.flat_map { |r| Array(r.version_codes).map(&:to_i) }.max,
+      "staged" => staged && {
+        "codes" => Array(staged.version_codes).map(&:to_i).sort,
+        "status" => staged.status,
+        "fraction" => staged.user_fraction,
+      },
+    }
   end
 
   # The versionCode of the completed (100%) production release, or nil.
