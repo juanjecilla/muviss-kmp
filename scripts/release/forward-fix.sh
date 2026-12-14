@@ -138,15 +138,41 @@ pick_args() {
   if [ "$parents" -gt 2 ]; then echo "-m 1"; fi
 }
 
-# True when the fix is already on origin/$target. Every path the fix changes, outside
-# the release-only notes, must have the same file mode and blob on the target (or be
-# absent there, for a deletion). The records are read NUL-separated from `git diff
-# --raw -z`, so a non-ASCII or otherwise quoted path is compared as the bytes it is. The
-# check fails closed: a lookup that fails, or a path the target does not have while the
-# fix adds or changes it, is not present. A fix that touches only notes is never
-# "present" here, because the notes rule (skip_other_version_notes) decides those.
+# The entry of PATH on origin/TARGET as "MODE BLOB", empty when the target lacks it. The
+# pathspec of ls-tree matches patterns, so only the entry whose name is exactly PATH counts,
+# and the records are read NUL-separated so a quoted or non-ASCII name is the name it is.
+# A failed lookup fails the call.
+target_entry() {
+  local target="$1" want="$2" tmp rec meta name mode blob found=""
+  tmp="$(mktemp)" || return 1
+  if ! git ls-tree -z "origin/$target" -- "$want" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    meta="${rec%%$'\t'*}"
+    name="${rec#*$'\t'}"
+    if [ "$name" = "$want" ]; then
+      read -r mode _ blob <<<"$meta"
+      found="$mode $blob"
+    fi
+  done <"$tmp"
+  rm -f "$tmp"
+  printf '%s' "$found"
+}
+
+# True when the fix is already on origin/$target. Every path the fix changes that the
+# target takes must have the same file mode and blob there (or be absent, for a
+# deletion). The release notes and changelog of another version than the target's
+# line are not the target's to take: they are dropped on that line (skip_other_version_notes),
+# so they do not count. A target line compares the notes of its own version; develop takes
+# every version's notes, so it compares them all. The records are read NUL-separated from
+# `git diff --raw -z`, so a non-ASCII or quoted path is compared as the bytes it is. The
+# check fails closed: a lookup that fails, or a path the fix adds or changes that the
+# target lacks, is not present. A fix whose only changes are other versions' notes has
+# nothing to compare, so it is never present.
 fix_present() {
-  local target="$1" sha="$2" records meta path m_new b_new have h_mode h_sha
+  local target="$1" sha="$2" records meta path m_new b_new have
   local counted=0 present=1
   records="$(mktemp)" || return 1
   if ! git diff --raw -z --no-renames --no-abbrev "$sha^1" "$sha" >"$records"; then
@@ -154,19 +180,18 @@ fix_present() {
     return 1
   fi
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-    [[ "$path" =~ ^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$) ]] && continue
+    if [[ "$path" =~ ^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$) ]]; then
+      [ "$target" = develop ] || [ "$(notes_version "$path")" = "${target#release/}" ] || continue
+    fi
     counted=$((counted + 1))
     # meta is ":<old mode> <new mode> <old blob> <new blob> <status>"
     read -r _ m_new _ b_new _ <<<"${meta#:}" || { present=0; break; }
-    have="$(git ls-tree "origin/$target" -- "$path" 2>/dev/null)" || { present=0; break; }
+    have="$(target_entry "$target" "$path")" || { present=0; break; }
     if [ "$m_new" = 000000 ]; then
       # A deletion is present when the target does not have the path.
       [ -z "$have" ] || { present=0; break; }
     else
-      # "<mode> <type> <blob><TAB><path>": the mode and the blob must both match.
-      [ -n "$have" ] || { present=0; break; }
-      read -r h_mode _ h_sha <<<"${have%%$'\t'*}"
-      [ "$h_mode" = "$m_new" ] && [ "$h_sha" = "$b_new" ] || { present=0; break; }
+      [ "$have" = "$m_new $b_new" ] || { present=0; break; }
     fi
   done <"$records"
   rm -f "$records"
@@ -182,12 +207,19 @@ forward() {
 
   existing="$(gh pr list --repo "$GH_REPO" --head "$branch" --state open --json number --jq '.[0].number // ""')"
 
-  git fetch --quiet origin "$target"
+  git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target"
   if fix_present "$target" "$sha"; then
     # Present: no PR, no branch, no RC. An open forward for it is now empty, so it
     # is closed with the reason rather than left holding the promotion.
     if [ -n "$existing" ]; then
-      gh pr close --repo "$GH_REPO" "$existing" --comment \
+      # Its head branch goes too, but only when it is this repository's own branch: a
+      # PR from a fork that happens to carry the same branch name keeps its branch.
+      # A plain flag, not an array: bash 3.2 (macOS) reads an empty array under set -u as unbound.
+      local delete_flag=""
+      if [ "$(gh pr view --repo "$GH_REPO" "$existing" --json isCrossRepository --jq .isCrossRepository 2>/dev/null)" = false ]; then
+        delete_flag=yes
+      fi
+      gh pr close --repo "$GH_REPO" "$existing" ${delete_flag:+--delete-branch} --comment \
         "Closed by the forward bot: the fix from #$pr is already on \`$target\` (every path it changes matches), so this forward is empty and no RC is needed on that line." >/dev/null
       echo "forward #$pr to $target: already on $target, closed #$existing (no RC)"
     else
@@ -241,6 +273,14 @@ forward() {
     else
       echo "forward #$pr to $target: already there, skipped"
     fi
+    return 0
+  fi
+  # Recheck just before publishing: the fix may have reached the target since the fetch above
+  # (another forward, or a merge). A PR now would be empty, so none is pushed. This narrows the
+  # window, it does not close it: see the issue on serializing forwards per target.
+  git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target"
+  if fix_present "$target" "$sha"; then
+    echo "forward #$pr to $target: already on $target (it landed while forwarding), no PR and no RC"
     return 0
   fi
   git push -q --force origin "HEAD:refs/heads/$branch"

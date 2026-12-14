@@ -424,6 +424,13 @@ class HotfixPathTest < Minitest::Test
                    workflow.dig("jobs", job, "permissions"), job)
     end
   end
+  # CodeRabbit (#1548): a release or hotfix PR from a fork that merges into main is forwarded like any fix. Only this
+  # repository's own release or hotfix branch is skipped as already forwarded by its own merge.
+  def test_the_main_skip_applies_only_to_this_repositorys_own_release_branches
+    run = step_named(steps(workflow("release-forward.yml").dig("jobs", "forward")), "Is this the App's own forward PR")["run"]
+    assert_includes run, '"$BASE_REF" == main && "$HEAD_REPO" == "$REPO" && ( "$HEAD_REF" == release/*'
+  end
+
   # ---- the manual production gate (#1545) -----------------------------------------------------
   # play-promote.yml runs a manual action in exactly one of two jobs: the production-gated job or the ungated one. The
   # `if:` conditions are read here with the same operators GitHub accepts (==, !=, &&, ||, parentheses), so a

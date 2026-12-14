@@ -340,7 +340,7 @@ the schedule, the gates and where a fix goes.
 | `release-promote.yml` | Sunday 10:00 UTC; dispatch (`dry_run` defaults on) | every gate, then internal → beta, or merge beta's release PR into `main` as the App and promote beta → production (20%). A merge GitHub refuses over `CHANGELOG.md` alone is resolved by the union of both sides and pushed as the App (#712) |
 | `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%; a hotfix goes to production at the staged fraction or 100%, from its pre-release), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
-| `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
+| `release-forward.yml` | a PR merged into `release/*`, `hotfix/*` or `main` | open the fix again into every newer `release/*` and `develop`; a PR into `main` is always a release or hotfix branch (`main-source-guard`), so it is skipped, its own merge having forwarded it, unless it comes from a fork |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
@@ -752,10 +752,11 @@ checks the beta track before it waits, so the missed promotion fails early.
   provably the fix already merged (see **Forward PRs** below). Every other forward
   PR, a conflicting one included, stays open for a person: approve it, or resolve
   it on its branch and merge it, as #528 did for #527. Its job summary says why.
-- **A fix made on main forwards too.** A PR merged straight into `main`
-  whose head is not a `release/*` or `hotfix/*` branch is forwarded to every open
-  `release/*` branch and to `develop`. A release or hotfix merged into `main` is
-  skipped: its own merge already forwarded its fix.
+- **Merges into main.** `main` takes only `release/*` and `hotfix/*` heads
+  (`main-source-guard` in `pr-guards.yml`, ADR 0025), so a PR into `main` from any
+  other head cannot merge and nothing is forwarded from one. A release or hotfix merged
+  into `main` from this repository is skipped: its own merge already forwarded its fix.
+  One from a fork is forwarded like any other fix.
 - **Present or not (the one rule).** `forward-fix.sh` decides per target, before
   it cherry-picks anything. A fix is **present** on a target when every path the
   fix changes, outside the release-only notes and the changelog, holds the same
@@ -765,8 +766,13 @@ checks the beta track before it waits, so the missed promotion fails early.
   path is compared as the bytes it is. The comparison is on the resulting state, so a
   fix that landed by another route (a squash, a copy) counts, and a target that differs
   on any one path does not, so a line lacking the fix is never skipped. A lookup that
-  fails is not present either (the check fails closed). A fix that touches only notes
-  is never present by this rule; the notes rule decides those.
+  fails is not present either (the check fails closed). The release notes and changelog
+  count only where they are forwarded: a line compares its own version's notes, and
+  develop compares every version's; another version's notes are dropped on a line and
+  never count. A fix whose only changes are other versions' notes is never present.
+  The target is read again just before the forward is published, so a fix that reached
+  it meanwhile opens no PR; this narrows the window in which two forwards of one fix can
+  both open, it does not close it (#1561).
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
     carrier. An open forward PR for that line is closed with a comment.
   - Not present: the forward opens (a conflict still opens it, empty, for a

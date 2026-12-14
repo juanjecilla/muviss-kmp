@@ -351,6 +351,7 @@ cat >"$ffbin/gh" <<'FAKEGH'
 echo "gh $*" >>"$FAKE_GH_LOG"
 case "$*" in
   "pr list"*) printf '%s' "${FAKE_OPEN_PR:-}" ;;
+  "pr view"*) printf '%s' "${FAKE_CROSS:-false}" ;;
 esac
 exit 0
 FAKEGH
@@ -420,6 +421,41 @@ git -C "$f" switch -q -c release/1.25.0 develop; git -C "$f" push -q origin rele
 : >"$FAKE_GH_LOG"; expect_eq "a mode-only fix already on the line (same blob, same mode) is present" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.21.0)" "forward #41 to release/1.21.0: already on release/1.21.0, no PR and no RC"
 git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; expect_eq "a mode-only fix the line lacks (same blob, other mode) is not present: forwarded" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.25.0)" "forward #41 to release/1.25.0: opened (clean)"
+git -C "$f" switch -q develop
+# CodeRabbit (#1548): the presence lookup takes the entry named exactly as the fix names it (ls-tree
+# matches patterns), and the release notes count only where they are forwarded.
+git -C "$f" switch -q develop
+echo x >"$f/a*b.txt"; git -C "$f" add -A; commit "$f" "fix: a path with a glob character"; GLOBSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" reset -q --hard HEAD~1; git -C "$f" switch -q -c release/1.26.0 develop; echo x >"$f/axb.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.26.0 line has a similar file"; git -C "$f" push -q origin release/1.26.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a similar name with the same blob is not the fix's path: forwarded" "$(ff forward 42 release/1.1.0 "$GLOBSHA" release/1.26.0)" "forward #42 to release/1.26.0: opened (clean)"
+git -C "$f" switch -q develop
+# A path that ls-tree would read as pathspec magic (":/x.txt" is the top-level x.txt) is not the target's entry of that name.
+git -C "$f" switch -q develop; mkdir -p "$f/:"; echo x >"$f/:/x.txt"; git -C "$f" add -A; commit "$f" "fix: a file under a directory named colon"
+COLONSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" reset -q --hard HEAD~1
+git -C "$f" switch -q -c release/1.30.0 develop; echo x >"$f/x.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.30.0 line has x.txt at the top"; git -C "$f" push -q origin release/1.30.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a magic-looking name resolves to another entry: not present, forwarded" "$(ff forward 44 release/1.1.0 "$COLONSHA" release/1.30.0)" "forward #44 to release/1.30.0: opened (clean)"
+git -C "$f" switch -q develop
+# The fix changes code and the 1.27.0 notes. Its own line lacks the notes: not present. Another line that
+# has the code and no 1.27.0 notes: present, since those notes are never forwarded there.
+git -C "$f" switch -q -c notesfix release/1.1.0; mkdir -p "$f/fastlane/release-notes/v1.27.0"; echo code27 >"$f/code27.txt"
+echo "Notes 1.27.0." >"$f/fastlane/release-notes/v1.27.0/en-US.txt"; git -C "$f" add -A; commit "$f" "fix: code and the 1.27.0 notes"
+NOTESSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.27.0 develop; echo code27 >"$f/code27.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.27.0 line has the code, not the notes"
+git -C "$f" push -q origin release/1.27.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.29.0 develop; echo code27 >"$f/code27.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.29.0 line has the code and no notes"
+git -C "$f" push -q origin release/1.29.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "the line's own version's notes are missing: forwarded, notes and all" "$(ff forward 43 release/1.1.0 "$NOTESSHA" release/1.27.0)" "forward #43 to release/1.27.0: opened (clean)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "another version's notes are never forwarded: the code is there, so present" "$(ff forward 43 release/1.1.0 "$NOTESSHA" release/1.29.0)" "forward #43 to release/1.29.0: already on release/1.29.0, no PR and no RC"
+git -C "$f" switch -q develop
+# A forward closed as present: its head branch goes too, but only when the PR is this repository's own.
+: >"$FAKE_GH_LOG"; FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0 >/dev/null
+expect_eq "a same-repository forward is closed with its branch deleted" "$(grep -c -- 'pr close --repo muviss/test 9 --delete-branch' "$FAKE_GH_LOG")" "1"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; FAKE_OPEN_PR=9 FAKE_CROSS=true ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0 >/dev/null
+expect_eq "a fork's PR is closed but its branch is left alone" "$(grep -c -- 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c -- '--delete-branch' "$FAKE_GH_LOG")" "10"
 git -C "$f" switch -q develop
 ff bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
