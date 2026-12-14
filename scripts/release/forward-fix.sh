@@ -16,6 +16,17 @@
 # so they are taken as the release branch wrote them, and the PR is not empty
 # (#529, #718).
 #
+# A fix made straight on main (a production fix, SOURCE_BRANCH main) forwards to
+# every open release/* branch, then develop: production is older than all of them.
+#
+# "Already present" (ADR 0030, RELEASING.md "Forwarding a fix"): a target has the
+# fix when every path the fix changes, outside the release-only notes and the
+# changelog, holds the same blob on the target as in the fix commit (a path the
+# fix deletes must be absent there too). Only the resulting state counts, so a
+# fix that landed by another route (a squash, a copy) is present, and a target
+# that differs on any one path is not. A present target gets no PR and no RC: an
+# open forward PR for it is closed with a comment instead.
+#
 #   forward-fix.sh targets SOURCE_BRANCH                       newer open release/* branches, then develop
 #   forward-fix.sh forward PR SOURCE_BRANCH MERGE_SHA TARGET   open the forward PR into TARGET
 #   forward-fix.sh all PR SOURCE_BRANCH MERGE_SHA              every target, one PR each
@@ -37,11 +48,16 @@ trap 'rm -f "$FORWARD_FIX_RUNNING_COPY"' EXIT
 
 # The newer open release/* branches for a source branch, then develop. "Newer"
 # is by version (sort -V), so a hotfix/1.0.1 forwards to release/1.1.0 but not
-# to release/1.0.0.
+# to release/1.0.0. A fix on main is newer than nothing: every open line gets it.
 targets() {
   local source="$1" version open v
   version="${source#*/}"
   open="$(git ls-remote --heads origin 'release/*' | sed -n 's#.*refs/heads/release/##p')"
+  if [ "$source" = main ]; then
+    for v in $open; do echo "release/$v"; done | sort -V
+    echo develop
+    return 0
+  fi
   for v in $open; do
     [ "$v" = "$version" ] && continue
     if [ "$(printf '%s\n%s\n' "$version" "$v" | sort -V | tail -1)" = "$v" ]; then
@@ -122,6 +138,23 @@ pick_args() {
   if [ "$parents" -gt 2 ]; then echo "-m 1"; fi
 }
 
+# True when the fix is already on origin/$target (the rule above). Paths outside
+# the release-only notes are compared; a fix that touches only notes is never
+# "present" here, because the notes rule (skip_other_version_notes) decides those.
+fix_present() {
+  local target="$1" sha="$2" path want have paths
+  paths="$(git diff --no-renames --name-only "$sha^1" "$sha" \
+    | grep -vE '^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)' || true)"
+  [ -n "$paths" ] || return 1
+  while read -r path; do
+    [ -n "$path" ] || continue
+    want="$(git rev-parse -q --verify "$sha:$path" 2>/dev/null || true)"
+    have="$(git rev-parse -q --verify "origin/$target:$path" 2>/dev/null || true)"
+    [ "$want" = "$have" ] || return 1
+  done <<<"$paths"
+  return 0
+}
+
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
@@ -130,12 +163,25 @@ forward() {
   SKIPPED_NOTES=""
 
   existing="$(gh pr list --repo "$GH_REPO" --head "$branch" --state open --json number --jq '.[0].number // ""')"
+
+  git fetch --quiet origin "$target"
+  if fix_present "$target" "$sha"; then
+    # Present: no PR, no branch, no RC. An open forward for it is now empty, so it
+    # is closed with the reason rather than left holding the promotion.
+    if [ -n "$existing" ]; then
+      gh pr close --repo "$GH_REPO" "$existing" --comment \
+        "Closed by the forward bot: the fix from #$pr is already on \`$target\` (every path it changes matches), so this forward is empty and no RC is needed on that line." >/dev/null
+      echo "forward #$pr to $target: already on $target, closed #$existing (no RC)"
+    else
+      echo "forward #$pr to $target: already on $target, no PR and no RC"
+    fi
+    return 0
+  fi
   if [ -n "$existing" ]; then
     echo "forward #$pr to $target: already open as #$existing"
     return 0
   fi
 
-  git fetch --quiet origin "$target"
   git switch -q -C "$branch" "origin/$target"
   # shellcheck disable=SC2046
   flags="$(pick_args "$sha")"

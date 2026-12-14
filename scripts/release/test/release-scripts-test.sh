@@ -375,6 +375,7 @@ git -C "$f" push -q origin release/1.4.0; git -C "$f" switch -q develop
 ff() { (cd "$f" && PATH="$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" "$@"); }
 expect_eq "a hotfix forwards to every newer release line, then develop" "$(ff targets hotfix/1.0.1 | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
 expect_eq "a release forwards only to newer ones and develop" "$(ff targets release/1.2.0 | tr '\n' ' ')" "release/1.3.0 release/1.4.0 develop "
+expect_eq "a fix made on main forwards to every open line, then develop" "$(ff targets main | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
 : >"$FAKE_GH_LOG"; expect_eq "a clean cherry-pick opens its PR" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: opened (clean)"
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
@@ -385,8 +386,18 @@ expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo
 expect_eq "a merge commit is forwarded as its branch's change (-m 1)" "$(ff forward 8 release/1.1.0 "$MERGESHA" release/1.2.0 >/dev/null && git -C "$fo" show forward/pr-8-to-release-1.2.0:side.txt)" "side"
 : >"$FAKE_GH_LOG"; expect_eq "an open forward PR is not opened twice" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: already open as #9"
 expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
-: >"$FAKE_GH_LOG"; expect_eq "a target that already has the fix is skipped" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already there, skipped"
+: >"$FAKE_GH_LOG"; expect_eq "a target that already has the fix is skipped" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, no PR and no RC"
 expect_eq "and gets no PR or branch" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.4.0 >/dev/null && echo pushed)" "0"
+: >"$FAKE_GH_LOG"; expect_eq "a present fix closes the open forward for that line" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, closed #9 (no RC)"
+expect_eq "closed with a pr close, and no PR is opened" "$(grep -c 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c 'pr create' "$FAKE_GH_LOG")" "10"
+# Partly present: release/1.6.0 has two.txt as the fix does, but not three.txt. Every
+# path must match, so the line still gets the forward (and its RC) rather than a skip.
+git -C "$f" switch -q -c release/1.6.0 develop; echo two >"$f/two.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.6.0 line has the first file"
+git -C "$f" push -q origin release/1.6.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c split release/1.1.0; echo two >"$f/two.txt"; echo three >"$f/three.txt"; git -C "$f" add -A
+commit "$f" "fix: touches two files"; SPLITSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a line that differs on one path is not present: forwarded" "$(ff forward 30 release/1.1.0 "$SPLITSHA" release/1.6.0)" "forward #30 to release/1.6.0: opened (clean)"
+expect_eq "and it gets its PR" "$(grep -c -- '--base release/1.6.0 --head forward/pr-30-to-release-1.6.0' "$FAKE_GH_LOG")" "1"
 ff bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
 # #526/#527 (#529): a hand edit to the release notes exists only on the release

@@ -748,6 +748,25 @@ checks the beta track before it waits, so the missed promotion fails early.
   provably the fix already merged (see **Forward PRs** below). Every other forward
   PR, a conflicting one included, stays open for a person: approve it, or resolve
   it on its branch and merge it, as #528 did for #527. Its job summary says why.
+- **A fix made on main forwards too.** A PR merged straight into `main`
+  whose head is not a `release/*` or `hotfix/*` branch is forwarded to every open
+  `release/*` branch and to `develop`. A release or hotfix merged into `main` is
+  skipped: its own merge already forwarded its fix.
+- **Present or not (the one rule).** `forward-fix.sh` decides per target, before
+  it cherry-picks anything. A fix is **present** on a target when every path the
+  fix changes, outside the release-only notes and the changelog, holds the same
+  blob on the target as in the fix commit; a path the fix deletes must be absent
+  there too. The comparison is on the resulting state, so a fix that landed by
+  another route (a squash, a copy) counts, and a target that differs on any one
+  path does not, so a line lacking the fix is never skipped. A fix that touches
+  only notes is never present by this rule; the notes rule decides those.
+  - Present: no PR, no branch, **no new RC**. The line's existing RC is the
+    carrier. An open forward PR for that line is closed with a comment.
+  - Not present: the forward opens (a conflict still opens it, empty, for a
+    person), and the merged forward is a push to the release branch, so it is a
+    new RC on that line's own track.
+  - Scope: this is checked on the fix commit's paths only. A line can differ on
+    other files for unrelated reasons and still be present for this fix.
 - **The marker is written by several workflows.** The release RC job's TestFlight
   record (`release_promote.rb record-testflight`), the Sunday step, the ramp, the
   brake and the manual merge (`record-production`) all rewrite the issue body. Each
