@@ -197,7 +197,7 @@ jobs:
     with:
       ref: ${{ github.ref }}
       release_tag: dispatch-${{ github.run_number }}
-      upload_internal: false
+      upload_track: none
     secrets: inherit
 
   # EPIC 12 (issue #14): native desktop installers, one job per OS/format —
