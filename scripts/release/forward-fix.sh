@@ -95,10 +95,10 @@ skip_other_version_notes() {
     [ -n "$version" ] || continue
     [ "$version" = "$want" ] && continue
     if git cat-file -e "origin/$target:$path" 2>/dev/null; then
-      git checkout -q "origin/$target" -- "$path" || return 1
-      git add -- "$path" || return 1
+      git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
+      git --literal-pathspecs add -- "$path" || return 1
     else
-      git rm -q -f --ignore-unmatch -- "$path" || return 1
+      git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
     fi
     if [[ " $SKIPPED_NOTES " != *" $version "* ]]; then
       echo "skipped v$version notes for $target" >&2
@@ -126,8 +126,8 @@ resolve_release_notes() {
     fi
   done <<<"$unmerged"
   while read -r code path; do
-    git checkout --theirs -- "$path" || return 1
-    git add -- "$path" || return 1
+    git --literal-pathspecs checkout --theirs -- "$path" || return 1
+    git --literal-pathspecs add -- "$path" || return 1
   done <<<"$unmerged"
 }
 
@@ -145,7 +145,7 @@ pick_args() {
 target_entry() {
   local target="$1" want="$2" tmp rec meta name mode blob found=""
   tmp="$(mktemp)" || return 1
-  if ! git ls-tree -z "origin/$target" -- "$want" >"$tmp" 2>/dev/null; then
+  if ! git --literal-pathspecs ls-tree -z "origin/$target" -- "$want" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"
     return 1
   fi

@@ -7,6 +7,9 @@ REPO_ROOT="$(cd "$SCRIPTS/../.." && pwd)"
 failures=0
 pass() { printf '  \033[32mok\033[0m   %s\n' "$1"; }
 fail() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; failures=$((failures + 1)); }
+# A setup command that fails must stop the run: a fixture built on the wrong state passes its assertions
+# without testing anything (CodeRabbit round 2 on #1548).
+must() { "$@" || { printf '  \033[31mSETUP FAILED\033[0m %s\n' "$*" >&2; exit 1; }; }
 expect_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: expected '$3', got '$2'"; fi; }
 
 new_repo() {
@@ -391,14 +394,14 @@ expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" 
 expect_eq "and gets no PR or branch" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.4.0 >/dev/null && echo pushed)" "0"
 : >"$FAKE_GH_LOG"; expect_eq "a present fix closes the open forward for that line" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, closed #9 (no RC)"
 expect_eq "closed with a pr close, and no PR is opened" "$(grep -c 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c 'pr create' "$FAKE_GH_LOG")" "10"
-# Partly present: release/1.6.0 has two.txt as the fix does, but not three.txt. Every
+# Partly present: release/1.31.0 has two.txt as the fix does, but not three.txt. Every
 # path must match, so the line still gets the forward (and its RC) rather than a skip.
-git -C "$f" switch -q -c release/1.6.0 develop; echo two >"$f/two.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.6.0 line has the first file"
-git -C "$f" push -q origin release/1.6.0; git -C "$f" switch -q develop
+must git -C "$f" switch -q -c release/1.31.0 develop; echo two >"$f/two.txt"; must git -C "$f" add -A; commit "$f" "chore: the 1.31.0 line has the first file"
+must git -C "$f" push -q origin release/1.31.0; must git -C "$f" switch -q develop
 git -C "$f" switch -q -c split release/1.1.0; echo two >"$f/two.txt"; echo three >"$f/three.txt"; git -C "$f" add -A
 commit "$f" "fix: touches two files"; SPLITSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
-: >"$FAKE_GH_LOG"; expect_eq "a line that differs on one path is not present: forwarded" "$(ff forward 30 release/1.1.0 "$SPLITSHA" release/1.6.0)" "forward #30 to release/1.6.0: opened (clean)"
-expect_eq "and it gets its PR" "$(grep -c -- '--base release/1.6.0 --head forward/pr-30-to-release-1.6.0' "$FAKE_GH_LOG")" "1"
+: >"$FAKE_GH_LOG"; expect_eq "a line that differs on one path is not present: forwarded" "$(ff forward 30 release/1.1.0 "$SPLITSHA" release/1.31.0)" "forward #30 to release/1.31.0: opened (clean)"
+expect_eq "and it gets its PR" "$(grep -c -- '--base release/1.31.0 --head forward/pr-30-to-release-1.31.0' "$FAKE_GH_LOG")" "1"
 # CodeRabbit round 1 (#1548): presence reads the paths NUL-separated and compares the mode as well as the blob.
 # forward() leaves the repo on its forward branch, so each block starts from develop.
 git -C "$f" switch -q develop
@@ -436,6 +439,17 @@ COLONSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" reset -q --hard HEAD~1
 git -C "$f" switch -q -c release/1.30.0 develop; echo x >"$f/x.txt"; git -C "$f" add -A
 commit "$f" "chore: the 1.30.0 line has x.txt at the top"; git -C "$f" push -q origin release/1.30.0; git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; expect_eq "a magic-looking name resolves to another entry: not present, forwarded" "$(ff forward 44 release/1.1.0 "$COLONSHA" release/1.30.0)" "forward #44 to release/1.30.0: opened (clean)"
+git -C "$f" switch -q develop
+# CodeRabbit round 2 (#1548): a fix that DELETES a literal ":/x.txt". The target that still has the file gets the
+# deletion (the file is not a deletion already made); a target that lacks it already has the deletion.
+must git -C "$f" switch -q -c colon develop; mkdir -p "$f/:"; echo x >"$f/:/x.txt"; must git -C "$f" add -A
+commit "$f" "chore: a literal colon-named file"
+must git -C "$f" switch -q -c colondel; rm -f "$f/:/x.txt"; must git -C "$f" add -A; commit "$f" "fix: delete the literal colon-named file"
+DELSHA="$(git -C "$f" rev-parse HEAD)"
+must git -C "$f" switch -q -c release/1.32.0 colon; must git -C "$f" push -q origin release/1.32.0
+must git -C "$f" switch -q -c release/1.33.0 colondel; must git -C "$f" push -q origin release/1.33.0; must git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a deletion of a literal path the target still has is forwarded" "$(ff forward 46 release/1.1.0 "$DELSHA" release/1.32.0)" "forward #46 to release/1.32.0: opened (clean)"
+: >"$FAKE_GH_LOG"; expect_eq "a deletion the target already made is present" "$(ff forward 46 release/1.1.0 "$DELSHA" release/1.33.0)" "forward #46 to release/1.33.0: already on release/1.33.0, no PR and no RC"
 git -C "$f" switch -q develop
 # The fix changes code and the 1.27.0 notes. Its own line lacks the notes: not present. Another line that
 # has the code and no 1.27.0 notes: present, since those notes are never forwarded there.
