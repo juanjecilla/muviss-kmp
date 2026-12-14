@@ -15,6 +15,7 @@ import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncCursor
+import com.codingpit.muviss.core.sync.SyncDeletionCleanupException
 import com.codingpit.muviss.core.sync.SyncPage
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
@@ -92,8 +93,14 @@ internal class SupabaseSyncBackend(
         emitAll(sessionState)
     }
 
+    /**
+     * A sign-in saves under [refreshMutex], the lock a renewal holds across its HTTP call (#1360, #1416).
+     * Unlocked, a renewal for the previous account that was in flight would land after this save and put the
+     * device back on that account, undoing a sign-in the person just completed. The exchange itself is not
+     * locked: only the save is ordered against renewals.
+     */
     override suspend fun signInAnonymously(): Result<SyncSession> = runCatching {
-        auth.signInAnonymously().toSession().also { persist(it) }
+        auth.signInAnonymously().toSession().also { saveSignIn(it) }
     }
 
     override suspend fun beginOAuth(provider: OAuthProvider, redirectUri: String): Result<String> = runCatching {
@@ -113,9 +120,12 @@ internal class SupabaseSyncBackend(
         // Single-use, whether or not the exchange succeeded: a verifier that
         // has been sent once must never be reused against a second code.
         pendingVerifier = null
-        persist(session)
+        saveSignIn(session)
         session
     }.onFailure { pendingVerifier = null }
+
+    /** [persist] under [refreshMutex]: see [signInAnonymously]. */
+    private suspend fun saveSignIn(session: SyncSession) = refreshMutex.withLock { persist(session) }
 
     // Under the refresh lock: a refresh already in flight would otherwise finish after this and
     // persist() its new session, signing the device back in after the person chose to leave (#645).
@@ -244,7 +254,23 @@ internal class SupabaseSyncBackend(
      * session once through [renewSession], which takes the same lock (and, if
      * the refresh token is rejected, clears the session and fails).
      */
-    override suspend fun deleteAccount(accountId: String): Result<Unit> = runCatching {
+    override suspend fun deleteAccount(accountId: String): Result<Unit> {
+        val serverDeleted = runCatching { deleteOnServer(accountId) }
+        if (serverDeleted.isFailure) return serverDeleted
+        // The server has deleted the account. A cancellation from here on must not turn that into a failure,
+        // or the engine skips erasing the library and recording its owner. A local clear that fails after the
+        // confirmation is reported as its own failure (#1254): the session is already gone from memory, and the
+        // engine must still erase the library rather than read the deletion as failed.
+        return withContext(NonCancellable) {
+            runCatching { withRefreshLockToClear { if (sessionState.value?.userId == accountId) clearSession() } }
+                .fold(
+                    onSuccess = { Result.success(Unit) },
+                    onFailure = { cleanup -> Result.failure(SyncDeletionCleanupException(cleanup)) },
+                )
+        }
+    }
+
+    private suspend fun deleteOnServer(accountId: String) {
         // Not withAccessToken: its 401 retry takes whatever session is stored by then, and a sign-in
         // while the first request was out would make the retry delete that other account. Every
         // request here carries the account that asked, and the session is cleared only if it is
@@ -261,9 +287,6 @@ internal class SupabaseSyncBackend(
             check(renewed.userId == account) { ACCOUNT_CHANGED_DURING_DELETION }
             functions.deleteAccount(renewed.accessToken)
         }
-        // The server has deleted the account: a cancellation from here on must not turn that into a
-        // failure, or the engine skips erasing the library and recording its owner.
-        withContext(NonCancellable) { withRefreshLockToClear { if (sessionState.value?.userId == account) clearSession() } }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */

@@ -108,7 +108,7 @@ class SyncEngine(
     private val widgetRefresher: WidgetRefresher = AppWidgets,
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
-    private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
+    private val localDataEraser: AccountLocalDataEraser = UnboundAccountLocalDataEraser,
     private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
 ) : SyncRunner,
     SyncIdleLock {
@@ -498,15 +498,41 @@ class SyncEngine(
         if (currentOwner() == null) adoptAccount(requestedBy)
         // Read under the sync lock held for the whole call, so no other account can take the library in between.
         val libraryIsRequesters = currentOwner() == requestedBy
-        return backend.deleteAccount(requestedBy).fold(
-            onSuccess = {
-                if (libraryIsRequesters) eraseAfterAccountDeleted() else keepOtherAccountsLibrary()
-            },
-            onFailure = { failure ->
-                if (failure is CancellationException) throw failure
-                AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
-            },
-        )
+        val failure = backend.deleteAccount(requestedBy).exceptionOrNull()
+        if (failure == null) return confirmedDeletion(libraryIsRequesters, sessionNotCleared = null)
+        if (failure is CancellationException) throw failure
+        // The server deleted the account and only the local session clear failed (#1254): erase all the same.
+        if (failure is SyncDeletionCleanupException) return confirmedDeletion(libraryIsRequesters, sessionNotCleared = failure.cause ?: failure)
+        return AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
+    }
+
+    /**
+     * The server has confirmed the deletion. The library is erased when it is the requester's, and the outcome
+     * is not a success while either the erasure or the session clear failed: [sessionNotCleared] is the clear's
+     * failure, if it had one.
+     *
+     * When the library is another account's it is kept, but the deleted account's last failure goes with the
+     * session: a session-expired notice describes the sign-in that failed, and with that session gone it would
+     * read as a sign-out nobody chose ([CoreSyncRepository] reads it so). Owner, cursors and unsent edits stay.
+     */
+    private suspend fun confirmedDeletion(libraryIsRequesters: Boolean, sessionNotCleared: Throwable?): AccountDeletionOutcome {
+        val erasure = if (libraryIsRequesters) eraseLibraryAfterAccountDeleted() else forgetObsoleteSessionExpiry()
+        refreshWidgets()
+        val notErased = erasure ?: sessionNotCleared
+        return when {
+            notErased != null -> AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(notErased))
+            libraryIsRequesters -> AccountDeletionOutcome.Deleted
+            else -> AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
+        }
+    }
+
+    /** Clears the last failure only, non-cancellably: the server has confirmed the deletion whatever the caller does. Returns null, as an erasure that did not fail does. */
+    private suspend fun forgetObsoleteSessionExpiry(): Throwable? {
+        withContext(NonCancellable) {
+            database.syncStateQueries.ensureRow()
+            database.syncStateQueries.clearFailure()
+        }
+        return null
     }
 
     /**
@@ -516,30 +542,11 @@ class SyncEngine(
      * sign-in would adopt. If the erasure does not complete, the deleted account's cursors and last
      * failure are dropped, non-cancellably: the account is gone whatever the caller does.
      */
-    private suspend fun eraseAfterAccountDeleted(): AccountDeletionOutcome {
-        val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull()
-        if (erasure == null) {
-            refreshWidgets()
-            return AccountDeletionOutcome.Deleted
-        }
+    private suspend fun eraseLibraryAfterAccountDeleted(): Throwable? {
+        val erasure = runCatching { localDataEraser.eraseLocalData() }.exceptionOrNull() ?: return null
         withContext(NonCancellable) { forgetDeletedAccountsSyncState() }
         if (erasure is CancellationException) throw erasure
-        refreshWidgets()
-        return AccountDeletionOutcome.DeletedLocalDataNotErased(SyncFailureReason.classify(erasure))
-    }
-
-    /**
-     * The library belongs to an account that is still here, so nothing is erased. The deleted account's
-     * last failure can still go: a session-expired notice describes the sign-in that failed, and with the
-     * deleted session gone it would read as a sign-out nobody chose ([CoreSyncRepository] reads it so). The
-     * owner, the cursors and unsent edits are the other account's and stay exactly as they are.
-     */
-    private suspend fun keepOtherAccountsLibrary(): AccountDeletionOutcome {
-        withContext(NonCancellable) {
-            database.syncStateQueries.ensureRow()
-            database.syncStateQueries.clearFailure()
-        }
-        return AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
+        return erasure
     }
 
     /**
@@ -547,10 +554,14 @@ class SyncEngine(
      * left as it is on purpose: with none, the next sign-in would adopt this library and push it.
      */
     private suspend fun forgetDeletedAccountsSyncState() {
-        database.syncStateQueries.ensureRow()
-        database.transaction {
-            database.syncStateQueries.clearFailure()
-            changeLog.resetCursors()
+        // Best effort: the account is already gone, and a database that refuses this write must not turn the
+        // outcome into an exception the caller never sees (#1360). The owner is still on disk either way.
+        runCatching {
+            database.syncStateQueries.ensureRow()
+            database.transaction {
+                database.syncStateQueries.clearFailure()
+                changeLog.resetCursors()
+            }
         }
     }
 

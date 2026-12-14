@@ -199,6 +199,9 @@ internal class FakeSyncBackend(
     var entitlementRecord: Result<ServerEntitlement?> = Result.success(null)
     var deleteFailure: Throwable? = null
 
+    /** Models the server confirming the deletion and the local session clear failing after it (#1254). */
+    var deleteCleanupFailure: Throwable? = null
+
     /** Runs as the deletion request goes out: what the device holds then is what a process killed once the server confirms is left with. */
     var onDelete: () -> Unit = {}
     var deletions = 0
@@ -220,6 +223,7 @@ internal class FakeSyncBackend(
         onDelete()
         deleteFailure?.let { return Result.failure(it) }
         sessionState.value = null
+        deleteCleanupFailure?.let { return Result.failure(SyncDeletionCleanupException(it)) }
         return Result.success(Unit)
     }
 
