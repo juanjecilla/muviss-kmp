@@ -233,7 +233,9 @@ do_rulesets() {
   [ -n "$missing" ] || { say "all four rulesets already exist"; return 0; }
   say "Missing:$missing (existing ones are left unchanged)"
   confirm "Create the missing rulesets?" || return 1
-  local c='{"context":"build"},{"context":"desktop"},{"context":"ios"},{"context":"Release tooling tests"}'
+  # `ios` is left out on purpose while its UI smoke step is unreliable (#1567, #784);
+  # it still runs on every PR. Put {"context":"ios"} back once it is green again.
+  local c='{"context":"build"},{"context":"desktop"},{"context":"Release tooling tests"}'
   # Stale-approval dismissal is off on develop on purpose until the owner decides
   # (#986): turning it on changes the review policy of every PR into develop.
   if ! grep -qx main <<<"$existing"; then
