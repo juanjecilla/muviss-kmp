@@ -1342,6 +1342,26 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal 1_080_002, ReleasePromotion.version_code_floor("1.8.0") + 2, "1.8.0-rc2 is versionCode 1080002"
   end
 
+  # A dormant iOS track (internal, nothing uploaded) is ended by the retirement, so no later iOS run selects it.
+  def test_retire_ends_a_dormant_ios_track_so_no_later_ios_run_selects_it
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    retire("1.8.0", "1.8.1")
+    ios = ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
+    assert_equal ReleaseStages::DONE, ios["stage"]
+    assert_equal "1.8.1", ios["retired_in"]
+  end
+
+  # An iOS track whose RC is already uploaded is in flight, so retirement still refuses (the existing iOS safety check).
+  def test_retire_still_refuses_an_ios_track_in_flight
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal", "rc_tag" => "v1.8.0-rc1" })
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/iOS track is still in flight/, error.message)
+  end
+
   def test_retire_refuses_a_target_that_is_not_newer_or_has_no_issue
     @github.issues.clear
     add_version("1.8.0", "beta")

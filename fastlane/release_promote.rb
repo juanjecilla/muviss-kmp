@@ -296,6 +296,12 @@ class ReleasePromotion
     raise "no release issue for #{by}: the retire cannot say where #{version}'s changes ship" unless find(by).first
 
     state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
+    # A dormant iOS track (internal, nothing uploaded, not in flight) ends with the release. The iOS run selects only its
+    # internal and beta tracks, so an unmarked one would be picked again and hold on a closed issue. DONE is the marker
+    # the iOS code already treats as ended (ios_still_ramping? and IosPromotion's live records).
+    ios = ReleaseStages.ios_of(state)
+    state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
+      if ios && ios["stage"] != ReleaseStages::DONE
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
     @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{by}. Closed.")
   end
