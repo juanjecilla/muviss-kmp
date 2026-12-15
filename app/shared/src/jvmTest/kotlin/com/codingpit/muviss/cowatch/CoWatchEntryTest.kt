@@ -43,13 +43,18 @@ class CoWatchEntryTest {
 
     @Test
     fun a_build_without_sync_has_no_way_into_co_watch() {
-        assertNull(coWatchEntry(availability(configured = false)) {})
+        assertNull(coWatchEntry(availability(configured = false), switchedOn = true) {})
     }
 
     @Test
     fun a_build_with_sync_opens_co_watch() {
         val open = {}
-        assertSame(open, coWatchEntry(availability(configured = true), open))
+        assertSame(open, coWatchEntry(availability(configured = true), switchedOn = true, open))
+    }
+
+    @Test
+    fun a_switched_off_co_watch_has_no_way_in() {
+        assertNull(coWatchEntry(availability(configured = true), switchedOn = false) {})
     }
 
     @Test
