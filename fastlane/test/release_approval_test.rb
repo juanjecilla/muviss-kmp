@@ -1,0 +1,292 @@
+# Table tests for fastlane/release_approval.rb (#1521). Run:
+#   ruby fastlane/test/release_approval_test.rb
+require "minitest/autorun"
+require "open3"
+require_relative "../release_approval"
+
+class ReleaseApprovalTest < Minitest::Test
+  BRANCH = "release/1.8.0".freeze
+  APP = "muviss-release".freeze
+
+  def commit(sha, author: "someone", files: [], prs: [])
+    ReleaseApproval::Commit.new(sha: sha, author: author, files: files, prs: prs)
+  end
+
+  def pr(number, base: BRANCH, merged: true, approved: true)
+    ReleaseApproval::PullRequest.new(number: number, base_ref: base, merged: merged, approved: approved)
+  end
+
+  def refusals(*commits)
+    ReleaseApproval.refusals(commits: commits, branch: BRANCH, release_app_slug: APP)
+  end
+
+  def test_a_bot_notes_only_commit_is_approvable
+    c = commit("a1", author: "github-actions[bot]", files: ["fastlane/release-notes/v1.8.0/en-US.txt", "CHANGELOG.md"])
+    assert_equal [], refusals(c)
+  end
+
+  def test_the_release_app_bot_is_a_bot_author
+    c = commit("a2", author: "#{APP}[bot]", files: ["docs/changelog/1.8.0.md"])
+    assert_equal [], refusals(c)
+  end
+
+  def test_a_bot_commit_that_touches_code_is_refused_naming_the_file
+    c = commit("b1", author: "github-actions[bot]", files: ["fastlane/release-notes/v1.8.0/en-US.txt", "app/src/Main.kt"])
+    result = refusals(c)
+    assert_equal "b1", result.first[:sha]
+    assert_includes result.first[:reason], "app/src/Main.kt"
+  end
+
+  def test_a_bot_commit_with_no_files_is_refused
+    assert_equal ["bot commit changes no files"], refusals(commit("b2", author: "github-actions[bot]")).map { |r| r[:reason] }
+  end
+
+  def test_a_bot_commit_on_a_notes_path_of_another_version_is_refused
+    c = commit("b3", author: "github-actions[bot]", files: ["fastlane/release-notes/v1.7.0/en-US.txt"])
+    refute_empty refusals(c)
+  end
+
+  def test_a_fix_merged_into_the_branch_through_an_approved_pr_is_approvable
+    c = commit("c1", author: "dev", files: ["app/src/Fix.kt"], prs: [pr(1490)])
+    assert_equal [], refusals(c)
+  end
+
+  def test_a_fix_merged_without_an_approval_is_refused
+    c = commit("c2", author: "dev", files: ["app/src/Fix.kt"], prs: [pr(1491, approved: false)])
+    assert_equal "the fix PR into release/1.8.0 has no approval", refusals(c).first[:reason]
+  end
+
+  def test_a_fix_whose_pr_went_to_develop_is_refused
+    c = commit("c3", author: "dev", prs: [pr(1492, base: "develop")])
+    assert_equal "the PR for this commit did not merge into release/1.8.0", refusals(c).first[:reason]
+  end
+
+  def test_a_fix_whose_pr_is_still_open_is_refused
+    c = commit("c4", author: "dev", prs: [pr(1493, merged: false)])
+    refute_empty refusals(c)
+  end
+
+  def test_a_commit_with_no_pr_is_refused
+    c = commit("c5", author: "dev", files: ["app/src/Stray.kt"])
+    assert_equal "no merged PR into release/1.8.0 for this commit", refusals(c).first[:reason]
+  end
+
+  def test_an_empty_pr_is_refused
+    assert_equal "the PR has no commits", refusals().first[:reason]
+  end
+
+  def test_every_refused_commit_is_named_not_only_the_first
+    result = refusals(commit("d1", author: "dev"), commit("d2", author: "dev"),
+                      commit("d3", author: "github-actions[bot]", files: ["app/x.kt"]))
+    assert_equal %w[d1 d2 d3], result.map { |r| r[:sha] }
+  end
+
+  def test_one_bad_commit_blocks_an_otherwise_clean_pr
+    good = commit("e1", author: "github-actions[bot]", files: ["CHANGELOG.md"])
+    fix = commit("e2", author: "dev", prs: [pr(1500)])
+    bad = commit("e3", author: "dev")
+    refute ReleaseApproval.approvable?(commits: [good, fix, bad], branch: BRANCH, release_app_slug: APP)
+    assert ReleaseApproval.approvable?(commits: [good, fix], branch: BRANCH, release_app_slug: APP)
+  end
+
+  def test_a_human_author_with_a_notes_file_is_not_a_bot
+    c = commit("f1", author: "dev", files: ["CHANGELOG.md"])
+    refute_empty refusals(c)
+  end
+
+  def test_the_app_bot_is_not_recognised_without_its_slug
+    c = commit("f2", author: "#{APP}[bot]", files: ["CHANGELOG.md"])
+    refute_empty ReleaseApproval.refusals(commits: [c], branch: BRANCH, release_app_slug: nil)
+  end
+
+  GREEN = [{ name: "build", status: "completed", conclusion: "success" },
+           { name: "desktop", status: "completed", conclusion: "skipped" }].freeze
+
+
+  # --- last decisive review per reviewer (CodeRabbit round 1, #1532) -------------------------------
+
+  def review(login, state)
+    { "user" => { "login" => login }, "state" => state }
+  end
+
+  def test_an_approval_that_was_later_overturned_does_not_stand
+    refute ReleaseApproval.approval_standing?([review("ann", "APPROVED"), review("ann", "CHANGES_REQUESTED")])
+  end
+
+  def test_a_later_comment_does_not_erase_an_approval
+    assert ReleaseApproval.approval_standing?([review("ann", "APPROVED"), review("ann", "COMMENTED")])
+  end
+
+  def test_a_dismissed_approval_does_not_stand
+    refute ReleaseApproval.approval_standing?([review("ann", "APPROVED"), review("ann", "DISMISSED")])
+  end
+
+  def test_a_reviewer_who_approves_again_after_a_request_stands
+    assert ReleaseApproval.approval_standing?(
+      [review("ann", "CHANGES_REQUESTED"), review("ann", "APPROVED")]
+    )
+  end
+
+  def test_an_approval_by_one_reviewer_stands_when_another_asked_for_changes_last
+    assert ReleaseApproval.approval_standing?([review("ann", "APPROVED"), review("bob", "CHANGES_REQUESTED")])
+  end
+
+  def test_no_reviews_is_no_approval
+    refute ReleaseApproval.approval_standing?([])
+    refute ReleaseApproval.approval_standing?([review("ann", "COMMENTED")])
+  end
+
+  # --- the CLI: the head judged is the head approved, renames count on both paths, every check page ----------
+
+  # A fake gh: a path maps to a JSON value; a list (--paginate --slurp) maps to its pages.
+  class FakeGh
+    attr_reader :calls
+
+    def initialize(answers)
+      @answers = answers
+      @calls = []
+    end
+
+    def call(args)
+      @calls << args
+      path = args.last
+      value = @answers.fetch(path) { raise "no answer for #{path}" }
+      JSON.generate(value)
+    end
+  end
+
+  REPO = "muviss/app".freeze
+  HEAD = ("a" * 40).freeze
+  OLD = ("b" * 40).freeze
+
+  def pr_json(head: HEAD, ref: BRANCH, base: "main")
+    { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base } }
+  end
+
+  def answers(pr: pr_json, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
+              details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
+              pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
+              reviews: { 90 => [[review("ann", "APPROVED")]] },
+              checks: [[{ "name" => "build", "status" => "completed", "conclusion" => "success" }]])
+    a = {
+      "repos/#{REPO}/pulls/7" => pr,
+      "repos/#{REPO}/pulls/7/commits" => commits,
+      "repos/#{REPO}/commits/c1" => details["c1"],
+      "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
+      "repos/#{REPO}/pulls/90/reviews" => reviews[90],
+      "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
+    }
+    a
+  end
+
+  def judge(answers, sha: HEAD)
+    gh = FakeGh.new(answers)
+    ENV["RELEASE_APP_SLUG"] = APP
+    ok = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", sha)
+    [ok, gh]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def test_an_approvable_release_pr_is_approved_on_the_head_judged
+    ok, = judge(answers)
+    assert ok
+  end
+
+  def test_a_head_other_than_the_one_expected_is_refused_without_judging_its_commits
+    ok, gh = judge(answers(pr: pr_json(head: OLD)))
+    refute ok
+    refute(gh.calls.any? { |c| c.last.end_with?("/commits") }, "the commits of a moved head are not read")
+  end
+
+  def test_a_head_that_moves_during_the_judgement_is_refused
+    gh_answers = answers
+    moving = gh_answers.dup
+    reads = 0
+    moving["repos/#{REPO}/pulls/7"] = -> { reads += 1; reads == 1 ? pr_json : pr_json(head: OLD) }
+    gh = FakeGh.new(moving)
+    gh.define_singleton_method(:call) do |args|
+      value = @answers.fetch(args.last)
+      value = value.call if value.is_a?(Proc)
+      @calls << args
+      JSON.generate(value)
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    refute ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD)
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def test_a_failing_check_on_a_later_page_refuses_the_release_pr
+    page1 = [{ "name" => "build", "status" => "completed", "conclusion" => "success" }] * 30
+    page2 = [{ "name" => "desktop", "status" => "completed", "conclusion" => "failure" }]
+    ok, = judge(answers(checks: [page1, page2]))
+    refute ok
+  end
+
+  def test_an_unfinished_check_refuses_even_when_every_commit_is_approvable
+    ok, = judge(answers(checks: [[{ "name" => "build", "status" => "in_progress", "conclusion" => nil }]]))
+    refute ok
+  end
+
+  def test_a_rename_from_code_into_a_notes_path_is_refused
+    details = { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt",
+                                        "previous_filename" => "app/Feature.kt" }] } }
+    ok, = judge(answers(details: details, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]]))
+    refute ok, "the source of the rename is code, and it leaves the branch"
+  end
+
+  def test_a_rename_inside_the_notes_is_approvable
+    details = { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/de-DE.txt",
+                                        "previous_filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } }
+    ok, = judge(answers(details: details))
+    assert ok
+  end
+
+  def test_an_approval_overturned_on_the_fix_pr_is_not_counted
+    ok, = judge(answers(reviews: { 90 => [[review("ann", "APPROVED"), review("ann", "CHANGES_REQUESTED")]] },
+                        details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } },
+                        commits: [[{ "sha" => "c1", "author" => { "login" => "someone" } }]]))
+    refute ok
+  end
+
+  def test_a_back_merge_or_forward_is_not_judged_here
+    ok, = judge(answers(pr: pr_json(ref: "back-merge/v1.8.0", base: "develop")))
+    refute ok
+    ok, = judge(answers(pr: pr_json(ref: "forward/pr-7-to-release-1.8.0", base: "release/1.8.0")))
+    refute ok
+  end
+
+  def test_a_release_pr_into_a_branch_other_than_main_is_not_judged_here
+    ok, = judge(answers(pr: pr_json(base: "develop")))
+    refute ok
+  end
+
+  # The script's exit codes: 0 approvable, 1 refused, 2 usage or a judgement that could not be made.
+  def test_a_malformed_argument_exits_two_and_judges_nothing
+    script = File.expand_path("../release_approval.rb", __dir__)
+    _out, err, status = Open3.capture3("ruby", script, "check", "7", "not-a-sha")
+    assert_equal 2, status.exitstatus
+    assert_includes err, "usage"
+  end
+
+
+  def test_checks_green_refuses_nothing_that_passed_and_names_what_failed
+    assert_nil ReleaseApproval.checks_green?(GREEN)
+    assert_equal "check x is cancelled",
+                 ReleaseApproval.checks_green?([{ name: "x", status: "completed", conclusion: "cancelled" }])
+  end
+
+  # --- merges into a release branch (rule c) -------------------------------------------------------
+
+  def test_a_develop_merge_into_a_release_branch_is_refused
+    develop_merge = commit("m1", author: "someone", files: ["app/Feature.kt"])
+    assert_equal ["no merged PR into release/1.8.0 for this commit"], refusals(develop_merge).map { |r| r[:reason] }
+  end
+
+  def test_a_merge_of_an_approved_forward_into_the_release_branch_is_approvable
+    forwarded = commit("m2", author: "someone", files: ["fastlane/Fastfile"],
+                             prs: [pr(1535, base: BRANCH, merged: true, approved: true)])
+    assert_equal [], refusals(forwarded)
+  end
+end

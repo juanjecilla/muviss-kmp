@@ -1,0 +1,225 @@
+# The approval rule for a release PR into main (#1521, ADR 0030). A release PR may
+# be approved by the approver App only when every commit on it is one of two things:
+#
+#   - a fix that was merged into the release branch through an approved PR (the
+#     commit is that PR's squash or merge commit, and the PR's base is the branch);
+#   - a bot commit of the release train: authored by the release App or
+#     github-actions, touching only release notes and the changelog, and nothing else.
+#
+# And the head must be green: every check on it has finished and passed, and at least one ran.
+#
+# Anything else refuses the approval, naming the commit, so a person judges it.
+# Pure: the facts come from GitHub (see the CLI below), so the rule is table-tested
+# without credentials (fastlane/test/release_approval_test.rb).
+#
+#   ruby fastlane/release_approval.rb check PR_NUMBER HEAD_SHA
+#     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr);
+#     exit 2: the judgement could not be made (an API error, or the head moved). Nothing is approved.
+#
+# Back-merges and forward PRs are not judged here: they are refused by this command, and a person (or the
+# bash rules in back-merge-auto.yml and forward-auto.yml) judges them.
+#
+# Needs GH_REPO and GH_TOKEN for gh. The workflow (release-pr-approve.yml) mints the approver App's token and
+# approves the PR's head SHA only when this says so.
+require "json"
+
+module ReleaseApproval
+  # Commit authors the train makes. The release App's bot login is <slug>[bot].
+  BOT_AUTHORS = ["github-actions[bot]"].freeze
+  BOT_APP_SUFFIX = "[bot]".freeze
+
+  # Paths a bot commit may touch, for the version of its branch and nothing else:
+  # a notes edit for another line would change that line's store text.
+  def notes_paths(version)
+    v = Regexp.escape(version)
+    [
+      %r{\Afastlane/release-notes/v#{v}/[^/]+\.txt\z},
+      %r{\Adocs/changelog/#{v}\.md\z},
+      %r{\ACHANGELOG\.md\z},
+    ]
+  end
+  module_function :notes_paths
+
+  # files: every path the commit touches, including the source of a rename (both paths, so a move out of the
+  # allowed set is seen).
+  Commit = Struct.new(:sha, :author, :files, :prs, keyword_init: true)
+  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, keyword_init: true)
+
+  # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
+  OWN_CHECKS = ["approve"].freeze
+  NOT_GREEN = %w[failure cancelled timed_out action_required startup_failure stale].freeze
+  DECISIVE_REVIEWS = %w[APPROVED CHANGES_REQUESTED DISMISSED].freeze
+
+  module_function
+
+  # commits: [Commit] in PR order. branch: "release/X.Y.Z". release_app_slug: the release
+  # App's slug (its login is slug + "[bot]"), or nil.
+  # Returns [] when the PR may be approved, else a list of {sha:, reason:} refusals.
+  def refusals(commits:, branch:, release_app_slug: nil)
+    return [{ sha: nil, reason: "the PR has no commits" }] if commits.empty?
+
+    commits.filter_map do |commit|
+      reason = refusal_for(commit, branch: branch, release_app_slug: release_app_slug)
+      { sha: commit.sha, reason: reason } if reason
+    end
+  end
+
+  def approvable?(commits:, branch:, release_app_slug: nil)
+    refusals(commits: commits, branch: branch, release_app_slug: release_app_slug).empty?
+  end
+
+  def refusal_for(commit, branch:, release_app_slug:)
+    return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
+    return nil if merged_fix?(commit, branch)
+
+    if commit.prs.empty?
+      "no merged PR into #{branch} for this commit"
+    elsif commit.prs.none? { |pr| pr.base_ref == branch && pr.merged }
+      "the PR for this commit did not merge into #{branch}"
+    else
+      "the fix PR into #{branch} has no approval"
+    end
+  end
+
+  def bot?(author, release_app_slug)
+    return true if BOT_AUTHORS.include?(author)
+
+    !release_app_slug.nil? && author == "#{release_app_slug}#{BOT_APP_SUFFIX}"
+  end
+
+  # A bot commit is approvable only when it changes notes and nothing else.
+  def bot_refusal(commit, branch)
+    return "bot commit changes no files" if commit.files.empty?
+
+    version = branch[/\d+\.\d+\.\d+/].to_s
+    allowed = notes_paths(version)
+    other = commit.files.reject { |path| allowed.any? { |re| re.match?(path) } }
+    return nil if other.empty?
+
+    "bot commit changes #{other.first}, which is not release notes"
+  end
+
+  def merged_fix?(commit, branch)
+    commit.prs.any? { |pr| pr.base_ref == branch && pr.merged && pr.approved }
+  end
+
+  # Whether a PR has an approval standing: the last decisive review of each reviewer decides for that reviewer.
+  # Comments do not decide, so an approval survives a later comment. An approval followed by a request for changes
+  # (or a dismissal) does not stand. reviews must be in the order GitHub lists them (oldest first).
+  def approval_standing?(reviews)
+    last = {}
+    reviews.each do |review|
+      state = review["state"].to_s
+      next unless DECISIVE_REVIEWS.include?(state)
+
+      last[review.dig("user", "login").to_s] = state
+    end
+    last.values.include?("APPROVED")
+  end
+
+  # Every check run on the head is complete and passing (success, neutral or skipped), and at least one ran. The
+  # approval workflow's own run is not counted.
+  def checks_green?(checks)
+    runs = checks.reject { |c| OWN_CHECKS.include?(c[:name]) }
+    return "no checks have run on the head" if runs.empty?
+
+    waiting = runs.find { |c| c[:status].to_s != "completed" }
+    return "check #{waiting[:name]} has not finished" if waiting
+
+    red = runs.find { |c| NOT_GREEN.include?(c[:conclusion].to_s) }
+    red ? "check #{red[:name]} is #{red[:conclusion]}" : nil
+  end
+
+  # The gh-backed facts for one release PR, then the rule. Every API call is a read; the only write is the approval
+  # the workflow makes, after this returns 0.
+  class Cli
+    def initialize(repo:, runner: nil)
+      @repo = repo
+      @runner = runner || ->(args) { IO.popen(["gh", *args], err: [:child, :out], &:read) }
+    end
+
+    # Judges the PR on expected_sha. Refuses, without judging further, when the PR's head is not expected_sha, and
+    # again when the head moved while its commits and checks were read: only the head that was judged is approved.
+    def check(number, expected_sha)
+      pr = api("repos/#{@repo}/pulls/#{number}")
+      return refuse("the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it") \
+        unless pr.dig("head", "sha") == expected_sha
+      return refuse("#{pr.dig('head', 'ref')} into #{pr.dig('base', 'ref')} is not a release PR into main") \
+        unless release_pr?(pr)
+
+      slug = ENV["RELEASE_APP_SLUG"]
+      commits = api("repos/#{@repo}/pulls/#{number}/commits", list: true).map { |c| commit_facts(c) }
+      reasons = ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
+                               .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
+      reason = ReleaseApproval.checks_green?(head_checks(expected_sha))
+      reasons << reason if reason
+      moved = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
+      reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
+      reasons.each { |reason| warn "refused: #{reason}" }
+      reasons.empty?
+    end
+
+    private
+
+    def refuse(reason)
+      warn "refused: #{reason}"
+      false
+    end
+
+    def release_pr?(pr)
+      pr.dig("head", "ref").to_s.match?(%r{\A(release|hotfix)/}) && pr.dig("base", "ref") == "main"
+    end
+
+    # Every page of the check runs on the head: the endpoint returns 30 by default.
+    def head_checks(sha)
+      pages = api("repos/#{@repo}/commits/#{sha}/check-runs?per_page=100", list: true)
+      pages.flat_map { |page| page.fetch("check_runs", []) }.map do |run|
+        { name: run["name"], status: run["status"], conclusion: run["conclusion"] }
+      end
+    end
+
+    def commit_facts(raw)
+      sha = raw.fetch("sha")
+      author = raw.dig("author", "login").to_s
+      detail = api("repos/#{@repo}/commits/#{sha}")
+      # A rename lists its new path as filename and its old path as previous_filename: both count.
+      files = Array(detail["files"]).flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      prs = api("repos/#{@repo}/commits/#{sha}/pulls", list: true).map { |p| pull_request_facts(p) }
+      Commit.new(sha: sha, author: author, files: files, prs: prs)
+    end
+
+    def pull_request_facts(pr)
+      reviews = api("repos/#{@repo}/pulls/#{pr.fetch('number')}/reviews", list: true)
+      PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
+                      merged: !pr["merged_at"].nil?,
+                      approved: ReleaseApproval.approval_standing?(reviews))
+    end
+
+    # Lists are paginated and slurped into one array of pages, then flattened; a
+    # single object is fetched as it is. Parsing whole pages never splices text.
+    def api(path, list: false)
+      if list
+        JSON.parse(@runner.call(["api", "--paginate", "--slurp", path])).flatten(1)
+      else
+        JSON.parse(@runner.call(["api", path]))
+      end
+    end
+  end
+end
+
+if __FILE__ == $PROGRAM_NAME
+  command, number, expected = ARGV
+  unless command == "check" && number && expected&.match?(/\A\h{40}\z/)
+    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA"
+    exit 2
+  end
+  begin
+    ok = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).check(number, expected)
+  rescue StandardError => e
+    # The class only: a message can carry a URL or a response body.
+    warn "could not judge ##{number}: #{e.class}"
+    exit 2
+  end
+  puts(ok ? "approvable" : "not approvable: a person judges the refused commits")
+  exit(ok ? 0 : 1)
+end

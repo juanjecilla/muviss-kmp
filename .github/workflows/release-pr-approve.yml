@@ -1,0 +1,134 @@
+name: Approve a release PR
+
+# Approves, as the approver App, the release PRs (release/* or hotfix/* into main) the release App opens
+# (#1521, fastlane/release_approval.rb): when every commit on it is an approved fix merged into the branch or a bot
+# notes commit, and every check on the head has finished and passed. Anything else is left open for a person, and
+# the refusals are named in the job summary. A refusal is a successful run; a judgement that could not be made
+# fails the job.
+#
+# Who runs what, and why it is trusted (the approver App's key is an environment secret):
+#   - It runs only from a completed CI or PR guards run, through workflow_run. GitHub runs a workflow_run's
+#     definition from the DEFAULT branch, so a pull request cannot change what runs here or read the key: no
+#     pull_request trigger exists in this file, and the release-approval environment only allows the default
+#     branch (docs/RELEASING.md "Release PR approval").
+#   - The rule script is checked out from the default branch too. Nothing from a PR is executed; the PR is read
+#     through the API only.
+#   - Each run judges the CURRENT head of the PRs on the completed run's commit. A head that has moved on is left
+#     to the run for its own head. The approval names the head it judged and is refused if the head moved.
+#   - Unfinished or red checks are a refusal. The run that completes last (CI or PR guards) judges again.
+#
+# The approval is for the head SHA only. GitHub still asks for the required checks before any merge. The release
+# App cannot approve its own PR, which is why the approver App does it, as back-merge-auto.yml does for develop.
+on:
+  workflow_run:
+    workflows: [CI, PR guards]
+    types: [completed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    # Same-repository heads only: a fork's branch is never a release PR this rule approves.
+    if: github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The approver App's key is an environment secret, restricted to this environment and to the default branch
+    # (scripts/release/owner-setup.sh, docs/RELEASING.md "Release PR approval").
+    environment: release-approval
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check for the approver App
+        id: ready
+        env:
+          APPROVER_ID: ${{ secrets.APPROVER_APP_ID }}
+        run: |
+          if [ -z "$APPROVER_ID" ]; then
+            echo "::notice title=Not approved::The release-approval environment has no APPROVER_APP_ID; the PR stays open for a person."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint an approver App token
+        id: approver
+        if: steps.ready.outputs.ok == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APPROVER_APP_ID }}
+          private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+
+      # The default branch, never the PR: the script that judges is the trusted one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ready.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Judge and approve the release PRs on this head
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+        run: |
+          set -euo pipefail
+          # The open, non-draft PRs whose head is this commit, from this repository.
+          prs="$(gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
+            --jq '.[] | select(.state == "open" and .draft == false and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref] | @tsv')"
+          if [ -z "$prs" ]; then
+            echo "No open release PR has head $HEAD_SHA; nothing to judge." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          while IFS=$'\t' read -r number ref base; do
+            [ -n "$number" ] || continue
+            case "$base:$ref" in
+              main:release/*|main:hotfix/*) ;;
+              *) echo "- #$number (\`$ref\` into \`$base\`): not a release PR this rule judges." >> "$GITHUB_STEP_SUMMARY"; continue ;;
+            esac
+            # The head must still be this commit before judging. A push after this run is judged by its own run.
+            live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
+            if [ "$live" != "$HEAD_SHA" ]; then
+              echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            set +e
+            ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" 2> refusals.txt
+            status=$?
+            set -e
+            if [ "$status" -gt 1 ]; then
+              echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
+              exit 1
+            fi
+            {
+              echo "### Release PR #$number on \`${HEAD_SHA:0:12}\`"
+              if [ "$status" -eq 0 ]; then
+                echo "Approvable under the rule for this PR (see fastlane/release_approval.rb)."
+              else
+                echo "Not approved (the run succeeded; the refusal is the result). A person judges these:"
+                echo
+                sed 's/^/- /' refusals.txt
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            [ "$status" -eq 0 ] || continue
+            # The approval names only the head that passed: a push during the judgement leaves it unapproved.
+            live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
+            [ "$live" = "$HEAD_SHA" ] || { echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"; continue; }
+            if gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
+                 --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA) | .id' \
+                 | grep -q .; then
+              echo "#$number is already approved on $HEAD_SHA"
+              continue
+            fi
+            gh api -X POST "repos/$GH_REPO/pulls/$number/reviews" \
+              -f commit_id="$HEAD_SHA" -f event=APPROVE \
+              -f body="Approved by the release-approval rule for this PR (#1521)."
+          done <<<"$prs"

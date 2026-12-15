@@ -611,6 +611,65 @@ The branch needs this change before its next candidate: a branch cut earlier
 keeps the old `release-rc.yml`, which still uploads to internal. Merge the change
 into `hotfix/X.Y.Z` (a PR into that branch) so the next candidate is built with it.
 
+### Release PR approval (#1521)
+
+A release or hotfix PR into `main` is approved by the approver App, not by the
+release App (which authored it and cannot approve it), when every commit on it is
+one of two things:
+
+- a fix merged into the branch through an **approved** PR (its base is the
+  branch, and it has an approving review);
+- a **bot notes commit**: authored by `github-actions[bot]` or the release App,
+  touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
+  or `CHANGELOG.md` for that branch's own version, and nothing else.
+
+Anything else is refused, and the job summary names the commit. Approval is for
+the head SHA only, so a new push is judged again; GitHub still requires the
+checks before a merge. `release-pr-approve.yml` runs the judgement
+(`fastlane/release_approval.rb check`) once a CI or PR guards run completes, for
+the open release PRs whose head is that commit, and approves a PR only when the
+judgement passes on that head. It runs through `workflow_run`, so GitHub takes
+its definition, and the script it checks out, from the default branch (`develop`),
+never from a pull request. The `release-approval` environment's key is released
+only to that branch (owner step 1). A head that moves during the judgement is not
+approved, and a head that is still running its checks is judged again when the
+last of those checks completes. Until the workflow and the script are on
+`develop`, nothing is approved and the PR stays with a person.
+
+**Who approves what.** The approver App approves each PR below when its rule
+passes, on the head SHA, and a new push (a `synchronize`) is judged again. GitHub
+still requires the checks before any merge. The release App never approves its own PR.
+
+| PR | Opened by | Approved when | Refused |
+|---|---|---|---|
+| `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
+| a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
+
+A release PR's review standing is each reviewer's last decisive review: an approval
+that a later request for changes overturned does not count, and a later comment does
+not erase an approval. A refusal is a successful run with the reasons in the job
+summary; a judgement that could not be made (an API error, or the head moved) fails
+the job and approves nothing.
+
+Back-merge and forward PRs are not judged by this rule yet (see the follow-up PR for
+the approval rules). Until it lands, the bash rules below decide them as before.
+A forward into `release/*` that a forward bot approved and merged is a merged, approved
+fix, so a release PR that carries it passes this rule (the merge commit names that PR).
+
+The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto.yml`
+(a clean cherry-pick) decide back-merge and forward PRs. They are to be consolidated
+into this rule in the follow-up PR.
+
+**Owner steps** (not done by this change):
+1. Create the `release-approval` environment, and give it the existing approver
+   App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same
+   secrets `back-merge` uses, restricted to this environment. Its deployment
+   branch rule must allow only `develop` (the default branch): a pull request's
+   branch then cannot reach the key.
+2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
+   its notes commits are recognised as bot commits.
+3. Let the change reach `develop` (the default branch): the workflow and the script run from there.
+
 ### A release branch conflicts with main
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
