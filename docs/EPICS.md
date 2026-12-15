@@ -390,6 +390,7 @@ Added 2026-10-17 from a grilling session. **ADR 0032**; vocabulary in `CONTEXT.m
 **Decisions.**
 - Rules + TMDB + local history; no model in v1. A ranker seam keeps an AI option open (`docs/research/next-pick-ai.md`, spike #404).
 - Questions: source (my list / something new / either), format + time, mood to genre sets, anchor, era + services, company, commitment, rewatch OK. All skippable; Quick (up to 2) / Standard (up to 4) / No questions in Settings; a filled Taste Profile shortens it.
+- Anchored Standard with services known (owner, #928, 2026-12-04): mood gives way to the services question. The session asks ANCHOR, SOURCE, FORMAT and ERA_AND_SERVICES; Standard stays four questions and the services question is not dropped. Implemented by `PickSession`'s services order (KDoc there), pinned in `PickSessionTest`. A session with no services known still asks mood.
 - Result modes: **One Pick** (default, with "another"), **Top Picks** (3-5), **Deck** (Triage through a session-seeded `DeckSource`). Pluggable so other formats can be tried; the default can come from Remote Config. Not called "Shortlist", which is co-watch's.
 - Actions reuse existing writes: Add = CollectionEntry, Not for me = TriageDecision Skip, Not now = Snooze. No pick log. Session answers are not stored.
 - **Completion is a user tick only** — never import, sync pull, restore or bulk mark. At most one prompt a day, Settings switch.
