@@ -28,6 +28,7 @@ private class FixedTotalPagesProvider(private val totalPages: Int) : MetadataPro
 
     override suspend fun trending(): List<MediaSummary> = error("unused")
 
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = error("unused")
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> = PagedResult(emptyList(), page = page, totalPages = totalPages)
@@ -40,6 +41,7 @@ private class SuspendedProvider : MetadataProvider {
 
     override suspend fun trending(): List<MediaSummary> = error("unused")
 
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = error("unused")
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> = awaitCancellation()
