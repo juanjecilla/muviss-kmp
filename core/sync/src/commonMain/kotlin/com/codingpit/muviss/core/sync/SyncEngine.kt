@@ -320,6 +320,10 @@ class SyncEngine(
      */
     private suspend fun guarded(block: suspend () -> SyncOutcome): SyncOutcome = runCatching { block() }.getOrElse { failure ->
         if (failure is CancellationException) throw failure
+        // The backend sent nothing for another account (#1313): the cycle stops here, as a sign-in found before it started would.
+        if (failure is SyncAccountChangedException) {
+            return@getOrElse failure.currentAccountId?.let { SyncOutcome.AccountChanged(previousAccountId = failure.expectedAccountId, currentAccountId = it) } ?: SyncOutcome.NotSignedIn
+        }
         // A refused push is the paywall only when the credentials that made it
         // carry no live grant (ADR 0019). The same refusal answers a write the
         // policy forbids for any other reason — a forged co-watch row is the
@@ -349,7 +353,7 @@ class SyncEngine(
         beforePush()
         database.appSettingsQueries.ensureRow()
 
-        val pushed = changeLog.pushDirty { backend.push(it) }
+        val pushed = changeLog.pushDirty { backend.push(it, accountId = userId) }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
         // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
         // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
@@ -370,7 +374,7 @@ class SyncEngine(
         val advanced = cursors.toMutableMap()
         val touched = mutableSetOf<String>()
         var pulled = 0
-        backend.pull(cursors) { page ->
+        backend.pull(cursors, accountId = userId) { page ->
             pulled += page.changes.size
             touched += applier.applyPage(page)
             advanced[page.table] = page.cursor
