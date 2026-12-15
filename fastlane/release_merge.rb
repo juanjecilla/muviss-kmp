@@ -267,6 +267,17 @@ module ReleaseMerge
       raise "#{ref} may remain on origin; delete it by hand" unless git("ls-remote", "origin", ref).empty?
     end
 
+    # #1395: the migration-order check (scripts/ci/check-migration-order.sh) judged against main, for the head a
+    # promotion would merge. :ok, or the reason it fails. The script reads HEAD, so the head goes in as
+    # MIGRATION_HEAD rather than a checkout. Nothing is written. A check that cannot run raises, and the caller holds.
+    def migration_order(main, head)
+      out, _err, status = run("scripts/ci/check-migration-order.sh", main, env: { "MIGRATION_HEAD" => head })
+      return :ok if status.success?
+
+      errors = out.lines.grep(/::error::/).map { |line| line.sub(/\A.*::error::/, "").strip }
+      errors.empty? ? "the migration-order check failed" : errors.join("; ")
+    end
+
     # origin's main, fetched now. The merge is judged against this sha.
     def main_sha
       git("fetch", "--quiet", "origin", "main")

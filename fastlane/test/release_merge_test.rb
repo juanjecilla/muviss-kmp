@@ -1187,3 +1187,57 @@ class DriftTest < Minitest::Test
     assert_includes ReleaseMerge.drift_reason(%w[a b], "hotfix/1.0.1"), "2 changes"
   end
 end
+
+# #1395: the promotion's migration-order check, run by Repo against real objects. The script is copied into the
+# throwaway repository so the check runs the same file CI runs.
+class MigrationOrderRepoTest < Minitest::Test
+  SCRIPT = File.expand_path("../../scripts/ci/check-migration-order.sh", __dir__)
+
+  def setup
+    @dir = Dir.mktmpdir
+    FileUtils.mkdir_p(File.join(@dir, "scripts/ci"))
+    FileUtils.cp(SCRIPT, File.join(@dir, "scripts/ci/check-migration-order.sh"), preserve: true)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    commit_migration("20261027000000_base.sql", "base")
+    @main = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "release/1.1.0")
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def repo = ReleaseMerge::Repo.new(dir: @dir)
+
+  def test_a_release_migration_sorting_before_mains_newest_is_named
+    commit_migration("20261020000000_early.sql", "early")
+    reason = repo.migration_order(@main, git("rev-parse", "HEAD"))
+    refute_equal :ok, reason
+    assert_includes reason, "20261020000000_early.sql"
+  end
+
+  def test_a_release_migration_after_mains_newest_passes
+    commit_migration("20261101000000_later.sql", "later")
+    assert_equal :ok, repo.migration_order(@main, git("rev-parse", "HEAD"))
+  end
+
+  private
+
+  def commit_migration(name, text)
+    dir = File.join(@dir, "supabase/migrations")
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, name), "-- #{text}\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "feat: #{name}")
+  end
+
+  def git(*args)
+    out, status = Open3.capture2e("git", "-C", @dir, *args)
+    raise "git #{args.first} failed: #{out}" unless status.success?
+
+    out.strip
+  end
+end
