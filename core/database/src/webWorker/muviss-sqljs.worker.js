@@ -567,6 +567,17 @@ function isMutation(sql) {
   return !/^\s*(select|pragma\s+\w+\s*$|explain)/i.test(sql);
 }
 
+// A single statement that writes rows and nothing else, whose row count the web
+// driver can read (see the exec case). A WITH counts only when it leads a write,
+// as in isMutation. The count is the change in total_changes(), which is the
+// statement's own rows: the schema has no triggers, and a trigger's rows would
+// be counted too if one were added.
+function isSingleRowWrite(sql) {
+  if (/;\s*\S/.test(sql)) return false;
+  if (/^\s*with\b/i.test(sql)) return /\b(insert|replace|update|delete)\b/i.test(sql);
+  return /^\s*(insert|replace|update|delete)\b/i.test(sql);
+}
+
 // A statement whose only effect is on rows, as INSERT, UPDATE, DELETE or REPLACE
 // (or a WITH that leads one) is saved only if a row changed: an INSERT OR IGNORE
 // that ignored its row, or an UPDATE that matched none, changed nothing the stored
@@ -605,7 +616,17 @@ function onModuleReady() {
       const before = totalChanges();
       let results;
       try {
-        results = db.exec(data.sql, data.params)[0] ?? { values: [] };
+        const resultSets = db.exec(data.sql, data.params);
+        results = resultSets[0] ?? { values: [] };
+        // The web driver reads a write's row count from the first cell of the first
+        // result row (SQLDelight's JsWorkerResultWithRowCount and
+        // WasmWorkerResultWithRowCount), and a statement with no result set answers
+        // empty values, so it counted 0 rows (#1404). A single row write with no result
+        // set answers its count in that shape instead. A row write that returns rows
+        // (RETURNING) keeps its own result set, and a read never gets a phantom row.
+        if (!resultSets[0] && isSingleRowWrite(data.sql)) {
+          results = { values: [[totalChanges() - before]], columns: ["changes"] };
+        }
       } finally {
         // Accounted even when the batch throws: each statement is committed on its
         // own, so the ones before the failing one are in the database already.

@@ -103,48 +103,26 @@ class CollectionRestoreTest {
     }
 
     /**
-     * #1213 on the web driver: the JS worker answers an UPDATE with no rows, so SQLDelight reports 0 changed for a
-     * statement that changed one. The answer must not depend on that count. [ZeroRowsForUpdate] runs every statement
-     * and reports 0 for the guarded UPDATE, as that driver does.
+     * The entry gets a new stamp just before the guarded remove (a remove and re-add in that gap). The one statement
+     * matches nothing, so the new entry survives and the answer is `false`: the Boolean is this call's own removal.
      */
     @Test
-    fun removeIfAddedAt_answers_true_when_the_driver_reports_no_rows_changed() = runTest {
-        val zeroDb = MuvissDatabase(inMemoryDriver { ZeroRowsForUpdate(it) })
-        val zeroRepository = SqlDelightCollectionRepository(zeroDb.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), clock)
-        zeroRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
-        val stamp = zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
-
-        assertFalse(zeroRepository.removeIfAddedAt(show, stamp + 1), "a stamp that is not the entry's removes nothing")
-        assertFalse(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
-
-        assertTrue(zeroRepository.removeIfAddedAt(show, stamp), "a live entry with its stamp is removed, whatever the driver reports")
-        assertTrue(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
-        assertFalse(zeroRepository.removeIfAddedAt(show, stamp), "an entry already removed is not removed again")
-    }
-
-    /**
-     * The read sees the stamp, then the entry gets a new one before the remove (a remove and re-add in that gap). The
-     * guarded UPDATE must match nothing, so the new entry survives. The return value still says `true`: it reports the
-     * read, as documented on the repository method.
-     */
-    @Test
-    fun removeIfAddedAt_leaves_an_entry_whose_stamp_changes_between_the_read_and_the_remove() = runTest {
+    fun removeIfAddedAt_leaves_an_entry_whose_stamp_changes_before_the_remove() = runTest {
         val id = show.toString()
         val hooked = MuvissDatabase(inMemoryDriver { StampChangesBeforeRemove(it, id) })
         val hookedRepository = SqlDelightCollectionRepository(hooked.collectionEntryQueries, RestoreTestDispatchers(UnconfinedTestDispatcher()), clock)
         hookedRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
         val stamp = hooked.collectionEntryQueries.selectById(id).executeAsOne().addedAtEpochMs
 
-        assertTrue(hookedRepository.removeIfAddedAt(show, stamp))
+        assertFalse(hookedRepository.removeIfAddedAt(show, stamp), "the stamp moved, so this call removed nothing")
 
         assertFalse(hooked.collectionEntryQueries.selectById(id).executeAsOne().deleted, "the remove changed a row whose stamp moved")
     }
 
     /**
-     * The undo's remove is one guarded UPDATE with a read before it, and it opens no transaction. On the web driver a
-     * cancellation while a transaction's END is awaited can leave later transactions looking nested (#1406), so a
-     * removal that needs no transaction must not open one. The stamp guard in the UPDATE is what keeps a re-added
-     * entry; the read only answers the Boolean.
+     * The undo's remove is one guarded UPDATE, and it opens no transaction. On the web driver a cancellation while a
+     * transaction's END is awaited can leave later transactions looking nested (#1406), so a removal that needs no
+     * transaction must not open one. The stamp guard in the UPDATE is what keeps a re-added entry.
      */
     @Test
     fun removeIfAddedAt_opens_no_transaction() = runTest {
@@ -162,8 +140,8 @@ class CollectionRestoreTest {
 }
 
 /**
- * Re-stamps the entry just before any soft delete of it, as a remove and re-add in the gap between the read and the
- * remove would. Only the statement the test names is affected.
+ * Re-stamps the entry just before any soft delete of it, as a remove and re-add in the gap just before the remove
+ * would. Only the statement the test names is affected.
  */
 private class StampChangesBeforeRemove(private val delegate: SqlDriver, private val id: String) : SqlDriver by delegate {
     override fun execute(identifier: Int?, sql: String, parameters: Int, binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> {
@@ -182,14 +160,6 @@ private class TransactionCounter(private val delegate: SqlDriver) : SqlDriver by
     override fun newTransaction(): QueryResult<Transacter.Transaction> {
         transactionsOpened++
         return delegate.newTransaction()
-    }
-}
-
-/** Runs every statement, but reports no rows changed for an UPDATE on `collectionEntry`, as the web worker's answer does (#1213). */
-private class ZeroRowsForUpdate(private val delegate: SqlDriver) : SqlDriver by delegate {
-    override fun execute(identifier: Int?, sql: String, parameters: Int, binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> {
-        val result = delegate.execute(identifier, sql, parameters, binders)
-        return if (sql.trimStart().startsWith("UPDATE collectionEntry")) QueryResult.Value(0L) else result
     }
 }
 

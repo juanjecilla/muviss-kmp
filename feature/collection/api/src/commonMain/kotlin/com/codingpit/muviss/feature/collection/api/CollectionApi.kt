@@ -48,10 +48,8 @@ interface CollectionApi {
 
     /**
      * Soft-deletes the entry only if it is still the one added at [addedAtEpochMs] (#1213), as one statement.
-     * Returns `true` when the row's stamp matched [addedAtEpochMs] when it was read, on every driver. That is not proof
-     * this call removed the row: a concurrent remove and re-add between the read and the UPDATE gives the entry a new
-     * stamp, so the UPDATE leaves it and the answer is still `true`. A re-add that gets the same stamp (same millisecond,
-     * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405). Defaulted to fail loudly, so a
+     * Returns `true` when this call removed it (#1405). A re-add that gets the same stamp (same millisecond, or a clock
+     * stepped back) is indistinguishable and is removed (ADR 0037). Defaulted to fail loudly, so a
      * fake must say what it holds.
      */
     suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
