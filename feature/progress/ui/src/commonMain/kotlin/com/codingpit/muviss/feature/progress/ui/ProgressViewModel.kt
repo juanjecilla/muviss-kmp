@@ -119,8 +119,11 @@ class ProgressViewModel(
         val settled = withTimeoutOrNull(SETTLE_MILLIS) {
             _state.first { current -> current.items.find { it.mediaId == item.mediaId }?.nextEpisode?.id != ticked.id }
         } ?: return TickOutcome.Plain
+        // Only aired specials left (#842): the row stays, so it is not caught up, and the tick is named as it was.
+        val remaining = settled.items.find { it.mediaId == item.mediaId }
+        if (remaining?.hasOnlySpecialsLeft == true) return TickOutcome.Plain
         // Gone from the list, or nothing left to watch: either way it is caught up.
-        val following = settled.items.find { it.mediaId == item.mediaId }?.nextEpisode ?: return TickOutcome.CaughtUp
+        val following = remaining?.nextEpisode ?: return TickOutcome.CaughtUp
         return if (following.seasonNumber > ticked.seasonNumber) TickOutcome.SeasonFinished(ticked.seasonNumber) else TickOutcome.Plain
     }
 

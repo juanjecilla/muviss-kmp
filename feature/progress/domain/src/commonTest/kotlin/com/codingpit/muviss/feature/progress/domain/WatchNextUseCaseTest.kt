@@ -173,11 +173,11 @@ class WatchNextUseCaseTest {
     private val special = Season(0, "Specials", listOf(testEpisode(show, 0, 1, 40)))
 
     /**
-     * Regular episodes all seen, one aired special unseen: nothing regular is left to name, so the title has no
-     * next episode and must leave Watch Next instead of prompting for the special.
+     * Regular episodes all seen, one aired special unseen: nothing regular is left to name, so the title has no next
+     * episode, but it stays in Watch Next in the "specials left" state so the person can see it and open Detail (#842).
      */
     @Test
-    fun drops_a_title_whose_only_unseen_aired_episodes_are_specials() = runTest {
+    fun keeps_a_title_whose_only_unseen_aired_episodes_are_specials_in_the_specials_left_state() = runTest {
         val repository = FakeProgressRepository()
         repository.setSeen(ep1, true)
         repository.setSeen(ep2, true)
@@ -190,8 +190,33 @@ class WatchNextUseCaseTest {
 
         watchNext().test {
             var items = awaitItem()
-            while (items.isNotEmpty()) items = awaitItem()
-            assertEquals(emptyList(), items)
+            while (items.isEmpty() || !items.single().catalogLoaded) items = awaitItem()
+            val item = items.single()
+            assertEquals(show, item.mediaId)
+            assertNull(item.nextEpisode)
+            assertTrue(item.catalogLoaded)
+            assertTrue(item.hasOnlySpecialsLeft)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun a_title_with_no_unseen_aired_episodes_at_all_is_not_in_the_specials_left_state() = runTest {
+        val repository = FakeProgressRepository()
+        repository.setSeen(ep1, true)
+        repository.setSeen(ep2, true)
+        repository.setSeen(special.episodes.single().id, true)
+        val watchNext = useCase(
+            FakeCollectionApi(listOf(collectionSummary(show))),
+            repository,
+            catalogs = mapOf(show to seasons + special),
+            countSpecials = true,
+        )
+
+        watchNext().test {
+            var items = awaitItem()
+            while (items.isEmpty() || !items.single().catalogLoaded) items = awaitItem()
+            assertEquals(false, items.single().hasOnlySpecialsLeft)
             cancelAndIgnoreRemainingEvents()
         }
     }
