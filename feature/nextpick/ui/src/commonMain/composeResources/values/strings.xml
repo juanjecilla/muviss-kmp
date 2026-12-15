@@ -2,7 +2,6 @@
 <!-- English is the default locale: every key lives here first. values-es mirrors it. -->
 <resources>
     <string name="nextpick_title">What's next?</string>
-    <string name="nextpick_back">Back</string>
     <string name="nextpick_skip">Skip</string>
     <string name="nextpick_step">Question %1$d of %2$d</string>
     <string name="nextpick_offline">You're offline, so only your list is searched.</string>
