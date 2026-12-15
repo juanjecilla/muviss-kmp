@@ -665,6 +665,15 @@ The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto
 (a clean cherry-pick) approve the same PRs. They are consolidated into this rule by
 this PR; until it reaches `develop`, they decide alone.
 
+**What the approval rule reads (#1521).** A back-merge or a forward is judged on the
+comparison of its base commit with the head being judged, both read by SHA, so a head
+that moves during the judgement cannot change what was read. That comparison lists at
+most 300 files: a change that reaches the limit is refused, and a person judges it. A
+forward's original is judged from its merge commit against that commit's first parent.
+When the target is a release branch, the other versions' release notes are dropped from
+the original first, as `forward-fix.sh` drops them, and a forward whose change includes a
+binary file is refused, because a binary diff does not show its content.
+
 **Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
 head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
 `scripts/release/owner-setup.sh` creates it that way. `require_last_push_approval` stays
@@ -686,10 +695,18 @@ then this workflow), the ruleset's dismissal is what removes the old approval.
 1. The `release-approval` environment exists, with a deployment branch rule that
    allows only `develop` (the default branch), so a pull request's branch cannot
    reach the key. It holds the approver App's `APPROVER_APP_ID` and
-   `APPROVER_APP_PRIVATE_KEY`, the same credentials `back-merge` holds. Those are
-   managed by `scripts/release/owner-setup.sh`, which checks and writes both
-   environments, and replaced by `scripts/release/rotate-approver-key.sh`. Nothing
-   is created by hand.
+   `APPROVER_APP_PRIVATE_KEY`, the same credentials `back-merge` holds.
+   `scripts/release/owner-setup.sh` writes only the `back-merge` environment until
+   the change that adds `release-approval` to it lands, so until then create
+   `release-approval` by hand, with the same two secrets and the `develop` branch
+   rule as `back-merge`. Once that change has landed, the script checks and writes
+   both environments.
+   To rotate the approver App's private key, generate a new key on the App's settings
+   page, store it as `APPROVER_APP_PRIVATE_KEY` in both environments
+   (`gh secret set APPROVER_APP_PRIVATE_KEY --env back-merge < <key file>`, and the
+   same with `--env release-approval`: the key arrives on stdin, not in the command
+   line), then delete the old key on the App's page. Only secret names appear here; the key itself never goes in
+   a command line or a file in the repository.
 2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
    its notes commits are recognised as bot commits.
 3. Let the change reach `develop` (the default branch): the workflow and the script run from there.

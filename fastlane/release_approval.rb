@@ -52,6 +52,15 @@ module ReleaseApproval
   OWN_CHECKS = ["approve"].freeze
   NOT_GREEN = %w[failure cancelled timed_out action_required startup_failure stale].freeze
   DECISIVE_REVIEWS = %w[APPROVED CHANGES_REQUESTED DISMISSED].freeze
+  # The compare endpoint lists at most this many files. A change that reaches it cannot be known to be whole, so it is
+  # refused rather than judged on its first 300 files.
+  COMPARE_FILE_CAP = 300
+  INCOMPLETE_LISTING = "the change lists #{COMPARE_FILE_CAP} files or more, so it cannot be judged whole".freeze
+  # The notes paths of each version, as forward-fix.sh's notes_version reads them (the capture is the version).
+  NOTES_VERSION = [
+    %r{\Afastlane/release-notes/v([^/]+)/},
+    %r{\Adocs/changelog/(.+)\.md\z},
+  ].freeze
 
   module_function
 
@@ -123,6 +132,56 @@ module ReleaseApproval
     last.values.include?("APPROVED")
   end
 
+  # The approvals that stand on a PR, judged as scripts/release/forward-approve.sh judges an original fix: the last
+  # decisive review of each reviewer decides, the PR's author does not count, and an approval on the owner's behalf
+  # is the owner's (a User) or CodeRabbit's (its Bot). Returns [trusted, other]: the approvals that count, and those
+  # of anyone else, which hold a forward for a person.
+  def standing_approvals(reviews, owner:, author:)
+    last = {}
+    reviews.each do |review|
+      state = review["state"].to_s
+      next unless DECISIVE_REVIEWS.include?(state)
+
+      last[[review.dig("user", "login").to_s, review.dig("user", "type").to_s]] = state
+    end
+    approved = last.select { |(login, _), state| state == "APPROVED" && login != author.to_s }.keys
+    trusted = approved.count { |login, type| trusted_approver?(login, type, owner) }
+    [trusted, approved.size - trusted]
+  end
+
+  def trusted_approver?(login, type, owner)
+    (login == owner && type == "User") || (login == "coderabbitai[bot]" && type == "Bot")
+  end
+
+  # The version a release-notes or changelog path belongs to, or nil (forward-fix.sh's notes_version).
+  def notes_version(path)
+    NOTES_VERSION.each do |re|
+      match = re.match(path)
+      return match[1] if match
+    end
+    nil
+  end
+
+  # The patch as forward-fix.sh lands it on target. A release branch keeps only the notes of its own version, so the
+  # diffs of other versions' notes are dropped from the original before a forward is compared with it. develop keeps
+  # every note. A change the forward did not make is still a difference: only the producer's own rule is removed.
+  def drop_other_notes(patch, target)
+    return patch.to_s unless target.to_s.start_with?("release/")
+
+    want = target.to_s.delete_prefix("release/")
+    patch.to_s.split(/(?=^diff --git )/).reject do |block|
+      a, b = block.lines.first.to_s.chomp.match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures
+      [a, b].compact.any? { |path| (version = notes_version(path)) && version != want }
+    end.join
+  end
+
+  # A binary change is named by its "Binary files" or "GIT binary patch" line, which carries no content identity on a
+  # comparison against another base. Two different images would then read the same, so a binary change is never
+  # judged the same as another.
+  def binary_change?(patch)
+    patch.to_s.each_line.any? { |line| line.start_with?("Binary files ", "GIT binary patch") }
+  end
+
   # Every check run on the head is complete and passing (success, neutral or skipped), and at least one ran. The
   # approval workflow's own run is not counted.
   def checks_green?(checks)
@@ -138,8 +197,9 @@ module ReleaseApproval
 
   # --- Back-merges and forward PRs into develop (and release/*) -----------------------------------
   #
-  # Both are judged on what the merge would introduce: the PR's file list (GitHub's own diff against its base)
-  # and the commits' changed lines. Neither trusts a title, a body or a commit message.
+  # Both are judged on what the merge would introduce: the comparison of the PR's base commit with the judged head
+  # (its files, and its diff for a forward), both read by SHA. Neither trusts a title, a body or a commit message, and
+  # neither reads the PR's live file listing, which a push can move between two reads.
 
   BACK_MERGE_HEAD = %r{\Aback-merge/v(\d+\.\d+\.\d+)\z}
   FORWARD_HEAD = %r{\Aforward/pr-(\d+)-to-(.+)\z}
@@ -162,6 +222,7 @@ module ReleaseApproval
     return ["the PR conflicts with develop"] if pr[:mergeable] == false
     return ["mergeability is not known yet"] if pr[:mergeable].nil?
     return ["the back-merge changes no files"] if pr[:files].empty?
+    return [INCOMPLETE_LISTING] if pr[:incomplete]
 
     allowed = notes_paths(version)
     other = pr[:files].reject { |path| allowed.any? { |re| re.match?(path) } }
@@ -184,11 +245,18 @@ module ReleaseApproval
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
     return ["the PR is a draft"] if pr[:draft]
     return [EMPTY_FORWARD] if pr[:files].empty?
+    return [INCOMPLETE_LISTING] if pr[:incomplete]
     return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
     return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
     return ["mergeability is not known yet"] if pr[:mergeable].nil?
     return ["original ##{match[1]} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
-    return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_patch)
+    # A fix that merged without an owner or CodeRabbit approval is held for a person by forward-approve.sh; the App's
+    # approval of its forward is no better than that hold.
+    return ["original ##{match[1]} has no standing approval from the owner or CodeRabbit"] if original[:trusted].to_i.zero?
+    return ["original ##{match[1]} has a standing approval from someone other than the owner or CodeRabbit"] if original[:other].to_i.positive?
+    # The original is compared as it lands on this target: the other versions' notes are not part of the forward.
+    original_change = drop_other_notes(original_patch, pr[:base_ref])
+    return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_change)
 
     reason = checks_green?(checks)
     reason ? [reason] : []
@@ -241,7 +309,7 @@ module ReleaseApproval
   def same_change?(patch_a, patch_b)
     a = changed_lines(patch_a)
     b = changed_lines(patch_b)
-    !a.empty? && a.values.any?(&:any?) && a == b
+    !a.empty? && a.values.any?(&:any?) && a == b && !binary_change?(patch_a) && !binary_change?(patch_b)
   end
 
   # Raised when the empty-forward comment cannot be posted: the run fails, the forward stays unapproved, and a rerun
@@ -323,31 +391,62 @@ module ReleaseApproval
     end
 
     def back_merge_reasons(number, pr, slug, sha)
-      ReleaseApproval.back_merge_refusals(pr: pr_facts(number, pr), checks: head_checks(sha), release_app_slug: slug)
+      ReleaseApproval.back_merge_refusals(pr: pr_facts(number, pr, sha), checks: head_checks(sha), release_app_slug: slug)
     end
 
     def forward_reasons(number, pr, slug, sha)
-      facts = pr_facts(number, pr)
+      facts = pr_facts(number, pr, sha)
       original_number = ReleaseApproval.original_number(facts[:head_ref])
-      original = original_number && api("repos/#{@repo}/pulls/#{original_number}")
-      original_facts = original && pr_facts(original_number, original)
+      original, original_patch = original_number ? original_judgement(original_number) : [nil, ""]
       reasons = ReleaseApproval.forward_refusals(
-        pr: facts, original: original_facts, checks: head_checks(sha), release_app_slug: slug,
-        forward_patch: raw("repos/#{@repo}/pulls/#{number}"),
-        original_patch: original_number ? raw("repos/#{@repo}/pulls/#{original_number}") : ""
+        pr: facts, original: original, checks: head_checks(sha), release_app_slug: slug,
+        forward_patch: raw(compare_path(facts[:base_sha], sha)), original_patch: original_patch
       )
       comment_empty_forward(number) if reasons.include?(ReleaseApproval::EMPTY_FORWARD)
       reasons
     end
 
-    # The facts a rule judges, from the PR and its file list. A rename lists its old path too, so a move out of the
-    # allowed set is seen. mergeable is nil until GitHub has computed it.
-    def pr_facts(number, pr)
-      files = api("repos/#{@repo}/pulls/#{number}/files", list: true)
-              .flat_map { |f| [f["filename"], f["previous_filename"]].compact }
-      { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"),
-        author: pr.dig("user", "login").to_s, files: files, draft: pr["draft"] == true,
-        mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
+    def owner
+      @repo.split("/", 2).first
+    end
+
+    def compare_path(base_sha, sha)
+      "repos/#{@repo}/compare/#{base_sha}...#{sha}"
+    end
+
+    # The facts a rule judges, on the head sha being judged. The change is the comparison of the PR's base commit with
+    # that sha, so its files and its diff come from the same pinned commits, never from the PR's live file listing or
+    # from a head that moved since (H1 -> H2 -> H1). The compare endpoint lists at most COMPARE_FILE_CAP files, so a
+    # listing that reaches it is marked incomplete and refused. A rename lists its old path too. mergeable is nil until
+    # GitHub has computed it.
+    def pr_facts(number, pr, sha)
+      base_sha = pr.dig("base", "sha").to_s
+      raise "the base commit of ##{number} could not be read" unless base_sha.match?(/\A\h{40}\z/)
+
+      entries = Array(api(compare_path(base_sha, sha))["files"])
+      files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"), base_sha: base_sha,
+        author: pr.dig("user", "login").to_s, files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
+        draft: pr["draft"] == true, mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
+    end
+
+    # The original fix, judged from its merge commit: the change is its merge against the merge's first parent, both
+    # pinned by SHA (the merge commit of a merged PR does not move). Its reviews give the standing approval the forward
+    # rule needs. An unmerged original has no change, so it is refused by the rule, not here.
+    def original_judgement(number)
+      pr = api("repos/#{@repo}/pulls/#{number}")
+      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
+      merge = pr["merge_commit_sha"].to_s
+      merged = !pr["merged_at"].nil?
+      patch = ""
+      if merged && merge.match?(/\A\h{40}\z/)
+        parent = api("repos/#{@repo}/commits/#{merge}").dig("parents", 0, "sha").to_s
+        raise "the parent of the merge of ##{number} could not be read" unless parent.match?(/\A\h{40}\z/)
+
+        patch = raw(compare_path(parent, merge))
+      end
+      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
+      [{ number: number, base_ref: pr.dig("base", "ref"), merged: merged, trusted: trusted, other: other }, patch]
     end
 
     # Every page of the check runs on the head: the endpoint returns 30 by default.
@@ -410,9 +509,10 @@ module ReleaseApproval
 
     def pull_request_facts(pr)
       reviews = api("repos/#{@repo}/pulls/#{pr.fetch('number')}/reviews", list: true)
+      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
                       merged: !pr["merged_at"].nil?,
-                      approved: ReleaseApproval.approval_standing?(reviews))
+                      approved: trusted.positive? && other.zero?)
     end
 
     # Lists are paginated and slurped into one array of pages, then flattened; a

@@ -131,8 +131,9 @@ class ReleaseApprovalTest < Minitest::Test
 
   # --- last decisive review per reviewer (CodeRabbit round 1, #1532) -------------------------------
 
+  # A review by login; the owner is a User and CodeRabbit a Bot, as GitHub types them.
   def review(login, state)
-    { "user" => { "login" => login }, "state" => state }
+    { "user" => { "login" => login, "type" => login == "coderabbitai[bot]" ? "Bot" : "User" }, "state" => state }
   end
 
   def test_an_approval_that_was_later_overturned_does_not_stand
@@ -193,7 +194,7 @@ class ReleaseApprovalTest < Minitest::Test
   def answers(pr: pr_json, total: nil, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
               details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
               pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
-              reviews: { 90 => [[review("ann", "APPROVED")]] },
+              reviews: { 90 => [[review(REPO.split("/").first, "APPROVED")]] },
               checks: [[{ "name" => "build", "status" => "completed", "conclusion" => "success" }]])
     a = {
       "repos/#{REPO}/pulls/7" => pr,
@@ -477,7 +478,7 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   def original(overrides = {})
-    { number: 1534, base_ref: "hotfix/1.7.1", merged: true }.merge(overrides)
+    { number: 1534, base_ref: "hotfix/1.7.1", merged: true, trusted: 1, other: 0 }.merge(overrides)
   end
 
   def forward_reasons(pr = forward(), orig = original(), fwd: FORWARD_PATCH, orig_patch: ORIGINAL_PATCH, checks: GREEN)
@@ -610,10 +611,11 @@ class ReleaseApprovalTest < Minitest::Test
       path = args.last
       answers = {
         "repos/muviss/app/pulls/7" => { "head" => { "sha" => HEAD, "ref" => "back-merge/v1.8.0" },
-                                        "base" => { "ref" => "develop" }, "user" => { "login" => "#{APP}[bot]" },
+                                        "base" => { "ref" => "develop", "sha" => BASE_SHA },
+                                        "user" => { "login" => "#{APP}[bot]" },
                                         "draft" => false, "mergeable" => true, "merged_at" => nil },
-        "repos/muviss/app/pulls/7/files" => [[{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt",
-                                               "previous_filename" => "app/Feature.kt" }]],
+        "repos/muviss/app/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt",
+                                                                           "previous_filename" => "app/Feature.kt" }] },
         "repos/muviss/app/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       }
       JSON.generate(answers.fetch(path))
@@ -635,6 +637,154 @@ class ReleaseApprovalTest < Minitest::Test
   def test_a_develop_merge_into_a_release_branch_is_refused
     develop_merge = commit("m1", author: "someone", files: ["app/Feature.kt"])
     assert_equal ["no merged PR into release/1.8.0 for this commit"], refusals(develop_merge).map { |r| r[:reason] }
+  end
+
+  # --- the forward rule's own gates (CodeRabbit round 2 on #1558) -------------------------------------
+
+  def test_a_forward_of_an_original_nobody_approved_is_refused
+    assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"],
+                 forward_reasons(forward(), original(trusted: 0, other: 0))
+  end
+
+  def test_a_forward_of_an_original_approved_only_by_someone_else_is_refused
+    assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"],
+                 forward_reasons(forward(), original(trusted: 0, other: 1))
+    assert_equal ["original #1534 has a standing approval from someone other than the owner or CodeRabbit"],
+                 forward_reasons(forward(), original(trusted: 1, other: 1))
+  end
+
+  def test_standing_approvals_count_the_owner_and_coderabbit_and_no_one_else
+    owner = ->(state, type: "User") { { "user" => { "login" => "muviss", "type" => type }, "state" => state } }
+    bot = { "user" => { "login" => "coderabbitai[bot]", "type" => "Bot" }, "state" => "APPROVED" }
+    other = { "user" => { "login" => "ann", "type" => "User" }, "state" => "APPROVED" }
+    assert_equal [1, 0], ReleaseApproval.standing_approvals([owner.call("APPROVED")], owner: "muviss", author: "x")
+    assert_equal [1, 1], ReleaseApproval.standing_approvals([owner.call("APPROVED"), other], owner: "muviss", author: "x")
+    assert_equal [1, 0], ReleaseApproval.standing_approvals([bot], owner: "muviss", author: "x")
+    # The owner's login as a Bot, and CodeRabbit's login as a User, are neither trusted: both are other approvals.
+    assert_equal [0, 1], ReleaseApproval.standing_approvals([owner.call("APPROVED", type: "Bot")], owner: "muviss", author: "x")
+    assert_equal [0, 1], ReleaseApproval.standing_approvals([bot.merge("user" => { "login" => "coderabbitai[bot]", "type" => "User" })],
+                                                            owner: "muviss", author: "x")
+  end
+
+  def test_an_approval_by_the_author_does_not_count_and_the_last_decision_stands
+    owner = { "user" => { "login" => "muviss", "type" => "User" }, "state" => "APPROVED" }
+    changed = owner.merge("state" => "CHANGES_REQUESTED")
+    assert_equal [0, 0], ReleaseApproval.standing_approvals([owner], owner: "muviss", author: "muviss")
+    assert_equal [0, 0], ReleaseApproval.standing_approvals([owner, changed], owner: "muviss", author: "x")
+  end
+
+  # The original is compared as it lands on the target: forward-fix.sh drops the other versions' notes on a release
+  # branch, so the original's notes of v1.7.1 are not part of a forward to release/1.8.0, but they are on develop.
+
+  NOTES_171 = "diff --git a/fastlane/release-notes/v1.7.1/en-US.txt b/fastlane/release-notes/v1.7.1/en-US.txt\n" \
+              "@@ -0,0 +1 @@\n+old notes\n".freeze
+  NOTES_180 = "diff --git a/fastlane/release-notes/v1.8.0/en-US.txt b/fastlane/release-notes/v1.8.0/en-US.txt\n" \
+              "@@ -0,0 +1 @@\n+new notes\n".freeze
+  CHANGELOG_171 = "diff --git a/docs/changelog/1.7.1.md b/docs/changelog/1.7.1.md\n@@ -0,0 +1 @@\n+changelog\n".freeze
+
+  def test_a_forward_to_a_release_branch_is_compared_with_the_original_as_it_lands_there
+    original_patch = ORIGINAL_PATCH + NOTES_171 + CHANGELOG_171
+    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
+    assert_equal [], forward_reasons(to_release, original(), orig_patch: original_patch)
+    assert_equal ["the forward is not the same change as #1534"],
+                 forward_reasons(forward(), original(), orig_patch: original_patch)
+  end
+
+  def test_a_forward_that_adds_another_versions_notes_is_still_a_different_change
+    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
+    assert_equal ["the forward is not the same change as #1534"],
+                 forward_reasons(to_release, original(), fwd: FORWARD_PATCH + NOTES_171)
+  end
+
+  def test_drop_other_notes_keeps_the_own_version_and_the_code
+    patch = ORIGINAL_PATCH + NOTES_171 + NOTES_180 + CHANGELOG_171
+    assert_equal ORIGINAL_PATCH + NOTES_180, ReleaseApproval.drop_other_notes(patch, "release/1.8.0")
+    assert_equal patch, ReleaseApproval.drop_other_notes(patch, "develop")
+  end
+
+  # A binary change names no content: two different images compare equal on their "Binary files" line. Fail closed.
+
+  def test_two_different_binary_contents_at_one_path_are_not_the_same_change
+    first = "diff --git a/icon.png b/icon.png\nindex 0001111..0002222 100644\nBinary files a/icon.png and b/icon.png differ\n"
+    second = first.sub("0002222", "0003333")
+    refute ReleaseApproval.same_change?(first, second)
+    refute ReleaseApproval.same_change?(first, first)
+  end
+
+  # The file listing is pinned to the judged head, and a listing at the comparison's cap is incomplete.
+
+  def test_a_forward_or_back_merge_whose_listing_is_at_the_cap_is_refused_as_incomplete
+    assert_equal [ReleaseApproval::INCOMPLETE_LISTING], forward_reasons(forward(incomplete: true))
+    assert_equal [ReleaseApproval::INCOMPLETE_LISTING], back_merge_reasons(back_merge(incomplete: true))
+  end
+
+  def test_a_back_merge_whose_pinned_comparison_is_notes_only_is_approvable_whatever_its_live_listing_says
+    gh = FakeGh.new(back_merge_answers(live_files: ["app/Feature.kt"], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"]))
+    reasons = cli_back_merge_reasons(gh)
+    assert_equal [], reasons
+    refute(gh.calls.any? { |c| c.last.end_with?("/pulls/7/files") }, "the live file listing is never read")
+  end
+
+  def test_a_back_merge_whose_pinned_comparison_touches_code_is_refused_whatever_its_live_listing_says
+    gh = FakeGh.new(back_merge_answers(live_files: ["fastlane/release-notes/v1.8.0/en-US.txt"], compared: ["app/Feature.kt"]))
+    assert_equal ["the back-merge changes app/Feature.kt, which is not release notes for 1.8.0"], cli_back_merge_reasons(gh)
+  end
+
+  def test_a_comparison_listing_300_files_is_incomplete_through_the_cli
+    compared = Array.new(ReleaseApproval::COMPARE_FILE_CAP) { |i| "fastlane/release-notes/v1.8.0/#{i}.txt" }
+    gh = FakeGh.new(back_merge_answers(live_files: [], compared: compared))
+    assert_equal [ReleaseApproval::INCOMPLETE_LISTING], cli_back_merge_reasons(gh)
+  end
+
+  # An original that merged without an owner or CodeRabbit approval is refused through the CLI, the workflow's path.
+
+  def test_a_forward_of_an_unapproved_original_is_refused_through_the_cli
+    gh = FakeGh.new(forward_answers(reviews: []))
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    reasons = cli.send(:forward_reasons, 1535, forward_pr_json, APP, HEAD)
+    assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"], reasons
+  end
+
+  def cli_back_merge_reasons(gh)
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    ENV["RELEASE_APP_SLUG"] = APP
+    cli.send(:back_merge_reasons, 7, back_merge_pr_json, APP, HEAD)
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def back_merge_pr_json
+    { "head" => { "sha" => HEAD, "ref" => "back-merge/v1.8.0" }, "base" => { "ref" => "develop", "sha" => BASE_SHA },
+      "user" => { "login" => "#{APP}[bot]" }, "draft" => false, "mergeable" => true, "merged_at" => nil }
+  end
+
+  def back_merge_answers(live_files:, compared:)
+    {
+      "repos/#{REPO}/pulls/7" => back_merge_pr_json,
+      "repos/#{REPO}/pulls/7/files" => [live_files.map { |f| { "filename" => f } }],
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => compared.map { |f| { "filename" => f } } },
+      "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+    }
+  end
+
+  def forward_pr_json
+    { "head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-develop" }, "base" => { "ref" => "develop", "sha" => BASE_SHA },
+      "user" => { "login" => "#{APP}[bot]" }, "draft" => false, "mergeable" => true, "merged_at" => nil }
+  end
+
+  def forward_answers(reviews:)
+    merge = ("e" * 40)
+    parent = ("f" * 40)
+    {
+      "repos/#{REPO}/pulls/1535" => forward_pr_json,
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }] },
+      "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" },
+                                      "user" => { "login" => "someone" }, "merged_at" => "t", "merge_commit_sha" => merge },
+      "repos/#{REPO}/pulls/1534/reviews" => [reviews],
+      "repos/#{REPO}/commits/#{merge}" => { "parents" => [{ "sha" => parent }] },
+      "repos/#{REPO}/compare/#{parent}...#{merge}" => "",
+    }
   end
 
   def test_a_merge_of_an_approved_forward_into_the_release_branch_is_approvable
