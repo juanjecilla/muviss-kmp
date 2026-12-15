@@ -648,8 +648,9 @@ still requires the checks before any merge. The release App never approves its o
 Each fix PR's review standing is each reviewer's last decisive review: an approval
 that a later request for changes overturned does not count, and a later comment does
 not erase an approval. A refusal is a successful run with the reasons in the job
-summary; a judgement that could not be made (an API error, or the head moved) fails
-the job and approves nothing.
+summary, and a head that moved during the judgement is one of those refusals: the
+run succeeds, approves nothing, and the run for the new head judges it. A judgement
+that could not be made (an API error) fails the job and approves nothing.
 
 Back-merge and forward PRs are not judged by this rule yet (see the follow-up PR for
 the approval rules). Until it lands, the bash rules below decide them as before.

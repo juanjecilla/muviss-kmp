@@ -362,3 +362,84 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal [], refusals(forwarded)
   end
 end
+
+# The entrypoint's exit codes, pinned end to end: the real script, with a stub `gh` first on the PATH that serves
+# canned JSON. A head that moves during the judgement is a refusal (exit 1, the run succeeds); an API error is exit 2.
+class ApprovalExitStatusTest < Minitest::Test
+  GH_STUB = <<~RUBY
+    #!/usr/bin/env ruby
+    require "json"
+    path = ARGV.last
+    head = ENV.fetch("STUB_HEAD")
+    base = ENV.fetch("STUB_BASE")
+    other = ENV.fetch("STUB_OTHER")
+    if ENV["STUB_FAIL"] == "1" && path.end_with?("/pulls/7")
+      warn "stub: the pull request could not be read"
+      exit 1
+    end
+    if path.end_with?("/pulls/7")
+      count_file = ENV.fetch("STUB_STATE")
+      reads = File.exist?(count_file) ? File.read(count_file).to_i : 0
+      File.write(count_file, (reads + 1).to_s)
+      moved = ENV["STUB_MOVE"] == "1" && reads >= 1
+      puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => "release/1.8.0" },
+                         "base" => { "ref" => "main", "sha" => base }, "user" => { "login" => "someone" },
+                         "draft" => false, "mergeable" => true, "merged_at" => nil)
+    elsif path.include?("/compare/")
+      puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "muviss-release[bot]" } }], "total_commits" => 1)
+    elsif path.end_with?("/commits/c1/files?per_page=100")
+      puts JSON.generate([[{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]])
+    elsif path.end_with?("/commits/c1/pulls")
+      puts JSON.generate([[]])
+    elsif path.include?("/check-runs")
+      puts JSON.generate([{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => "success" }] }])
+    else
+      warn "stub: no answer for \#{path}"
+      exit 1
+    end
+  RUBY
+
+  REPO = "muviss/app".freeze
+  APP = "muviss-release".freeze
+  HEAD_SHA = ("a" * 40).freeze
+  OTHER_SHA = ("b" * 40).freeze
+  BASE = ("d" * 40).freeze
+
+  def setup
+    @dir = Dir.mktmpdir
+    File.write(File.join(@dir, "gh"), GH_STUB)
+    File.chmod(0o755, File.join(@dir, "gh"))
+    @state = File.join(@dir, "reads")
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+  end
+
+  def run_check(move: false, fail_read: false)
+    env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
+            "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_STATE" => @state,
+            "STUB_MOVE" => move ? "1" : "0", "STUB_FAIL" => fail_read ? "1" : "0" }
+    Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA)
+  end
+
+  def test_an_approvable_head_exits_zero
+    _out, err, status = run_check
+    assert_equal 0, status.exitstatus, err
+  end
+
+  # The head moved to OTHER_SHA between the reads: refused, a successful refusal, not a failed judgement.
+  def test_a_head_that_moves_during_the_judgement_exits_one_as_a_refusal
+    out, err, status = run_check(move: true)
+    assert_equal 1, status.exitstatus, err
+    assert_includes err, "the head moved to #{OTHER_SHA}"
+    assert_includes out, "not approvable"
+  end
+
+  def test_an_api_error_exits_two_and_approves_nothing
+    _out, err, status = run_check(fail_read: true)
+    assert_equal 2, status.exitstatus, err
+    assert_includes err, "could not judge #7"
+  end
+end
+

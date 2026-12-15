@@ -13,8 +13,9 @@
 # without credentials (fastlane/test/release_approval_test.rb).
 #
 #   ruby fastlane/release_approval.rb check PR_NUMBER HEAD_SHA
-#     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr);
-#     exit 2: the judgement could not be made (an API error, or the head moved). Nothing is approved.
+#     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr), including a head that moved
+#       away from HEAD_SHA during the judgement (the run for the new head judges it);
+#     exit 2: the judgement could not be made (an API error, or a usage error). Nothing is approved on any exit but 0.
 #
 # Back-merges and forward PRs are not judged here: they are refused by this command, and a person (or the
 # bash rules in back-merge-auto.yml and forward-auto.yml) judges them.
