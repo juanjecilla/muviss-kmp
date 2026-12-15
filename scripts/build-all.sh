@@ -6,6 +6,22 @@
 # (gaps tracked in #1368). The web-tests job is disabled in CI (if: false), so
 # it is not run here either.
 #
+# Tasks a full `./gradlew build` runs that no lane runs, and why (#1368). Each is
+# either covered by a neighbouring task that a lane does run, or costs more than
+# the check is worth on every run:
+#   - :app:shared device iOS links (*IosArm64*): the same Kotlin as the simulator links
+#     the ios lane runs, for a different target; about 450 mostly transitive tasks.
+#   - :app:androidApp:packageDebug, the non-minified and benchmark packages, and
+#     minifyBenchmarkReleaseWithR8: the android and release lanes assemble and bundle
+#     the variants that ship. The benchmark build type is the profile generator's.
+#   - :app:androidApp:test: testDebugUnitTest (the jvm-tests lane) is its debug half.
+#   - :app:baselineprofile:test: a BaselineProfileRule generator that needs a device
+#     or emulator, not a unit test.
+#   - Web tests (compile, jsTest, wasmJsTest, *BrowserTest, allTests): switched off with
+#     muviss.webTests=false while web is deferred. Production web bundles are the
+#     exception: the web lane builds the Wasm distribution (#851).
+#   - koverVerify, licensee* for desktop, web and debug Android, and the JVM-source lint
+#     tasks: reported or gated by no CI lane either. CI gates licenseeAndroidRelease.
 # Why not `./gradlew build`: one invocation holds every task's heap at once.
 # On a full build the iOS framework links, the R8 passes, lint analysis and the
 # wasm test compile each ran out of memory when run inside it, and each passes
@@ -19,9 +35,12 @@
 # elsewhere. Naming `ios` explicitly on another OS is an error.
 #
 # --desktop-smoke adds the desktop lane's first-frame launch of the packaged
-# app. It is opt-in because the launch opens the developer's real app-data
-# directory and can migrate its database (#1398). Without it the desktop lane
-# prints a skip line and runs its Gradle steps only.
+# app. The launch runs against a throwaway data directory (MUVISS_DATA_DIR, a
+# temp dir removed afterwards), so it never opens or migrates your real library
+# database (#1398). It stays opt-in because it is a full launch, and on Linux it
+# needs xvfb. Its secret store is not hermetic yet: KSafe on the JVM still uses
+# the OS keychain (#1398). Without the flag the desktop lane prints a skip line
+# and runs its Gradle steps only.
 #
 # --dry-run passes Gradle's own --dry-run to each Gradle step, which resolves
 # every task name and prints the graph without running it, and prints the
@@ -133,6 +152,7 @@ lane_static() {
   gradle_step light verifyModuleGraph verifyModuleGraph --stacktrace
   shell_step "web worker tests" node --test core/database/src/webWorker/test/snapshot-write.test.mjs core/database/src/webWorker/test/snapshot-generation.test.mjs
   gradle_step light verifySqlDelightMigration verifySqlDelightMigration --stacktrace
+  gradle_step light verifyComposeStringEscapes verifyComposeStringEscapes --stacktrace
 }
 
 lane_jvm_tests() {
@@ -185,22 +205,25 @@ lane_desktop() {
   gradle_step light desktop-jlink :app:desktopApp:verifyJlinkModules --stacktrace
   step="desktop smoke launch"
   if [ "$desktop_smoke" -eq 0 ]; then
-    echo "==> [$lane] desktop smoke launch skipped: it opens your real app-data directory (pass --desktop-smoke to run it; #1398)"
+    echo "==> [$lane] desktop smoke launch skipped (pass --desktop-smoke to run it against a temp data directory; #1398)"
     return 0
   fi
   echo "==> [$lane] $step"
   if [ "$dry_run" -eq 1 ]; then
-    echo "    would run: MUVISS_EXIT_AFTER_FIRST_FRAME=1 ./gradlew :app:desktopApp:runDistributable (and grep 'first frame composed')"
+    echo "    would run: MUVISS_DATA_DIR=<temp dir> MUVISS_EXIT_AFTER_FIRST_FRAME=1 ./gradlew :app:desktopApp:runDistributable (and grep 'first frame composed')"
     return 0
   fi
   stop_daemons
-  local log status
+  local log data_dir status
   log="$(mktemp "${TMPDIR:-/tmp}/muviss-desktop-smoke.XXXXXX")" || { echo "build-all: cannot create the smoke log" >&2; fail; }
+  # The launch's database goes to a scratch directory, not the developer's per-user app-data one (#1398).
+  data_dir="$(mktemp -d "${TMPDIR:-/tmp}/muviss-smoke-data.XXXXXX")" || { echo "build-all: cannot create the smoke data directory" >&2; fail; }
   # Linux CI runs this under xvfb; macOS has a display of its own.
   local runner=()
   is_macos || runner=(xvfb-run -a)
-  MUVISS_EXIT_AFTER_FIRST_FRAME=1 ${runner[@]+"${runner[@]}"} ./gradlew :app:desktopApp:runDistributable --stacktrace 2>&1 | tee "$log"
+  MUVISS_DATA_DIR="$data_dir" MUVISS_EXIT_AFTER_FIRST_FRAME=1 ${runner[@]+"${runner[@]}"} ./gradlew :app:desktopApp:runDistributable --stacktrace 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
+  rm -rf "$data_dir"
   if [ "$status" -ne 0 ] || ! grep -q "first frame composed" "$log"; then
     echo "build-all: desktop smoke launch did not reach a first frame (log: $log)" >&2
     fail
