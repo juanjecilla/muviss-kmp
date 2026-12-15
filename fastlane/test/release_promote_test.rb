@@ -113,6 +113,27 @@ class FakeGitHub
   end
 end
 
+# App Store Connect as the retire check reads it: the builds on TestFlight by versionCode. error makes the read fail;
+# on_check runs after the read, which is where a race (an upload landing between two steps) is faked.
+class FakeIos
+  attr_accessor :listed, :error, :on_check
+  attr_reader :checked
+
+  def initialize
+    @listed = {}
+    @checked = []
+  end
+
+  def build_listed?(version, code)
+    @checked << [version, code]
+    result = @listed.fetch(code, false)
+    @on_check&.call
+    raise @error if @error
+
+    result
+  end
+end
+
 class FakeGit
   attr_accessor :rc_by_version, :heads, :shas, :codes
 
@@ -140,6 +161,10 @@ class FakeGit
 
   def version_code(tag)
     @codes.fetch(tag)
+  end
+
+  def rc_tags(version)
+    [@rc_by_version[version]].compact
   end
 
   # #1332: what main carries that the candidate was not built from. [] unless a path is set; drift_error makes it unreadable.
@@ -254,6 +279,7 @@ class ReleasePromotionTest < Minitest::Test
     @git = FakeGit.new
     @play = FakePlay.new
     @sentry = FakeSentry.new
+    @ios = FakeIos.new
     @out = StringIO.new
     add_version("1.1.0", "internal")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
@@ -1213,7 +1239,7 @@ class ReleasePromotionTest < Minitest::Test
 
   def retire(version, by)
     ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
-                         today: Date.new(2026, 12, 15), apply: true, out: @out).retire(version, by)
+                         today: Date.new(2026, 12, 15), apply: true, out: @out, ios: @ios).retire(version, by)
   end
 
   def test_a_beta_only_version_retires_with_a_truthful_close_and_leaves_the_live_set
@@ -1266,6 +1292,65 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   # The marker can lag Play: a promotion that succeeded with its marker save failing leaves the version in beta.
+  # Root 1: a successful TestFlight upload whose marker save failed reads as an empty track. App Store Connect is asked
+  # for the RC's build, so the track is not empty: it is refused, and nothing is ended.
+  def test_retire_refuses_an_ios_track_whose_rc_is_on_testflight_without_a_record
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.listed = { 1_080_001 => true }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/is on TestFlight but the iOS track has no record/, error.message)
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "internal", ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))["stage"]
+  end
+
+  # The confirmed-empty case: the RC is looked up in App Store Connect and is not there, so the dormant track retires.
+  def test_retire_retires_an_ios_track_that_is_confirmed_empty_on_testflight
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.listed = {}
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+    assert_equal [["1.8.0", 1_080_001]], @ios.checked
+  end
+
+  # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
+  def test_retire_refuses_when_testflight_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.error = RuntimeError.new("App Store Connect is unreachable")
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # Root 2: an RC upload that records its marker while the retire is deciding. The check saw no upload (the read came
+  # before the record), so the fresh re-read before the save is what refuses; DONE is not written over the upload.
+  def test_a_testflight_record_landing_between_the_check_and_the_save_refuses_the_retirement
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.listed = {}
+    @ios.on_check = lambda do
+      issue = issue_for("1.8.0")
+      state = ReleaseStages.parse(issue["body"])
+      state["ios"] = state["ios"].merge("testflight_rc" => "v1.8.0-rc1")
+      issue["body"] = ReleaseStages.render(state)
+    end
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/took an upload while it was being retired/, error.message)
+    refute issue_for("1.8.0")["closed"]
+    ios = ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
+    assert_equal "v1.8.0-rc1", ios["testflight_rc"]
+    refute_equal ReleaseStages::DONE, ios["stage"]
+  end
+
   def test_retire_refuses_a_version_whose_code_is_on_production_even_though_its_marker_says_beta
     @github.issues.clear
     add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
@@ -1334,6 +1419,12 @@ class ReleasePromotionTest < Minitest::Test
     @play.newest_codes = { "production" => 1_070_103 }
     retire("1.8.0", "1.8.1")
     assert issue_for("1.8.0")["closed"]
+  end
+
+  # Without the App Store Connect key the TestFlight check cannot run, so it refuses by name (never an empty answer).
+  def test_the_app_store_check_refuses_without_its_key
+    error = assert_raises(RuntimeError) { ReleasePromotionAdapters::AppStore.new({}).build_listed?("1.8.0", 1_080_001) }
+    assert_match(/App Store Connect key is not set/, error.message)
   end
 
   def test_the_version_code_floor_follows_the_documented_formula

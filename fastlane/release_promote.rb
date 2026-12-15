@@ -28,6 +28,7 @@ require_relative "release_stages"
 require_relative "release_merge"
 require_relative "sentry_gate"
 require_relative "play_target"
+require_relative "app_store_connect"
 
 module ReleaseGates
   GREEN = %w[success skipped neutral].freeze
@@ -140,11 +141,12 @@ end
 class ReleasePromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
 
-  def initialize(github:, git:, play:, sentry:, today:, apply:, out: $stdout)
+  def initialize(github:, git:, play:, sentry:, today:, apply:, out: $stdout, ios: nil)
     @github = github
     @git = git
     @play = play
     @sentry = sentry
+    @ios = ios
     @today = today
     @apply = apply
     @out = out
@@ -300,10 +302,39 @@ class ReleasePromotion
     # internal and beta tracks, so an unmarked one would be picked again and hold on a closed issue. DONE is the marker
     # the iOS code already treats as ended (ios_still_ramping? and IosPromotion's live records).
     ios = ReleaseStages.ios_of(state)
+    confirm_no_unrecorded_upload(version) if ios && ios["stage"] != ReleaseStages::DONE
     state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
       if ios && ios["stage"] != ReleaseStages::DONE
+    # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
+    # from the upload job). The merge keeps a newer testflight_rc and the furthest stage, so DONE would be written over
+    # it: the marker is read again here, and a track that took an upload is not ended. Nothing closes the window
+    # between this read and the write's own read; the retire command is manual (issue #1589).
+    _issue, fresh = find(version)
+    raise "#{version}'s marker cannot be read again; nothing was retired" unless fresh
+    fresh_ios = ReleaseStages.ios_of(fresh)
+    if fresh_ios && fresh_ios["stage"] != ReleaseStages::DONE && (fresh_ios["rc_tag"] || fresh_ios["testflight_rc"] || ios_still_ramping?(fresh))
+      raise "#{version}'s iOS track took an upload while it was being retired; nothing was retired"
+    end
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
     @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{by}. Closed.")
+  end
+
+  # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
+  # continue-on-error, so a successful upload whose marker save failed leaves the marker showing nothing. Every RC tag of
+  # the version is asked of App Store Connect (the same build lookup the iOS promotion makes). No RC tag means nothing
+  # could have been uploaded. An answer that cannot be read refuses (it raises), so nothing is retired on a guess.
+  def confirm_no_unrecorded_upload(version)
+    tags = @git.rc_tags(version)
+    return if tags.empty?
+    raise "#{version}'s iOS track cannot be checked against TestFlight; nothing was retired" unless @ios
+
+    tags.each do |tag|
+      code = @git.version_code(tag)
+      next unless @ios.build_listed?(version, code)
+
+      raise "#{version}'s build #{code} (#{tag}) is on TestFlight but the iOS track has no record of it: nothing was " \
+            "retired (record it, then the track is in flight)"
+    end
   end
 
   # The lowest versionCode of a version's release candidates (major*1_000_000 + minor*10_000 + patch*100; rcN adds N).
@@ -872,8 +903,11 @@ module ReleasePromotionAdapters
 
   class Git
     def latest_rc(version)
-      tags = Shell.capture("git", "tag", "-l", "v#{version}-rc*").lines.map(&:strip).reject(&:empty?)
-      tags.max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
+      rc_tags(version).max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
+    end
+
+    def rc_tags(version)
+      Shell.capture("git", "tag", "-l", "v#{version}-rc*").lines.map(&:strip).reject(&:empty?)
     end
 
     def sha_of(ref)
@@ -962,6 +996,29 @@ module ReleasePromotionAdapters
     end
   end
 
+  # App Store Connect, read only: whether a build with this versionCode is on TestFlight for the version. Raises when the
+  # key is not set or the answer cannot be read.
+  class AppStore
+    BUNDLE_ID = "com.codingpit.muviss".freeze
+    KEYS = { key_id: "APP_STORE_CONNECT_KEY_ID", issuer_id: "APP_STORE_CONNECT_ISSUER_ID",
+             key_pem: "APP_STORE_CONNECT_KEY_P8" }.freeze
+
+    def initialize(env)
+      @env = env
+    end
+
+    def build_listed?(version, code)
+      missing = KEYS.values.select { |name| @env[name].to_s.empty? }
+      raise "the App Store Connect key is not set (#{missing.join(', ')}): TestFlight cannot be checked" unless missing.empty?
+
+      client = AppStoreConnect::Client.new(**KEYS.to_h { |arg, name| [arg, @env.fetch(name)] })
+      app = client.app_id(BUNDLE_ID)
+      raise "App Store Connect has no app for #{BUNDLE_ID}; TestFlight cannot be checked" unless app
+
+      !client.build_id(app, version, code).nil?
+    end
+  end
+
   class Sentry
     def hold(release)
       SentryGate.check(org: ENV["SENTRY_ORG"], token: ENV["SENTRY_AUTH_TOKEN"], release: release)
@@ -997,8 +1054,12 @@ if __FILE__ == $PROGRAM_NAME
     end
   when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "mark-superseding", "finalize-superseded"
     # rc-track prints its answer on stdout for $(...): everything else goes to stderr.
-    promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true,
-                                     out: command == "rc-track" ? $stderr : $stdout)
+    # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
+    promotion = ReleasePromotion.new(github: github, git: ReleasePromotionAdapters::Git.new,
+                                     play: ReleasePromotionAdapters::Play.new(ENV.to_h.select { |k, _| %w[PLAY_SERVICE_ACCOUNT_JSON PLAY_RELEASE_STATUS].include?(k) }),
+                                     sentry: nil, today: Date.today, apply: true,
+                                     out: command == "rc-track" ? $stderr : $stdout,
+                                     ios: ReleasePromotionAdapters::AppStore.new(ENV.to_h))
     case command
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
