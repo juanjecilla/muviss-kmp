@@ -8,6 +8,8 @@ name: Approve a release PR
 #   - forward/pr-N-to-TARGET into develop or release/*: when it is a clean cherry-pick of the merged PR #N (the
 #     same changed lines, in the same order, and the same file operations) and its checks are green. An empty
 #     forward is never approved; it is commented on.
+#   - sync/main-into-release-X into release/X: when the merge recomputes exactly from its two parents (the release
+#     head it is based on, and a commit on main), and its checks are green (fastlane/release_approval.rb).
 # Anything else is left open for a person, and the refusals are named in the job summary. A refusal is a
 # successful run; a judgement that could not be made fails the job.
 #
@@ -75,10 +77,12 @@ jobs:
           private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
 
       # The default branch, never the PR: the script that judges is the trusted one.
+      # Full history: a sync merge is recomputed from its parents, which a shallow clone does not hold.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.ready.outputs.ok == 'true'
         with:
           persist-credentials: false
+          fetch-depth: 0
           ref: ${{ github.event.repository.default_branch }}
 
       - name: Judge and approve the release PRs on this head
@@ -116,7 +120,7 @@ jobs:
           while IFS=$'\t' read -r number ref base base_sha; do
             [ -n "$number" ] || continue
             case "$base:$ref" in
-              main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*) ;;
+              main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*|release/*:sync/main-into-release-*) ;;
               *) echo "- #$number (\`$ref\` into \`$base\`): not a release PR this rule judges." >> "$GITHUB_STEP_SUMMARY"; continue ;;
             esac
             # The back-merge workflow owns an untouched tagged back-merge (back-merge.sh decide merges it). Nothing here

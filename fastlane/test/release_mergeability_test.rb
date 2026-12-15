@@ -17,9 +17,19 @@ class FakeIssues
       { "number" => 500 + i, "title" => ReleaseStages.title(version), "body" => ReleaseStages.render(state), "state" => "OPEN" }
     end
     @blockers = []
+    @sync_prs = {}
     @comments_by = Hash.new { |h, k| h[k] = [] }
     @calls = []
     @next = 900
+  end
+
+  def sync_pr(version)
+    @sync_prs[version]&.dup
+  end
+
+  def open_sync_pr(version, branch, _body)
+    @calls << [:open_sync_pr, version, branch]
+    @sync_prs[version] = { "number" => 700 + @sync_prs.size, "headRefName" => branch }
   end
 
   def release_issues
@@ -81,15 +91,22 @@ class ReleaseMergeabilityTest < Minitest::Test
     write("CHANGELOG.md", BASE_CHANGELOG)
     write("app.txt", "base\n")
     write("F.txt", "x\n")
+    write(ADR, "# ADR\n\nThe decision.\n")
     git("add", "-A")
     git("commit", "-q", "-m", "base")
     @base = git("rev-parse", "HEAD")
     point("origin/main", @base)
+    @origin = Dir.mktmpdir
+    Open3.capture3("git", "init", "-q", "--bare", @origin)
+    git("remote", "add", "origin", @origin)
     @issues = FakeIssues.new(versions: [["1.3.0", "internal"]])
   end
 
+  ADR = "docs/adr/0030-x.md".freeze
+
   def teardown
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+    FileUtils.remove_entry(@origin) if @origin && File.directory?(@origin)
   end
 
   def checker(issues: @issues)
@@ -173,6 +190,70 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_equal :blocked, result["1.4.0"], "judged against main with 1.3.0 merged, not against main alone"
   end
 
+  # The sync (#c): a conflict with main that the sync rules resolve opens one PR into release/X, from the
+  # nightly's own merge; a conflict they do not resolve stays a blocker for a person.
+  def test_an_adr_conflict_with_main_opens_a_sync_pr_and_no_blocker
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    assert_equal({ "1.3.0" => :sync }, verdicts)
+    assert_equal [[:open_sync_pr, "1.3.0", "sync/main-into-release-1.3.0"]], @issues.calls
+    assert_nil @issues.open_blocker("1.3.0")
+    sha = git_remote_sha("sync/main-into-release-1.3.0")
+    assert_equal [git("rev-parse", "origin/release/1.3.0"), git("rev-parse", "origin/main")],
+                 git("rev-list", "--parents", "-n", "1", sha).split[1..]
+  end
+
+  def test_a_code_conflict_with_main_stays_a_blocker_for_a_person
+    main_moves("app.txt" => "main\n")
+    release("1.3.0", "app.txt" => "branch\n")
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    assert_equal [], @issues.calls.select { |c| c.first == :open_sync_pr }
+    assert_equal 1, @issues.blockers.size
+  end
+
+  def test_a_rerun_does_not_open_a_second_sync_pr
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    verdicts
+    @issues.calls.clear
+    assert_equal({ "1.3.0" => :sync }, verdicts)
+    assert_equal [], @issues.calls.select { |c| c.first == :open_sync_pr }
+  end
+
+  def test_a_newer_main_moves_the_nightly_sync_branch_with_a_lease
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    verdicts
+    old = git_remote_sha("sync/main-into-release-1.3.0")
+    main_moves("other.txt" => "later\n")
+    verdicts
+    new = git_remote_sha("sync/main-into-release-1.3.0")
+    refute_equal old, new
+    assert_equal git("rev-parse", "origin/main"), git("rev-list", "--parents", "-n", "1", new).split[2]
+  end
+
+  def test_a_person_commit_on_the_sync_branch_is_not_overwritten
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    verdicts
+    git("switch", "-q", "--detach", git_remote_sha("sync/main-into-release-1.3.0"))
+    write("hand.txt", "someone's fix\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "a person edits the sync branch")
+    git("push", "-q", "origin", "HEAD:refs/heads/sync/main-into-release-1.3.0")
+    person = git("rev-parse", "HEAD")
+    git("switch", "-q", "develop")
+    main_moves("other.txt" => "later\n")
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    assert_equal person, git_remote_sha("sync/main-into-release-1.3.0")
+    assert_match(/not the nightly's own merge/, @issues.open_blocker("1.3.0")["body"])
+  end
+
+  # The sha a remote branch holds, from origin (the test repository is its own origin).
+  def git_remote_sha(branch)
+    git("ls-remote", "origin", "refs/heads/#{branch}").split.first
+  end
+
   def test_a_fix_clears_the_blocker_and_closes_it
     main_moves("app.txt" => "main\n")
     release("1.3.0", "app.txt" => "branch\n")
@@ -202,7 +283,9 @@ class ReleaseMergeabilityTest < Minitest::Test
   private
 
   def write(path, text)
-    File.write(File.join(@dir, path), text)
+    full = File.join(@dir, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.write(full, text)
   end
 
   def point(ref, sha)

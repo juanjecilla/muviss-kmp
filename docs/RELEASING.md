@@ -342,9 +342,12 @@ the schedule, the gates and where a fix goes.
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*`, `hotfix/*` or `main` | open the fix again into every newer `release/*` and `develop`; a PR into `main` is always a release or hotfix branch (`main-source-guard`), so it is skipped, its own merge having forwarded it, unless it comes from a fork |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
+| `release-train.yml` mergeability (nightly, #c) | nightly, for each live release branch | when a release branch's conflict with main is only in `docs/adr/*.md`, release notes, `docs/changelog/` or `CHANGELOG.md`, push the nightly's merge of main to `sync/main-into-release-X` and open the PR into `release/X`; any other conflict stays a `release-blocker` for a person |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand); `upload` puts a candidate on a track (`tag`, optional `run_id`, `track`, `fraction`, `branch`), a no-op when the track already holds it (#1520) |
+
+A sync PR (`sync/main-into-release-X`, #c) is judged by recomputing the merge from its two parents: the first must be the `release/X` head the PR is based on, the second a commit on `main`, and the merge must be exactly the one the parents give. The approver also needs a non-draft PR with green checks, and approves nothing it cannot recompute. A sync PR that is not approved is a person's to merge or close. `release-forward.yml` skips the App's sync PRs, since a sync carries main and is not a fix. A sync branch holding a commit that is not the nightly's own merge is never overwritten: the blocker says so, and a person judges it.
 
 A manual dispatch that changes production (`promote`, `rollout`, and `upload` with `track=production`) waits for the `production` environment's approval; `halt`, `resume`, and uploads to internal or beta do not (#1545). The routine release paths are not gated.
 
