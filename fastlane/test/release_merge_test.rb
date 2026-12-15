@@ -199,6 +199,24 @@ class ReleaseMergeRepoTest < Minitest::Test
     assert_nil result[:commit], "a path that is not allow-listed is never resolved here"
   end
 
+  # #1394: git quotes a path with a newline in newline-split output, and a path with a space at its edge is easy to
+  # misread. The conflict list must carry the path exactly, so the resolver lookup sees what git wrote.
+  def test_a_conflicted_path_with_a_newline_or_an_edge_space_is_read_exactly
+    odd = "odd\nname "
+    write(odd, "main edit\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "main: odd")
+    main = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    write(odd, "branch edit\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "release: odd")
+    branch = git("rev-parse", "HEAD")
+    result = repo.merge_commit(main, branch, message: "m")
+    assert_includes result[:conflicts], odd
+    assert_nil result[:commit], "a path that is not allow-listed is never resolved here"
+  end
+
   def test_a_clean_merge_needs_no_resolution
     git("switch", "-q", "-c", "clean", @base)
     write("other.txt", "only the branch\n")

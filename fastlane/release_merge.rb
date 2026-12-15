@@ -294,16 +294,17 @@ module ReleaseMerge
 
     private
 
-    # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts; the
-    # first line of its output is the tree either way, then one conflicted path
-    # per line up to a blank line.
+    # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts. With -z
+    # the output is NUL-terminated records: the tree, then one conflicted path
+    # each, with no C quoting. Newline-split output quoted a path with a newline
+    # in it, and a path with a newline or a space at its edge was read wrong (#1394).
     def merge_tree(main, branch)
-      out, _err, status = run("git", "merge-tree", "--write-tree", "--name-only", "--no-messages", main, branch)
+      out, _err, status = run("git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, branch)
       raise "git merge-tree exited #{status.exitstatus}" unless [0, 1].include?(status.exitstatus)
 
-      lines = out.split("\n")
-      tree = lines.shift
-      { tree: tree, conflicts: lines.take_while { |line| !line.empty? } }
+      records = out.split("\0", -1)
+      tree = records.shift
+      { tree: tree, conflicts: records.take_while { |path| !path.empty? } }
     end
 
     # The merge tree with each conflicted path replaced by its resolution. The
