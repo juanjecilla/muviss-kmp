@@ -1544,5 +1544,89 @@ out="$(cn2_run v2.0.0-rc1/../../../ 2>&1)" && rc=0 || rc=$?
 expect_eq "a path-like tag is refused" "$rc" "2"
 expect_eq "refusals delete nothing" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
 
+# rotate-approver-key.sh (owner request): both approver environments are written, the key never reaches an argument
+# list or the output, a bad key or a rule other than develop-only refuses before any write, and --check-only writes
+# nothing. gh is a stub that logs its arguments and records the secrets it is given on stdin.
+echo "rotate-approver-key.sh"
+rk="$(mktemp -d)"; mkdir -p "$rk/bin" "$rk/state"
+cat >"$rk/bin/gh" <<'STUB'
+#!/bin/bash
+S="$RK_STATE"
+echo "$*" >>"$S/argv.log"
+case "$*" in
+  "repo view"*) echo "owner/repo" ;;
+  *"deployment-branch-policies"*)
+    env="$(sed -n 's|.*environments/\([^/]*\)/deployment.*|\1|p' <<<"$*")"
+    cat "$S/policy.$env" 2>/dev/null || echo "branch:develop" ;;
+  "secret list"*)
+    env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
+    cat "$S/names.$env" 2>/dev/null || printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' ;;
+  "secret set"*)
+    name="$(awk '{print $3}' <<<"$*")"
+    env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
+    cat >"$S/set.$env.$name" ;;
+  "api /app"*)
+    [ -z "${RK_APP_FAIL:-}" ] && [ "$(awk -F. '{print NF}' <<<"$GH_TOKEN")" = 3 ] && echo "muviss-approver (app id 42)" || exit 1 ;;
+  *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$rk/bin/gh"
+ROT="$SCRIPTS/rotate-approver-key.sh"
+run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" "$ROT" "$@") ; }
+reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.*; }
+
+openssl genrsa -out "$rk/key.pem" 2048 2>/dev/null
+echo "not a key" >"$rk/junk.pem"
+
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a good key with --app-id is stored in both environments" "$rc" "0"
+expect_eq "back-merge receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.back-merge.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "release-approval receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.release-approval.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "the app id is written to both environments" "$(cat "$rk/state/set.back-merge.APPROVER_APP_ID")$(cat "$rk/state/set.release-approval.APPROVER_APP_ID")" "4242"
+expect_eq "the proof prints the slug and id only" "$(grep -c 'proof: the new key authenticates as muviss-approver (app id 42)' <<<"$out")" "1"
+pem_line="$(sed -n 2p "$rk/key.pem")"
+expect_eq "no line of the key appears in the output" "$(grep -cF "$pem_line" <<<"$out")" "0"
+expect_eq "no line of the key appears in any gh argument" "$(grep -cF "$pem_line" "$rk/state/argv.log")" "0"
+expect_eq "the output says the old key still needs revoking" "$(grep -c 'revoke the OLD key' <<<"$out")" "1"
+out2="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc2=0 || rc2=$?
+expect_eq "a rerun is idempotent" "$rc2" "0"
+
+reset_state
+out="$(run_rot --pem "$rk/junk.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a file that is not a key is refused" "$rc" "1"
+expect_eq "a refused key writes nothing" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+out="$(run_rot --app-id 42 --pem "$rk/junk.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a bad key with an app id is refused before the proof" "$rc" "1"
+
+reset_state
+echo "branch:develop,branch:main" >"$rk/state/policy.release-approval"
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "an environment that allows more than develop is refused" "$rc" "1"
+expect_eq "a refused rule writes no secret to either environment" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+expect_eq "the refusal names the environment" "$(grep -c 'refused: release-approval allows' <<<"$out")" "1"
+
+reset_state
+printf 'APPROVER_APP_PRIVATE_KEY\n' >"$rk/state/names.back-merge"
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a missing secret name is refused, pointing at owner-setup" "$(grep -c 'run owner-setup.sh first' <<<"$out")" "1"
+expect_eq "and nothing is written" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+reset_state
+out="$(RK_APP_FAIL=1 run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a key the App does not accept is refused" "$rc" "1"
+expect_eq "and nothing is written when the proof fails" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" --check-only 2>&1)" && rc=0 || rc=$?
+expect_eq "--check-only passes on a good setup" "$rc" "0"
+expect_eq "--check-only writes nothing" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+expect_eq "--check-only says so" "$(grep -c 'check only: nothing was written' <<<"$out")" "1"
+out="$(run_rot --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "without --app-id the key is stored and not proven" "$(grep -c 'not proven' <<<"$out")" "1"
+out="$(run_rot 2>&1)" && rc=0 || rc=$?
+expect_eq "no --pem is a usage error" "$rc" "2"
+rm -rf "$rk"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
