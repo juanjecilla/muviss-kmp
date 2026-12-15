@@ -1,0 +1,227 @@
+package com.codingpit.muviss.feature.search.ui
+
+import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
+import com.codingpit.muviss.core.testing.FakeClock
+import com.codingpit.muviss.feature.collection.api.CollectionSummary
+import com.codingpit.muviss.feature.search.domain.DiscoverFeed
+import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
+import com.codingpit.muviss.feature.search.domain.NoDiscoverCache
+import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
+import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
+import com.codingpit.muviss.feature.search.domain.SearchRepository
+import com.codingpit.muviss.feature.settings.api.GenreMuting
+import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
+import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.MutedGenres
+import com.codingpit.muviss.models.PagedResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** "On my services" (#1136): the chip, the Discover shelf and the browse grid, all narrowed to the Taste Profile's services. */
+class SearchServicesTest {
+
+    @BeforeTest
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @AfterTest
+    fun tearDown() = Dispatchers.resetMain()
+
+    private val netflix = TasteItem(TasteKind.SERVICE, "8", "Netflix")
+    private val movie = MediaSummary(MediaId.tmdbMovie("1"), "Movie on Netflix")
+    private val show = MediaSummary(MediaId.tmdbTv("2"), "Show on Netflix")
+    private val action = Genre("28", "Action")
+
+    /** Records every services request, and answers the Taste Profile's services with [movie] and [show]. */
+    private class ServicesRepo(private val base: FakeRepo, private val onServices: (MediaType, Set<Int>, Set<String>) -> List<MediaSummary>) : SearchRepository by base {
+        val requests = mutableListOf<Triple<MediaType, Set<Int>, Set<String>>>()
+
+        override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> {
+            requests += Triple(type, services, excludedGenreIds)
+            return Result.success(PagedResult(onServices(type, services, excludedGenreIds), page = page, totalPages = page))
+        }
+    }
+
+    /** A connection the test switches: [online] is its current state, and changes arrive as the test sets it. */
+    private class FakeConnectivity(initial: Boolean) : ConnectivityMonitor {
+        val online = MutableStateFlow(initial)
+        override val isOnline: Flow<Boolean> get() = online
+    }
+
+    private fun viewModel(
+        repo: SearchRepository,
+        muted: MutedGenres = MutedGenres(),
+        tasteItems: List<TasteItem>,
+        connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
+    ) = SearchViewModel(
+        SearchMediaUseCase(repo),
+        DiscoverMediaUseCase(repo),
+        RecommendationsUseCase(repo),
+        FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+        FakeTriageApi(),
+        FakeMutingApi(configured = muted),
+        DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+        connectivity,
+        flowOf(false),
+        flowOf(tasteItems),
+    )
+
+    @Test
+    fun no_services_means_no_chip_and_no_shelf_and_no_request() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val vm = viewModel(repo, tasteItems = emptyList())
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.servicesAvailable)
+        assertTrue(vm.state.value.serviceShelf.isEmpty())
+        assertTrue(repo.requests.isEmpty())
+    }
+
+    @Test
+    fun a_service_offers_the_chip_and_fills_the_shelf_with_movies_then_shows() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        val vm = viewModel(repo, tasteItems = listOf(netflix))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.servicesAvailable)
+        assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
+        assertEquals(setOf(8), repo.requests.first().second)
+    }
+
+    @Test
+    fun offline_there_is_no_chip_no_shelf_and_no_request_for_either() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val vm = viewModel(repo, tasteItems = listOf(netflix), connectivity = FakeConnectivity(initial = false))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.servicesAvailable)
+        assertTrue(vm.state.value.serviceShelf.isEmpty())
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertTrue(repo.requests.isEmpty())
+        assertNull(vm.state.value.error, "the chip must not surface an error offline")
+    }
+
+    @Test
+    fun coming_back_online_offers_the_chip_and_fills_the_shelf() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        val connectivity = FakeConnectivity(initial = false)
+        val vm = viewModel(repo, tasteItems = listOf(netflix), connectivity = connectivity)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.servicesAvailable)
+
+        connectivity.online.value = true
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.servicesAvailable)
+        assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
+    }
+
+    @Test
+    fun a_non_numeric_service_value_is_not_a_service() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val vm = viewModel(repo, tasteItems = listOf(TasteItem(TasteKind.SERVICE, "netflix", "Netflix")))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.servicesAvailable)
+        assertTrue(repo.requests.isEmpty())
+    }
+
+    @Test
+    fun the_chip_browses_one_type_on_the_services_and_leaves_muted_genres_out() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        val vm = viewModel(repo, muted = MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id))), tasteItems = listOf(netflix))
+        advanceUntilIdle()
+
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SERVICE_BROWSE, vm.state.value.mode)
+        assertEquals(MediaType.MOVIE, vm.state.value.selectedGenreType)
+        assertEquals(listOf(movie), vm.state.value.genreResults)
+        val last = repo.requests.last()
+        assertEquals(MediaType.MOVIE, last.first)
+        assertEquals(setOf(action.id), last.third)
+    }
+
+    @Test
+    fun clearing_the_browse_returns_to_discover() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val vm = viewModel(repo, tasteItems = listOf(netflix))
+        advanceUntilIdle()
+
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        vm.clearGenre()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertTrue(vm.state.value.genreResults.isEmpty())
+    }
+
+    /**
+     * The Taste Profile can answer before the first muting does. The shelf waits for the muting, so its first request
+     * already leaves out the muted genre, and nothing is asked unmuted.
+     */
+    @Test
+    fun the_shelf_waits_for_the_first_muting_and_never_loads_unmuted() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        val muting = LateMuting(MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id))))
+        val vm = SearchViewModel(
+            SearchMediaUseCase(repo),
+            DiscoverMediaUseCase(repo),
+            RecommendationsUseCase(repo),
+            FakeSearchCollectionApi(emptyList<CollectionSummary>()),
+            FakeTriageApi(),
+            muting,
+            DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            ConnectivityMonitor.AlwaysOnline,
+            flowOf(false),
+            flowOf(listOf(netflix)),
+        )
+        advanceUntilIdle()
+
+        assertTrue(repo.requests.isEmpty(), "no shelf request before the first muting")
+        assertTrue(vm.state.value.serviceShelf.isEmpty())
+
+        muting.release()
+        advanceUntilIdle()
+
+        assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
+        assertTrue(repo.requests.isNotEmpty())
+        assertTrue(repo.requests.all { it.third == if (it.first == MediaType.MOVIE) setOf(action.id) else emptySet() })
+    }
+
+    /** A settings api whose muting arrives only when the test releases it. */
+    private class LateMuting(private val configured: MutedGenres) : SettingsApi by FakeMutingApi(configured) {
+        private val gate = MutableStateFlow(false)
+
+        fun release() {
+            gate.value = true
+        }
+
+        override fun observeMuting(): Flow<GenreMuting> = gate.filter { it }.map { GenreMuting(configured, false, false) }
+    }
+}
