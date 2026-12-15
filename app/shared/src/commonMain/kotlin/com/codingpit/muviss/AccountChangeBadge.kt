@@ -16,6 +16,7 @@ import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncStatusSnapshot
+import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.belongsToAnotherAccountThan
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -38,11 +39,14 @@ internal const val ACCOUNT_CHANGE_DESTINATION_KEY = "profile"
  */
 internal fun accountChangePending(status: Flow<SyncStatusSnapshot>, session: Flow<SyncSession?>): Flow<Boolean> = combine(status, session) { snapshot, current -> snapshot.belongsToAnotherAccountThan(current) }.distinctUntilChanged()
 
-/** False, without touching the sync graph, in a build without sync (ADR 0018). */
+/** False in a build without sync (ADR 0018), and while sync is switched off remotely (#1158). */
 @Composable
 internal fun rememberAccountChangePending(): Boolean {
     val availability = koinInject<SyncAvailability>()
     if (!availability.isConfigured()) return false
+    val syncSwitch = koinInject<SyncSwitch>()
+    val switchedOn by syncSwitch.enabled.collectAsState(initial = false)
+    if (!switchedOn) return false
     val engine = koinInject<SyncEngine>()
     val backend = koinInject<SyncBackend>()
     val pending by remember(engine, backend) { accountChangePending(engine.observeStatus(), backend.session) }

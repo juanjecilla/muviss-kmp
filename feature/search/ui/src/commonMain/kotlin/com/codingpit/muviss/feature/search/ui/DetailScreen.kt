@@ -59,7 +59,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
@@ -74,6 +73,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -119,6 +119,7 @@ import com.codingpit.muviss.core.designsystem.component.WhatsNextButton
 import com.codingpit.muviss.core.designsystem.component.measureSnackbarHeight
 import com.codingpit.muviss.core.designsystem.component.rememberSnackbarClearance
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.layout.MuvissModalBottomSheet
 import com.codingpit.muviss.core.designsystem.layout.extendIntoSideInsets
 import com.codingpit.muviss.core.designsystem.layout.extendIntoTopInset
 import com.codingpit.muviss.core.designsystem.layout.immersiveSideInsets
@@ -230,6 +231,9 @@ fun DetailScreen(
     onOpenNextPick: ((MediaId) -> Unit)? = null,
     /** The app's content language (`MetadataLocale`), which the Wikipedia link opens in. Tests leave the default. */
     linkLanguage: String = DEFAULT_LINK_LANGUAGE,
+    // Raw, because ScreenInsets already consumed the inset for this subtree; see immersiveTopPadding. A parameter because
+    // Skiko reports zero insets: tests pass a synthetic band.
+    topInset: Dp = immersiveTopPadding(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showAddToList by remember { mutableStateOf(false) }
@@ -248,8 +252,13 @@ fun DetailScreen(
         if (result == SnackbarResult.ActionPerformed) viewModel.undoBulkMark(undo) else viewModel.dismissUndo(undo)
     }
 
-    // Raw, because ScreenInsets already consumed the inset for this subtree; see immersiveTopPadding.
-    val topInset = immersiveTopPadding()
+    // A write that did nothing says why (#1183). Shown without an action: there is nothing to undo.
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice.resolveAsync(), duration = SnackbarDuration.Short)
+        viewModel.consumeNotice()
+    }
+
     // The screen extends up into the band ScreenInsets padded, in every state, so its placement never changes
     // during a navigation transition. Only the details branch has artwork under the status bar, and its artwork
     // reports itself (trackImmersiveArtwork); loading and error report nothing, so they keep the theme's icons.
@@ -280,9 +289,9 @@ fun DetailScreen(
                     // snackbar appears; more when a long title or a large font wraps it.
                     val bottomPadding = snackbarClearance.bottomPadding
                     if (maxWidth >= EXPANDED_BREAKPOINT) {
-                        DetailExpanded(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage)
+                        DetailExpanded(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage, topInset)
                     } else {
-                        DetailCompact(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage)
+                        DetailCompact(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage, topInset)
                     }
                 }
             }
@@ -357,7 +366,7 @@ fun DetailScreen(
     val detailsMediaId = state.details?.summary?.id
     if (showAddToList && detailsMediaId != null) {
         val addToListViewModel = koinViewModel<AddToListViewModel> { parametersOf(detailsMediaId) }
-        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false })
+        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false }, runWrite = viewModel::editLists)
     }
 }
 
@@ -427,6 +436,7 @@ private fun DetailCompact(
     bottomPadding: Dp,
     onOpenNextPick: ((MediaId) -> Unit)?,
     linkLanguage: String,
+    topInset: Dp,
 ) {
     val details = state.details!!
     val seasons = rememberSeasonsController(details, state, viewModel.todayEpochDay)
@@ -435,9 +445,9 @@ private fun DetailCompact(
     val anchors = remember { DetailScrollAnchors() }
     val scrollToSpecials = rememberScrollToSpecials(listState, anchors, seasons)
     val sideInsets = immersiveSideInsets()
-    DetailList(listState, bottomPadding, sideInsets) {
+    DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
-            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets) }
+            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets, topInset) }
             item(key = "actions", contentType = "actions") {
                 Column(inset.padding(top = MuvissSpacing.m), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
                     ActionRow(state, viewModel, callbacks, scrollToSpecials)
@@ -460,6 +470,7 @@ private fun DetailExpanded(
     bottomPadding: Dp,
     onOpenNextPick: ((MediaId) -> Unit)?,
     linkLanguage: String,
+    topInset: Dp,
 ) {
     val details = state.details!!
     val seasons = rememberSeasonsController(details, state, viewModel.todayEpochDay)
@@ -472,11 +483,11 @@ private fun DetailExpanded(
     val anchors = remember { DetailScrollAnchors() }
     val scrollToSpecials = rememberScrollToSpecials(listState, anchors, seasons)
     val sideInsets = immersiveSideInsets()
-    DetailList(listState, bottomPadding, sideInsets) {
+    DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
             item(key = "hero", contentType = "hero") {
                 Column {
-                    DetailBackdrop(details, height = 200.dp, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
+                    DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
                     Row(
                         Modifier.padding(horizontal = MuvissSpacing.xxl).offset(y = (-56).dp),
                         horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xl),
@@ -529,15 +540,27 @@ internal fun DetailList(
     listState: LazyListState,
     bottomPadding: Dp,
     horizontalInsets: WindowInsets,
+    // The status-bar band the back control and the band sit in; a parameter because Skiko reports zero insets.
+    topInset: Dp = immersiveTopPadding(),
     content: LazyListScope.() -> Unit,
 ) {
     val sides = sideBandsOf(horizontalInsets)
-    LazyColumn(
-        Modifier.fillMaxSize().extendIntoSideInsets(left = sides.left, right = sides.right).testTag(DETAIL_LIST_TAG),
-        state = listState,
-        contentPadding = PaddingValues(start = sides.start, end = sides.end, bottom = bottomPadding),
-        content = content,
-    )
+    // Past the first item is the hero gone: content from here on runs under the status bar and the back control (#1221).
+    val artwork = LocalImmersiveArtwork.current ?: remember { ImmersiveArtwork() }
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
+    val isScrolled = scrolled
+    SideEffect { artwork.reportScrolled(isScrolled) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().extendIntoSideInsets(left = sides.left, right = sides.right).testTag(DETAIL_LIST_TAG),
+            state = listState,
+            contentPadding = PaddingValues(start = sides.start, end = sides.end, bottom = bottomPadding),
+            content = content,
+        )
+        ScrolledTopBar(artwork, topInset)
+    }
 }
 
 @Composable
@@ -692,9 +715,14 @@ internal fun DetailBackdrop(
 
 /** Compact hero: backdrop + poster overlapping down into the content. */
 @Composable
-private fun DetailHero(details: MediaDetails, onOpenImage: (ImageKind, String) -> Unit, horizontalInsets: WindowInsets) {
+private fun DetailHero(
+    details: MediaDetails,
+    onOpenImage: (ImageKind, String) -> Unit,
+    horizontalInsets: WindowInsets,
+    topInset: Dp,
+) {
     Box(Modifier.fillMaxWidth()) {
-        DetailBackdrop(details, height = 200.dp, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
+        DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
         Row(
             Modifier
                 .align(Alignment.BottomStart)
@@ -1013,7 +1041,7 @@ internal fun NoteField(note: String?, onEdit: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoteEditorSheet(initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    MuvissModalBottomSheet(onDismissRequest = onDismiss) {
         NoteEditorContent(initial = initial, onSave = onSave, onCancel = onDismiss)
     }
 }

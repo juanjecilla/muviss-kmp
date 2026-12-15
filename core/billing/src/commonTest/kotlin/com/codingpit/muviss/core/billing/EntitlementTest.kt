@@ -1,6 +1,10 @@
 package com.codingpit.muviss.core.billing
 
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,6 +21,18 @@ class EntitlementTest {
         assertFalse(Entitlement.Unknown.isEntitled)
         assertFalse(Entitlement.Inactive.isEntitled)
         assertTrue(Entitlement.Active.isEntitled)
+    }
+
+    @Test
+    fun the_default_purchase_wait_is_bounded_and_says_unknown_when_no_answer_comes() = runTest {
+        val silent = object : EntitlementProvider {
+            override val entitlement: Flow<Entitlement> = flow { awaitCancellation() }
+
+            override suspend fun refresh() = Unit
+        }
+
+        assertEquals(Entitlement.Unknown, silent.refreshAfterPurchase(), "processing, not a hang")
+        assertEquals(PURCHASE_CONFIRMATION_TIMEOUT_MS, currentTime)
     }
 
     @Test
