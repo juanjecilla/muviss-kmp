@@ -172,10 +172,16 @@ WHERE mediaId = :mediaId;
 
 -- Soft-deletes only the entry added at [addedAtEpochMs] (#1213): the stamp comparison and the delete are one statement,
 -- so a remove and re-add of the title between a caller's read of the stamp and this write cannot be undone by it.
+-- The viewing check is in this statement, not a read before it (#1252): a viewing of the title at or after
+-- `unlessWatchedSinceEpochMs` that lands between a read and this UPDATE is still seen, so the entry stays.
 softDeleteIfAddedAt:
 UPDATE collectionEntry
 SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
-WHERE mediaId = :mediaId AND addedAtEpochMs = :addedAtEpochMs AND deleted = 0;
+WHERE mediaId = :mediaId AND addedAtEpochMs = :addedAtEpochMs AND deleted = 0
+  AND NOT EXISTS (
+    SELECT 1 FROM episodePlay
+    WHERE episodePlay.mediaId = :mediaId AND episodePlay.deleted = 0 AND episodePlay.watchedAtEpochMs >= :unlessWatchedSinceEpochMs
+  );
 
 -- Undoing a removal (#721): brings the soft-deleted row back exactly as it was. Unlike `upsert`, it keeps the
 -- stored Snapshot counts and never rebuilds them from the details on screen, which can be stale offline and

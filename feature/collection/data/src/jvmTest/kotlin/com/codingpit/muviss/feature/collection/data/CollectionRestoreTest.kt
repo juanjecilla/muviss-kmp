@@ -94,12 +94,12 @@ class CollectionRestoreTest {
         val secondStamp = db.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
         assertTrue(secondStamp != firstStamp, "the re-add gets a new stamp")
 
-        assertFalse(repository.removeIfAddedAt(show, firstStamp), "the old stamp must not remove the re-added entry")
+        assertFalse(repository.removeIfAddedAt(show, firstStamp, unlessWatchedSinceEpochMs = 0L), "the old stamp must not remove the re-added entry")
         assertFalse(db.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
 
-        assertTrue(repository.removeIfAddedAt(show, secondStamp))
+        assertTrue(repository.removeIfAddedAt(show, secondStamp, unlessWatchedSinceEpochMs = 0L))
         assertTrue(db.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
-        assertFalse(repository.removeIfAddedAt(show, secondStamp), "an entry already removed is not removed again")
+        assertFalse(repository.removeIfAddedAt(show, secondStamp, unlessWatchedSinceEpochMs = 0L), "an entry already removed is not removed again")
     }
 
     /**
@@ -114,12 +114,12 @@ class CollectionRestoreTest {
         zeroRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
         val stamp = zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
 
-        assertFalse(zeroRepository.removeIfAddedAt(show, stamp + 1), "a stamp that is not the entry's removes nothing")
+        assertFalse(zeroRepository.removeIfAddedAt(show, stamp + 1, unlessWatchedSinceEpochMs = 0L), "a stamp that is not the entry's removes nothing")
         assertFalse(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
 
-        assertTrue(zeroRepository.removeIfAddedAt(show, stamp), "a live entry with its stamp is removed, whatever the driver reports")
+        assertTrue(zeroRepository.removeIfAddedAt(show, stamp, unlessWatchedSinceEpochMs = 0L), "a live entry with its stamp is removed, whatever the driver reports")
         assertTrue(zeroDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().deleted)
-        assertFalse(zeroRepository.removeIfAddedAt(show, stamp), "an entry already removed is not removed again")
+        assertFalse(zeroRepository.removeIfAddedAt(show, stamp, unlessWatchedSinceEpochMs = 0L), "an entry already removed is not removed again")
     }
 
     /**
@@ -135,7 +135,7 @@ class CollectionRestoreTest {
         hookedRepository.upsertSnapshot(MediaDetails(MediaSummary(show, "Show"), productionStatus = ProductionStatus.RETURNING, seasons = seasons))
         val stamp = hooked.collectionEntryQueries.selectById(id).executeAsOne().addedAtEpochMs
 
-        assertTrue(hookedRepository.removeIfAddedAt(show, stamp))
+        assertTrue(hookedRepository.removeIfAddedAt(show, stamp, unlessWatchedSinceEpochMs = 0L))
 
         assertFalse(hooked.collectionEntryQueries.selectById(id).executeAsOne().deleted, "the remove changed a row whose stamp moved")
     }
@@ -155,7 +155,7 @@ class CollectionRestoreTest {
         val stamp = countingDb.collectionEntryQueries.selectById(show.toString()).executeAsOne().addedAtEpochMs
         val opened = counting.transactionsOpened
 
-        assertTrue(countingRepository.removeIfAddedAt(show, stamp))
+        assertTrue(countingRepository.removeIfAddedAt(show, stamp, unlessWatchedSinceEpochMs = 0L))
 
         assertEquals(0, counting.transactionsOpened - opened, "removeIfAddedAt opened a transaction")
     }

@@ -44,7 +44,7 @@ interface CollectionRepository {
      * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405). Defaulted so fakes that never
      * exercise it fail loudly.
      */
-    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
+    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
 
     /**
      * Brings a saved title's provider data (poster, title, episode counts,

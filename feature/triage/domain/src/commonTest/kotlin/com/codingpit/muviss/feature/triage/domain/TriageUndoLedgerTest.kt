@@ -8,6 +8,7 @@ import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.ProductionStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -48,6 +49,15 @@ class TriageUndoLedgerTest {
     ) {
         val record = RecordDecisionUseCase(repository, collection, progress, details, FakeClock(NOW_EPOCH_MS))
         val undo = UndoDecisionUseCase(repository, collection, progress)
+
+        init {
+            // The conditional remove reads the plays itself, as the database statement does (#1252).
+            collection.viewedSince = { mediaId, sinceEpochMs ->
+                progress.observePlayCounts(mediaId).first().keys.any { episodeId ->
+                    progress.observePlays(episodeId).first().any { it.watchedAtEpochMs >= sinceEpochMs }
+                }
+            }
+        }
     }
 
     private fun harness(vararg known: MediaDetails) = Harness(

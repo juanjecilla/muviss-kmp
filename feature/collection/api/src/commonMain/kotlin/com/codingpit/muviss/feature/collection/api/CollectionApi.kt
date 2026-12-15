@@ -54,7 +54,7 @@ interface CollectionApi {
      * or a clock stepped back) is indistinguishable and is removed (ADR 0037, #1405). Defaulted to fail loudly, so a
      * fake must say what it holds.
      */
-    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
+    suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean = throw UnsupportedOperationException("removeIfAddedAt")
 
     /**
      * Undoes a [remove] (#721): brings the soft-deleted row back as it was stored, with its favorite, rating,
