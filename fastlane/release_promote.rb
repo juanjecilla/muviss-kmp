@@ -8,6 +8,9 @@
 #   ruby fastlane/release_promote.rb record-production X.Y.Z   release.yml promoted it (the manual path)
 #   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
 #   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
+#     retire reads what production carries from Play and refuses when the version's code or a later one is there,
+#     and refuses while the iOS track is in production or in flight. It is a manual command, not in any workflow, so
+#     it is not yet serialised with production changes (#1582); run it only while no play-promote run is in progress.
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
@@ -257,9 +260,25 @@ class ReleasePromotion
     return @out.puts("no release issue for #{version}; nothing to retire") unless issue
     raise "the release issue for #{version} has no readable marker; the retire cannot be recorded" unless state
 
-    if state["production_started_on"] || state["completed_on"]
+    if state["production_started_on"] || state["completed_on"] || state["stage"] == ReleaseStages::PRODUCTION
       raise "#{version} has begun production; a release that reached production is superseded, not retired"
     end
+    # iOS has its own track: an override can send it to production without a Play date (review on #1572). Its
+    # production, and an iOS track still in flight, both refuse, whatever the Play dates say.
+    if ios_production_started?(state)
+      raise "#{version}'s iOS track has begun production; a release that reached production is superseded, not retired"
+    end
+    if ReleaseStages.ios_of(state) && ios_still_ramping?(state)
+      raise "#{version}'s iOS track is still in flight; retire waits until it finishes or is superseded"
+    end
+    # The marker alone cannot prove production never began: a Play promotion can succeed and its marker save fail,
+    # leaving the version in beta. Play is asked what is on production (fail closed if it cannot be read).
+    newest = @play.newest("production")
+    floor = ReleasePromotion.version_code_floor(version)
+    if newest >= floor
+      raise "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}): it has begun production, so it is superseded, not retired"
+    end
+
     if state["stage"] == ReleaseStages::DONE
       # Idempotent: a rerun after the save finishes the close if the first one failed, and says nothing new otherwise.
       return @out.puts("#{version} is already retired in #{state['retired_in']}; nothing to retire") if state["retired_in"] == by && issue["state"].to_s.casecmp?("closed")
@@ -273,6 +292,20 @@ class ReleasePromotion
     state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
     @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{by}. Closed.")
+  end
+
+  # The lowest versionCode of a version's release candidates (major*1_000_000 + minor*10_000 + patch*100; rcN adds N).
+  def self.version_code_floor(version)
+    major, minor, patch = Gem::Version.new(version).segments
+    major * 1_000_000 + minor * 10_000 + patch * 100
+  end
+
+  # Whether iOS's track has begun production: a production date, the production stage, or a phased ramp started.
+  def ios_production_started?(state)
+    track = ReleaseStages.ios_of(state)
+    return false unless track
+
+    !track["production_started_on"].nil? || track["stage"] == ReleaseStages::PRODUCTION || !track.dig("ramp", "phased_state").nil?
   end
 
   # Idempotent from any partial state: the end state is checked, not the marker. DONE with the
@@ -888,6 +921,20 @@ module ReleasePromotionAdapters
         Shell.capture("bundle", "exec", "fastlane", "android", "track_latest", "track:#{track}",
                       env: @env.merge("TRACK_RESULT_FILE" => file))
         File.read(file).strip == version_code.to_s
+      end
+    end
+
+    # The newest versionCode on a track, from the same lane as carries?. Raises when the answer is not a number, so
+    # a caller that needs it refuses rather than guessing.
+    def newest(track)
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "latest")
+        Shell.capture("bundle", "exec", "fastlane", "android", "track_latest", "track:#{track}",
+                      env: @env.merge("TRACK_RESULT_FILE" => file))
+        text = File.read(file).strip
+        raise "the #{track} track's newest versionCode could not be read" unless text.match?(/\A\d+\z/)
+
+        text.to_i
       end
     end
 

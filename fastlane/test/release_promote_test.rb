@@ -211,6 +211,16 @@ class FakePlay
   # Unset tracks carry whatever is asked, so only the tests about #349 set one.
   attr_accessor :beta_latest, :track_error
 
+  # The newest versionCode per track; unset tracks have no release (0), so the retire tests need no production.
+  attr_accessor :newest_error
+  attr_writer :newest_codes
+
+  def newest(track)
+    raise @newest_error if @newest_error
+
+    (@newest_codes || {}).fetch(track, 0)
+  end
+
   def carries?(track, code)
     raise @track_error if @track_error
     return true if track != "beta" || @beta_latest.nil?
@@ -1232,6 +1242,70 @@ class ReleasePromotionTest < Minitest::Test
     error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
     assert_match(/superseded, not retired/, error.message)
     refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  # Retire review (#1572): an iOS-only override reaches production without a Play date, so the iOS track is checked too.
+  def test_retire_refuses_a_version_whose_ios_track_has_begun_production
+    @github.issues.clear
+    add_version("1.8.0", "beta", "ios" => { "stage" => "production", "production_started_on" => "2026-12-06", "rc_tag" => "v1.8.0-rc1" })
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/iOS track has begun production/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  def test_retire_refuses_a_version_whose_ios_track_is_still_in_flight
+    @github.issues.clear
+    add_version("1.8.0", "beta", "ios" => { "stage" => "beta", "rc_tag" => "v1.8.0-rc1" })
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/iOS track is still in flight/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # The marker can lag Play: a promotion that succeeded with its marker save failing leaves the version in beta.
+  def test_retire_refuses_a_version_whose_code_is_on_production_even_though_its_marker_says_beta
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_080_002 }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/on production or behind it/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_refuses_a_version_that_a_later_release_has_already_passed_on_production
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_090_001 }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_fails_closed_when_production_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_error = RuntimeError.new("the production track's newest versionCode could not be read")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/could not be read/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_version_below_production_retires_once_production_is_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_070_103 }
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_the_version_code_floor_follows_the_documented_formula
+    assert_equal 1_070_100, ReleasePromotion.version_code_floor("1.7.1")
+    assert_equal 1_080_000, ReleasePromotion.version_code_floor("1.8.0")
+    assert_equal 1_080_002, ReleasePromotion.version_code_floor("1.8.0") + 2, "1.8.0-rc2 is versionCode 1080002"
   end
 
   def test_retire_refuses_a_target_that_is_not_newer_or_has_no_issue
