@@ -179,7 +179,9 @@ jobs:
           # Absolute: fastlane lanes run under fastlane/, so a repo-relative path would not resolve.
           aabs=("$PWD"/artifacts/*.aab)
           [ "${#aabs[@]}" -eq 1 ] || { echo "::error::$RC_TAG has ${#aabs[@]} AABs on its pre-release; expected one"; exit 1; }
-          bundle exec fastlane android upload track:production branch:hotfix "aab:${aabs[0]}" "version_code:$VERSION_CODE"
+          # The lane records the release this hotfix displaces before the upload and finalizes it
+          # after (#1521): rerunning this step from any point finishes the supersede.
+          RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "by:$VERSION" "aab:${aabs[0]}" "version_code:$VERSION_CODE"
           case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
@@ -195,7 +197,7 @@ jobs:
     with:
       ref: ${{ github.ref }}
       release_tag: dispatch-${{ github.run_number }}
-      upload_internal: false
+      upload_track: none
     secrets: inherit
 
   # EPIC 12 (issue #14): native desktop installers, one job per OS/format —
