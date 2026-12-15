@@ -14,6 +14,7 @@
          MainActivity on first app open (see its doc comment); a no-op
          declaration on older APIs where the permission doesn't exist. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Device Backup (EPIC 51 WS6, ADR 0034): backup is ON at the manifest level and OFF in the data.
          The agent offers the library database only when the person has turned Device Backup on, and
