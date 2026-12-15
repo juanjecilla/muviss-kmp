@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.search.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
@@ -49,6 +50,10 @@ interface DiscoverCache {
     suspend fun saveGenres(type: MediaType, genres: List<Genre>, fetchedAtEpochMs: Long, language: String)
     suspend fun popular(type: MediaType, page: Int, language: String): Saved<PagedResult<MediaSummary>>?
     suspend fun savePopular(type: MediaType, page: Int, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String)
+
+    /** One liked genre's first page of "For you" taste picks (#406), stored like a popular page, so it opens offline. */
+    suspend fun tasteGenre(genre: GenreKey, language: String): Saved<PagedResult<MediaSummary>>? = null
+    suspend fun saveTasteGenre(genre: GenreKey, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) = Unit
 
     /** The answers stored for the seed set [seeds] in [language], or null when that set has none. A different set is a miss. */
     suspend fun forYou(seeds: List<MediaId>, language: String): List<ForYouAnswer>? = null
@@ -191,6 +196,22 @@ class DiscoverFeed(
             erasures.write(run.run.erasure) { cache.saveForYou(seeds, answers, run.run.language) }
         }
         return ForYouRefresh(answers, failed = asked.filterValues { it.isFailure }.keys, asked = asked.keys)
+    }
+
+    /**
+     * The "For you" taste picks (#406): the first page of each of [genres] (already capped by [TasteForYou.genresToAsk]),
+     * in order, with the muted genres excluded at the request as Discover does. A genre's stored page is used while it is
+     * within [TTL_MS] of [run]'s start, so a library change costs no request; a stale or missing one is asked for, and when
+     * that fails the stored page (if any) is kept. A genre with neither contributes nothing. Failures are never an error
+     * here: the picks are an addition to a list that stands without them.
+     */
+    suspend fun tastePicks(run: DiscoverRun, genres: List<GenreKey>, muted: MutedGenres): List<MediaSummary> = genres.flatMap { genre ->
+        val now = run.startedAtEpochMs
+        val stored = cache.tasteGenre(genre, run.language)
+        if (stored != null && now - stored.fetchedAtEpochMs <= TTL_MS) return@flatMap stored.value.items
+        val fetched = repository.discover(genre.type, page = 1, genreId = genre.id, excludedGenreIds = muted.forType(genre.type), fresh = true)
+            .onSuccess { result -> erasures.write(run.erasure) { cache.saveTasteGenre(genre, result, now, run.language) } }
+        fetched.map { it.items }.getOrElse { stored?.value?.items.orEmpty() }
     }
 
     /**
