@@ -645,7 +645,7 @@ still requires the checks before any merge. The release App never approves its o
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
-A release PR's review standing is each reviewer's last decisive review: an approval
+Each fix PR's review standing is each reviewer's last decisive review: an approval
 that a later request for changes overturned does not count, and a later comment does
 not erase an approval. A refusal is a successful run with the reasons in the job
 summary; a judgement that could not be made (an API error, or the head moved) fails

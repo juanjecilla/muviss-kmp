@@ -158,19 +158,21 @@ class ReleaseApprovalTest < Minitest::Test
   REPO = "muviss/app".freeze
   HEAD = ("a" * 40).freeze
   OLD = ("b" * 40).freeze
+  BASE_SHA = ("d" * 40).freeze
 
   def pr_json(head: HEAD, ref: BRANCH, base: "main")
-    { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base } }
+    { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base, "sha" => BASE_SHA } }
   end
 
-  def answers(pr: pr_json, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
+  def answers(pr: pr_json, total: nil, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
               details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
               pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
               reviews: { 90 => [[review("ann", "APPROVED")]] },
               checks: [[{ "name" => "build", "status" => "completed", "conclusion" => "success" }]])
     a = {
       "repos/#{REPO}/pulls/7" => pr,
-      "repos/#{REPO}/pulls/7/commits" => commits,
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => commits.flatten(1),
+                                                      "total_commits" => total || commits.flatten(1).size },
       "repos/#{REPO}/commits/c1" => details["c1"],
       "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
@@ -215,6 +217,43 @@ class ReleaseApprovalTest < Minitest::Test
     refute ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD)
   ensure
     ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  # H1 -> H2 -> H1: the branch goes to an eligible H2 and back to H1 between the reads. The commits judged are H1's,
+  # read by the range that ends at H1's sha; H2's commit listing is never read, so H2 cannot authorise H1.
+  def test_a_head_cycle_back_to_the_judged_head_is_judged_on_that_heads_commits
+    bad_h1 = [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]]
+    h2_listing = [[{ "sha" => "e2", "author" => { "login" => APP + "[bot]" } }]]
+    a = answers(commits: bad_h1, details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } })
+    a["repos/#{REPO}/pulls/7/commits"] = h2_listing
+    reads = 0
+    a["repos/#{REPO}/pulls/7"] = -> { reads += 1; reads == 2 ? pr_json(head: OLD) : pr_json }
+    gh = FakeGh.new(a)
+    gh.define_singleton_method(:call) do |args|
+      value = @answers.fetch(args.last)
+      value = value.call if value.is_a?(Proc)
+      @calls << args
+      JSON.generate(value)
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    refute ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD)
+    refute(gh.calls.any? { |c| c.last.end_with?("/pulls/7/commits") }, "the live listing, which H2 can move, is never read")
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def test_the_commit_set_is_read_from_the_judged_head_range_only
+    ok, gh = judge(answers)
+    assert ok
+    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" }, "the range is keyed on SHAs")
+  end
+
+  # The commits endpoint lists at most 250. A range that lists fewer than its total is refused, not judged on
+  # the first page: an unapproved commit after the 250th must not go unseen.
+  def test_a_commit_set_that_is_truncated_is_refused_as_incomplete
+    page = Array.new(250) { |i| { "sha" => "c#{i}", "author" => { "login" => APP + "[bot]" } } }
+    ok, = judge(answers(commits: [page], total: 300))
+    refute ok
   end
 
   def test_a_failing_check_on_a_later_page_refuses_the_release_pr

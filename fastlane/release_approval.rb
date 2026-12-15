@@ -148,9 +148,10 @@ module ReleaseApproval
         unless release_pr?(pr)
 
       slug = ENV["RELEASE_APP_SLUG"]
-      commits = api("repos/#{@repo}/pulls/#{number}/commits", list: true).map { |c| commit_facts(c) }
-      reasons = ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
-                               .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
+      reasons = []
+      commits = commit_set(pr, expected_sha, reasons)
+      reasons += ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
+                                .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
       reason = ReleaseApproval.checks_green?(head_checks(expected_sha))
       reasons << reason if reason
       moved = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
@@ -176,6 +177,28 @@ module ReleaseApproval
       pages.flat_map { |page| page.fetch("check_runs", []) }.map do |run|
         { name: run["name"], status: run["status"], conclusion: run["conclusion"] }
       end
+    end
+
+    # The commits of the head being judged, read from immutable SHAs only: the range from the base commit this read
+    # saw to expected_sha. The PR's commit listing and branch names are live views that a force-push can move
+    # between two reads, so a commit from another head could join this set (H1 -> H2 -> H1). A range that the API
+    # truncates (it lists at most 250 commits) is refused as incomplete, not judged on its first 250.
+    def commit_set(pr, expected_sha, reasons)
+      base_sha = pr.dig("base", "sha").to_s
+      if base_sha.empty?
+        reasons << "the base commit is not known"
+        return []
+      end
+
+      range = api("repos/#{@repo}/compare/#{base_sha}...#{expected_sha}")
+      listed = Array(range["commits"])
+      total = range["total_commits"]
+      unless total.is_a?(Integer) && listed.size == total
+        reasons << "the commit set is incomplete: #{listed.size} of #{total.inspect} commits listed"
+        return []
+      end
+
+      listed.map { |c| commit_facts(c) }
     end
 
     def commit_facts(raw)
