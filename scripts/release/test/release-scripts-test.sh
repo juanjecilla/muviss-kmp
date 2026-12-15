@@ -394,6 +394,43 @@ mt() { (cd "$m" && PATH="$ffbin:$PATH" "$m/scripts/release/forward-fix.sh" targe
 expect_eq "a production fix (hotfix) reaches beta, internal and develop" "$(mt hotfix/1.7.1)" "release/1.8.0 release/1.9.0 develop "
 expect_eq "a beta fix reaches internal and develop, not production" "$(mt release/1.8.0)" "release/1.9.0 develop "
 expect_eq "an internal fix reaches develop only, never an older stage" "$(mt release/1.9.0)" "develop "
+# Forward conflicts (owner decision 2026-12-15): a code conflict is never an empty PR, a docs/ADR conflict that both
+# sides changed is resolved by keeping both sides' lines, and a fix the target lacks the file for is a person's.
+ad="$(new_repo)"; mkdir -p "$ad/scripts/release" "$ad/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$ad/scripts/release/"
+printf 'Title\n\nbody\n' >"$ad/docs/adr/0030.md"; printf 'x\n' >"$ad/code.txt"; git -C "$ad" add -A; commit "$ad" "chore: init"
+ado="$(mktemp -d)"; git -C "$ado" init -q --bare -b develop; git -C "$ad" remote add origin "$ado"
+git -C "$ad" push -q origin develop
+git -C "$ad" switch -q -c hotfix/1.0.1 develop; printf '\n## Amendment A\n\nfrom the fix\n' >>"$ad/docs/adr/0030.md"
+git -C "$ad" commit -q -am "fix: amendment A"; ADR_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" push -q origin hotfix/1.0.1
+git -C "$ad" switch -q develop; git -C "$ad" switch -q -c release/1.1.0 develop
+printf '\n## Amendment B\n\nfrom the release\n' >>"$ad/docs/adr/0030.md"; git -C "$ad" commit -q -am "docs: amendment B"; git -C "$ad" push -q origin release/1.1.0
+git -C "$ad" switch -q develop
+af() { (cd "$ad" && PATH="$ffbin:$PATH" "$ad/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; expect_eq "both sides amended the same ADR: the forward opens resolved" "$(af forward 11 hotfix/1.0.1 "$ADR_FIX" release/1.1.0)" "forward #11 to release/1.1.0: opened (clean)"
+expect_eq "its ADR keeps both amendments and has no conflict markers" "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | grep -c -e 'Amendment A' -e 'Amendment B' | tr -d ' ')" "2"
+expect_eq "and no marker is committed" "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | grep -c '^<<<<<<<')" "0"
+# The approver recomputes the same union from the three blobs: its check and the bot's commit must agree.
+ub="$(mktemp -d)"; git -C "$ad" show "$(git -C "$ad" merge-base release/1.1.0 hotfix/1.0.1):docs/adr/0030.md" >"$ub/base"
+git -C "$ad" show "release/1.1.0:docs/adr/0030.md" >"$ub/ours"; git -C "$ad" show "$ADR_FIX:docs/adr/0030.md" >"$ub/theirs"
+git merge-file -p --union "$ub/ours" "$ub/base" "$ub/theirs" >"$ub/union"
+expect_eq "the committed ADR is the union of the three versions (what the approver recomputes)" \
+  "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | cmp -s - "$ub/union" && echo same)" "same"
+expect_eq "the body says the union was taken" "$(grep -c 'a union' "$FAKE_GH_LOG")" "1"
+
+# A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
+git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
+git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a code conflict opens for a person" "$(af forward 12 fixcode "$CODE_FIX" release/1.2.0)" "forward #12 to release/1.2.0: opened (conflict)"
+expect_eq "its branch carries the markers, not an empty commit" "$(git -C "$ado" show forward/pr-12-to-release-1.2.0:code.txt | grep -c '^<<<<<<<')" "1"
+expect_eq "the marker commit changes files" "$(git -C "$ado" diff --quiet forward/pr-12-to-release-1.2.0~1 forward/pr-12-to-release-1.2.0 && echo empty || echo changes)" "changes"
+expect_eq "its body names the conflicting path" "$(grep -c 'in: code.txt' "$FAKE_GH_LOG")" "1"
+: >"$FAKE_GH_LOG"; expect_eq "a conflicting forward that is already open is not closed as empty" "$(FAKE_OPEN_PR=12 af forward 12 fixcode "$CODE_FIX" release/1.2.0)" "forward #12 to release/1.2.0: already open as #12"
+expect_eq "and nothing closes it" "$(grep -c 'pr close' "$FAKE_GH_LOG")" "0"
+
+# A line that lacks the file the fix changes (its tooling came later): a person decides, the PR carries the conflict.
+git -C "$ad" switch -q -c release/1.3.0 develop; git -C "$ad" rm -q code.txt; git -C "$ad" commit -q -m "chore: a line cut before the file"; git -C "$ad" push -q origin release/1.3.0; git -C "$ad" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a fix to a file the line lacks opens for a person, not closed" "$(af forward 13 fixcode "$CODE_FIX" release/1.3.0)" "forward #13 to release/1.3.0: opened (conflict)"
+expect_eq "and the file is not silently dropped: its branch has the change" "$(git -C "$ado" show forward/pr-13-to-release-1.3.0:code.txt 2>/dev/null | grep -c -e '^<<<<<<<' -e fixed | tr -d ' ')" "1"
 : >"$FAKE_GH_LOG"; expect_eq "a clean cherry-pick opens its PR" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: opened (clean)"
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
@@ -401,7 +438,6 @@ expect_eq "and carries no-landing" "$(grep -c -- '--label no-landing' "$FAKE_GH_
 expect_eq "a clean forward does not wait on the owner" "$(grep -c -- '--label needs-owner' "$FAKE_GH_LOG")" "0"
 : >"$FAKE_GH_LOG"; expect_eq "a conflict still opens the PR, empty, for a person" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.3.0)" "forward #7 to release/1.3.0: opened (conflict)"
 expect_eq "its body names the conflict" "$(grep -c 'Conflicts' "$FAKE_GH_LOG")" "1"
-expect_eq "and a single-parent original's manual pick has no mainline" "$(grep -cF "(\`git cherry-pick $FIXSHA\`, fix the conflicts, push)" "$FAKE_GH_LOG")" "1"
 # Review on #1558, round 26: a forward that waits for a person carries needs-owner beside no-landing.
 expect_eq "a conflict forward takes needs-owner" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
 expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo" log --format=%s -n 1 forward/pr-7-to-release-1.3.0)" "chore(release): forward #7 to release/1.3.0 needs a person"
@@ -645,11 +681,13 @@ git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; out="$(ff forward 29 release/2.5.0 "$NSHA" release/2.6.0 2>&1)"
 expect_eq "a note that would drop a kept file sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #29 to release/2.6.0: opened (conflict)"
 expect_eq "it says which file the note would drop" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
-expect_eq "the forward commit is the empty one a person resolves" "$(git -C "$fo" log -1 --format=%s forward/pr-29-to-release-2.6.0)" "chore(release): forward #29 to release/2.6.0 needs a person"
-expect_eq "and carries nothing of the fix" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-29-to-release-2.6.0)" ""
+expect_eq "the forward commit is the one a person resolves" "$(git -C "$fo" log -1 --format=%s forward/pr-29-to-release-2.6.0)" "chore(release): forward #29 to release/2.6.0 needs a person"
+# Never an empty commit (#1575): the pick stays as it applied, the changelog not put back, so nested.md is kept.
+expect_eq "and carries the pick as it applied, nested file kept" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-29-to-release-2.6.0 | tr "\n" " ")" "docs/changelog/2.4.0.md docs/changelog/2.4.0.md/nested.md nest.txt "
+expect_eq "the nested file has its content" "$(git -C "$fo" show forward/pr-29-to-release-2.6.0:docs/changelog/2.4.0.md/nested.md)" "nested"
+expect_eq "and the forward is the pick on the target, one commit" "$(git -C "$fo" rev-list --count release/2.6.0..forward/pr-29-to-release-2.6.0)" "1"
 expect_eq "its PR names the file in the way" "$(grep -c 'Release notes in the way' "$FAKE_GH_LOG")" "1"
 expect_eq "and does not call the clean pick a conflict" "$(grep -c 'does not apply cleanly' "$FAKE_GH_LOG")" "0"
-expect_eq "its manual pick is the command the script ran" "$(grep -cF "(\`git cherry-pick $NSHA\`, settle those paths, push)" "$FAKE_GH_LOG")" "1"
 # Review on #1558, round 27: a note left out before the one in the way (2.3.5.md sorts before 2.4.0.md) does not stay
 # left out on the branch a person resolves, so the PR names it and says to leave every other version's notes out again.
 git -C "$f" switch -q -c nestfix2 release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
@@ -854,33 +892,29 @@ expect_eq "a failed listing of the target's notes directory fails the forward" "
 expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
 expect_eq "nothing is pushed without the target's notes" "$(git -C "$fo" rev-parse --verify -q forward/pr-38-to-release-2.6.0 >/dev/null && echo pushed)" ""
 expect_eq "and no PR is opened without them" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
-# Review on #1558, round 28: a pick that conflicts only on another version's changelog (both sides add 2.3.9.md) is
-# settled by leaving that note out, and the next note (2.4.0.md, made a directory holding nested.md) is in the way. The
-# collision forward is the empty commit only once the pick is aborted: an abort that fails stops before any commit or push.
+# Review on #1558, round 28 (#1558 aborts this pick and requires the abort to succeed; here the conflict forward keeps
+# the pick instead, so there is no abort): a pick that conflicts only on another version's changelog (both sides add
+# 2.3.9.md) is settled by leaving that note out, and the next note (2.4.0.md, made a directory holding nested.md) is in
+# the way. The forward carries the pick, the kept file included, for a person.
 git -C "$f" switch -q -f -c abortfix release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
 echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo "Fix 2.3.9." >"$f/docs/changelog/2.3.9.md"; echo abort >"$f/abortfix.txt"
 git -C "$f" add -A; commit "$f" "fix: code, a 2.3.9 changelog, and a changelog path made a directory"; ABSHA="$(git -C "$f" rev-parse HEAD)"
 git -C "$f" switch -q release/2.6.0; echo "Target 2.3.9." >"$f/docs/changelog/2.3.9.md"; git -C "$f" add -A
 commit "$f" "chore: a 2.3.9 changelog on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0; git -C "$f" switch -q develop
-ff_failing '[[ " $* " == *" cherry-pick --abort "* ]] && exit 128' 52 "$ABSHA"
-expect_eq "a collision whose abort fails stops the forward" "$rc" "1"
-expect_eq "and says the pick could not be aborted" "$(grep -c 'could not be aborted; nothing was pushed' <<<"$out")" "1"
-expect_eq "nothing is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-52-to-release-2.6.0 >/dev/null && echo pushed)" ""
-expect_eq "and no PR is opened for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
 : >"$FAKE_GH_LOG"; out="$(ff forward 53 release/2.5.0 "$ABSHA" release/2.6.0 2>&1)"
-expect_eq "with the abort, the same collision opens for a person" "$(tail -n 1 <<<"$out")" "forward #53 to release/2.6.0: opened (conflict)"
+expect_eq "a conflicted pick with a note in the way opens for a person" "$(tail -n 1 <<<"$out")" "forward #53 to release/2.6.0: opened (conflict)"
 expect_eq "it names the note in the way" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
-expect_eq "and its forward is the empty commit" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-53-to-release-2.6.0)" ""
+expect_eq "and its forward carries the pick's code" "$(git -C "$fo" show forward/pr-53-to-release-2.6.0:abortfix.txt)" "abort"
 git -C "$f" switch -q -f develop
-# Review on #1558, round 28: the manual instructions name the pick the script ran. A merge-commit original needs its
-# mainline: the bare cherry-pick of a two-parent commit fails, so a conflict forward of one says `-m 1`.
+# Review on #1558, round 28: a merge-commit original needs its mainline (the bare cherry-pick of a two-parent commit
+# fails). A conflict forward of one still opens for a person, carrying the pick as one single-parent commit.
 git -C "$f" switch -q -c mconf release/1.1.0; echo mfix >"$f/fix.txt"; git -C "$f" add -A; commit "$f" "fix: the line again"
 git -C "$f" switch -q -c mconfmerge release/1.1.0; git -C "$f" merge -q --no-ff mconf -m "Merge mconf"; MCSHA="$(git -C "$f" rev-parse HEAD)"
 git -C "$f" switch -q --detach release/1.3.0; git -C "$f" cherry-pick "$MCSHA" >/dev/null 2>&1; bare_rc=$?
 git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" switch -q -f develop
 expect_eq "the bare cherry-pick of a merge original fails" "$bare_rc" "128"
 : >"$FAKE_GH_LOG"; expect_eq "a merge original that conflicts opens for a person" "$(ff forward 54 release/1.1.0 "$MCSHA" release/1.3.0)" "forward #54 to release/1.3.0: opened (conflict)"
-expect_eq "its manual pick carries the mainline" "$(grep -cF "(\`git cherry-pick -m 1 $MCSHA\`, fix the conflicts, push)" "$FAKE_GH_LOG")" "1"
+expect_eq "as one single-parent commit" "$(git -C "$fo" rev-list --parents -n 1 forward/pr-54-to-release-1.3.0 | wc -w | tr -d ' ')" "2"
 git -C "$f" switch -q -f develop
 
 echo "milestone.sh (ADR 0030)"
@@ -1083,24 +1117,24 @@ git -C "$bm" tag -a v1.4.0 -m v1.4.0; bm_tag="$(git -C "$bm" rev-parse HEAD)"
 commit "$bm" "fix: a hand resolution"; bm_moved="$(git -C "$bm" rev-parse HEAD)"
 decide() { # head-ref base author same-repo head-sha tested-sha
   (cd "$bm" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
-    APP_LOGIN=app/muviss-release "$SCRIPTS/back-merge.sh" decide 2>/dev/null)
+    APP_LOGIN=app/release-app "$SCRIPTS/back-merge.sh" decide 2>/dev/null)
 }
 expect_eq "an untouched back-merge merges" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_tag")" "merge"
+  "$(decide back-merge/v1.4.0 develop app/release-app true "$bm_tag" "$bm_tag")" "merge"
 expect_eq "a branch a person pushed to waits for them" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release true "$bm_moved" "$bm_moved" | cut -d: -f1)" "hold"
+  "$(decide back-merge/v1.4.0 develop app/release-app true "$bm_moved" "$bm_moved" | cut -d: -f1)" "hold"
 expect_eq "a green run on an older commit does not count" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_moved" | cut -d: -f1)" "hold"
+  "$(decide back-merge/v1.4.0 develop app/release-app true "$bm_tag" "$bm_moved" | cut -d: -f1)" "hold"
 expect_eq "a back-merge with no tag behind it waits" \
-  "$(decide back-merge/v9.9.9 develop app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "hold"
+  "$(decide back-merge/v9.9.9 develop app/release-app true "$bm_tag" "$bm_tag" | cut -d: -f1)" "hold"
 expect_eq "a PR someone else opened is not ours" \
   "$(decide back-merge/v1.4.0 develop someone true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "a fork's branch is not ours" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release false "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
+  "$(decide back-merge/v1.4.0 develop app/release-app false "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "a PR into main is not a back-merge" \
-  "$(decide back-merge/v1.4.0 main app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
+  "$(decide back-merge/v1.4.0 main app/release-app true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "another branch is not a back-merge" \
-  "$(decide feat/back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
+  "$(decide feat/back-merge/v1.4.0 develop app/release-app true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "an unset App login approves nothing" \
   "$(cd "$bm" && HEAD_REF=back-merge/v1.4.0 BASE_REF=develop AUTHOR= SAME_REPO=true HEAD_SHA="$bm_tag" TESTED_SHA="$bm_tag" APP_LOGIN= "$SCRIPTS/back-merge.sh" decide | cut -d: -f1)" "ignore"
 # notify and stale, against a fake gh.
@@ -1379,7 +1413,7 @@ echo "forward-approve.sh (#573)"
 # The automatic approval of a forward PR: it is approved and merged only when
 # it is provably the fix already merged. Real git objects; the GitHub reads go
 # to a fake gh that prints FA_ORIG (the original PR) and FA_REVIEWS.
-APP_EMAIL="1+muviss-release[bot]@users.noreply.github.com"
+APP_EMAIL="1+release-app[bot]@users.noreply.github.com"
 fw="$(new_repo)"
 rev() { git -C "$fw" rev-parse "$1"; }
 put() { printf "$2" >"$fw/$1"; git -C "$fw" add -- "$1"; }
@@ -1446,78 +1480,78 @@ R_CR_NO_SUFFIX="$(rv 1 APPROVED coderabbitai Bot)"
 R_PREFIX_BOT="$(rv 1 APPROVED 'xcoderabbitai[bot]' Bot)"
 fdecide() {
   (cd "$fw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
-    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
+    APP_LOGIN=app/release-app APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
     PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
 }
 FB=forward/pr-7-to-develop
 base_at() { git -C "$fw" update-ref refs/remotes/origin/develop "$1"; git -C "$fw" update-ref refs/remotes/origin/release/1.0.0 "$O"; }
 base_at "$D1"
-expect_eq "an untouched forward commit merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "an untouched forward commit merges" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
 expect_eq "a forward of a merge commit merges (first parent)" \
-  "$(fdecide $FB develop app/muviss-release true "$CM" "$CM" "$OK_MERGE" "$R_OK")" "merge"
+  "$(fdecide $FB develop app/release-app true "$CM" "$CM" "$OK_MERGE" "$R_OK")" "merge"
 expect_eq "a PR a person opened is not forwarded by this" \
   "$(fdecide $FB develop alice true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a fork's forward branch is not approved" \
-  "$(fdecide $FB develop app/muviss-release false "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app false "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a head moved since CI ran on it waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_extra" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a forward into a branch other than its target waits" \
-  "$(fdecide $FB release/1.0.0 app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB release/1.0.0 app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a branch that is not a forward branch is ignored" \
-  "$(fdecide feat/x develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "ignore"
+  "$(fdecide feat/x develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "ignore"
 expect_eq "a forward to a release line that is not the base is held" \
-  "$(fdecide forward/pr-7-to-release-1.1.0 develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide forward/pr-7-to-release-1.1.0 develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original that is not merged waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 no)" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 no)" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original into develop is not a release fix" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" develop)" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(orig_json "$O" develop)" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original a bot opened waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes muviss-release[bot])" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes release-app[bot])" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original whose only approval is its author's waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
 expect_eq "an approval by another human alone waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
 expect_eq "the owner and another human both approving waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
 expect_eq "a look-alike login (owner prefix) does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
 expect_eq "a look-alike bot named after the owner does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
 expect_eq "CodeRabbit's login as a User does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
 expect_eq "a CodeRabbit login without the bot suffix does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
 expect_eq "a bot whose login only ends in CodeRabbit's does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
 expect_eq "an owner approval changed later by request is void" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
 expect_eq "an owner approval that was dismissed is void" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
-expect_eq "an owner approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
-expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval merges" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
 expect_eq "a later comment does not void a CodeRabbit approval" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
 expect_eq "an original with no standing approval waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
 expect_eq "a forward branch with a person's commit on top waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C_extra" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_extra" "$C_extra" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a forward commit that is not the original's change waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_tree" "$C_tree" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_tree" "$C_tree" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an empty forward commit waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_empty" "$C_empty" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_empty" "$C_empty" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a forward commit a person made waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_id" "$C_id" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_id" "$C_id" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 base_at "$D2"
 expect_eq "a forward that would need conflict resolution waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_conflict" "$C_conflict" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_conflict" "$C_conflict" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 base_at "$D1"
 # A forward commit whose parent is not on the base: the branch carries two commits beyond it.
 git -C "$fw" switch -q --detach "$D0"; git -C "$fw" switch -q -c side3; put h.txt 'side\n'; git -C "$fw" commit -q -m "side"; S3="$(rev HEAD)"
 ctl cherry-pick -n "$O" >/dev/null 2>&1; ctl commit -q -m "forward off side" >/dev/null 2>&1; C_side="$(rev HEAD)"
 git -C "$fw" switch -q --detach "$D1"
 expect_eq "a forward whose parent is not on the base waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
-expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
 
 echo "forward-approve.sh release notes (#1209)"
 # forward-fix.sh drops another version's release notes on a newer line, and takes
@@ -1535,8 +1569,8 @@ nstage() { nsw "$1"; nctl cherry-pick -n "$2" >/dev/null 2>&1 || true; }
 nseal() { nctl commit -q --allow-empty -C "$1"; }
 # ndecide HEAD_REF BASE_REF HEAD_SHA ORIGINAL_SHA, against the refs set by nref.
 ndecide() {
-  (cd "$nw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR=app/muviss-release SAME_REPO=true HEAD_SHA="$3" TESTED_SHA="$3" \
-    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla \
+  (cd "$nw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR=app/release-app SAME_REPO=true HEAD_SHA="$3" TESTED_SHA="$3" \
+    APP_LOGIN=app/release-app APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla \
     FA_ORIG="$(orig_json "$4")" FA_REVIEWS="$R_OK" PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
 }
 N1=fastlane/release-notes/v1.0.0/en-US.txt
