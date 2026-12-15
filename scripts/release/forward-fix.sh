@@ -5,8 +5,10 @@
 # is not lost from the next release. The PRs are opened by the release App
 # (forward-fix.yml), so their checks run.
 #
-# A forward PR whose cherry-pick conflicts is still opened: empty, with the
-# conflicting commit named in its body, and it stays open for a person. A
+# A forward PR whose cherry-pick conflicts is still opened, carrying the pick with its
+# conflict markers in place (never an empty commit), with the conflicting paths named in
+# its body, and it stays open for a person. A docs/ADR conflict that both sides changed is
+# resolved as a union (both sides' lines), which forward-approve.sh recomputes. A
 # forward PR into a release/* branch is a fix in flight, so it holds that
 # version's promotion (release-promote.yml) until it merges.
 #
@@ -131,6 +133,37 @@ resolve_release_notes() {
   done <<<"$unmerged"
 }
 
+# Resolves a cherry-pick whose only conflicts are docs/adr/*.md files that BOTH sides changed, typically two dated
+# amendments appended at the end of an ADR (#1569). The union keeps both sides' lines, which is what the approver
+# recomputes (forward-approve.sh, union_into_index), so the bot's commit and its check agree. Any other conflict
+# returns non-zero and leaves the index for the caller.
+docs_union_re='^docs/adr/[^/]+\.md$'
+resolve_docs_union() {
+  local unmerged code path tmp
+  unmerged="$(git status --porcelain | grep -E '^(UU|AA) ' || true)"
+  [ -n "$unmerged" ] || return 1
+  while read -r code path; do
+    [[ "$path" =~ $docs_union_re ]] || return 1
+  done <<<"$unmerged"
+  while read -r code path; do
+    tmp="$(mktemp -d)"
+    if git --literal-pathspecs cat-file -e ":1:$path" 2>/dev/null \
+      && git --literal-pathspecs show ":2:$path" >"$tmp/ours" 2>/dev/null \
+      && git --literal-pathspecs show ":1:$path" >"$tmp/base" 2>/dev/null \
+      && git --literal-pathspecs show ":3:$path" >"$tmp/theirs" 2>/dev/null \
+      && git merge-file -p --union "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/out" 2>/dev/null; then
+      if ! cp "$tmp/out" "$path" || ! git --literal-pathspecs add -- "$path"; then
+        rm -rf "$tmp"
+        return 1
+      fi
+    else
+      rm -rf "$tmp"
+      return 1
+    fi
+    rm -rf "$tmp"
+  done <<<"$unmerged"
+}
+
 # The cherry-pick of a merge commit needs its first parent as the base.
 pick_args() {
   local sha="$1" parents
@@ -201,7 +234,7 @@ fix_present() {
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
-  local existing body title status="clean" flags notes="" skipped_line=""
+  local existing body title status="clean" flags notes="" skipped_line="" docs_union="" conflict_paths=""
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=""
 
@@ -249,6 +282,8 @@ forward() {
     :
   elif resolve_release_notes && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
     notes="yes"
+  elif resolve_docs_union && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
+    docs_union="yes"
   elif [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
     # Nothing conflicts and nothing changed: the target already has the fix
     # (it also landed there some other way), or the only change was another
@@ -262,9 +297,13 @@ forward() {
     fi
     return 0
   else
-    git cherry-pick --abort >/dev/null 2>&1 || true
-    git commit -q --allow-empty -m "chore(release): forward #$pr to $target needs a person" \
-      -m "The cherry-pick of $sha does not apply cleanly to $target. Resolve it on this branch."
+    # A code conflict, or a file the target lacks: the branch carries the pick with its conflict markers in place, so
+    # the PR shows the change and a person resolves it there. Never an empty commit: a forward with nothing in it is
+    # the placeholder that was closed as nothing to do (2026-12-13), which left the line without the fix.
+    conflict_paths="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+    git add -A
+    git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
+      -m "The cherry-pick of $sha does not apply cleanly to $target. Its conflict markers are committed as they are, in: ${conflict_paths:-(none named)}. Resolve them on this branch."
     status="conflict"
   fi
   if [ "$status" = clean ] && git diff --quiet "origin/$target" HEAD; then
@@ -292,6 +331,11 @@ forward() {
 
 **Release notes.** \`$source\` changed its release notes, which exist only on the release branch. They came with the fix as written there (#529)."
   fi
+  if [ -n "$docs_union" ]; then
+    body="$body
+
+**Docs.** Both sides changed an ADR in this fix's range, and the lines of both are kept (a union), in the order git's merge puts them. The approval check recomputes the same union."
+  fi
   if [ -n "$SKIPPED_NOTES" ]; then
     skipped_line="$(for v in $SKIPPED_NOTES; do printf 'v%s, ' "$v"; done)"
     body="$body
@@ -304,7 +348,7 @@ forward() {
   if [ "$status" = "conflict" ]; then
     body="$body
 
-**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`, so this PR is empty on purpose. Resolve it on \`$branch\` (cherry-pick \`$sha\`, fix the conflicts, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`. This PR carries the pick with its conflict markers in: ${conflict_paths:-(none named)}. A person resolves them on \`$branch\` and merges it. Until it merges, a forward PR into a release branch holds that version's promotion."
   fi
   gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" --label no-landing --body "$body" >/dev/null
   echo "forward #$pr to $target: opened ($status)"

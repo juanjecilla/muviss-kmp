@@ -644,7 +644,7 @@ still requires the checks before any merge. The release App never approves its o
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is not empty, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is not empty, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green (a docs/ADR conflict resolved as the union the approver recomputes counts as clean) | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically. A conflicting forward is never empty: it carries its markers and waits for a person |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -881,8 +881,13 @@ checks the beta track before it waits, so the missed promotion fails early.
   `release/X.Y.Z` (or `hotfix/X.Y.Z`), labelled into that milestone
   automatically. When it merges, `release-forward.yml` opens it again, as the
   release App, into every newer open `release/*` branch and into `develop`, each
-  linking the original. A forward PR that conflicts is still opened, empty, and
-  stays open for a person; a forward PR into a release branch holds that
+  linking the original. A forward PR that conflicts is still opened, and it carries
+  the pick with its conflict markers in place, so the change is visible and a person
+  resolves it there; it is never an empty commit, and nothing closes it as empty
+  (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
+  Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
+  both sides' lines (a union, the same one the approver recomputes); a code conflict,
+  or a file the line lacks, is a person's. A forward PR that conflicts stays open for a person; a forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
@@ -919,8 +924,8 @@ checks the beta track before it waits, so the missed promotion fails early.
   both open, it does not close it (#1561).
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
     carrier. An open forward PR for that line is closed with a comment.
-  - Not present: the forward opens (a conflict still opens it, empty, for a
-    person), and the merged forward is a push to the release branch, so it is a
+  - Not present: the forward opens (a code conflict still opens it, with its
+    markers, for a person), and the merged forward is a push to the release branch, so it is a
     new RC on that line's own track.
   - Scope: this is checked on the fix commit's paths only. A line can differ on
     other files for unrelated reasons and still be present for this fix.
