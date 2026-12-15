@@ -173,7 +173,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/7" => pr,
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => commits.flatten(1),
                                                       "total_commits" => total || commits.flatten(1).size },
-      "repos/#{REPO}/commits/c1" => details["c1"],
+      "repos/#{REPO}/commits/c1/files?per_page=100" => [Array(details["c1"]["files"])],
       "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
@@ -253,6 +253,39 @@ class ReleaseApprovalTest < Minitest::Test
   def test_a_commit_set_that_is_truncated_is_refused_as_incomplete
     page = Array.new(250) { |i| { "sha" => "c#{i}", "author" => { "login" => APP + "[bot]" } } }
     ok, = judge(answers(commits: [page], total: 300))
+    refute ok
+  end
+
+  # Bot commit file listings are read to the end of every page. The commit object carries only its first 300 files,
+  # so a code file on page two of a 300-file commit must be seen, not skipped.
+  def notes_file(i)
+    { "filename" => "fastlane/release-notes/v1.8.0/#{i}.txt" }
+  end
+
+  def judge_with_file_pages(pages)
+    a = answers
+    a["repos/#{REPO}/commits/c1/files?per_page=100"] = pages
+    judge(a)
+  end
+
+  def test_a_code_file_on_page_two_of_a_300_file_bot_commit_is_refused
+    page1 = Array.new(300) { |i| notes_file(i) }
+    ok, = judge_with_file_pages([page1, [{ "filename" => "app/Feature.kt" }]])
+    refute ok
+  end
+
+  def test_a_bot_commit_whose_every_page_is_notes_is_approved_after_the_first_page_is_full
+    page1 = Array.new(300) { |i| notes_file(i) }
+    ok, gh = judge_with_file_pages([page1, [notes_file(300)]])
+    assert ok
+    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1/files?per_page=100" }, "the file listing is paginated")
+  end
+
+  # GitHub lists at most 3000 files for one commit. A listing that reaches the cap cannot be known to be whole, so the
+  # commit is refused even when every file it shows is notes.
+  def test_a_file_listing_that_reaches_the_cap_is_refused_as_incomplete
+    pages = Array.new(30) { |p| Array.new(100) { |i| notes_file(p * 100 + i) } }
+    ok, = judge_with_file_pages(pages)
     refute ok
   end
 

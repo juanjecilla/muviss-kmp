@@ -42,7 +42,10 @@ module ReleaseApproval
 
   # files: every path the commit touches, including the source of a rename (both paths, so a move out of the
   # allowed set is seen).
-  Commit = Struct.new(:sha, :author, :files, :prs, keyword_init: true)
+  # complete: false when GitHub's commit file listing reached its cap (COMMIT_FILES_CAP), so the list cannot be known
+  # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
+  Commit = Struct.new(:sha, :author, :files, :prs, :complete, keyword_init: true)
+  COMMIT_FILES_CAP = 3000
   PullRequest = Struct.new(:number, :base_ref, :merged, :approved, keyword_init: true)
 
   # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
@@ -69,6 +72,7 @@ module ReleaseApproval
   end
 
   def refusal_for(commit, branch:, release_app_slug:)
+    return "the file list of this commit is incomplete (GitHub lists at most #{COMMIT_FILES_CAP} files); a person judges it" if commit.complete == false
     return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
     return nil if merged_fix?(commit, branch)
 
@@ -204,11 +208,13 @@ module ReleaseApproval
     def commit_facts(raw)
       sha = raw.fetch("sha")
       author = raw.dig("author", "login").to_s
-      detail = api("repos/#{@repo}/commits/#{sha}")
+      # Every page of the file listing, followed to its end. The commit object itself carries only its first 300
+      # files, so a bot commit read from it could hide a code file on a later page.
+      entries = api("repos/#{@repo}/commits/#{sha}/files?per_page=100", list: true)
       # A rename lists its new path as filename and its old path as previous_filename: both count.
-      files = Array(detail["files"]).flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
       prs = api("repos/#{@repo}/commits/#{sha}/pulls", list: true).map { |p| pull_request_facts(p) }
-      Commit.new(sha: sha, author: author, files: files, prs: prs)
+      Commit.new(sha: sha, author: author, files: files, prs: prs, complete: entries.size < COMMIT_FILES_CAP)
     end
 
     def pull_request_facts(pr)
