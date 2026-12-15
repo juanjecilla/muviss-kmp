@@ -215,10 +215,12 @@ class FakePlay
   attr_accessor :newest_error
   attr_writer :newest_codes
 
+  # The text the track_latest lane writes for the track ("0" for an empty track, as the fixed lane does), read by the same
+  # parser as the real reader.
   def newest(track)
     raise @newest_error if @newest_error
 
-    (@newest_codes || {}).fetch(track, 0)
+    ReleasePromotionAdapters::Play.parse_newest(track, (@newest_codes || {}).fetch(track) { "0" }.to_s)
   end
 
   def carries?(track, code)
@@ -1291,6 +1293,38 @@ class ReleasePromotionTest < Minitest::Test
     error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
     assert_match(/could not be read/, error.message)
     refute issue_for("1.8.0")["closed"]
+  end
+
+  # An empty production track (no release has reached production yet) is a confirmed 0, not an unreadable answer.
+  def test_retire_proceeds_when_production_has_no_release_yet
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_newest_reads_an_empty_track_as_zero_and_refuses_unreadable_output
+    assert_equal 0, ReleasePromotionAdapters::Play.parse_newest("production", "0\n")
+    assert_equal 1_090_001, ReleasePromotionAdapters::Play.parse_newest("production", "1090001")
+    ["", "  ", "12abc", "n/a"].each do |text|
+      assert_raises(RuntimeError, text.inspect) { ReleasePromotionAdapters::Play.parse_newest("production", text) }
+    end
+  end
+
+  # A retirement saved while production was behind the version, whose close then failed. Production later moves past
+  # the version (1.9.0 reached production); the rerun must still finish the close, not refuse on production.
+  def test_a_recorded_retirement_finishes_closing_after_production_moves_past_it
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    @play.newest_codes = { "production" => 1_070_103 }
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    refute issue_for("1.8.0")["closed"]
+    @play.newest_codes = { "production" => 1_090_001 }
+    retire("1.8.0", "1.9.0")
+    assert issue_for("1.8.0")["closed"]
   end
 
   def test_a_version_below_production_retires_once_production_is_read

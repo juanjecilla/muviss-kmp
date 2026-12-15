@@ -271,12 +271,18 @@ class ReleasePromotion
     if ReleaseStages.ios_of(state) && ios_still_ramping?(state)
       raise "#{version}'s iOS track is still in flight; retire waits until it finishes or is superseded"
     end
-    # The marker alone cannot prove production never began: a Play promotion can succeed and its marker save fail,
-    # leaving the version in beta. Play is asked what is on production (fail closed if it cannot be read).
-    newest = @play.newest("production")
-    floor = ReleasePromotion.version_code_floor(version)
-    if newest >= floor
-      raise "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}): it has begun production, so it is superseded, not retired"
+    # A retirement already recorded for this version by this release is being finished (the save landed, the close did
+    # not): production may have moved past the version since, and that must not stop the recovery. Only a new
+    # retirement asks production, which is why the production check follows this one.
+    recorded = state["stage"] == ReleaseStages::DONE && state["retired_in"] == by
+    unless recorded
+      # The marker alone cannot prove production never began: a Play promotion can succeed and its marker save fail,
+      # leaving the version in beta. Play is asked what is on production (fail closed if it cannot be read).
+      newest = @play.newest("production")
+      floor = ReleasePromotion.version_code_floor(version)
+      if newest >= floor
+        raise "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}): it has begun production, so it is superseded, not retired"
+      end
     end
 
     if state["stage"] == ReleaseStages::DONE
@@ -931,11 +937,17 @@ module ReleasePromotionAdapters
         file = File.join(dir, "latest")
         Shell.capture("bundle", "exec", "fastlane", "android", "track_latest", "track:#{track}",
                       env: @env.merge("TRACK_RESULT_FILE" => file))
-        text = File.read(file).strip
-        raise "the #{track} track's newest versionCode could not be read" unless text.match?(/\A\d+\z/)
-
-        text.to_i
+        self.class.parse_newest(track, File.read(file))
       end
+    end
+
+    # The lane's file holds one number, the newest versionCode on the track. Empty, a non-number or a blank is refused:
+    # a failed or truncated write must never read as a track with no release.
+    def self.parse_newest(track, text)
+      text = text.strip
+      raise "the #{track} track's newest versionCode could not be read" unless text.match?(/\A\d+\z/)
+
+      text.to_i
     end
 
     # Open beta → production at 20%, for the RC with this versionCode.
