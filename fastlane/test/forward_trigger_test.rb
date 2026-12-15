@@ -31,7 +31,7 @@ class ForwardTriggerTest < Minitest::Test
       File.write(out, "")
       env = {
         "PATH" => ENV["PATH"], "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => summary,
-        "SLUG" => "muviss-release", "AUTHOR" => author, "HEAD_REF" => head,
+        "SLUG" => "release-app", "AUTHOR" => author, "HEAD_REF" => head,
         "HEAD_REPO" => head_repo, "BASE_REF" => base, "REPO" => "muviss/repo"
       }
       stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", step["run"], chdir: dir)
@@ -70,11 +70,19 @@ class ForwardTriggerTest < Minitest::Test
 
   def test_a_forward_pr_from_the_app_is_still_skipped
     assert_equal "true", decide(base: "release/1.9.0", head: "forward/pr-7-to-release-1.9.0",
-                                author: "muviss-release[bot]")
+                                author: "release-app[bot]")
   end
 
   def test_a_fork_branch_named_like_a_forward_is_forwarded_not_skipped
     assert_equal "false", decide(base: "release/1.9.0", head: "forward/pr-7-to-release-1.9.0",
                                  author: "someone", head_repo: "someone/fork")
+  end
+  def test_a_sync_of_main_into_a_release_by_the_app_is_skipped
+    assert_equal "true", decide(base: "release/1.9.0", head: "sync/main-into-release-1.9.0",
+                                author: "release-app[bot]")
+  end
+
+  def test_a_person_branch_named_like_a_sync_is_a_fix_and_forwarded
+    assert_equal "false", decide(base: "release/1.9.0", head: "sync/main-into-release-1.9.0", author: "someone")
   end
 end

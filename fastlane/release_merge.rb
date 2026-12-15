@@ -6,7 +6,8 @@
 # the same spot. For those, the result is known: the union of both sides'
 # version sections. ReleaseMerge builds that merge commit from git objects only,
 # so the caller decides whether to move main with it (release_promote.rb pushes
-# it as the release App; release_mergeability.rb never pushes at all).
+# it as the release App). The nightly sync (#c) pushes only to its own
+# sync/main-into-release-X branch, through push_sync.
 #
 # ALLOWED_CONFLICTS is the whole list. A conflict in any other path is not
 # resolved here, and the caller holds with the path named.
@@ -26,6 +27,8 @@ module ReleaseMerge
   # conflict is a person's, and so is a conflict on a path this list does not name.
   SYNC_ADR = %r{\Adocs/adr/[^/]+\.md\z}.freeze
   SYNC_NOTES = %r{\A(?:fastlane/release-notes/v[^/]+/[^/]+|docs/changelog/[^/]+\.md)\z}.freeze
+  # The nightly's own sync branch for a release line: the only branch name push_sync writes to.
+  SYNC_BRANCH = %r{\Async/main-into-release-(\d+\.\d+\.\d+)\z}.freeze
 
   # A conflict this module will not guess at. The message names what it is.
   class Unresolvable < StandardError; end
@@ -219,6 +222,12 @@ module ReleaseMerge
       git("rev-parse", "#{commit}^{tree}")
     end
 
+    # A commit's parents, in order. [] for an unknown commit.
+    def parents_of(commit)
+      out, _err, status = run("git", "rev-list", "--parents", "-n", "1", commit)
+      status.success? ? out.split[1..] : []
+    end
+
     # Every common ancestor of two commits that is not an ancestor of another (git merge-base --all).
     def merge_bases(a, b)
       out, _err, status = run("git", "merge-base", "--all", a, b)
@@ -263,6 +272,34 @@ module ReleaseMerge
     # uses it, on a throwaway ref it deletes again.
     def push_ref(sha, ref)
       git("push", "--quiet", "origin", "#{sha}:#{ref}")
+    end
+
+    # Pushes a sync merge to its own sync/main-into-release-X branch. With `expected`, the push is leased to that old
+    # head (--force-with-lease), so a branch someone else moved is refused. Nothing else is ever written here.
+    def push_sync(sha, branch, expected: nil)
+      raise ArgumentError, "#{branch} is not a sync branch" unless SYNC_BRANCH.match?(branch)
+
+      args = ["push", "--quiet"]
+      args << "--force-with-lease=refs/heads/#{branch}:#{expected}" if expected
+      git(*args, "origin", "#{sha}:refs/heads/#{branch}")
+    end
+
+    # Fetches commits by sha (and main by name) from origin, so a shallow checkout can read both parents of a sync merge.
+    def fetch_objects(*refs)
+      git("fetch", "--quiet", "origin", *refs)
+    end
+
+    # Whether `ancestor` is an ancestor of (or equal to) `descendant`.
+    def ancestor?(ancestor, descendant)
+      _out, _err, status = run("git", "merge-base", "--is-ancestor", ancestor, descendant)
+      status.success?
+    end
+
+    # origin's sync branch, fetched now, or nil when origin has none.
+    def fetched_branch_sha(branch)
+      return nil if git("ls-remote", "origin", "refs/heads/#{branch}").empty?
+
+      fetch_branch(branch)
     end
 
     # Deletes a ref on origin. A ref that is already gone is not an error; one
@@ -335,8 +372,7 @@ module ReleaseMerge
     # It recomputes the merge and compares the parents and the tree, so a commit made any other way, or a stale one,
     # is refused: nothing is trusted from the commit itself.
     def verify_sync(commit, release:, main:)
-      parents = git("rev-list", "--parents", "-n", "1", commit).split[1..]
-      return "the merge's parents are not #{release} then #{main}" unless parents == [release, main]
+      return "the merge's parents are not #{release} then #{main}" unless parents_of(commit) == [release, main]
 
       built = sync_merge(release, main, message: "verify")
       return built[:reason] unless built[:commit]

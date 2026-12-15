@@ -12,6 +12,11 @@
 #   - any other conflict raises one "Release X.Y.Z does not merge into main"
 #     issue with release-blocker, in the version's milestone (which holds the
 #     Sunday step), and a single comment on "Release X.Y.Z" naming the paths;
+#   - a branch whose only conflicts with main are ones the sync rules resolve (docs/adr amendments, release notes,
+#     changelog; ReleaseMerge::SYNC_*) is :sync: the nightly pushes main's merge into it to sync/main-into-release-X
+#     and opens the PR into release/X. That PR is the one thing this check writes, and the approver recomputes
+#     the merge before it is approved (#c). A sync branch holding anything but an earlier nightly merge is left
+#     alone and blocks for a person.
 #   - the run exits non-zero while any version is blocked, so it fails visibly.
 #
 # Nothing is pushed and no ref moves: the merges exist only as objects.
@@ -24,7 +29,8 @@ require_relative "release_stages"
 
 module ReleaseMergeability
   BLOCKER_LABEL = "release-blocker".freeze
-  Result = Struct.new(:version, :verdict, :paths, :reason)
+  # commit is set only for :sync, the nightly's merge of main into release/X, pushed to its sync branch.
+  Result = Struct.new(:version, :verdict, :paths, :reason, :commit)
 
   def self.blocker_title(version)
     "Release #{version} does not merge into main"
@@ -46,12 +52,13 @@ module ReleaseMergeability
     # One Result per live version whose branch exists, in the order judged.
     def run
       base = @git.main_sha
+      @main = base
       live_versions.each_with_object([]) do |version, results|
         head = @git.rev_parse("origin/release/#{version}")
         next unless head
 
-        result, base = judge(version, base, head)
-        apply(result)
+        judged, base = judge(version, base, head)
+        result = apply(judged)
         @out.puts line(result)
         results << result
       end
@@ -69,6 +76,9 @@ module ReleaseMergeability
     def judge(version, base, head)
       merged = @git.merge_commit(base, head, message: "Merge release/#{version} into main (nightly check, not pushed)")
       if merged[:commit].nil?
+        sync = sync_result(version, head)
+        return [sync, base] if sync
+
         [Result.new(version, :blocked, merged[:conflicts], "conflicts in #{merged[:conflicts].join(', ')}"), base]
       else
         verdict = merged[:conflicts].empty? ? :clean : :allowed
@@ -80,11 +90,66 @@ module ReleaseMergeability
       [Result.new(version, :unknown, [], "the merge could not be checked"), base]
     end
 
+    # The sync (#c): when the conflicts resolve by the sync rules against the real main, the release branch takes
+    # main by a merge the nightly builds and the approver recomputes. nil when a person must judge it.
+    # Only a conflict with main itself is a sync. When release/X merges cleanly into main and only collides with an
+    # earlier version in the chain, main is not the cause, and a sync would not clear it: that stays blocked.
+    def sync_result(version, head)
+      built = @git.sync_merge(head, @main, message: "Merge main into release/#{version} (sync, nightly)")
+      return nil if built[:commit].nil? || built[:conflicts].empty?
+
+      Result.new(version, :sync, built[:conflicts], nil, built[:commit])
+    end
+
+    # The result that was acted on: a sync that cannot be pushed becomes a blocker, and is reported as one.
     def apply(result)
       case result.verdict
-      when :blocked then raise_blocker(result)
-      when :clean, :allowed then clear_blocker(result.version)
+      when :blocked
+        raise_blocker(result)
+        result
+      when :clean, :allowed
+        clear_blocker(result.version)
+        result
+      when :sync then apply_sync(result)
       end
+    end
+
+    # Pushes the nightly's sync merge to its own branch and opens the PR into release/X. The branch is only moved
+    # when it holds nothing but an earlier nightly merge of the same release head (verify_sync); anything a person
+    # pushed there is left alone and the blocker says so. The PR, once open, follows the branch.
+    def apply_sync(result)
+      branch = "sync/main-into-release-#{result.version}"
+      current = @git.fetched_branch_sha(branch)
+      if current.nil? || current != result.commit
+        unless current.nil? || own_sync?(current)
+          blocked = Result.new(result.version, :blocked, result.paths,
+                               "#{branch} holds a commit that is not the nightly's own merge; a person judges it")
+          raise_blocker(blocked)
+          return blocked
+        end
+
+        @git.push_sync(result.commit, branch, expected: current)
+      end
+      @issues.open_sync_pr(result.version, branch, sync_body(result)) unless @issues.sync_pr(result.version)
+      clear_blocker(result.version)
+      result
+    end
+
+    # Whether a sync branch's commit is exactly the nightly's merge of its own two parents.
+    def own_sync?(sha)
+      parents = @git.parents_of(sha)
+      return false unless parents.size == 2
+
+      @git.verify_sync(sha, release: parents[0], main: parents[1]).nil?
+    end
+
+    def sync_body(result)
+      <<~TEXT
+        The nightly check (#c): release #{result.version} does not merge into main by itself, and its conflicts
+        (#{result.paths.join(', ')}) resolve by the sync rules. This PR is that merge: the release branch takes
+        main, with the release head as its first parent. The approver judges it by recomputing the merge from the
+        two parents, and a person merges it. A new main moves this PR to a new merge.
+      TEXT
     end
 
     def raise_blocker(result)
@@ -132,6 +197,7 @@ module ReleaseMergeability
       case result.verdict
       when :clean then "release #{result.version}: merges into main"
       when :allowed then "release #{result.version}: merges, resolving #{result.paths.join(', ')}"
+      when :sync then "release #{result.version}: needs main merged in; sync PR opened (#{result.paths.join(', ')})"
       when :blocked then "release #{result.version}: does NOT merge: #{result.reason}"
       when :unknown then "release #{result.version}: #{result.reason}"
       end
@@ -199,6 +265,19 @@ module ReleaseMergeability
     end
 
     # The bodies of an issue's comments, as one string: enough to search for a marker.
+    # The open sync PR of a release line, or nil. Head and base are both pinned, so a PR some other branch opened
+    # into the same release is never mistaken for this one.
+    def sync_pr(version)
+      found = JSON.parse(gh("pr", "list", "--repo", @repo, "--head", "sync/main-into-release-#{version}",
+                            "--base", "release/#{version}", "--state", "open", "--json", "number,headRefOid"))
+      found.first
+    end
+
+    def open_sync_pr(version, branch, body)
+      gh("pr", "create", "--repo", @repo, "--base", "release/#{version}", "--head", branch,
+         "--title", "Merge main into release/#{version} (nightly sync)", "--body-file", "-", stdin: body)
+    end
+
     def comments(number)
       gh("api", "--paginate", "repos/#{@repo}/issues/#{number}/comments", "--jq", ".[].body")
     end
