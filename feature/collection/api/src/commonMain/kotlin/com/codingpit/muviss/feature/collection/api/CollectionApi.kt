@@ -165,6 +165,11 @@ data class CollectionSummary(
     val posterUrl: String?,
     val status: WatchStatus,
     val genres: List<String> = emptyList(),
+    /**
+     * The TMDB genre ids the row carries (#565), empty when it has none. Read by Next Pick to mute and match by id in any
+     * language; a peer that needs names keeps reading [genres].
+     */
+    val genreIds: List<String> = emptyList(),
     val runtimeMinutes: Int? = null,
     val seenEpisodes: Int = 0,
     val notificationsMuted: Boolean = false,

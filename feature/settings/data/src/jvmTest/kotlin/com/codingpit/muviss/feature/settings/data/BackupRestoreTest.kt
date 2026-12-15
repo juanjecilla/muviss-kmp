@@ -14,6 +14,10 @@ import com.codingpit.muviss.feature.settings.domain.ImportFileException
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -406,6 +410,31 @@ class BackupRestoreTest {
     }
 
     @Test
+    fun `genre ids travel in the backup and a restore on a clean device brings them back`() = runTest {
+        val backup = exportOf { seedEntry(it, updatedAt = 1_000L, genreIds = "878,28") }
+        val fresh = newDatabase()
+
+        restorer(fresh).restore(backup)
+
+        assertEquals("878,28", fresh.collectionEntryQueries.selectById(MATRIX).awaitAsOne().genreIds)
+    }
+
+    @Test
+    fun `a backup from before genre ids restores, and keeps the ids this device already holds for the row`() = runTest {
+        // A v2 file written before #565: the collection rows carry no `genreIds` key at all.
+        val backup = withoutGenreIds(exportOf { seedEntry(it, updatedAt = 2_000L) })
+        val local = newDatabase()
+        seedEntry(local, updatedAt = 1_000L, genreIds = "878,28")
+
+        val result = restorer(local).restore(backup)
+
+        val row = local.collectionEntryQueries.selectById(MATRIX).awaitAsOne()
+        assertEquals("878,28", row.genreIds, "an empty id must not erase the ids this device holds")
+        assertEquals(2_000L, row.updatedAtEpochMs, "the backup row still wins on its stamp, so the restore did take it")
+        assertEquals(1, result.restored)
+    }
+
+    @Test
     fun `a newer backup row replaces an older local one, and is left to sync`() = runTest {
         val database = newDatabase()
         val backup = exportOf { seedEntry(it, updatedAt = 5_000L, note = "from the backup") }
@@ -480,6 +509,13 @@ class BackupRestoreTest {
         assertEquals("Chosen here", renamed.profileQueries.selectProfile().awaitAsOne().displayName)
     }
 
+    /** The same backup with the `genreIds` key dropped from every collection row, as a file from before #565 has it. */
+    private fun withoutGenreIds(backup: String): String {
+        val root = Json.parseToJsonElement(backup).jsonObject
+        val rows = root.getValue("collection").jsonArray.map { JsonObject(it.jsonObject - "genreIds") }
+        return JsonObject(root + ("collection" to JsonArray(rows))).toString()
+    }
+
     private suspend fun exportOf(seed: suspend (MuvissDatabase) -> Unit): String {
         val database = newDatabase()
         seed(database)
@@ -515,6 +551,7 @@ class BackupRestoreTest {
         note: String? = null,
         rating: Long? = null,
         aired: Long = 1L,
+        genreIds: String = "",
     ) {
         database.collectionEntryQueries.upsert(
             mediaId = mediaId,
@@ -537,6 +574,7 @@ class BackupRestoreTest {
             note = note,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = genreIds,
         )
     }
 

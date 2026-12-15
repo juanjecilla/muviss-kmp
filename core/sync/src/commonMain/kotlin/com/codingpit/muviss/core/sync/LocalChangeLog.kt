@@ -176,6 +176,7 @@ internal fun CollectionEntryRow.toChange() = CollectionEntryChange(
     note = note,
     revisitWillingness = revisitWillingness,
     coWatchPinned = coWatchPinned,
+    genreIds = genreIds,
 )
 
 internal fun EpisodeProgressRow.toChange() = EpisodeProgressChange(
