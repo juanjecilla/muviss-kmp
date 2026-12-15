@@ -473,20 +473,21 @@ class ApprovalExitStatusTest < Minitest::Test
 end
 
 
-# The approver's invalidation (`release_approval.rb dismiss`): a refused, held or moved head dismisses every approval of
-# the approver App on the PR, and a clean head keeps only the approval for its own commit. Human reviews are never
-# touched. A dismissal that fails raises, so the job fails rather than leave a stale approval standing.
+# The approver's invalidation (`release_approval.rb dismiss`). The rule reads the LIVE head itself: a run that judged an
+# older head must never remove the approval of a newer head, and a refused judged head that is still live loses its own.
 class ApprovalDismissalTest < Minitest::Test
   REPO = "muviss/app".freeze
   APPROVER = "muviss-approver[bot]".freeze
   HEAD = ("a" * 40).freeze
   OLD = ("b" * 40).freeze
-  PATH = "repos/#{REPO}/pulls/7/reviews".freeze
 
+  # Answers gh calls the way the real CLI would: the PR (its live head), its reviews (slurped pages), and the dismissal
+  # PUTs, which it records. fail_dismissal makes a PUT raise, as a failed gh call does.
   class Gh
     attr_reader :calls
 
-    def initialize(reviews, fail_dismissal: false)
+    def initialize(live:, reviews:, fail_dismissal: false)
+      @live = live
       @reviews = reviews
       @fail_dismissal = fail_dismissal
       @calls = []
@@ -494,12 +495,16 @@ class ApprovalDismissalTest < Minitest::Test
 
     def call(args)
       @calls << args
-      if args.last.end_with?("/dismissals")
-        raise "dismissal refused" if @fail_dismissal
+      path = args.last
+      if path.end_with?("/dismissals")
+        raise "gh exited 1" if @fail_dismissal
 
         return "{}"
       end
-      JSON.generate([@reviews])
+      return JSON.generate("head" => { "sha" => @live }) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate([@reviews]) if path.end_with?("/reviews")
+
+      raise "no answer for #{path}"
     end
 
     def dismissed_ids
@@ -511,37 +516,99 @@ class ApprovalDismissalTest < Minitest::Test
     { "id" => id, "user" => { "login" => login }, "state" => state, "commit_id" => commit }
   end
 
-  def dismiss(gh, keep)
-    ReleaseApproval::Cli.new(repo: REPO, runner: gh).dismiss_approvals(7, approver: APPROVER, keep: keep)
+  def dismiss(gh, judged:, refused:)
+    ReleaseApproval::Cli.new(repo: REPO, runner: gh).dismiss_approvals(7, approver: APPROVER, judged: judged, refused: refused)
   end
 
-  def test_a_refused_head_dismisses_the_stale_approval
-    gh = Gh.new([review(1, APPROVER, "APPROVED", OLD)])
-    assert_equal [1], dismiss(gh, nil)
+  # The late cleanup: H1's run finishes after H2 is approved. It judged H1 cleanly, so it removes what the live head H2
+  # does not stand behind (H1's approval) and keeps H2's.
+  def test_a_late_cleanup_from_an_older_head_keeps_the_live_heads_approval
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1], dismiss(gh, judged: OLD, refused: false)
     assert_equal [1], gh.dismissed_ids
   end
 
-  def test_an_approved_head_keeps_only_its_own_approval
-    gh = Gh.new([review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
-    assert_equal [1], dismiss(gh, HEAD)
-    assert_equal [1], gh.dismissed_ids
+  # The live head was judged and refused by its own run: its approval goes with the stale ones.
+  def test_a_refused_live_head_removes_its_own_approval
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1, 2], dismiss(gh, judged: HEAD, refused: true)
+    assert_equal [1, 2], gh.dismissed_ids
+  end
+
+  # A refusal of an older head leaves the live head's approval alone: that approval is another run's clean grant.
+  def test_a_refusal_of_an_older_head_keeps_the_live_heads_approval
+    gh = Gh.new(live: HEAD, reviews: [review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [], dismiss(gh, judged: OLD, refused: true)
+    assert_equal [], gh.dismissed_ids
+  end
+
+  def test_a_clean_run_on_the_live_head_keeps_only_its_own_approval
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1], dismiss(gh, judged: HEAD, refused: false)
   end
 
   def test_a_human_approval_is_never_dismissed
-    gh = Gh.new([review(1, "ann", "APPROVED", OLD), review(2, APPROVER, "APPROVED", OLD)])
-    assert_equal [2], dismiss(gh, HEAD)
-    assert_equal [2], gh.dismissed_ids
+    gh = Gh.new(live: HEAD, reviews: [review(1, "ann", "APPROVED", OLD), review(2, APPROVER, "APPROVED", OLD)])
+    assert_equal [2], dismiss(gh, judged: HEAD, refused: false)
   end
 
   def test_an_approval_that_is_not_approved_any_more_is_left_alone
-    gh = Gh.new([review(1, APPROVER, "DISMISSED", OLD), review(2, APPROVER, "COMMENTED", OLD)])
-    assert_equal [], dismiss(gh, nil)
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "DISMISSED", OLD), review(2, APPROVER, "COMMENTED", OLD)])
+    assert_equal [], dismiss(gh, judged: HEAD, refused: true)
+    assert_equal [], gh.dismissed_ids
+  end
+
+  # An unreadable live head is not guessed: nothing is removed, and the run fails.
+  def test_an_unreadable_live_head_raises_and_removes_nothing
+    gh = Gh.new(live: nil, reviews: [review(1, APPROVER, "APPROVED", OLD)])
+    error = assert_raises(RuntimeError) { dismiss(gh, judged: HEAD, refused: true) }
+    assert_includes error.message, "could not be read"
     assert_equal [], gh.dismissed_ids
   end
 
   def test_a_failed_dismissal_raises_so_the_job_fails
-    gh = Gh.new([review(1, APPROVER, "APPROVED", OLD)], fail_dismissal: true)
-    error = assert_raises(RuntimeError) { dismiss(gh, nil) }
-    assert_equal "dismissal refused", error.message
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", OLD)], fail_dismissal: true)
+    assert_raises(RuntimeError) { dismiss(gh, judged: HEAD, refused: true) }
+  end
+
+  # A stub gh on the PATH that exits nonzero. Its stdout is JSON on purpose: a reply from a failed call must never be
+  # used as an answer, and the dismissal's exit status must reach the job as a failure (exit 2).
+  STUB = <<~RUBY
+    #!/usr/bin/env ruby
+    require "json"
+    path = ARGV.last
+    if path.end_with?("/dismissals") || ENV["STUB_FAIL_READ"] == "1"
+      puts JSON.generate("message" => "refused by the stub")
+      exit 1
+    end
+    if path.match?(%r{/pulls/\\d+\\z})
+      puts JSON.generate("head" => { "sha" => ENV.fetch("STUB_LIVE") })
+    else
+      puts JSON.generate([[{ "id" => 1, "user" => { "login" => "muviss-approver[bot]" }, "state" => "APPROVED",
+                             "commit_id" => "#{"b" * 40}" }]])
+    end
+  RUBY
+
+  def run_dismiss(fail_read: false)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "gh"), STUB)
+      File.chmod(0o755, File.join(dir, "gh"))
+      env = { "PATH" => "#{dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "STUB_LIVE" => "a" * 40,
+              "APPROVER_LOGIN" => APPROVER, "STUB_FAIL_READ" => fail_read ? "1" : "0" }
+      Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", "a" * 40, "refused")
+    end
+  end
+
+  # The CLI: a dismissal whose gh call exits nonzero is a failed job (exit 2), never a silent success.
+  def test_the_cli_exits_two_when_the_dismissal_gh_call_exits_nonzero
+    out, err, status = run_dismiss
+    assert_equal 2, status.exitstatus, err
+    refute_includes out, "dismissed"
+    assert_includes err, "could not dismiss the approvals on #7"
+  end
+
+  def test_the_cli_exits_two_when_the_live_read_exits_nonzero
+    _out, err, status = run_dismiss(fail_read: true)
+    assert_equal 2, status.exitstatus, err
   end
 end

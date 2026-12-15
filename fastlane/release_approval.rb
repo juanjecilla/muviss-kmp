@@ -145,7 +145,7 @@ module ReleaseApproval
 
     def initialize(repo:, runner: nil)
       @repo = repo
-      @runner = runner || ->(args) { IO.popen(["gh", *args], err: [:child, :out], &:read) }
+      @runner = runner || ->(args) { gh(args) }
     end
 
     # Judges the PR on expected_sha. Refuses, without judging further, when the PR's head is not expected_sha, and
@@ -171,12 +171,20 @@ module ReleaseApproval
     end
 
     # Dismisses the approver App's APPROVED reviews on the PR whose commit is not keep (nil dismisses every one). The
-    # judge calls it with the head it judged on a clean run, and with nil on a refusal, a hold or a moved head: no
-    # approval the rule no longer stands behind may stay on the PR. A dismissal that fails raises, so the caller fails.
-    def dismiss_approvals(number, approver:, keep: nil)
+    # Dismisses the approver App's APPROVED reviews that the live head does not stand behind. The live head is read
+    # here, not trusted from the caller: a run judging an older head can finish after a newer head was approved, and
+    # its cleanup must not remove that approval. Approvals on the live head stay, except when the judged head IS the
+    # live head and was refused (then its own approval goes too). An unreadable live head raises, so nothing is removed
+    # on a guess, and a dismissal that fails raises, so the caller fails.
+    def dismiss_approvals(number, approver:, judged:, refused:)
+      live = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
+      raise "the live head of ##{number} could not be read" unless live.is_a?(String) && live.match?(/\A\h{40}\z/)
+
+      keep = refused && judged == live ? nil : live
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       stale = reviews.select do |review|
-        review.dig("user", "login") == approver && review["state"] == "APPROVED" && review["commit_id"] != keep
+        review.dig("user", "login") == approver && review["state"] == "APPROVED" &&
+          (keep.nil? || review["commit_id"] != keep)
       end
       stale.each do |review|
         @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
@@ -247,6 +255,15 @@ module ReleaseApproval
 
     # Lists are paginated and slurped into one array of pages, then flattened; a
     # single object is fetched as it is. Parsing whole pages never splices text.
+    # The gh call, read whole. A nonzero exit raises, so a reply that is not a complete answer is never used as one.
+    # IO.popen sets $? when its block returns; the English alias $CHILD_STATUS is nil without the English library.
+    def gh(args)
+      out = IO.popen(["gh", *args], err: [:child, :out], &:read)
+      raise "gh exited #{$?&.exitstatus}" unless $?&.success?
+
+      out
+    end
+
     def api(path, list: false)
       if list
         JSON.parse(@runner.call(["api", "--paginate", "--slurp", path])).flatten(1)
@@ -260,15 +277,16 @@ end
 if __FILE__ == $PROGRAM_NAME
   command, number, expected = ARGV
   if command == "dismiss"
-    # `dismiss PR KEEP_SHA|-`: "-" dismisses every approval of the approver App on the PR.
-    keep = expected == "-" ? nil : expected
-    unless number&.match?(/\A\d+\z/) && (keep.nil? || keep.match?(/\A\h{40}\z/))
-      warn "usage: release_approval.rb dismiss PR_NUMBER KEEP_SHA|-"
+    # `dismiss PR JUDGED_SHA refused|clean`: see Cli#dismiss_approvals.
+    refused = ARGV[3] == "refused"
+    unless number&.match?(/\A\d+\z/) && expected&.match?(/\A\h{40}\z/) && %w[refused clean].include?(ARGV[3])
+      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_SHA refused|clean"
       exit 2
     end
     begin
       dismissed = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO"))
-                                      .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"), keep: keep)
+                                      .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"),
+                                                         judged: expected, refused: refused)
     rescue StandardError => e
       # The class only: a message can carry a URL or a response body.
       warn "could not dismiss the approvals on ##{number}: #{e.class}"

@@ -86,10 +86,11 @@ jobs:
           RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
         run: |
           set -euo pipefail
-          # Dismisses the approver's approvals on a PR except the one for the head named (`-`: every one). A dismissal
-          # that fails fails the job: a stale approval must never be left standing silently (#1521).
+          # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head
+          # itself: $2 is the head this run judged, $3 is `refused` or `clean`). A dismissal that fails fails the job:
+          # a stale approval must never be left standing silently (#1521).
           dismiss() {
-            ruby fastlane/release_approval.rb dismiss "$1" "$2" >/dev/null || {
+            ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" >/dev/null || {
               echo "::error::Could not dismiss the approver's approvals on #$1; the job fails rather than leave one standing."
               exit 1
             }
@@ -110,18 +111,18 @@ jobs:
             # The head must still be this commit before judging. A push after this run is judged by its own run.
             live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
             if [ "$live" != "$HEAD_SHA" ]; then
-              dismiss "$number" "$live"
+              dismiss "$number" "$HEAD_SHA" clean
               echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             # An approval for any other head is stale the moment this run starts (the head is the one judged here).
-            dismiss "$number" "$HEAD_SHA"
+            dismiss "$number" "$HEAD_SHA" clean
             set +e
             ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" 2> refusals.txt
             status=$?
             set -e
             if [ "$status" -gt 1 ]; then
-              dismiss "$number" -
+              dismiss "$number" "$HEAD_SHA" refused
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
               exit 1
             fi
@@ -137,19 +138,20 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             # A refusal (exit 1) dismisses every approval the approver holds on this PR: none stands on a refused head.
             if [ "$status" -ne 0 ]; then
-              dismiss "$number" -
+              dismiss "$number" "$HEAD_SHA" refused
               continue
             fi
             # The approval names only the head that passed: a push during the judgement leaves it unapproved.
             live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
             if [ "$live" != "$HEAD_SHA" ]; then
-              dismiss "$number" -
+              dismiss "$number" "$HEAD_SHA" clean
               echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
-            if gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
-                 --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA) | .id' \
-                 | grep -q .; then
+            # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
+            existing="$(gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
+                 --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA) | .id')"
+            if [ -n "$existing" ]; then
               echo "#$number is already approved on $HEAD_SHA"
               continue
             fi
