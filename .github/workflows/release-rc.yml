@@ -177,7 +177,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
 
       - name: Record the candidate's track on the release issue
         env:
@@ -328,7 +328,7 @@ jobs:
 
       - name: Set up Gradle
         if: steps.ready.outputs.ok == 'true'
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # The Xcode build runs embedAndSignAppleFrameworkForXcode, a Kotlin/Native
       # link that is the expensive part; the cache is ci.yml's, keyed the same way.
@@ -345,7 +345,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
@@ -428,7 +428,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true
