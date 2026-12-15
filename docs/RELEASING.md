@@ -777,9 +777,14 @@ checks the beta track before it waits, so the missed promotion fails early.
   both open, it does not close it (#1561).
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
     carrier. An open forward PR for that line is closed with a comment. Present
-    means the line has the fix's code, not that a candidate was built from it: if
-    that line's latest RC run failed before it published, rerun that run before
-    relying on the line (the rerun builds from the branch, which has the fix).
+    means the line has the fix's code, not that a candidate built from it was
+    published. If that line's latest RC run failed before it published, the line has
+    no carrier: rerun that run only while its commit is still the branch head. A rerun
+    builds the commit that run used (and reuses that run's tag when its tag job had
+    succeeded), so it lacks a fix pushed after that run. When the branch has moved past
+    the run's commit, push a new commit without `[skip ci]` to start a new RC run from
+    the branch head: a push made with `GITHUB_TOKEN`, and a `[skip ci]` commit, starts
+    no RC run.
   - Not present: the forward opens (a conflict still opens it, empty, for a
     person), and the merged forward is a push to the release branch, so it is a
     new RC on that line's own track.
