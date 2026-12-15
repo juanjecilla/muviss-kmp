@@ -432,6 +432,8 @@ class TriageScreenTest {
         val harness = TriageHarness(tv = listOf(showA))
         showDeck(harness)
 
+        onNodeWithContentDescription("More options").performClick()
+        waitForIdle()
         onNodeWithText("How it works").performClick()
         waitForIdle()
 
@@ -439,10 +441,9 @@ class TriageScreenTest {
     }
 
     @Test
-    fun snoozed_and_skipped_are_reachable_as_icon_buttons_from_the_header() = runComposeUiTest {
-        // Issue #138: three text actions plus the title wrapped at 412dp, so
-        // Snoozed/Skipped became icon buttons — this is what proves they
-        // still reach their screens, by contentDescription rather than text.
+    fun snoozed_is_an_icon_and_skipped_is_reachable_from_the_header_menu() = runComposeUiTest {
+        // Issue #138 made Snoozed an icon; #1230 review moved Skipped into the overflow menu so the title stays on one line.
+        // This proves each still reaches its screen.
         val harness = TriageHarness(tv = listOf(showA))
         var snoozedOpened = false
         var skippedOpened = false
@@ -461,7 +462,9 @@ class TriageScreenTest {
 
         onNodeWithContentDescription("Snoozed").performClick()
         waitForIdle()
-        onNodeWithContentDescription("Skipped").performClick()
+        onNodeWithContentDescription("More options").performClick()
+        waitForIdle()
+        onNodeWithText("Skipped").performClick()
         waitForIdle()
 
         assertTrue(snoozedOpened)
