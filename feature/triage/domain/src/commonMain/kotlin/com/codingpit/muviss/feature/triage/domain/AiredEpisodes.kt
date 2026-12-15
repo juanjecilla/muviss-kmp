@@ -36,9 +36,9 @@ internal fun MediaDetails.firstAiredEpisode(todayEpochDay: Long): Episode? = air
 internal fun MediaDetails.lastAiredEpisode(todayEpochDay: Long): Episode? = airedEpisodesInOrder(todayEpochDay).lastOrNull()
 
 /**
- * Seasons 1 onward. Triage never ticks a special (#938): a Watching verdict would otherwise tick one, which is
- * not "next", and a caught-up verdict would tick specials the setting may not count. An aired special left unseen
- * under a caught-up verdict is what the Detail "Special unseen" state reports.
+ * Seasons 1 onward. Triage never ticks a special as "next" (#938): a Watching verdict would otherwise tick one, which is
+ * not "next". A caught-up verdict ticks aired specials only when the setting counts them (#948); otherwise an aired
+ * special left unseen is what the Detail "Special unseen" state reports.
  */
 internal fun MediaDetails.regularSeasons(): List<Season> = seasons.filter { it.number >= 1 }
 

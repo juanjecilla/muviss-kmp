@@ -14,14 +14,21 @@ on:
     - cron: '0 8 * * *'
   workflow_dispatch:
 
+# Concurrency (#885): GitHub keeps one pending run per group, and a newer run that queues replaces a pending one
+# without running it. Both schedules stay (the daily ramp here, the Sunday step in release-promote.yml), so either
+# can replace the other while it waits. Nothing re-dispatches a replaced run: each production run records the
+# replaced ones as a comment on the open release issues (fastlane/replaced_runs.rb), and a person re-runs it if
+# it is still due. Limits: docs/RELEASING.md, "A production run replaced before it started".
 concurrency:
   group: play-promote
   cancel-in-progress: false
 
 permissions:
   contents: read
-  # Closing the release issue at 100% (release-promote.yml's `complete`).
+  # Closing the release issue at 100% (release-promote.yml's `complete`), and recording a replaced run (#885).
   issues: write
+  # Listing the production runs a replaced one is looked for among (#885).
+  actions: read
 
 jobs:
   ramp:
@@ -35,9 +42,16 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           bundler-cache: true
+
+      # #885: a production run this one replaced before it started is recorded on the release issues. It only
+      # comments; it never dispatches and never holds the rollout.
+      - name: Record a production run this one replaced
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ruby fastlane/replaced_runs.rb
 
       - name: Raise the rollout if it is due
         env:
