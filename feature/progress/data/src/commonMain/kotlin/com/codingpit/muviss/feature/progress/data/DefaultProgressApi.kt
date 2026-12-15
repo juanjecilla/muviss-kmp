@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.progress.data
 
 import com.codingpit.muviss.core.common.todayEpochDay
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.Completion
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
@@ -91,7 +92,9 @@ internal class DefaultProgressApi(
 
     override suspend fun tickMovie(mediaId: MediaId, watched: Boolean) = ticks.tickMovie(mediaId, watched)
 
-    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick) = ticks.addingToLibrary(mediaId, details, tick)
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick, catalog: CatalogToken?) = ticks.addingToLibrary(mediaId, details, tick, catalog)
+
+    override fun catalogToken(mediaId: MediaId): CatalogToken = ticks.addingToLibrary.catalogToken(mediaId)
 
     override suspend fun <T> inTransaction(block: suspend () -> T): T = ticks.repository.inTransaction(block)
 

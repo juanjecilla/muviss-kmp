@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.LibraryPresence
 import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.LibraryTick
@@ -298,7 +299,7 @@ internal class FakeProgressApi : ProgressApi {
 
     fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
 
-    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick, catalog: CatalogToken?): LibraryTickResult? {
         // As the real use case: an absent title is added from [details] (and refused, null, without them), a removed one
         // is restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
         val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED

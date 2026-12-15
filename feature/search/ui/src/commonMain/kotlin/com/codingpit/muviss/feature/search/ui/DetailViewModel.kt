@@ -11,6 +11,7 @@ import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.collection.api.CollectionApi
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.LibraryTickResult
@@ -60,6 +61,11 @@ import kotlinx.coroutines.sync.withLock
 data class DetailUiState(
     val loading: Boolean = true,
     val details: MediaDetails? = null,
+    /**
+     * The episode catalog as it stood before [details] loaded (#1408, #1409). A tick publishes its catalog under this
+     * token, so a catalog written or an erase run after the load cannot be overwritten by [details]. Null until loaded.
+     */
+    val catalogToken: CatalogToken? = null,
     val error: UiText? = null,
     /**
      * Set when [details] is the saved copy and the refresh from TMDB failed —
@@ -260,9 +266,11 @@ class DetailViewModel(
      */
     fun load() {
         viewModelScope.launchReporting {
+            // Taken before anything below suspends: the details this load brings are only as new as the catalog at this point.
+            val token = progressApi.catalogToken(mediaId)
             if (_state.value.details == null) {
                 val local = savedCopy()
-                _state.update { it.copy(loading = local == null, details = local, error = null, staleNotice = null) }
+                _state.update { it.copy(loading = local == null, details = local, catalogToken = token, error = null, staleNotice = null) }
             } else {
                 _state.update { it.copy(error = null, staleNotice = null) }
             }
@@ -272,7 +280,7 @@ class DetailViewModel(
             observeMembership()
             observeProgress()
             loadDetail(mediaId).fold(
-                onSuccess = { d -> _state.update { it.copy(loading = false, details = d, staleNotice = null) } },
+                onSuccess = { d -> _state.update { it.copy(loading = false, details = d, catalogToken = token, staleNotice = null) } },
                 onFailure = { e ->
                     _state.update {
                         if (it.details != null) {
@@ -434,7 +442,7 @@ class DetailViewModel(
      * row, so a removed title restores offline (#1183). An absent title without details is refused, and says so.
      */
     private suspend fun tickAdding(tick: LibraryTick): LibraryTickResult? = membershipLock.withLock {
-        val result = progressApi.tickAddingToLibrary(mediaId, _state.value.details, tick)
+        val result = progressApi.tickAddingToLibrary(mediaId, _state.value.details, tick, _state.value.catalogToken)
         if (result == null) _state.update { it.copy(notice = UiText.Resource(Res.string.tick_needs_details)) }
         result
     }
