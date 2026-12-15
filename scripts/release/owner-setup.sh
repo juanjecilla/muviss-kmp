@@ -236,11 +236,12 @@ do_rulesets() {
   # `ios` is left out on purpose while its UI smoke step is unreliable (#1567, #784);
   # it still runs on every PR. Put {"context":"ios"} back once it is green again.
   local c='{"context":"build"},{"context":"desktop"},{"context":"Release tooling tests"}'
-  # Stale-approval dismissal is off on develop on purpose until the owner decides
-  # (#986): turning it on changes the review policy of every PR into develop.
+  # Main dismisses a stale approval when its head moves (owner decision, 2026-12-15): the approver App re-approves each
+  # safe head on the run for it (release-pr-approve.yml). Last-push approval stays off. Develop stays off (#986): turning
+  # it on changes the review policy of every PR into develop.
   if ! grep -qx main <<<"$existing"; then
     ruleset_branch main refs/heads/main '["merge"]' \
-      "[$c,{\"context\":\"PRs into main come from release/* or hotfix/*\"},{\"context\":\"Release notes are final\"}]" false false \
+      "[$c,{\"context\":\"PRs into main come from release/* or hotfix/*\"},{\"context\":\"Release notes are final\"}]" true false \
       | gh api -X POST "repos/$REPO/rulesets" --input - >/dev/null || return 1
   fi
   if ! grep -qx develop <<<"$existing"; then

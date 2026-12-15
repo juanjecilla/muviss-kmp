@@ -160,7 +160,7 @@ decide() {
   [ -n "$(jq -r '.merged_at // ""' <<<"$pr_json")" ] || hold "the original #$orig is not merged"
   base="$(jq -r '.base.ref' <<<"$pr_json")"
   [[ "$base" =~ ^(release|hotfix)/ ]] || hold "the original #$orig did not merge into a release or hotfix branch"
-  login="$(jq -r '.user.login' <<<"$pr_json")"
+  login="$(jq -r '.user.login // ""' <<<"$pr_json")"
   [[ "$login" != *"[bot]" ]] || hold "the original #$orig was opened by a bot"
   merge_sha="$(jq -r '.merge_commit_sha // ""' <<<"$pr_json")"
   # An approval by the original's own author is not a review of it.
