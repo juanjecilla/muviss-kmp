@@ -778,13 +778,19 @@ checks the beta track before it waits, so the missed promotion fails early.
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
     carrier. An open forward PR for that line is closed with a comment. Present
     means the line has the fix's code, not that a candidate built from it was
-    published. If that line's latest RC run failed before it published, the line has
-    no carrier: rerun that run only while its commit is still the branch head. A rerun
+    published. Check the carrier even when the line's latest RC run succeeded: a
+    successful run can predate a fix pushed afterwards, and the presence check reads
+    the branch, so it still says present and opens nothing. Find the commit the
+    candidate was built from (the run's head SHA, or the tag's commit) and check that it
+    contains the fix. If the latest run failed before it published, the line has no
+    carrier: rerun that run only while its commit is still the branch head. A rerun
     builds the commit that run used (and reuses that run's tag when its tag job had
     succeeded), so it lacks a fix pushed after that run. When the branch has moved past
-    the run's commit, push a new commit without `[skip ci]` to start a new RC run from
-    the branch head: a push made with `GITHUB_TOKEN`, and a `[skip ci]` commit, starts
-    no RC run.
+    the run's commit, or the candidate lacks the fix, push a new commit with no skip
+    marker in its message, pushed with the release App's token. That push starts a new
+    RC run from the branch head. A push made with `GITHUB_TOKEN` starts no RC run (the
+    header of `release-rc.yml` says so), and a commit whose message quotes a skip marker
+    starts no push or pull request run at all.
   - Not present: the forward opens (a conflict still opens it, empty, for a
     person), and the merged forward is a push to the release branch, so it is a
     new RC on that line's own track.
