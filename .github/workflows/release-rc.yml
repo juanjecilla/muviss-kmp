@@ -6,6 +6,11 @@ name: Release candidate
 # kept past the 90-day artifact limit. Merging the branch into main later
 # promotes the newest RC — release.yml never rebuilds.
 #
+# A hotfix/* candidate is not uploaded to internal (ADR 0030, amendment
+# 2026-12-12): internal holds higher versionCodes, and Play refuses a hotfix's
+# lower one there. Its pre-release is published all the same, and merging the
+# hotfix into main sends that AAB straight to production (release.yml).
+#
 # The train (release-train.yml) pushes these branches with the release App's
 # token, not GITHUB_TOKEN: a push made with GITHUB_TOKEN would not start this
 # workflow at all.
@@ -126,7 +131,7 @@ jobs:
     with:
       ref: ${{ needs.tag.outputs.tag }}
       release_tag: ${{ needs.tag.outputs.tag }}
-      upload_internal: true
+      upload_internal: ${{ !startsWith(github.ref_name, 'hotfix/') }}
     secrets: inherit
 
   prerelease:
@@ -151,14 +156,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
+          HOTFIX: ${{ startsWith(github.ref_name, 'hotfix/') }}
         run: |
           VERSION="${TAG#v}"; VERSION="${VERSION%-rc*}"
           {
-            echo "Release candidate for Muviss v$VERSION — on Google Play's internal track."
-            echo
-            echo "The \`.aab\` is the exact bundle uploaded to Play. Merging the release"
-            echo "branch into \`main\` promotes the newest candidate to production; it is"
-            echo "not rebuilt (ADR 0025)."
+            if [ "$HOTFIX" = true ]; then
+              echo "Release candidate for Muviss v$VERSION — a hotfix, not on Play's internal track."
+              echo
+              echo "The \`.aab\` is the exact bundle. Merging the hotfix branch into \`main\`"
+              echo "sends it straight to Google Play's production track, at the fraction a"
+              echo "staged release has, or 100% when none is staged; it is not rebuilt"
+              echo "(ADR 0025, ADR 0030)."
+            else
+              echo "Release candidate for Muviss v$VERSION — on Google Play's internal track."
+              echo
+              echo "The \`.aab\` is the exact bundle uploaded to Play. Merging the release"
+              echo "branch into \`main\` promotes the newest candidate to production; it is"
+              echo "not rebuilt (ADR 0025)."
+            fi
             echo
             for f in "fastlane/release-notes/v$VERSION"/*.txt; do
               [ -f "$f" ] || continue
