@@ -12,9 +12,10 @@ name: Dependabot approve
 #
 # Runs on `workflow_run` of CI and of PR guards (which carries the develop-required
 # "Release tooling tests" check, and runs for a website-only bump where CI skips
-# its build lanes). It approves when the required checks reported on the head are
-# green; a pending required check exits cleanly and the other run's completion
-# retries. It does not wait for the other workflow to finish (#1385).
+# its build lanes). It approves only when both workflows' latest pull_request run
+# for the tested commit have completed with success (#1385): a required check that
+# has not reported yet is not green, however few contexts the PR lists. A run still
+# pending exits cleanly; the completion of that run starts this again.
 #
 # Runs on `workflow_run`, so it runs from the default branch, can read the
 # `back-merge` environment (restricted to develop), never executes the PR's code
@@ -57,6 +58,8 @@ jobs:
       pull-requests: read
       checks: read
       statuses: read
+      # Lists the CI and PR guards runs for the tested commit (#1385).
+      actions: read
     steps:
       # Read with the job token, which cannot approve anything.
       - name: Decide
@@ -79,6 +82,17 @@ jobs:
             echo "PR #$number moved to $head since CI ran on $TESTED_SHA; the next run decides"
             exit 0
           fi
+          # The required checks below list only the contexts that have already been reported, so a
+          # required run that has not started yet is invisible to them (#1385). Both workflows must
+          # have finished green for this commit: the latest pull_request run of each, by file name.
+          for workflow in ci.yml pr-guards.yml; do
+            run="$(gh run list --workflow "$workflow" --commit "$TESTED_SHA" --event pull_request --limit 1 \
+              --json status,conclusion --jq '.[0] | if . == null then "none" else "\(.status)/\(.conclusion)" end')"
+            if [ "$run" != "completed/success" ]; then
+              echo "$workflow for $TESTED_SHA is $run; not approving PR #$number yet"
+              exit 0
+            fi
+          done
           # Approve only a PR whose required checks all passed on that head. Pending,
           # failing and not-yet-reported checks are a clean exit; the completion of
           # the run that owns them (CI or PR guards) starts this again. A lookup that

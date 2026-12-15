@@ -209,6 +209,9 @@ jobs:
       # least-privilege posture lives in the file and not in a repo setting.
       - name: Workflows declare permissions
         run: ruby scripts/ci/test/check_workflow_permissions_test.rb && ruby scripts/ci/check-workflow-permissions.rb
+      # The Dependabot approval waits for CI and PR guards to finish green for the commit (#1385).
+      - name: Dependabot approve gate (#1385)
+        run: ruby scripts/ci/test/dependabot_approve_test.rb
       - name: Release scripts
         run: scripts/release/test/release-scripts-test.sh
       # The device scripts refuse the local stack before any call, and a failed
