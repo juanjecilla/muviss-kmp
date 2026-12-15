@@ -228,7 +228,7 @@ class HotfixPathTest < Minitest::Test
     job = workflow("release-pr-approve.yml").dig("jobs", "approve")
     run = step_named(steps(job), "Judge and approve the release PRs on this head")["run"]
     assert_includes run, "ruby fastlane/release_approval.rb check"
-    assert_includes run, 'main:release/*|main:hotfix/*)'
+    assert_includes run, 'main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*)'
     assert_includes run, 'check "$number" "$HEAD_SHA"'
     assert_includes run, 'commit_id="$HEAD_SHA" -f event=APPROVE'
     env = step_named(steps(job), "Judge and approve the release PRs on this head")["env"]

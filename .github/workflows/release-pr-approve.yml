@@ -1,10 +1,15 @@
 name: Approve a release PR
 
-# Approves, as the approver App, the release PRs (release/* or hotfix/* into main) the release App opens
-# (#1521, fastlane/release_approval.rb): when every commit on it is an approved fix merged into the branch or a bot
-# notes commit, and every check on the head has finished and passed. Anything else is left open for a person, and
-# the refusals are named in the job summary. A refusal is a successful run; a judgement that could not be made
-# fails the job.
+# Approves, as the approver App, the PRs the release App opens (#1521, fastlane/release_approval.rb):
+#   - release/* or hotfix/* into main: when every commit on it is an approved fix merged into the branch or a bot
+#     notes commit, and every check on the head has finished and passed;
+#   - back-merge/vX.Y.Z into develop: when it touches only the release notes of its own version and its checks
+#     are green (the develop merge that resolves it is judged by its diff, not its author);
+#   - forward/pr-N-to-TARGET into develop or release/*: when it is a clean cherry-pick of the merged PR #N (the
+#     same changed lines, in the same order, and the same file operations) and its checks are green. An empty
+#     forward is never approved; it is commented on.
+# Anything else is left open for a person, and the refusals are named in the job summary. A refusal is a
+# successful run; a judgement that could not be made fails the job.
 #
 # Who runs what, and why it is trusted (the approver App's key is an environment secret):
 #   - It runs only from a completed CI or PR guards run, through workflow_run. GitHub runs a workflow_run's
@@ -105,7 +110,7 @@ jobs:
           while IFS=$'\t' read -r number ref base; do
             [ -n "$number" ] || continue
             case "$base:$ref" in
-              main:release/*|main:hotfix/*) ;;
+              main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*) ;;
               *) echo "- #$number (\`$ref\` into \`$base\`): not a release PR this rule judges." >> "$GITHUB_STEP_SUMMARY"; continue ;;
             esac
             # The head must still be this commit before judging. A push after this run is judged by its own run.

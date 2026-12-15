@@ -17,8 +17,7 @@
 #       away from HEAD_SHA during the judgement (the run for the new head judges it);
 #     exit 2: the judgement could not be made (an API error, or a usage error). Nothing is approved on any exit but 0.
 #
-# Back-merges and forward PRs are not judged here: they are refused by this command, and a person (or the
-# bash rules in back-merge-auto.yml and forward-auto.yml) judges them.
+# Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
 # Needs GH_REPO and GH_TOKEN for gh. The workflow (release-pr-approve.yml) mints the approver App's token and
 # approves the PR's head SHA only when this says so.
@@ -137,11 +136,124 @@ module ReleaseApproval
     red ? "check #{red[:name]} is #{red[:conclusion]}" : nil
   end
 
-  # The gh-backed facts for one release PR, then the rule. Every API call is a read; the only write is the approval
-  # the workflow makes, after this returns 0.
+  # --- Back-merges and forward PRs into develop (and release/*) -----------------------------------
+  #
+  # Both are judged on what the merge would introduce: the PR's file list (GitHub's own diff against its base)
+  # and the commits' changed lines. Neither trusts a title, a body or a commit message.
+
+  BACK_MERGE_HEAD = %r{\Aback-merge/v(\d+\.\d+\.\d+)\z}
+  FORWARD_HEAD = %r{\Aforward/pr-(\d+)-to-(.+)\z}
+
+  # The release App's bot login, or nil when the repository has no slug configured (then nothing is the App's).
+  def app_author?(author, release_app_slug)
+    !release_app_slug.nil? && !release_app_slug.empty? && author == "#{release_app_slug}#{BOT_APP_SUFFIX}"
+  end
+
+  # A back-merge into develop (back-merge/vX.Y.Z), opened by the release App. Approvable when it touches only the
+  # release notes of its own version and nothing else, is not a draft, merges cleanly, and its checks are green.
+  # Returns the reasons it is refused; [] means approvable.
+  def back_merge_refusals(pr:, checks:, release_app_slug: nil)
+    head = pr[:head_ref].to_s
+    version = head[BACK_MERGE_HEAD, 1]
+    return ["not a back-merge branch (#{head})"] unless version
+    return ["not into develop (#{pr[:base_ref]})"] unless pr[:base_ref] == "develop"
+    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
+    return ["the PR is a draft"] if pr[:draft]
+    return ["the PR conflicts with develop"] if pr[:mergeable] == false
+    return ["mergeability is not known yet"] if pr[:mergeable].nil?
+    return ["the back-merge changes no files"] if pr[:files].empty?
+
+    allowed = notes_paths(version)
+    other = pr[:files].reject { |path| allowed.any? { |re| re.match?(path) } }
+    reasons = []
+    reasons << "the back-merge changes #{other.first}, which is not release notes for #{version}" unless other.empty?
+    reason = checks_green?(checks)
+    reasons << reason if reason
+    reasons
+  end
+
+  # Forward PRs: head forward/pr-N-to-TARGET, into develop or release/X.Y.Z, opened by the release App. Approvable when
+  # it is not empty, is a clean cherry-pick of the original #N (the same change), the original merged into a release
+  # or hotfix branch, the PR is not a draft, and its checks are green.
+  # An empty forward is never approved: the caller comments on it instead (EMPTY_FORWARD).
+  EMPTY_FORWARD = "empty forward: close"
+
+  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, release_app_slug: nil)
+    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
+    return ["not a forward branch (#{pr[:head_ref]})"] unless match
+    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
+    return ["the PR is a draft"] if pr[:draft]
+    return [EMPTY_FORWARD] if pr[:files].empty?
+    return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
+    return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
+    return ["mergeability is not known yet"] if pr[:mergeable].nil?
+    return ["original ##{match[1]} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
+    return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_patch)
+
+    reason = checks_green?(checks)
+    reason ? [reason] : []
+  end
+
+  def original_merged_fix?(original)
+    return false unless original && original[:merged]
+
+    base = original[:base_ref].to_s
+    base.start_with?("release/", "hotfix/")
+  end
+
+  # The forward's original number, from its branch name, or nil.
+  def original_number(head_ref)
+    FORWARD_HEAD.match(head_ref.to_s)&.[](1)&.to_i
+  end
+
+  # The change a unified diff makes, per file, as an ORDERED list of its significant lines: an added or removed
+  # line, a "\ No newline" marker, a file's mode, rename or copy header, or a binary marker. Context, hunk headers and
+  # index lines (blob hashes, which differ on another base) are not part of the change. A file with no text hunk
+  # still appears under its path (a mode change of a binary file, say), so such a change is compared too.
+  FILE_OPERATION = /\A(old mode|new mode|new file mode|deleted file mode|rename from|rename to|copy from|copy to|similarity index|dissimilarity index|Binary files |GIT binary patch)/
+
+  def changed_lines(patch)
+    changes = {}
+    path = nil
+    in_hunk = false
+    patch.to_s.each_line do |line|
+      line = line.chomp
+      if line.start_with?("diff --git ")
+        path = line[%r{ b/(.+)\z}, 1] || line
+        changes[path] ||= []
+        in_hunk = false
+      elsif path.nil?
+        next
+      elsif line.start_with?("@@")
+        in_hunk = true
+      elsif in_hunk
+        changes[path] << line if line.start_with?("+", "-", "\\")
+      elsif FILE_OPERATION.match?(line)
+        changes[path] << line
+      end
+    end
+    changes
+  end
+
+  # Two patches make the same change when they change the same files, with the same significant lines in the same
+  # order, and the same file operations. Context may differ (the cherry-pick lands on another base). An empty patch
+  # never matches: it changes nothing.
+  def same_change?(patch_a, patch_b)
+    a = changed_lines(patch_a)
+    b = changed_lines(patch_b)
+    !a.empty? && a.values.any?(&:any?) && a == b
+  end
+
+  # Raised when the empty-forward comment cannot be posted: the run fails, the forward stays unapproved, and a rerun
+  # posts the comment (it is looked for by its marker).
+  class CommentFailed < StandardError; end
+
+  # The gh-backed facts for one PR, then the rule. Every API call is a read; the only write is the approval the
+  # workflow makes after this returns 0, and the one comment on an empty forward.
   class Cli
     DISMISSAL_MESSAGE = "Dismissed by the release-approval rule (#1521): this approval is not for the PR's current head, " \
                         "or the rule no longer approves the PR."
+    MARKER_EMPTY_FORWARD = "<!-- release-approval:empty-forward -->"
 
     def initialize(repo:, runner: nil)
       @repo = repo
@@ -152,18 +264,17 @@ module ReleaseApproval
     # again when the head moved while its commits and checks were read: only the head that was judged is approved.
     def check(number, expected_sha)
       pr = api("repos/#{@repo}/pulls/#{number}")
-      return refuse("the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it") \
-        unless pr.dig("head", "sha") == expected_sha
-      return refuse("#{pr.dig('head', 'ref')} into #{pr.dig('base', 'ref')} is not a release PR into main") \
-        unless release_pr?(pr)
+      unless pr.dig("head", "sha") == expected_sha
+        warn "refused: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
+        return false
+      end
 
       slug = ENV["RELEASE_APP_SLUG"]
-      reasons = []
-      commits = commit_set(pr, expected_sha, reasons)
-      reasons += ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
-                                .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
-      reason = ReleaseApproval.checks_green?(head_checks(expected_sha))
-      reasons << reason if reason
+      reasons = case pr.dig("head", "ref")
+                when ReleaseApproval::BACK_MERGE_HEAD then back_merge_reasons(number, pr, slug, expected_sha)
+                when ReleaseApproval::FORWARD_HEAD then forward_reasons(number, pr, slug, expected_sha)
+                else release_reasons(number, pr, slug, expected_sha)
+                end
       moved = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       reasons.each { |reason| warn "refused: #{reason}" }
@@ -195,13 +306,48 @@ module ReleaseApproval
 
     private
 
-    def refuse(reason)
-      warn "refused: #{reason}"
-      false
-    end
-
     def release_pr?(pr)
       pr.dig("head", "ref").to_s.match?(%r{\A(release|hotfix)/}) && pr.dig("base", "ref") == "main"
+    end
+
+    def release_reasons(number, pr, slug, sha)
+      return ["#{pr.dig('head', 'ref')} into #{pr.dig('base', 'ref')} is not a release PR into main"] unless release_pr?(pr)
+
+      reasons = []
+      commits = commit_set(pr, sha, reasons)
+      reasons += ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
+                                .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
+      reason = ReleaseApproval.checks_green?(head_checks(sha))
+      reasons << reason if reason
+      reasons
+    end
+
+    def back_merge_reasons(number, pr, slug, sha)
+      ReleaseApproval.back_merge_refusals(pr: pr_facts(number, pr), checks: head_checks(sha), release_app_slug: slug)
+    end
+
+    def forward_reasons(number, pr, slug, sha)
+      facts = pr_facts(number, pr)
+      original_number = ReleaseApproval.original_number(facts[:head_ref])
+      original = original_number && api("repos/#{@repo}/pulls/#{original_number}")
+      original_facts = original && pr_facts(original_number, original)
+      reasons = ReleaseApproval.forward_refusals(
+        pr: facts, original: original_facts, checks: head_checks(sha), release_app_slug: slug,
+        forward_patch: raw("repos/#{@repo}/pulls/#{number}"),
+        original_patch: original_number ? raw("repos/#{@repo}/pulls/#{original_number}") : ""
+      )
+      comment_empty_forward(number) if reasons.include?(ReleaseApproval::EMPTY_FORWARD)
+      reasons
+    end
+
+    # The facts a rule judges, from the PR and its file list. A rename lists its old path too, so a move out of the
+    # allowed set is seen. mergeable is nil until GitHub has computed it.
+    def pr_facts(number, pr)
+      files = api("repos/#{@repo}/pulls/#{number}/files", list: true)
+              .flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"),
+        author: pr.dig("user", "login").to_s, files: files, draft: pr["draft"] == true,
+        mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
     end
 
     # Every page of the check runs on the head: the endpoint returns 30 by default.
@@ -232,6 +378,22 @@ module ReleaseApproval
       end
 
       listed.map { |c| commit_facts(c) }
+    end
+
+    # One comment per empty forward, however often the workflow runs: the marker is what it looks for. A failed post
+    # is raised, not ignored: the run fails and says so.
+    def comment_empty_forward(number)
+      comments = api("repos/#{@repo}/issues/#{number}/comments", list: true)
+      return if comments.any? { |c| c["body"].to_s.include?(MARKER_EMPTY_FORWARD) }
+
+      body = "#{MARKER_EMPTY_FORWARD}\nEmpty forward: its change is already on the branch (or the cherry-pick found nothing to apply). It is not approved. Close it if the change is on the target branch; it was not closed automatically."
+      @runner.call(["api", "-X", "POST", "repos/#{@repo}/issues/#{number}/comments", "-f", "body=#{body}"])
+    rescue StandardError
+      raise CommentFailed, "the empty-forward comment on ##{number} could not be posted; nothing was approved, and a rerun posts it"
+    end
+
+    def raw(path)
+      @runner.call(["api", "-H", "Accept: application/vnd.github.diff", path])
     end
 
     def commit_facts(raw)
@@ -301,6 +463,9 @@ if __FILE__ == $PROGRAM_NAME
   end
   begin
     ok = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).check(number, expected)
+  rescue ReleaseApproval::CommentFailed => e
+    warn e.message
+    exit 2
   rescue StandardError => e
     # The class only: a message can carry a URL or a response body.
     warn "could not judge ##{number}: #{e.class}"

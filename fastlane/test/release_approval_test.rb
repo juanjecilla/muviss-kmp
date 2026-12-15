@@ -351,18 +351,6 @@ class ReleaseApprovalTest < Minitest::Test
     refute ok
   end
 
-  def test_a_back_merge_or_forward_is_not_judged_here
-    ok, = judge(answers(pr: pr_json(ref: "back-merge/v1.8.0", base: "develop")))
-    refute ok
-    ok, = judge(answers(pr: pr_json(ref: "forward/pr-7-to-release-1.8.0", base: "release/1.8.0")))
-    refute ok
-  end
-
-  def test_a_release_pr_into_a_branch_other_than_main_is_not_judged_here
-    ok, = judge(answers(pr: pr_json(base: "develop")))
-    refute ok
-  end
-
   # The script's exit codes: 0 approvable, 1 refused, 2 usage or a judgement that could not be made.
   def test_a_malformed_argument_exits_two_and_judges_nothing
     script = File.expand_path("../release_approval.rb", __dir__)
@@ -371,6 +359,270 @@ class ReleaseApprovalTest < Minitest::Test
     assert_includes err, "usage"
   end
 
+
+  # --- back-merges into develop -------------------------------------------------------------------
+
+
+  def back_merge(overrides = {})
+    { number: 1538, head_ref: "back-merge/v1.7.1", base_ref: "develop", author: "#{APP}[bot]",
+      files: ["docs/changelog/1.7.1.md", "fastlane/release-notes/v1.7.1/en-US.txt"],
+      draft: false, mergeable: true, merged: false }.merge(overrides)
+  end
+
+  def back_merge_reasons(pr = back_merge, checks: GREEN)
+    ReleaseApproval.back_merge_refusals(pr: pr, checks: checks, release_app_slug: APP)
+  end
+
+  def test_a_back_merge_of_only_its_version_notes_is_approvable
+    assert_equal [], back_merge_reasons
+  end
+
+  def test_a_back_merge_touching_code_is_refused_naming_the_file
+    reasons = back_merge_reasons(back_merge(files: ["docs/changelog/1.7.1.md", "fastlane/Fastfile"]))
+    assert_equal 1, reasons.size
+    assert_includes reasons.first, "fastlane/Fastfile"
+  end
+
+  def test_notes_of_another_version_are_not_the_back_merges_notes
+    reasons = back_merge_reasons(back_merge(files: ["fastlane/release-notes/v1.8.0/en-US.txt"]))
+    assert_includes reasons.first, "v1.8.0"
+  end
+
+  def test_a_back_merge_by_a_person_is_refused
+    assert_includes back_merge_reasons(back_merge(author: "someone")), "not opened by the release App"
+  end
+
+  def test_a_back_merge_into_main_is_refused
+    assert_includes back_merge_reasons(back_merge(base_ref: "main")), "not into develop (main)"
+  end
+
+  def test_a_conflicting_back_merge_is_refused
+    assert_includes back_merge_reasons(back_merge(mergeable: false)), "the PR conflicts with develop"
+  end
+
+  def test_a_back_merge_whose_mergeability_is_not_known_is_refused
+    assert_includes back_merge_reasons(back_merge(mergeable: nil)), "mergeability is not known yet"
+  end
+
+  def test_a_draft_back_merge_is_refused
+    assert_includes back_merge_reasons(back_merge(draft: true)), "the PR is a draft"
+  end
+
+  def test_a_back_merge_with_no_files_is_refused
+    assert_includes back_merge_reasons(back_merge(files: [])), "the back-merge changes no files"
+  end
+
+  def test_a_failing_check_refuses_a_back_merge
+    checks = GREEN + [{ name: "ios", status: "completed", conclusion: "failure" }]
+    assert_equal ["check ios is failure"], back_merge_reasons(checks: checks)
+  end
+
+  def test_a_check_still_running_refuses_a_back_merge
+    checks = GREEN + [{ name: "ios", status: "in_progress", conclusion: nil }]
+    assert_equal ["check ios has not finished"], back_merge_reasons(checks: checks)
+  end
+
+  def test_no_checks_refuses_a_back_merge
+    assert_equal ["no checks have run on the head"], back_merge_reasons(checks: [])
+  end
+
+  def test_this_workflows_own_run_is_not_waited_for
+    checks = GREEN + [{ name: "approve", status: "in_progress", conclusion: nil }]
+    assert_equal [], back_merge_reasons(checks: checks)
+  end
+
+  def test_a_branch_that_is_not_a_back_merge_is_refused
+    assert_equal ["not a back-merge branch (release/1.7.1)"],
+                 back_merge_reasons(back_merge(head_ref: "release/1.7.1"))
+  end
+
+  def test_an_unconfigured_release_app_approves_no_back_merge
+    reasons = ReleaseApproval.back_merge_refusals(pr: back_merge(author: "muviss-release[bot]"), checks: GREEN,
+                                                  release_app_slug: nil)
+    assert_equal ["not opened by the release App"], reasons
+  end
+
+  # --- forward PRs ---------------------------------------------------------------------------------
+
+  ORIGINAL_PATCH = <<~PATCH
+    diff --git a/fastlane/Fastfile b/fastlane/Fastfile
+    index 1111111..2222222 100644
+    --- a/fastlane/Fastfile
+    +++ b/fastlane/Fastfile
+    @@ -10,3 +10,4 @@ module Fastlane
+     context before
+    -old line
+    +new line
+    +another line
+     context after
+  PATCH
+
+  # The same change against another base: different context and line numbers, same changed lines.
+  FORWARD_PATCH = <<~PATCH
+    diff --git a/fastlane/Fastfile b/fastlane/Fastfile
+    index 3333333..4444444 100644
+    --- a/fastlane/Fastfile
+    +++ b/fastlane/Fastfile
+    @@ -40,3 +41,4 @@ module Fastlane
+     other context
+    -old line
+    +new line
+    +another line
+     other context after
+  PATCH
+
+  def forward(overrides = {})
+    { number: 1535, head_ref: "forward/pr-1534-to-develop", base_ref: "develop", author: "#{APP}[bot]",
+      files: ["fastlane/Fastfile"], draft: false, mergeable: true, merged: false }.merge(overrides)
+  end
+
+  def original(overrides = {})
+    { number: 1534, base_ref: "hotfix/1.7.1", merged: true }.merge(overrides)
+  end
+
+  def forward_reasons(pr = forward(), orig = original(), fwd: FORWARD_PATCH, orig_patch: ORIGINAL_PATCH, checks: GREEN)
+    ReleaseApproval.forward_refusals(pr: pr, original: orig, forward_patch: fwd, original_patch: orig_patch,
+                                     checks: checks, release_app_slug: APP)
+  end
+
+  def test_a_clean_cherry_pick_of_a_merged_fix_is_approvable
+    assert_equal [], forward_reasons
+  end
+
+  def test_an_empty_forward_is_never_approved
+    assert_equal [ReleaseApproval::EMPTY_FORWARD], forward_reasons(forward(files: []))
+  end
+
+  def test_a_forward_with_a_different_change_is_refused
+    different = FORWARD_PATCH.sub("+another line", "+something else")
+    assert_equal ["the forward is not the same change as #1534"], forward_reasons(fwd: different)
+  end
+
+  def test_a_forward_whose_original_did_not_merge_into_a_release_is_refused
+    assert_equal ["original #1534 is not merged into a release or hotfix branch"],
+                 forward_reasons(forward(), original(merged: false))
+    assert_equal ["original #1534 is not merged into a release or hotfix branch"],
+                 forward_reasons(forward(), original(base_ref: "develop"))
+  end
+
+  def test_a_conflicting_forward_is_refused
+    assert_equal ["the forward conflicts with develop"], forward_reasons(forward(mergeable: false))
+  end
+
+  def test_a_forward_to_the_wrong_target_is_refused
+    assert_equal ["the forward does not target its branch (develop)"],
+                 forward_reasons(forward(head_ref: "forward/pr-1534-to-release-1.8.0"))
+  end
+
+  def test_a_forward_into_a_release_branch_targets_that_branch
+    pr = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
+    assert_equal [], forward_reasons(pr)
+  end
+
+  def test_a_forward_by_a_person_is_refused
+    assert_equal ["not opened by the release App"], forward_reasons(forward(author: "someone"))
+  end
+
+  def test_a_draft_forward_is_refused
+    assert_equal ["the PR is a draft"], forward_reasons(forward(draft: true))
+  end
+
+  def test_a_failing_check_refuses_a_forward
+    checks = GREEN + [{ name: "build", status: "completed", conclusion: "failure" }]
+    assert_equal ["check build is failure"], forward_reasons(checks: [{ name: "build", status: "completed", conclusion: "failure" }])
+  end
+
+  def test_the_original_number_comes_from_the_branch
+    assert_equal 1534, ReleaseApproval.original_number("forward/pr-1534-to-develop")
+    assert_nil ReleaseApproval.original_number("back-merge/v1.7.1")
+  end
+
+  # --- the diff comparison and the checks ----------------------------------------------------------
+
+  def test_changed_lines_reads_plus_and_minus_inside_hunks_only
+    lines = ReleaseApproval.changed_lines(ORIGINAL_PATCH)
+    assert_equal({ "fastlane/Fastfile" => ["-old line", "+new line", "+another line"] }, lines)
+  end
+
+  def test_a_content_line_that_starts_with_triple_dash_is_a_change
+    patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n--- was this\n+--- now this\n"
+    assert_equal({ "a.txt" => ["--- was this", "+--- now this"] }, ReleaseApproval.changed_lines(patch))
+  end
+
+  def test_the_same_changed_lines_are_the_same_change_whatever_the_context
+    assert ReleaseApproval.same_change?(ORIGINAL_PATCH, FORWARD_PATCH)
+  end
+
+  def test_an_empty_patch_is_never_the_same_change
+    refute ReleaseApproval.same_change?("", "")
+    refute ReleaseApproval.same_change?(ORIGINAL_PATCH, "")
+  end
+
+  # CodeRabbit round 1 (#1532, the forward rule): the order of the changes is part of the change, and a file operation
+  # or a binary file is a change even with no text hunk.
+
+  def test_a_reordered_forward_is_not_the_same_change
+    original = "diff --git a/f.kt b/f.kt\n@@ -1,2 +1,2 @@\n-a\n+validate()\n-b\n+apply()\n"
+    reversed = "diff --git a/f.kt b/f.kt\n@@ -1,2 +1,2 @@\n-a\n+apply()\n-b\n+validate()\n"
+    refute ReleaseApproval.same_change?(original, reversed)
+  end
+
+  def test_a_mode_only_change_is_a_change_on_its_own
+    mode = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
+    refute ReleaseApproval.same_change?(ORIGINAL_PATCH, mode)
+    assert ReleaseApproval.same_change?(mode, mode)
+  end
+
+  def test_a_binary_change_with_no_text_hunk_is_compared
+    binary = "diff --git a/icon.png b/icon.png\nBinary files a/icon.png and b/icon.png differ\n"
+    refute ReleaseApproval.same_change?(ORIGINAL_PATCH, binary)
+    assert_equal ["icon.png"], ReleaseApproval.changed_lines(binary).keys
+    refute ReleaseApproval.same_change?(binary, binary.sub("and b/icon.png", "and b/other.png"))
+  end
+
+  def test_an_extra_file_with_no_text_is_a_different_change
+    extra = FORWARD_PATCH + "diff --git a/new.bin b/new.bin\nnew file mode 100644\nBinary files /dev/null and b/new.bin differ\n"
+    refute ReleaseApproval.same_change?(ORIGINAL_PATCH, extra)
+  end
+
+  def test_the_index_line_is_not_part_of_the_change
+    a = "diff --git a/f b/f\nindex 1111111..2222222 100644\n@@ -1 +1 @@\n-x\n+y\n"
+    b = "diff --git a/f b/f\nindex 3333333..4444444 100644\n@@ -1 +1 @@\n-x\n+y\n"
+    assert ReleaseApproval.same_change?(a, b)
+  end
+
+  # The empty-forward comment: a failed post is a named failure, never a silent refusal.
+
+  def test_a_failed_empty_forward_comment_is_raised_not_swallowed
+    runner = lambda do |args|
+      case args
+      when ->(a) { a[1] == "--paginate" && a.last.end_with?("/comments") } then "[[]]"
+      when ->(a) { a[1] == "-X" } then raise "gh exited 1"
+      else raise "no answer for #{args.inspect}"
+      end
+    end
+    cli = ReleaseApproval::Cli.new(repo: "muviss/app", runner: runner)
+    assert_raises(ReleaseApproval::CommentFailed) { cli.send(:comment_empty_forward, 9) }
+  end
+
+  def test_a_back_merge_renamed_from_code_is_refused_through_the_cli
+    gh = lambda do |args|
+      path = args.last
+      answers = {
+        "repos/muviss/app/pulls/7" => { "head" => { "sha" => HEAD, "ref" => "back-merge/v1.8.0" },
+                                        "base" => { "ref" => "develop" }, "user" => { "login" => "#{APP}[bot]" },
+                                        "draft" => false, "mergeable" => true, "merged_at" => nil },
+        "repos/muviss/app/pulls/7/files" => [[{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt",
+                                               "previous_filename" => "app/Feature.kt" }]],
+        "repos/muviss/app/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      }
+      JSON.generate(answers.fetch(path))
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    refute ReleaseApproval::Cli.new(repo: "muviss/app", runner: gh).check("7", HEAD)
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
 
   def test_checks_green_refuses_nothing_that_passed_and_names_what_failed
     assert_nil ReleaseApproval.checks_green?(GREEN)

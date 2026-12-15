@@ -643,6 +643,8 @@ still requires the checks before any merge. The release App never approves its o
 | PR | Opened by | Approved when | Refused |
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
+| `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is not empty, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -652,14 +654,16 @@ summary, and a head that moved during the judgement is one of those refusals: th
 run succeeds, approves nothing, and the run for the new head judges it. A judgement
 that could not be made (an API error) fails the job and approves nothing.
 
-Back-merge and forward PRs are not judged by this rule yet (see the follow-up PR for
-the approval rules). Until it lands, the bash rules below decide them as before.
-A forward into `release/*` that a forward bot approved and merged is a merged, approved
-fix, so a release PR that carries it passes this rule (the merge commit names that PR).
+A back-merge is judged on what its merge would introduce, not on its history:
+a back-merge that a person resolved by merging `develop` in is approvable when
+the only files left are its notes, because `develop`'s tree wins everywhere else.
+A forward into `release/*` is approved too, so a fix forwarded into a release
+branch passes the release rule once it is merged there (the merge commit then
+names that approved PR).
 
 The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto.yml`
-(a clean cherry-pick) decide back-merge and forward PRs. They are to be consolidated
-into this rule in the follow-up PR.
+(a clean cherry-pick) approve the same PRs. They are consolidated into this rule by
+this PR; until it reaches `develop`, they decide alone.
 
 **Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
 head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
@@ -679,11 +683,13 @@ approve, so no permission is added. Until the run for the new head completes (CI
 then this workflow), the ruleset's dismissal is what removes the old approval.
 
 **Owner steps** (not done by this change):
-1. Create the `release-approval` environment, and give it the existing approver
-   App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same
-   secrets `back-merge` uses, restricted to this environment. Its deployment
-   branch rule must allow only `develop` (the default branch): a pull request's
-   branch then cannot reach the key.
+1. The `release-approval` environment exists, with a deployment branch rule that
+   allows only `develop` (the default branch), so a pull request's branch cannot
+   reach the key. It holds the approver App's `APPROVER_APP_ID` and
+   `APPROVER_APP_PRIVATE_KEY`, the same credentials `back-merge` holds. Those are
+   managed by `scripts/release/owner-setup.sh`, which checks and writes both
+   environments, and replaced by `scripts/release/rotate-approver-key.sh`. Nothing
+   is created by hand.
 2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
    its notes commits are recognised as bot commits.
 3. Let the change reach `develop` (the default branch): the workflow and the script run from there.
