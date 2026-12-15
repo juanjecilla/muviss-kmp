@@ -19,6 +19,11 @@ name: Approve a release PR
 #
 # The approval is for the head SHA only. GitHub still asks for the required checks before any merge. The release
 # App cannot approve its own PR, which is why the approver App does it, as back-merge-auto.yml does for develop.
+#
+# Invalidation (#1521): main's ruleset does not dismiss stale approvals on a push (docs/RELEASING.md "Release PR
+# approval"), so this workflow does it. Before judging, every approval the approver holds on a release PR for an
+# earlier head is dismissed. A refused, held or moved head dismisses every approval the approver holds on the PR. A
+# dismissal that fails fails the job.
 on:
   workflow_run:
     workflows: [CI, PR guards]
@@ -81,6 +86,14 @@ jobs:
           RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
         run: |
           set -euo pipefail
+          # Dismisses the approver's approvals on a PR except the one for the head named (`-`: every one). A dismissal
+          # that fails fails the job: a stale approval must never be left standing silently (#1521).
+          dismiss() {
+            ruby fastlane/release_approval.rb dismiss "$1" "$2" >/dev/null || {
+              echo "::error::Could not dismiss the approver's approvals on #$1; the job fails rather than leave one standing."
+              exit 1
+            }
+          }
           # The open, non-draft PRs whose head is this commit, from this repository.
           prs="$(gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
             --jq '.[] | select(.state == "open" and .draft == false and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref] | @tsv')"
@@ -97,14 +110,18 @@ jobs:
             # The head must still be this commit before judging. A push after this run is judged by its own run.
             live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
             if [ "$live" != "$HEAD_SHA" ]; then
+              dismiss "$number" "$live"
               echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
+            # An approval for any other head is stale the moment this run starts (the head is the one judged here).
+            dismiss "$number" "$HEAD_SHA"
             set +e
             ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" 2> refusals.txt
             status=$?
             set -e
             if [ "$status" -gt 1 ]; then
+              dismiss "$number" -
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
               exit 1
             fi
@@ -118,10 +135,18 @@ jobs:
                 sed 's/^/- /' refusals.txt
               fi
             } >> "$GITHUB_STEP_SUMMARY"
-            [ "$status" -eq 0 ] || continue
+            # A refusal (exit 1) dismisses every approval the approver holds on this PR: none stands on a refused head.
+            if [ "$status" -ne 0 ]; then
+              dismiss "$number" -
+              continue
+            fi
             # The approval names only the head that passed: a push during the judgement leaves it unapproved.
             live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
-            [ "$live" = "$HEAD_SHA" ] || { echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"; continue; }
+            if [ "$live" != "$HEAD_SHA" ]; then
+              dismiss "$number" -
+              echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             if gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
                  --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA) | .id' \
                  | grep -q .; then

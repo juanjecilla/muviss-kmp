@@ -46,6 +46,32 @@ class ReleaseApprovalTest < Minitest::Test
     refute_empty refusals(c)
   end
 
+  # The release App merges an approved forward with a merge commit of its own: that commit is bot-authored and may
+  # change code, and the approved PR is what makes it approvable (the bot notes rule must not reject it first).
+  def test_an_approved_forward_merged_by_the_release_app_with_code_is_approvable
+    merge = commit("bm", author: APP + "[bot]", files: ["app/Feature.kt"],
+                         prs: [pr(1540, base: BRANCH, merged: true, approved: true)])
+    assert_equal [], refusals(merge)
+  end
+
+  # The same bot commit without an approved PR behind it is still refused: an unreviewed bot commit is not a fix.
+  def test_an_unreviewed_release_app_commit_with_code_is_still_refused
+    bot = commit("bu", author: APP + "[bot]", files: ["app/Feature.kt"])
+    reasons = refusals(bot).map { |r| r[:reason] }
+    assert_equal 1, reasons.size
+    assert_includes reasons.first, "app/Feature.kt"
+  end
+
+  # Completeness still comes first: a merge commit whose file list is cut off is refused whatever its PR says.
+  def test_an_incomplete_file_list_is_refused_even_for_an_approved_merged_fix
+    merge = commit("bc", author: APP + "[bot]", files: ["app/Feature.kt"],
+                         prs: [pr(1541, base: BRANCH, merged: true, approved: true)])
+    merge.complete = false
+    reasons = refusals(merge).map { |r| r[:reason] }
+    assert_equal 1, reasons.size
+    assert_includes reasons.first, "incomplete"
+  end
+
   def test_a_fix_merged_into_the_branch_through_an_approved_pr_is_approvable
     c = commit("c1", author: "dev", files: ["app/src/Fix.kt"], prs: [pr(1490)])
     assert_equal [], refusals(c)
@@ -270,8 +296,10 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_a_code_file_on_page_two_of_a_300_file_bot_commit_is_refused
     page1 = Array.new(300) { |i| notes_file(i) }
-    ok, = judge_with_file_pages([page1, [{ "filename" => "app/Feature.kt" }]])
-    refute ok
+    a = answers(pulls: { "c1" => [[]] })
+    a["repos/#{REPO}/commits/c1/files?per_page=100"] = [page1, [{ "filename" => "app/Feature.kt" }]]
+    ok, = judge(a)
+    refute ok, "an unreviewed bot commit: no approved PR stands behind it"
   end
 
   def test_a_bot_commit_whose_every_page_is_notes_is_approved_after_the_first_page_is_full
@@ -304,7 +332,8 @@ class ReleaseApprovalTest < Minitest::Test
   def test_a_rename_from_code_into_a_notes_path_is_refused
     details = { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt",
                                         "previous_filename" => "app/Feature.kt" }] } }
-    ok, = judge(answers(details: details, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]]))
+    ok, = judge(answers(details: details, pulls: { "c1" => [[]] },
+                        commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]]))
     refute ok, "the source of the rename is code, and it leaves the branch"
   end
 
@@ -443,3 +472,76 @@ class ApprovalExitStatusTest < Minitest::Test
   end
 end
 
+
+# The approver's invalidation (`release_approval.rb dismiss`): a refused, held or moved head dismisses every approval of
+# the approver App on the PR, and a clean head keeps only the approval for its own commit. Human reviews are never
+# touched. A dismissal that fails raises, so the job fails rather than leave a stale approval standing.
+class ApprovalDismissalTest < Minitest::Test
+  REPO = "muviss/app".freeze
+  APPROVER = "muviss-approver[bot]".freeze
+  HEAD = ("a" * 40).freeze
+  OLD = ("b" * 40).freeze
+  PATH = "repos/#{REPO}/pulls/7/reviews".freeze
+
+  class Gh
+    attr_reader :calls
+
+    def initialize(reviews, fail_dismissal: false)
+      @reviews = reviews
+      @fail_dismissal = fail_dismissal
+      @calls = []
+    end
+
+    def call(args)
+      @calls << args
+      if args.last.end_with?("/dismissals")
+        raise "dismissal refused" if @fail_dismissal
+
+        return "{}"
+      end
+      JSON.generate([@reviews])
+    end
+
+    def dismissed_ids
+      @calls.filter_map { |args| args.last[%r{reviews/(\d+)/dismissals}, 1]&.to_i }
+    end
+  end
+
+  def review(id, login, state, commit)
+    { "id" => id, "user" => { "login" => login }, "state" => state, "commit_id" => commit }
+  end
+
+  def dismiss(gh, keep)
+    ReleaseApproval::Cli.new(repo: REPO, runner: gh).dismiss_approvals(7, approver: APPROVER, keep: keep)
+  end
+
+  def test_a_refused_head_dismisses_the_stale_approval
+    gh = Gh.new([review(1, APPROVER, "APPROVED", OLD)])
+    assert_equal [1], dismiss(gh, nil)
+    assert_equal [1], gh.dismissed_ids
+  end
+
+  def test_an_approved_head_keeps_only_its_own_approval
+    gh = Gh.new([review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1], dismiss(gh, HEAD)
+    assert_equal [1], gh.dismissed_ids
+  end
+
+  def test_a_human_approval_is_never_dismissed
+    gh = Gh.new([review(1, "ann", "APPROVED", OLD), review(2, APPROVER, "APPROVED", OLD)])
+    assert_equal [2], dismiss(gh, HEAD)
+    assert_equal [2], gh.dismissed_ids
+  end
+
+  def test_an_approval_that_is_not_approved_any_more_is_left_alone
+    gh = Gh.new([review(1, APPROVER, "DISMISSED", OLD), review(2, APPROVER, "COMMENTED", OLD)])
+    assert_equal [], dismiss(gh, nil)
+    assert_equal [], gh.dismissed_ids
+  end
+
+  def test_a_failed_dismissal_raises_so_the_job_fails
+    gh = Gh.new([review(1, APPROVER, "APPROVED", OLD)], fail_dismissal: true)
+    error = assert_raises(RuntimeError) { dismiss(gh, nil) }
+    assert_equal "dismissal refused", error.message
+  end
+end

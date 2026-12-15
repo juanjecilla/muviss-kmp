@@ -236,8 +236,14 @@ class HotfixPathTest < Minitest::Test
     assert_equal "${{ steps.approver.outputs.token }}", env["GH_TOKEN"]
     # The head is re-read before the judgement and again before the approval: a push in between is not approved.
     assert_operator run.index('"$live" != "$HEAD_SHA"'), :<, run.index("ruby fastlane/release_approval.rb check")
-    assert_operator run.rindex('"$live" = "$HEAD_SHA"'), :>, run.index("ruby fastlane/release_approval.rb check")
-    assert_operator run.rindex('"$live" = "$HEAD_SHA"'), :<, run.index('commit_id="$HEAD_SHA"')
+    assert_operator run.rindex('"$live" != "$HEAD_SHA"'), :>, run.index("ruby fastlane/release_approval.rb check")
+    assert_operator run.rindex('"$live" != "$HEAD_SHA"'), :<, run.index('commit_id="$HEAD_SHA"')
+    # #1521 invalidation: stale approvals go before judging, every approval goes on a refusal, a hold or a moved head,
+    # and a failed dismissal fails the job (the dismiss helper exits 1).
+    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2"'
+    assert_operator run.index('dismiss "$number" "$HEAD_SHA"'), :<, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'dismiss "$number" -'
+    assert_operator run.rindex('dismiss "$number" -'), :>, run.index("ruby fastlane/release_approval.rb check")
   end
 
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for

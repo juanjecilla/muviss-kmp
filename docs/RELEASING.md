@@ -661,6 +661,23 @@ The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto
 (a clean cherry-pick) decide back-merge and forward PRs. They are to be consolidated
 into this rule in the follow-up PR.
 
+**Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
+head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
+`scripts/release/owner-setup.sh` creates it that way. `require_last_push_approval` stays
+off. Develop and the release/hotfix ruleset are unchanged (develop's stale dismissal stays
+off, #986). The owner set the flag on the existing main ruleset by hand; the script only
+creates a missing ruleset, so a fresh setup gets it from the script. The approver App
+then re-approves each safe head on the run for it, so a push to a release PR costs one
+approval round, not a person's review.
+
+This workflow adds a second, in-repository invalidation for the same PR, which covers
+the gap GitHub cannot: a run that refuses, holds or moves on a head dismisses every
+approval the approver holds on the PR, and before judging, every approval for an earlier
+head is dismissed. A dismissal that fails fails the job, so a stale approval is never left
+standing silently. The approver's token already has the pull-request write it needs to
+approve, so no permission is added. Until the run for the new head completes (CI first,
+then this workflow), the ruleset's dismissal is what removes the old approval.
+
 **Owner steps** (not done by this change):
 1. Create the `release-approval` environment, and give it the existing approver
    App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same

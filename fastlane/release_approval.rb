@@ -74,8 +74,10 @@ module ReleaseApproval
 
   def refusal_for(commit, branch:, release_app_slug:)
     return "the file list of this commit is incomplete (GitHub lists at most #{COMMIT_FILES_CAP} files); a person judges it" if commit.complete == false
-    return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
+    # An approved fix merged into the branch is judged as a fix, even when the release App made the merge commit (a
+    # forward the approver accepted and the release App merged): the bot rule below is for commits with no approved PR.
     return nil if merged_fix?(commit, branch)
+    return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
 
     if commit.prs.empty?
       "no merged PR into #{branch} for this commit"
@@ -138,6 +140,9 @@ module ReleaseApproval
   # The gh-backed facts for one release PR, then the rule. Every API call is a read; the only write is the approval
   # the workflow makes, after this returns 0.
   class Cli
+    DISMISSAL_MESSAGE = "Dismissed by the release-approval rule (#1521): this approval is not for the PR's current head, " \
+                        "or the rule no longer approves the PR."
+
     def initialize(repo:, runner: nil)
       @repo = repo
       @runner = runner || ->(args) { IO.popen(["gh", *args], err: [:child, :out], &:read) }
@@ -163,6 +168,21 @@ module ReleaseApproval
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       reasons.each { |reason| warn "refused: #{reason}" }
       reasons.empty?
+    end
+
+    # Dismisses the approver App's APPROVED reviews on the PR whose commit is not keep (nil dismisses every one). The
+    # judge calls it with the head it judged on a clean run, and with nil on a refusal, a hold or a moved head: no
+    # approval the rule no longer stands behind may stay on the PR. A dismissal that fails raises, so the caller fails.
+    def dismiss_approvals(number, approver:, keep: nil)
+      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
+      stale = reviews.select do |review|
+        review.dig("user", "login") == approver && review["state"] == "APPROVED" && review["commit_id"] != keep
+      end
+      stale.each do |review|
+        @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
+                      "repos/#{@repo}/pulls/#{number}/reviews/#{review.fetch('id')}/dismissals"])
+      end
+      stale.map { |review| review.fetch("id") }
     end
 
     private
@@ -239,6 +259,24 @@ end
 
 if __FILE__ == $PROGRAM_NAME
   command, number, expected = ARGV
+  if command == "dismiss"
+    # `dismiss PR KEEP_SHA|-`: "-" dismisses every approval of the approver App on the PR.
+    keep = expected == "-" ? nil : expected
+    unless number&.match?(/\A\d+\z/) && (keep.nil? || keep.match?(/\A\h{40}\z/))
+      warn "usage: release_approval.rb dismiss PR_NUMBER KEEP_SHA|-"
+      exit 2
+    end
+    begin
+      dismissed = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO"))
+                                      .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"), keep: keep)
+    rescue StandardError => e
+      # The class only: a message can carry a URL or a response body.
+      warn "could not dismiss the approvals on ##{number}: #{e.class}"
+      exit 2
+    end
+    puts "dismissed #{dismissed.size} approval(s) on ##{number}"
+    exit 0
+  end
   unless command == "check" && number && expected&.match?(/\A\h{40}\z/)
     warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA"
     exit 2
