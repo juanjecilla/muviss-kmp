@@ -49,6 +49,9 @@ node_modules/
 # package the JS and Wasm builds resolve, and Kotlin's yarn-lock check fails the
 # build when a dependency change is not reflected in them (#67). Refresh with
 # ./gradlew kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock.
+# Regenerate with the same muviss.webTests value the store check runs with (false in
+# gradle.properties while web is deferred). A lock made with the tests on carries the karma tree,
+# which the tests-off build does not need, so the two disagree (#1320).
 
 # Heap dumps from a Gradle/Kotlin OOM (#49) and Android Studio captures
 *.hprof
