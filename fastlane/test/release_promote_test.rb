@@ -1197,6 +1197,63 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal "2026-10-25", state_of("1.1.0")["production_on"], "production stays on the original beta week"
   end
 
+  # ---- retire a version that never reached production (#1571) ---------------
+
+  def retire(version, by)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 12, 15), apply: true, out: @out).retire(version, by)
+  end
+
+  def test_a_beta_only_version_retires_with_a_truthful_close_and_leaves_the_live_set
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    retire("1.8.0", "1.9.0")
+    issue = issue_for("1.8.0")
+    assert issue["closed"], "the retired version's issue closes"
+    state = ReleaseStages.parse(issue["body"])
+    assert_equal "done", state["stage"]
+    assert_equal "1.9.0", state["retired_in"]
+    assert_equal [], state["holds"]
+    closes = @github.calls.select { |kind, _n, _body| kind == :close_issue }.map(&:last)
+    assert(closes.any? { |body| body.include?("retired without reaching production") && body.include?("its changes ship in 1.9.0") },
+           "the close says it never shipped and where its changes ship")
+    refute(closes.any? { |body| body.include?("superseded") }, "the close does not claim a production replacement")
+    promotion = ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                                     today: Date.new(2026, 12, 15), apply: true, out: @out)
+    refute_includes promotion.send(:others_in_beta, "1.9.0"), "1.8.0", "1.9.0's beta hold no longer counts 1.8.0"
+    refute_includes promotion.send(:live_records).map { |_, s| s["version"] }, "1.8.0", "the nightly set drops it"
+  end
+
+  def test_retire_refuses_a_version_that_reached_production
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/superseded, not retired/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  def test_retire_refuses_a_target_that_is_not_newer_or_has_no_issue
+    @github.issues.clear
+    add_version("1.8.0", "beta")
+    add_version("1.7.9", "internal")
+    assert_raises(ArgumentError) { retire("1.8.0", "1.7.9") }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_match(/no release issue for 1.9.0/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_rerun_after_the_save_says_nothing_new_and_closes_nothing_twice
+    @github.issues.clear
+    add_version("1.8.0", "beta")
+    add_version("1.9.0", "internal")
+    retire("1.8.0", "1.9.0")
+    retire("1.8.0", "1.9.0")
+    assert_equal 1, @github.calls.count { |kind, _n, _body| kind == :close_issue }
+    assert_includes @out.string, "already retired in 1.9.0"
+  end
+
   # ---- a hotfix that took over a staged release (CodeRabbit, #1518) --------
 
   def supersede(version, by, today: Date.new(2026, 10, 12))

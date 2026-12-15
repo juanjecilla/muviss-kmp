@@ -7,6 +7,7 @@
 #   ruby fastlane/release_promote.rb complete X.Y.Z            the ramp reached 100%: close the release issue
 #   ruby fastlane/release_promote.rb record-production X.Y.Z   release.yml promoted it (the manual path)
 #   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
+#   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
@@ -241,6 +242,37 @@ class ReleasePromotion
       end
       record_superseded(version, mark["by"])
     end
+  end
+
+  # Retires a version still in internal or beta that never reached production, because a newer release (`by`) carries
+  # its changes (#1571). Its stage becomes done, so the nightly mergeability check and the one-beta-track hold stop
+  # counting it (both read the live stages). The issue closes with what is true: it never shipped, and its changes ship
+  # in `by`. Not record_superseded, whose message says the release was replaced in production. The release branch is
+  # not deleted here: that is a push to a release branch, which the owner does by hand.
+  def retire(version, by)
+    return @out.puts("#{version} is #{by}'s own release; nothing to retire") if same_version?(version, by)
+    raise ArgumentError, "#{by} must be a newer release than #{version}" unless Gem::Version.new(by) > Gem::Version.new(version)
+
+    issue, state = find(version)
+    return @out.puts("no release issue for #{version}; nothing to retire") unless issue
+    raise "the release issue for #{version} has no readable marker; the retire cannot be recorded" unless state
+
+    if state["production_started_on"] || state["completed_on"]
+      raise "#{version} has begun production; a release that reached production is superseded, not retired"
+    end
+    if state["stage"] == ReleaseStages::DONE
+      # Idempotent: a rerun after the save finishes the close if the first one failed, and says nothing new otherwise.
+      return @out.puts("#{version} is already retired in #{state['retired_in']}; nothing to retire") if state["retired_in"] == by && issue["state"].to_s.casecmp?("closed")
+      raise "#{version} is #{state['stage']}, not a version still in internal or beta: retire applies only to those" unless state["retired_in"] == by
+    else
+      raise "#{version} is in #{state['stage']}, not internal or beta: retire applies only to those" unless [ReleaseStages::INTERNAL, ReleaseStages::BETA].include?(state["stage"])
+    end
+
+    raise "no release issue for #{by}: the retire cannot say where #{version}'s changes ship" unless find(by).first
+
+    state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
+    ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
+    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{by}. Closed.")
   end
 
   # Idempotent from any partial state: the end state is checked, not the marker. DONE with the
@@ -898,7 +930,7 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "mark-superseding", "finalize-superseded"
+  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "mark-superseding", "finalize-superseded"
     # rc-track prints its answer on stdout for $(...): everything else goes to stderr.
     promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true,
                                      out: command == "rc-track" ? $stderr : $stdout)
@@ -906,6 +938,7 @@ if __FILE__ == $PROGRAM_NAME
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
+    when "retire" then promotion.retire(args.fetch(0), args.fetch(1))
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
     when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0, "").split(",").reject(&:empty?))
     when "record-rc" then promotion.record_rc(args.fetch(0))
@@ -914,7 +947,7 @@ if __FILE__ == $PROGRAM_NAME
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end
