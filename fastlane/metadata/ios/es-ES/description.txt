@@ -1,9 +1,9 @@
-Muviss es un gestor privado para seguir películas y series. Marca los episodios según los ves y Muviss se ocupa del resto: qué tienes a medias, qué toca ahora y qué está por llegar.
+Muviss es un gestor privado para seguir películas y series. Marca los episodios según los ves y Muviss se ocupa del resto: qué tienes a medias, qué toca y qué está por llegar.
 
 SIGUE LO QUE VES
 • Busca cualquier película o serie, con carátulas, sinopsis, guía completa de episodios y dónde verla.
-• Toca un póster, un fondo o el fotograma de un episodio para verlo a pantalla completa: desliza entre las imágenes del mismo tipo (pósters, fondos o fotogramas de ese episodio) y pellizca o toca dos veces para ampliar.
-• Mira quién sale en una película o serie y quién la hizo. Abre a cualquier persona para ver su biografía y el resto de su trabajo, con los títulos que ya tienes marcados. Títulos y personas también enlazan con IMDb, Wikipedia y TMDB cuando esos sitios los tienen.
+• Toca un póster, un fondo o el fotograma de un episodio para verlo a pantalla completa: desliza entre imágenes del mismo tipo y pellizca o toca dos veces para ampliar.
+• Mira quién sale en una película o serie y quién la hizo. Abre a cualquier persona para ver su biografía y el resto de su trabajo, con los títulos que ya tienes marcados. Títulos y personas también enlazan con IMDb, Wikipedia y TMDB cuando los tienen.
 • Marca episodios uno a uno, o una temporada entera ya emitida de golpe. Si marcas algo que aún no tienes, se añade a tu biblioteca.
 • Los especiales tienen apartado. Solo cuentan para el progreso si lo activas en Ajustes.
 • Estado automático: Sin empezar, Viéndose, Visto o Terminado, según lo visto y si la serie sigue en emisión. Nunca lo marcas a mano.
@@ -15,7 +15,7 @@ SABE QUÉ VIENE AHORA
 • Próximos estrenos: las fechas de emisión de tus series, día a día.
 • Avisos cuando se emite algo que sigues: desactivados hasta que los actives, en una breve introducción o en Ajustes.
 • Un widget en la pantalla de inicio para tener el siguiente episodio a un toque.
-• ¿Has terminado algo, o no sabes qué ver? Unas pocas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con el motivo de cada una. Con conexión, también puede buscar algo parecido a lo que acabas de terminar. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas hace, si muestra una recomendación, una lista corta o un mazo de triaje para deslizar, o apagas el aviso. También puedes decir ahí lo que te gusta: géneros, formatos, servicios y compañía.
+• ¿Has terminado algo, o no sabes qué ver? Unas pocas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con su motivo. Con conexión, también puede buscar algo parecido a lo que acabas de terminar. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas hace, si muestra una elección, una lista corta o un mazo de triaje, o apagas el aviso. También puedes decir ahí lo que te gusta: géneros, formatos, servicios y compañía.
 
 LLENA TU BIBLIOTECA EN UN MOMENTO
 • Repasa títulos y decide con un toque: no es para mí, más tarde, viéndola o al día. ¿Aún no lo sabes? Pospónlo y volverá cuando tú digas.
@@ -28,11 +28,11 @@ CONOCE TUS HÁBITOS
 • Las series y películas que más has vuelto a ver.
 
 PRIVADO POR DISEÑO
-• Sin cuentas: sin registro, sin inicio de sesión, nada vinculado a tu identidad.
+• Sin cuentas: ni registro ni inicio de sesión, nada vinculado a tu identidad.
 • Sin funciones sociales: sin muro, sin amigos, sin comentarios.
-• Sin anuncios ni analítica. Solo informes de errores anónimos y opcionales, que puedes desactivar en Ajustes.
+• Sin anuncios ni analítica. Solo informes de errores anónimos y opcionales, desactivables en Ajustes.
 • Tu biblioteca vive en tu dispositivo y funciona sin conexión. Haz una copia en un archivo y restáurala en cualquier dispositivo.
-• Copia del dispositivo opcional: la copia de seguridad de tu teléfono lleva tu biblioteca a uno nuevo. Desactivada hasta que la actives en un paso inicial o en Ajustes; Muviss nunca ve esa copia.
+• Copia del dispositivo opcional: la copia de seguridad de tu teléfono lleva tu biblioteca a uno nuevo. Desactivada hasta que la actives al empezar o en Ajustes; Muviss nunca ve esa copia.
 
 ¿Te falta algo, o algo falla? Pide una función o informa de un problema desde Ajustes: cada opción abre un formulario corto en tu navegador y tú decides qué escribir.
 
