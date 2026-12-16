@@ -240,12 +240,12 @@ class HotfixPathTest < Minitest::Test
     assert_operator run.index("release_approval.rb still"), :<, run.index('commit_id="$HEAD_SHA"')
     # #1521 invalidation: stale approvals go before judging, every approval goes on a refusal, a hold or a moved head,
     # and a failed dismissal fails the job (the dismiss helper exits 1).
-    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3"'
-    assert_operator run.index('dismiss "$number" "$HEAD_SHA" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
-    assert_includes run, 'dismiss "$number" "$HEAD_SHA" refused'
-    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4"'
+    assert_operator run.index('dismiss "$number" "$HEAD_SHA" "$base_sha" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'dismiss "$number" "$HEAD_SHA" "$base_sha" refused'
+    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
-    assert_includes run, 'existing="$(gh api --paginate'
+    assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha -->" gh api --paginate'
   end
 
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for

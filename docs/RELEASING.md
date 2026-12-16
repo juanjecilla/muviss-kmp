@@ -676,10 +676,14 @@ binary file is refused, because a binary diff does not show its content. A heade
 path is read the way git writes it: a non-ASCII or special name arrives C-quoted with
 octal escapes, and both forms name the same bytes.
 
-The approval is bound to the PR's head **and** base as the listing read them. The judge refuses a PR whose base
-changed before or during the judgement, and the approve step reads both again right before it submits (`release_approval.rb
-still`). A base that changed dismisses every approver approval on the PR, since each was judged against another base. The
-re-read is the last gate: a retarget between it and the submission is the window that remains (#1599).
+The approval is bound to the PR's head **and** base commit as the listing read them. Each approval names the base commit it
+was judged against in its body (a marker the approve step writes), and an approval counts as current only when its commit is
+the live head and its named base is the live base commit. A refusal dismisses the approval on the refused head and any
+approval judged against another base; a base change dismisses every approval that does not match the live target, and an
+approval that names no base is dismissed too, so the run that judged the live target approves it again. The judge refuses
+a PR whose base commit changed before or during the judgement, and the approve step reads both again right before it
+submits (`release_approval.rb still`). The re-read is the last gate: a retarget between it and the submission is the window
+that remains (#1599).
 
 **Which workflow owns which PR (#1558).** Two workflows act on a back-merge into develop,
 and they must not both act on the same PR. `back-merge-auto.yml` merges a back-merge

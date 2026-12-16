@@ -402,16 +402,17 @@ module ReleaseApproval
     # again when the head moved while its commits and checks were read: only the head that was judged is approved.
     # Returns true (approvable), false (refused, with the reasons on stderr), or :not_mine (the back-merge workflow owns it:
     # nothing is judged, refused or dismissed).
-    # expected_base is what the CLI always passes (the base the listing read); a caller without it judges the head alone.
-    def check(number, expected_sha, expected_base: nil)
+    # expected_base and expected_base_sha are what the CLI always passes (the base the listing read). The commit is what is
+    # bound: a base branch keeps its name while its commit moves. A caller without them judges the head alone.
+    def check(number, expected_sha, expected_base: nil, expected_base_sha: nil)
       pr = api("repos/#{@repo}/pulls/#{number}")
       unless pr.dig("head", "sha") == expected_sha
         warn "refused: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
         return false
       end
       # The base is part of what is judged: a PR retargeted after the listing is a different PR (review on #1558).
-      if expected_base && pr.dig("base", "ref") != expected_base
-        warn "refused: the base is #{pr.dig('base', 'ref')}, not #{expected_base}; the run for that base judges it"
+      if expected_base_sha && pr.dig("base", "sha") != expected_base_sha
+        warn "refused: the base is #{pr.dig('base', 'ref')} at #{pr.dig('base', 'sha')}, not #{expected_base} at #{expected_base_sha}; the run for that base judges it"
         return false
       end
       return :not_mine if owned_by_back_merge?(pr, expected_sha)
@@ -425,25 +426,32 @@ module ReleaseApproval
       after = api("repos/#{@repo}/pulls/#{number}")
       moved = after.dig("head", "sha")
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
-      reasons << "the base moved to #{after.dig('base', 'ref')} during the judgement" if expected_base && after.dig("base", "ref") != expected_base
+      reasons << "the base moved to #{after.dig('base', 'ref')} during the judgement" if expected_base_sha && after.dig("base", "sha") != expected_base_sha
       reasons.each { |reason| warn "refused: #{reason}" }
       reasons.empty?
     end
 
-    # Dismisses the approver App's APPROVED reviews that the live head does not stand behind. The reviews are listed
-    # first, then the live head is read again before EACH dismissal: a successor approved while this run works must keep
-    # its approval, and a head read once at the start would call it stale. Approvals on the live head stay, except when
-    # the judged head IS the live head and was refused (then its own approval goes too). An unreadable live head raises,
-    # so nothing is removed on a guess, and a dismissal that fails raises, so the caller fails.
-    # all: true dismisses every approver approval, whatever head it names (a base that changed makes them all stale).
-    def dismiss_approvals(number, approver:, judged:, refused:, all: false)
+    # The base commit an approval was judged against. A review records only its head, so the approval body carries the
+    # base too (BASE_MARKER, written by the approve step). nil for a review that predates the marker.
+    BASE_MARKER = /<!-- release-approval: base=(\h{40}) -->/.freeze
+
+    def approval_base(review)
+      review["body"].to_s[BASE_MARKER, 1]
+    end
+
+    # Dismisses the approver App's APPROVED reviews that do not stand behind the PR as it is now. One rule for every
+    # caller: an approval is current only when its commit is the live head AND its recorded base is the live base commit.
+    # A run refusing the judged target itself also dismisses the approval on that target. The reviews are listed first,
+    # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
+    # kept. An unreadable target raises, and a dismissal that fails raises, so the caller fails.
+    def dismiss_approvals(number, approver:, judged_head:, judged_base:, refused:)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
       approvals.each do |review|
-        live = live_head(number)
-        keep = all || (refused && judged == live) ? nil : live
-        next if keep && review["commit_id"] == keep
+        live_head, live_base = live_target(number)
+        own_refusal = refused && judged_head == live_head && judged_base == live_base
+        next if !own_refusal && review["commit_id"] == live_head && approval_base(review) == live_base
 
         @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
                       "repos/#{@repo}/pulls/#{number}/reviews/#{review.fetch('id')}/dismissals"])
@@ -452,27 +460,29 @@ module ReleaseApproval
       dismissed
     end
 
-    # The approval's last gate, read immediately before it is submitted (the workflow's approve step). Returns :current
-    # when the PR still has the judged head AND base. A base that changed dismisses every approver approval on the PR
-    # first (they were judged against another base); a failed dismissal raises. A head that moved only is left to the
-    # caller, which dismisses the approvals the new head does not stand behind.
+    # The approval's last gate, read immediately before it is submitted (the workflow's approve step). :current when the
+    # PR still has the judged head AND the judged base COMMIT (a base branch can keep its name while its commit moves, so
+    # the name is not enough). :base_moved dismisses the approvals that do not match the live target, and the caller
+    # withholds its own approval. :head_moved changes nothing here; the caller dismisses what the new head does not stand
+    # behind.
     def target_state(number, judged_head:, judged_base:, approver:)
-      pr = api("repos/#{@repo}/pulls/#{number}")
-      if pr.dig("base", "ref") != judged_base
-        dismiss_approvals(number, approver: approver, judged: judged_head, refused: true, all: true)
+      live_head, live_base = live_target(number)
+      if live_base != judged_base
+        dismiss_approvals(number, approver: approver, judged_head: judged_head, judged_base: judged_base, refused: true)
         return :base_moved
       end
-      return :head_moved unless pr.dig("head", "sha") == judged_head
-
-      :current
+      live_head == judged_head ? :current : :head_moved
     end
 
-    # The PR's head as GitHub has it now. Never trusted from a caller or an earlier read.
-    def live_head(number)
-      live = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
-      raise "the live head of ##{number} could not be read" unless live.is_a?(String) && live.match?(/\A\h{40}\z/)
+    # The PR's head and base commit as GitHub has them now. Never trusted from a caller or an earlier read.
+    def live_target(number)
+      pr = api("repos/#{@repo}/pulls/#{number}")
+      head = pr.dig("head", "sha")
+      base = pr.dig("base", "sha")
+      raise "the live head of ##{number} could not be read" unless head.is_a?(String) && head.match?(/\A\h{40}\z/)
+      raise "the live base of ##{number} could not be read" unless base.is_a?(String) && base.match?(/\A\h{40}\z/)
 
-      live
+      [head, base]
     end
 
     # The PR's ownership on sha, read from GitHub: see owned_by_back_merge?.
@@ -544,6 +554,13 @@ module ReleaseApproval
     # The forward rule on the head sha, with no side effect (forward_reasons adds the empty-forward comment).
     def forward_judgement(number, pr, slug, sha)
       facts = pr_facts(number, pr, sha)
+      # A confirmed empty change is the producer's deliberate empty forward (a cherry-pick that needs a person's conflict
+      # resolution). Its verdict needs no original and no diff, so a failed read of either cannot stop the comment that
+      # says so. The same checks forward_refusals makes first, in the same order, decide whether this applies.
+      if facts[:files].empty? && ReleaseApproval::FORWARD_HEAD.match?(facts[:head_ref].to_s) && ReleaseApproval.app_author?(facts[:author], slug) && !facts[:draft]
+        return [ReleaseApproval::EMPTY_FORWARD]
+      end
+
       original_number = ReleaseApproval.original_number(facts[:head_ref])
       original, original_patch = original_number ? original_judgement(original_number) : [nil, ""]
       ReleaseApproval.forward_refusals(
@@ -712,18 +729,21 @@ module ReleaseApproval
 end
 
 if __FILE__ == $PROGRAM_NAME
+  SHA_PATTERN = /\A\h{40}\z/
+  BRANCH_PATTERN = %r{\A[\w./-]+\z}
   command, number, expected = ARGV
   if command == "dismiss"
-    # `dismiss PR JUDGED_SHA refused|clean`: see Cli#dismiss_approvals.
-    refused = ARGV[3] == "refused"
-    unless number&.match?(/\A\d+\z/) && expected&.match?(/\A\h{40}\z/) && %w[refused clean].include?(ARGV[3])
-      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_SHA refused|clean"
+    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA refused|clean`: see Cli#dismiss_approvals.
+    judged_base = ARGV[3].to_s
+    mode = ARGV[4]
+    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && judged_base.match?(SHA_PATTERN) && %w[refused clean].include?(mode)
+      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA refused|clean"
       exit 2
     end
     begin
       dismissed = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO"))
-                                      .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"),
-                                                         judged: expected, refused: refused)
+                                      .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"), judged_head: expected,
+                                                         judged_base: judged_base, refused: mode == "refused")
     rescue StandardError => e
       # The class only: a message can carry a URL or a response body.
       warn "could not dismiss the approvals on ##{number}: #{e.class}"
@@ -735,7 +755,7 @@ if __FILE__ == $PROGRAM_NAME
   if command == "owned"
     # `owned PR HEAD_SHA`: exit 0 when the back-merge workflow owns the PR (the judge and the cleanup both leave it alone),
     # 1 when it does not, 2 when that cannot be read. Read-only.
-    unless number&.match?(/\A\d+\z/) && expected&.match?(/\A\h{40}\z/)
+    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN)
       warn "usage: release_approval.rb owned PR_NUMBER HEAD_SHA"
       exit 2
     end
@@ -749,16 +769,18 @@ if __FILE__ == $PROGRAM_NAME
     exit(owned ? 0 : 1)
   end
   if command == "still"
-    # `still PR HEAD BASE`: the approve step's last read, right before the approval. Exit 0 when the PR still has that
-    # head and base; 1 when only the head moved (the caller dismisses what the new head does not stand behind); 3 when
-    # the base changed (every approver approval on the PR was dismissed first); 2 when it cannot be read or dismissed.
-    base = ARGV[3].to_s
-    unless number&.match?(/\A\d+\z/) && expected&.match?(/\A\h{40}\z/) && base.match?(%r{\A[\w./-]+\z})
-      warn "usage: release_approval.rb still PR_NUMBER HEAD_SHA BASE_REF"
+    # `still PR HEAD BASE_REF BASE_SHA`: the approve step's last read, right before the approval. Exit 0 when the PR still
+    # has that head and that base commit; 1 when only the head moved (the caller dismisses what the new head does not stand
+    # behind); 3 when the base commit moved (the approvals that do not match the live target were dismissed first, and the
+    # caller withholds its own approval); 2 when it cannot be read or dismissed.
+    base_ref = ARGV[3].to_s
+    base_sha = ARGV[4].to_s
+    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && base_ref.match?(BRANCH_PATTERN) && base_sha.match?(SHA_PATTERN)
+      warn "usage: release_approval.rb still PR_NUMBER HEAD_SHA BASE_REF BASE_SHA"
       exit 2
     end
     begin
-      state = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).target_state(number, judged_head: expected, judged_base: base,
+      state = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).target_state(number, judged_head: expected, judged_base: base_sha,
                                                                               approver: ENV.fetch("APPROVER_LOGIN"))
     rescue StandardError => e
       warn "could not read ##{number}: #{e.class}"
@@ -767,12 +789,12 @@ if __FILE__ == $PROGRAM_NAME
     puts state
     exit({ current: 0, head_moved: 1, base_moved: 3 }.fetch(state))
   end
-  unless command == "check" && number && expected&.match?(/\A\h{40}\z/) && ARGV[3].to_s.match?(%r{\A[\w./-]+\z})
-    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF | owned PR_NUMBER HEAD_SHA | still ... | dismiss ..."
+  unless command == "check" && number && expected&.match?(SHA_PATTERN) && ARGV[3].to_s.match?(BRANCH_PATTERN) && ARGV[4].to_s.match?(SHA_PATTERN)
+    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF BASE_SHA | owned PR_NUMBER HEAD_SHA | still ... | dismiss ..."
     exit 2
   end
   begin
-    ok = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).check(number, expected, expected_base: ARGV[3])
+    ok = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).check(number, expected, expected_base: ARGV[3], expected_base_sha: ARGV[4])
   rescue ReleaseApproval::CommentFailed => e
     warn e.message
     exit 2
