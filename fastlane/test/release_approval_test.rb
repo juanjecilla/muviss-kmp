@@ -7,7 +7,7 @@ require_relative "../release_approval"
 
 class ReleaseApprovalTest < Minitest::Test
   BRANCH = "release/1.8.0".freeze
-  APP = "muviss-release".freeze
+  APP = "release-app".freeze
 
   def commit(sha, author: "someone", files: [], prs: [])
     ReleaseApproval::Commit.new(sha: sha, author: author, files: files, prs: prs)
@@ -445,7 +445,7 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   def test_an_unconfigured_release_app_approves_no_back_merge
-    reasons = ReleaseApproval.back_merge_refusals(pr: back_merge(author: "muviss-release[bot]"), checks: GREEN,
+    reasons = ReleaseApproval.back_merge_refusals(pr: back_merge(author: "release-app[bot]"), checks: GREEN,
                                                   release_app_slug: nil)
     assert_equal ["not opened by the release App"], reasons
   end
@@ -1029,7 +1029,7 @@ class ApprovalExitStatusTest < Minitest::Test
                          "base" => { "ref" => "main", "sha" => base }, "user" => { "login" => "someone" },
                          "draft" => false, "mergeable" => true, "merged_at" => nil)
     elsif path.include?("/compare/")
-      puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "muviss-release[bot]" } }], "total_commits" => 1)
+      puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1)
     elsif path.end_with?("/commits/c1/files?per_page=100")
       puts JSON.generate([[{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]])
     elsif path.end_with?("/commits/c1/pulls")
@@ -1043,7 +1043,7 @@ class ApprovalExitStatusTest < Minitest::Test
   RUBY
 
   REPO = "muviss/app".freeze
-  APP = "muviss-release".freeze
+  APP = "release-app".freeze
   HEAD_SHA = ("a" * 40).freeze
   OTHER_SHA = ("b" * 40).freeze
   BASE = ("d" * 40).freeze
@@ -1258,7 +1258,7 @@ class BackMergeOwnershipTest < Minitest::Test
   REPO = "muviss/app".freeze
   HEAD = ("a" * 40).freeze
   OTHER = ("b" * 40).freeze
-  SLUG = "muviss-release".freeze
+  SLUG = "release-app".freeze
   APPROVER = "muviss-approver[bot]".freeze
 
   # Answers the reads a back-merge PR needs, and records every write (a dismissal or a comment).
