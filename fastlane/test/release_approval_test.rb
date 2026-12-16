@@ -1383,6 +1383,10 @@ class ApproverOwnershipOrderTest < Minitest::Test
     assert owned < text.index('dismiss "$number" "$HEAD_SHA" clean'), "ownership must be read before any clean dismissal"
   end
 
+  def test_an_empty_slug_is_logged_not_silent
+    assert_includes judge_step, "RELEASE_APP_SLUG is empty"
+  end
+
   def test_not_mine_is_a_skip_before_the_refusal_branch
     text = judge_step
     assert text.index('"$status" -eq 3'), "exit 3 (not mine) must be handled"

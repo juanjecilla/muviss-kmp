@@ -686,7 +686,10 @@ tagged back-merge it first asks `release_approval.rb owned`, which runs the same
 `decide` predicate: when it says yes, the approver neither judges, refuses nor
 dismisses that PR, so a refusal can never remove the approval the merge needs. A
 back-merge that moved past its tag, or carries anything the tag does not, is not owned
-by `back-merge-auto`, and the approver judges it as before.
+by `back-merge-auto`, and the approver judges it as before. The ownership check needs
+the `RELEASE_APP_SLUG` repository variable: when it is missing, `owned` returns false and
+the old behaviour returns (every back-merge is judged), and the approver job logs a
+notice saying so.
 
 **Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
 head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
