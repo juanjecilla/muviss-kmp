@@ -340,6 +340,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_a_clear_internal_version_goes_to_open_beta_and_is_recorded
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     outcomes = run_on(SUNDAY_BETA)
     assert_equal :done, outcome_for(outcomes, "1.1.0").status
     assert_equal [1_010_003], @play.calls
@@ -516,6 +517,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_a_failed_beta_promotion_holds_with_the_reason
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     @play.error = RuntimeError.new("Play said no")
     outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
     assert_equal :held, outcome.status
@@ -524,6 +526,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_production_runs_before_beta_so_the_beta_track_is_free
+    @play.beta_latest = 1_010_003 # 1.1.0's candidate is the beta build until production takes it; 1.2.0 is not on beta
     @github.issues.clear
     add_version("1.1.0", "beta", "beta_done_on" => "2026-10-11")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
@@ -1095,9 +1098,39 @@ class ReleasePromotionTest < Minitest::Test
     refute_includes @github.calls.map(&:first), :merge
   end
 
-  def test_the_beta_step_does_not_ask_the_beta_track
+  # A candidate uploaded to beta by hand is never recorded as on beta (only the RC workflow records its track), so
+  # the beta step asks Play first (#1572). When the track cannot be read it holds, and promotes nothing.
+  def test_the_beta_step_holds_when_the_beta_track_cannot_be_read
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
     @play.track_error = RuntimeError.new("not asked")
-    assert_equal :done, outcome_for(run_on(SUNDAY_BETA), "1.1.0").status
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons, "the beta track could not be read"
+    assert_empty @play.calls
+    assert_equal "internal", state_of("1.1.0")["stage"]
+  end
+
+  # The owner's tracker case: a candidate already on Play beta (uploaded by hand, unrecorded) is recorded as done by the
+  # Sunday step, with no second upload, and the next Sunday does not record it again.
+  def test_a_candidate_already_on_beta_is_recorded_once_with_no_second_upload
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @play.beta_latest = 1_010_003
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_empty @play.calls, "the beta track already carries this build: no second upload"
+    state = state_of("1.1.0")
+    assert_equal "beta", state["stage"]
+    assert_equal SUNDAY_BETA.iso8601, state["beta_done_on"]
+    assert(@github.calls.any? { |c| c.first == :comment && c.last.include?("already on open beta") })
+    comments_before = @github.calls.count { |c| c.first == :comment }
+    run_on(SUNDAY_BETA + 3) # midweek: the beta step is not due again, and production is not due until the next Sunday
+    assert_empty @play.calls, "nothing is promoted or recorded again"
+    assert_equal SUNDAY_BETA.iso8601, state_of("1.1.0")["beta_done_on"]
+    assert_equal comments_before, @github.calls.count { |c| c.first == :comment }, "and says nothing new"
   end
 
   def test_the_sentry_release_name_is_the_one_the_app_reports
@@ -1128,6 +1161,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_an_impossible_beta_on_holds_that_version_and_says_why_without_promoting_it
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     add_version("1.0.0", "internal", "beta_on" => "2026-13-01")
     outcomes = run_on(SUNDAY_BETA)
     outcome = outcome_for(outcomes, "1.0.0")
@@ -1228,6 +1262,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_a_recorded_track_for_an_older_candidate_is_ignored
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     @github.issues.clear
     add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc2", "track" => "beta" })
     add_rc("1.1.0", rc: 3, code: 1_010_003)
