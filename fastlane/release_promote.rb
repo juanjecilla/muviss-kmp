@@ -303,6 +303,10 @@ class ReleasePromotion
     end
 
     raise "no release issue for #{by}: the retire cannot say where #{version}'s changes ship" unless find(by).first
+    # The replacement must be a live release. One the train already retired ships nothing, so the changes would point at a
+    # version the guarded promotion refuses (review on #1572, round 9). Recorded retirements are followed to the live one.
+    live = live_release_for(by)
+    raise "#{by} was retired in favour of #{live}: retire names #{live}, the live release, not #{by}; nothing was retired" unless live == by
 
     state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
     # A dormant iOS track (internal, nothing uploaded, not in flight) ends with the release. The iOS run selects only its
@@ -584,6 +588,22 @@ class ReleasePromotion
     return [nil, nil] unless issue
 
     [issue, state_of(issue)]
+  end
+
+  # The live release a version's retirement names: the version itself unless its own marker is retired, then the version
+  # that retirement names, followed. A release whose marker cannot be read raises (nothing is retired on a guess), and so
+  # does a chain that does not end in a live release (a loop, or too many hops).
+  def live_release_for(version)
+    current = version
+    8.times do
+      issue, state = find(current)
+      raise "no release issue for #{current}; nothing was retired" unless issue
+      raise "#{current}'s release marker cannot be read; nothing was retired" unless state
+      return current unless state["stage"] == ReleaseStages::DONE && state["retired_in"]
+
+      current = state["retired_in"]
+    end
+    raise "the retirements from #{version} do not end in a live release; nothing was retired"
   end
 
   # People edit the marker by hand to move a date, so it can stop parsing. That

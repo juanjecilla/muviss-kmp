@@ -1777,6 +1777,38 @@ class ReleasePromotionTest < Minitest::Test
     assert_match(/iOS track is still in flight/, error.message)
   end
 
+  # Review on #1572 (round 9): a replacement the train already retired ships nothing. A retirement naming it would point
+  # the changes at a version the guarded promotion refuses, so the retirement names the live release, or refuses.
+  def test_retire_refuses_a_replacement_that_was_itself_retired_and_names_the_live_successor
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "done", "retired_in" => "1.8.2", "ios" => nil)
+    add_version("1.8.2", "internal", "ios" => nil)
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/retire names 1\.8\.2, the live release/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  # The happy path through the same chain: naming the live release retires the version, and the marker records it.
+  def test_retire_names_the_live_release_at_the_end_of_a_retirement_chain
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "done", "retired_in" => "1.8.2", "ios" => nil)
+    add_version("1.8.2", "internal", "ios" => nil)
+    retire("1.8.0", "1.8.2")
+    assert issue_for("1.8.0")["closed"]
+    assert_equal "1.8.2", ReleaseStages.parse(issue_for("1.8.0")["body"])["retired_in"]
+  end
+
+  # A replacement whose marker cannot be read is not guessed at: nothing is retired.
+  def test_retire_refuses_when_the_replacements_marker_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    @github.issues << { "number" => 9, "title" => ReleaseStages.title("1.8.1"), "body" => "<!-- muviss-release: {broken -->" }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
   def test_retire_refuses_a_target_that_is_not_newer_or_has_no_issue
     @github.issues.clear
     add_version("1.8.0", "beta")
