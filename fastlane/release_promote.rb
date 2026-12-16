@@ -254,7 +254,7 @@ class ReleasePromotion
   # counting it (both read the live stages). The issue closes with what is true: it never shipped, and its changes ship
   # in `by`. Not record_superseded, whose message says the release was replaced in production. The release branch is
   # not deleted here: that is a push to a release branch, which the owner does by hand.
-  def retire(version, by)
+  def retire(version, by, ios_never_built: false)
     return @out.puts("#{version} is #{by}'s own release; nothing to retire") if same_version?(version, by)
     raise ArgumentError, "#{by} must be a newer release than #{version}" unless Gem::Version.new(by) > Gem::Version.new(version)
 
@@ -302,7 +302,7 @@ class ReleasePromotion
     # internal and beta tracks, so an unmarked one would be picked again and hold on a closed issue. DONE is the marker
     # the iOS code already treats as ended (ios_still_ramping? and IosPromotion's live records).
     ios = ReleaseStages.ios_of(state)
-    confirm_no_unrecorded_upload(version) if ios && ios["stage"] != ReleaseStages::DONE
+    confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) if ios && ios["stage"] != ReleaseStages::DONE
     state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
       if ios && ios["stage"] != ReleaseStages::DONE
     # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
@@ -323,17 +323,28 @@ class ReleasePromotion
   # continue-on-error, so a successful upload whose marker save failed leaves the marker showing nothing. Every RC tag of
   # the version is asked of App Store Connect (the same build lookup the iOS promotion makes). No RC tag means nothing
   # could have been uploaded. An answer that cannot be read refuses (it raises), so nothing is retired on a guess.
-  def confirm_no_unrecorded_upload(version)
-    tags = @git.rc_tags(version)
+  #
+  # App Store Connect's answer for a build is either "found, in any processing state" or "not found", and "not found" is
+  # not proof that nothing was uploaded: a build can still be processing, or not yet listed. So when an RC tag exists
+  # and TestFlight lists no build for it, the retirement refuses, unless the operator says that iOS never built this
+  # version (ios_never_built). An RC cut before the iOS credentials were set has no build, and is the reason for that
+  # flag; an RC whose upload is still being processed is the reason to wait and run again.
+  def confirm_no_unrecorded_upload(version, ios_never_built: false)
+    tags = @git.retire_rc_tags(version)
     return if tags.empty?
     raise "#{version}'s iOS track cannot be checked against TestFlight; nothing was retired" unless @ios
 
     tags.each do |tag|
       code = @git.version_code(tag)
-      next unless @ios.build_listed?(version, code)
+      if @ios.build_listed?(version, code)
+        raise "#{version}'s build #{code} (#{tag}) is on TestFlight but the iOS track has no record of it: nothing was " \
+              "retired (record it, then the track is in flight)"
+      end
+      next if ios_never_built
 
-      raise "#{version}'s build #{code} (#{tag}) is on TestFlight but the iOS track has no record of it: nothing was " \
-            "retired (record it, then the track is in flight)"
+      raise "TestFlight lists no build for #{tag} (versionCode #{code}), and #{version}'s iOS track has no record of one: " \
+            "nothing was retired. If its iOS job is still processing the upload, wait for processing and run retire " \
+            "again. If iOS never built this version's release candidates, run it again with --ios-never-built."
     end
   end
 
@@ -910,6 +921,17 @@ module ReleasePromotionAdapters
       Shell.capture("git", "tag", "-l", "v#{version}-rc*").lines.map(&:strip).reject(&:empty?)
     end
 
+    # Every RC tag of a version that exists, on this checkout or on origin. Local tags alone miss an RC the RC workflow
+    # pushed from another checkout, and then an empty set would skip TestFlight. origin is read with ls-remote, and an
+    # unreadable origin raises, so nothing is judged on a partial answer. Only vX.Y.Z-rcN names are RC tags.
+    def retire_rc_tags(version)
+      remote = Shell.capture("git", "ls-remote", "--tags", "origin", "refs/tags/v#{version}-rc*").lines.map do |line|
+        line.split("\t", 2).last.to_s.strip.delete_prefix("refs/tags/")
+      end
+      names = (rc_tags(version) + remote).reject { |tag| tag.empty? || tag.end_with?("^{}") }
+      names.uniq.select { |tag| tag.match?(/\Av#{Regexp.escape(version)}-rc\d+\z/) }.sort
+    end
+
     def sha_of(ref)
       Shell.capture("git", "rev-parse", "#{ref}^{commit}")
     end
@@ -1064,7 +1086,7 @@ if __FILE__ == $PROGRAM_NAME
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
-    when "retire" then promotion.retire(args.fetch(0), args.fetch(1))
+    when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"))
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
     when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0, "").split(",").reject(&:empty?))
     when "record-rc" then promotion.record_rc(args.fetch(0))
@@ -1073,7 +1095,7 @@ if __FILE__ == $PROGRAM_NAME
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end

@@ -167,6 +167,15 @@ class FakeGit
     [@rc_by_version[version]].compact
   end
 
+  # The retire path's set: the local tag plus origin's (remote_by_version), which remote_error makes unreadable.
+  attr_accessor :remote_by_version, :remote_error
+
+  def retire_rc_tags(version)
+    raise @remote_error if @remote_error
+
+    (rc_tags(version) + (@remote_by_version || {}).fetch(version, [])).uniq
+  end
+
   # #1332: what main carries that the candidate was not built from. [] unless a path is set; drift_error makes it unreadable.
   attr_accessor :drift_paths, :drift_error
 
@@ -1237,9 +1246,10 @@ class ReleasePromotionTest < Minitest::Test
 
   # ---- retire a version that never reached production (#1571) ---------------
 
-  def retire(version, by)
+  def retire(version, by, ios_never_built: false)
     ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
-                         today: Date.new(2026, 12, 15), apply: true, out: @out, ios: @ios).retire(version, by)
+                         today: Date.new(2026, 12, 15), apply: true, out: @out, ios: @ios)
+                    .retire(version, by, ios_never_built: ios_never_built)
   end
 
   def test_a_beta_only_version_retires_with_a_truthful_close_and_leaves_the_live_set
@@ -1313,9 +1323,92 @@ class ReleasePromotionTest < Minitest::Test
     add_version("1.8.1", "internal")
     add_rc("1.8.0", rc: 1, code: 1_080_001)
     @ios.listed = {}
-    retire("1.8.0", "1.8.1")
+    retire("1.8.0", "1.8.1", ios_never_built: true)
     assert issue_for("1.8.0")["closed"]
     assert_equal [["1.8.0", 1_080_001]], @ios.checked
+  end
+
+  # ---- the RC set and the TestFlight answer (#1572 round 5) ----------------------------------------
+
+  def stale_ios_track
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+  end
+
+  # The RC workflow pushed v1.8.0-rc1 and uploaded it, but its marker write failed: this checkout has no such tag.
+  def test_retire_refuses_an_rc_only_origin_has_when_testflight_lists_no_build
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/--ios-never-built/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_with_ios_never_built_retires_when_origin_has_an_rc_but_testflight_lists_none
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    retire("1.8.0", "1.8.1", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_the_acknowledgement_never_retires_past_a_build_testflight_lists
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = { 1_080_001 => true }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_an_unreadable_origin_refuses_the_retirement_without_asking_testflight
+    stale_ios_track
+    @git.remote_error = "git ls-remote exited 128"
+    @ios.listed = {}
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+    assert_empty @ios.checked
+  end
+
+  def test_a_version_with_no_rc_tag_anywhere_retires_without_asking_testflight
+    stale_ios_track
+    @ios.listed = {}
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+    assert_empty @ios.checked
+  end
+
+  # The adapter's own reading of git: local tags and origin's ls-remote lines, the peeled and non-RC names dropped.
+  def test_retire_rc_tags_unions_local_and_origin_and_keeps_only_rc_names
+    answers = {
+      ["git", "tag", "-l", "v1.8.0-rc*"] => "v1.8.0-rc1\n",
+      ["git", "ls-remote", "--tags", "origin", "refs/tags/v1.8.0-rc*"] =>
+        "aaa\trefs/tags/v1.8.0-rc2\naaa\trefs/tags/v1.8.0-rc2^{}\naaa\trefs/tags/v1.8.0-rc2-beta\n" \
+        "bbb\trefs/tags/v1.8.0-rc1\n",
+    }
+    shell = ReleasePromotionAdapters::Shell
+    original = shell.method(:capture)
+    shell.define_singleton_method(:capture) { |*cmd, **_options| answers.fetch(cmd) }
+    assert_equal ["v1.8.0-rc1", "v1.8.0-rc2"], ReleasePromotionAdapters::Git.new.retire_rc_tags("1.8.0")
+  ensure
+    shell.define_singleton_method(:capture, original) if original
+  end
+
+  def test_retire_rc_tags_raises_when_origin_cannot_be_read
+    shell = ReleasePromotionAdapters::Shell
+    original = shell.method(:capture)
+    shell.define_singleton_method(:capture) do |*cmd, **_options|
+      raise "git exited 128" if cmd[1] == "ls-remote"
+
+      "v1.8.0-rc1\n"
+    end
+    assert_raises(RuntimeError) { ReleasePromotionAdapters::Git.new.retire_rc_tags("1.8.0") }
+  ensure
+    shell.define_singleton_method(:capture, original) if original
   end
 
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
@@ -1343,7 +1436,7 @@ class ReleasePromotionTest < Minitest::Test
       state["ios"] = state["ios"].merge("testflight_rc" => "v1.8.0-rc1")
       issue["body"] = ReleaseStages.render(state)
     end
-    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
     assert_match(/took an upload while it was being retired/, error.message)
     refute issue_for("1.8.0")["closed"]
     ios = ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
