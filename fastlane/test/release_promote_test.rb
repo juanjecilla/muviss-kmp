@@ -1498,6 +1498,47 @@ class ReleasePromotionTest < Minitest::Test
     assert_nil client.build_id("app1", "1.8.0", 1_080_001)
   end
 
+  # A second session's replacement written after ours is not closed under ours (CodeRabbit round 7, #1572). The write
+  # has no precondition, so the marker is re-read after it, and the issue closes only with the recorded replacement.
+  def test_a_replacement_another_session_recorded_after_ours_closes_nothing
+    stale_ios_track
+    original = ReleaseStages.method(:save)
+    ReleaseStages.define_singleton_method(:save) do |github, issue, state|
+      original.call(github, issue, state)
+      marker = ReleaseStages.parse(issue["body"])
+      marker["retired_in"] = "1.9.1"
+      github.update_issue(issue["number"], ReleaseStages.render(marker))
+    end
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/records "1\.9\.1" as its replacement, not 1\.8\.1/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  ensure
+    ReleaseStages.define_singleton_method(:save, original) if original
+  end
+
+  def promotion_for_test
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: true, out: @out, ios: @ios)
+  end
+
+  # The RC workflow's question before a TestFlight upload: true only for a version whose iOS track retire ended.
+  def test_ios_retired_is_true_only_once_retire_has_ended_the_ios_track
+    stale_ios_track
+    refute promotion_for_test.ios_retired_answer("1.8.0")
+    retire("1.8.0", "1.8.1")
+    assert promotion_for_test.ios_retired_answer("1.8.0")
+  end
+
+  def test_ios_retired_is_false_for_a_version_with_no_release_issue
+    refute promotion_for_test.ios_retired_answer("9.9.9")
+  end
+
+  # An unreadable marker answers false, so the upload goes on as it did before the check (fail open, not a stall).
+  def test_an_unreadable_marker_answers_false_so_the_upload_is_not_stalled
+    @github.define_singleton_method(:release_issues) { raise "gh exited 1" }
+    refute promotion_for_test.ios_retired_answer("1.8.0")
+  end
+
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
   def test_retire_refuses_when_testflight_cannot_be_read
     @github.issues.clear

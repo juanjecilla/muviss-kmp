@@ -316,7 +316,25 @@ class ReleasePromotion
       raise "#{version}'s iOS track took an upload while it was being retired; nothing was retired"
     end
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
-    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{by}. Closed.")
+    # Another session may have written its own replacement after ours: the write has no precondition (#1589). The issue
+    # is closed only with the replacement the marker records now, and not at all when that is not ours.
+    _issue, recorded = find(version)
+    recorded_by = recorded && recorded["retired_in"]
+    raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
+          "nothing was closed" unless recorded_by == by
+    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+  end
+
+  # Whether the retire command ended this version's iOS track. The RC workflow asks before its TestFlight upload, so a
+  # retired version is not uploaded after its retirement. An unreadable marker answers false, with a notice: the upload
+  # then goes on as it did before this check, so a marker that cannot be read cannot stall iOS (and Play is not asked).
+  def ios_retired_answer(version)
+    _issue, state = find(version)
+    ios = state && ReleaseStages.ios_of(state)
+    ios ? ios["stage"] == ReleaseStages::DONE && !ios["retired_in"].nil? : false
+  rescue StandardError => e
+    warn "::notice::the iOS retirement of #{version} cannot be read (#{e.class}); the upload goes on as before"
+    false
   end
 
   # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
@@ -1087,7 +1105,7 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "mark-superseding", "finalize-superseded"
+  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "mark-superseding", "finalize-superseded"
     # rc-track prints its answer on stdout for $(...): everything else goes to stderr.
     # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
     promotion = ReleasePromotion.new(github: github, git: ReleasePromotionAdapters::Git.new,
@@ -1100,6 +1118,7 @@ if __FILE__ == $PROGRAM_NAME
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
     when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"))
+    when "ios-retired" then puts(promotion.ios_retired_answer(args.fetch(0)) ? "true" : "false")
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
     when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0, "").split(",").reject(&:empty?))
     when "record-rc" then promotion.record_rc(args.fetch(0))
