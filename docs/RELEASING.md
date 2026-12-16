@@ -688,9 +688,20 @@ approve step reads both again right before it submits (`release_approval.rb stil
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
 and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
 
-A fix counts any standing approval from a person, so an owner's approval does not stop a second collaborator's from counting.
-A forward's original is held to the owner or CodeRabbit with no other approver, as before. A bot's approval counts for neither. The re-read is the last gate: a retarget between it and the submission is the window
-that remains (#1599).
+A fix (an ordinary PR merged into a release or hotfix branch) counts any standing approval, bots included, and a PR a bot
+opened counts too when it is approved. That is the base behaviour, restored at the owner's decision: an earlier change had
+narrowed it to approvals from people and refused bot-opened fixes, and both narrowings are reverted. A forward's original
+keeps the strict rule: the owner or CodeRabbit, with no other approver.
+
+The judge also reads the PR's state at the final read: a PR that is closed or a draft by then is not approved, whatever its
+SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). The judged branch name is passed to the dismissal,
+so a refusal for one branch never dismisses an approval that stands for another branch at the same commit.
+
+The judge compares a diff by what it changes: the paths (read from the rename and copy lines or the ---/+++ lines, so a path
+containing " b/" is read whole), the file operations and modes, and the ordered edits. A rename's similarity score is not part
+of that comparison.
+
+The re-read is the last gate: a retarget between it and the submission is the window that remains (#1599).
 
 **Which workflow owns which PR (#1558).** Two workflows act on a back-merge into develop,
 and they must not both act on the same PR. `back-merge-auto.yml` merges a back-merge

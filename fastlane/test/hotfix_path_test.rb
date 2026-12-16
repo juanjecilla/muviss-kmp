@@ -254,10 +254,14 @@ class HotfixPathTest < Minitest::Test
     assert_operator run.index("release_approval.rb still"), :<, run.index('commit_id="$HEAD_SHA"')
     # #1521 invalidation: stale approvals go before judging, every approval goes on a refusal, a hold or a moved head,
     # and a failed dismissal fails the job (the dismiss helper exits 1).
-    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4"'
-    assert_operator run.index('dismiss "$number" "$HEAD_SHA" "$base_sha" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
-    assert_includes run, 'dismiss "$number" "$HEAD_SHA" "$base_sha" refused'
-    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" "$5"'
+    assert_operator run.index('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused'
+    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
+    # A PR that is closed or a draft at the final read (still exit 4) is skipped: no approval, and no review POST after it.
+    assert_includes run, %q{    4)
+      echo "- #$number: it is closed or a draft now; not approved."
+      continue ;;}
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
     assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate'
   end

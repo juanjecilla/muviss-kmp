@@ -92,10 +92,11 @@ jobs:
         run: |
           set -euo pipefail
           # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head
-          # itself: $2 is the head this run judged, $3 the base commit it judged, $4 is `refused` or `clean`). A dismissal that fails fails the job:
-          # a stale approval must never be left standing silently (#1521).
+          # itself: $2 is the head this run judged, $3 the base commit it judged, $4 the base branch it judged, and $5 is
+          # `refused` or `clean`). A dismissal that fails fails the job: a stale approval must never be left standing
+          # silently (#1521).
           dismiss() {
-            ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" >/dev/null || {
+            ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" "$5" >/dev/null || {
               echo "::error::Could not dismiss the approver's approvals on #$1; the job fails rather than leave one standing."
               exit 1
             }
@@ -134,12 +135,12 @@ jobs:
             # The head must still be this commit before judging. A push after this run is judged by its own run.
             live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
             if [ "$live" != "$HEAD_SHA" ]; then
-              dismiss "$number" "$HEAD_SHA" "$base_sha" clean
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
               echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             # An approval for any other head is stale the moment this run starts (the head is the one judged here).
-            dismiss "$number" "$HEAD_SHA" "$base_sha" clean
+            dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
             set +e
             ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" "$base" "$base_sha" 2> refusals.txt
             status=$?
@@ -150,7 +151,7 @@ jobs:
               continue
             fi
             if [ "$status" -gt 1 ]; then
-              dismiss "$number" "$HEAD_SHA" "$base_sha" refused
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
               exit 1
             fi
@@ -168,7 +169,7 @@ jobs:
             # (the rule in fastlane/release_approval.rb dismiss_approvals); an approval that still stands behind the live
             # target is kept.
             if [ "$status" -ne 0 ]; then
-              dismiss "$number" "$HEAD_SHA" "$base_sha" refused
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               continue
             fi
             # The approval names only the head and the base commit that passed (#1558): a push or a retarget during the
@@ -179,8 +180,11 @@ jobs:
             case "$still" in
               0) ;;
               1)
-                dismiss "$number" "$HEAD_SHA" "$base_sha" clean
+                dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
                 echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              4)
+                echo "- #$number: it is closed or a draft now; not approved."
                 continue ;;
               3)
                 echo "- #$number: its base changed during judging; not approved, and the approvals judged against the old base are dismissed." >> "$GITHUB_STEP_SUMMARY"

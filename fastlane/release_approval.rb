@@ -48,7 +48,7 @@ module ReleaseApproval
   # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
   Commit = Struct.new(:sha, :author, :files, :prs, :complete, keyword_init: true)
   COMMIT_FILES_CAP = 3000
-  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, :bot, keyword_init: true)
+  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, keyword_init: true)
 
   # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
   OWN_CHECKS = ["approve"].freeze
@@ -61,7 +61,9 @@ module ReleaseApproval
   # The notes paths of each version, as forward-fix.sh's notes_version reads them (the capture is the version).
   NOTES_VERSION = [
     %r{\Afastlane/release-notes/v([^/]+)/},
-    %r{\Adocs/changelog/(.+)\.md\z},
+    # A top-level changelog only: forward-fix.sh resets docs/changelog/*.md, and a nested file (docs/changelog/archive/...)
+    # is not another version's notes, so it stays in the expected patch.
+    %r{\Adocs/changelog/([^/]+)\.md\z},
   ].freeze
 
   module_function
@@ -117,7 +119,7 @@ module ReleaseApproval
   end
 
   def merged_fix?(commit, branch)
-    commit.prs.any? { |pr| pr.base_ref == branch && pr.merged && pr.approved && !pr.bot }
+    commit.prs.any? { |pr| pr.base_ref == branch && pr.merged && pr.approved }
   end
 
   # Whether a PR has an approval standing: the last decisive review of each reviewer decides for that reviewer.
@@ -172,7 +174,7 @@ module ReleaseApproval
 
     want = target.to_s.delete_prefix("release/")
     patch.to_s.split(/(?=^diff --git )/).reject do |block|
-      header_paths(block.lines.first.to_s).any? { |path| (version = notes_version(path)) && version != want }
+      block_paths(block).any? { |path| (version = notes_version(path)) && version != want }
     end.join
   end
 
@@ -187,7 +189,7 @@ module ReleaseApproval
     patch.to_s.split(/(?=^diff --git )/).any? do |block|
       next false unless block.lines.any? { |line| line.start_with?("rename from ", "copy from ") }
 
-      paths = header_paths(block.lines.first.to_s)
+      paths = block_paths(block)
       others = paths.map { |path| (version = notes_version(path)) && version != want }
       others.any? && !others.all?
     end
@@ -242,9 +244,37 @@ module ReleaseApproval
   GIT_ESCAPES = { "a" => "\a", "b" => "\b", "t" => "\t", "n" => "\n", "v" => "\v", "f" => "\f", "r" => "\r",
                   '"' => '"', "\\" => "\\" }.freeze
 
+  # A header whose two sides are the same unquoted path (every change that is not a rename). The split below cannot read
+  # such a path when its name contains " b/", so the equal sides are matched whole.
+  SAME_PATH_HEADER = %r{\Adiff --git a/(?<p>.+) b/\k<p>\z}
+
   def header_paths(line)
-    match = line.b.delete_suffix("\n").match(GIT_HEADER) or return []
+    text = line.b.delete_suffix("\n")
+    if (same = text.match(SAME_PATH_HEADER))
+      return [same[:p], same[:p]]
+    end
+
+    match = text.match(GIT_HEADER) or return []
     [side_path(match[:a], "a/"), side_path(match[:b], "b/")]
+  end
+
+  # The two paths one diff block names, as bytes. The explicit names win: a rename or copy names both sides, and a text
+  # change has ---/+++ lines (before its first hunk) that name each side. Only a block with neither (a mode change, an
+  # empty file or a binary change) is read from its `diff --git` line. A new or deleted file names its one path twice.
+  def block_paths(block)
+    lines = block.b.lines.map { |line| line.delete_suffix("\n") }
+    old = lines.filter_map { |line| line[/\A(?:rename|copy) from (.+)\z/, 1] }.first
+    new = lines.filter_map { |line| line[/\A(?:rename|copy) to (.+)\z/, 1] }.first
+    return [unquote_git(old), unquote_git(new)] if old && new
+
+    head = lines.take_while { |line| !line.start_with?("@@") }
+    minus = head.find { |line| line.start_with?("--- ") }&.delete_prefix("--- ")&.delete_suffix("\t")
+    plus = head.find { |line| line.start_with?("+++ ") }&.delete_prefix("+++ ")&.delete_suffix("\t")
+    before = minus && minus != "/dev/null" ? side_path(minus, "a/") : nil
+    after = plus && plus != "/dev/null" ? side_path(plus, "b/") : nil
+    return [before || after, after || before] if before || after
+
+    header_paths(lines.first.to_s)
   end
 
   # One side without its a/ or b/ prefix. A quoted side is unquoted first: the prefix is inside the quotes.
@@ -263,7 +293,7 @@ module ReleaseApproval
 
   # The paths a diff names, as bytes. Read as bytes, so a path compares with a file name from the API by its bytes.
   def diff_paths(patch)
-    patch.to_s.b.each_line.flat_map { |line| header_paths(line) }.to_set
+    patch.to_s.b.split(/(?=^diff --git )/).select { |block| block.start_with?("diff --git ") }.flat_map { |block| block_paths(block) }.to_set
   end
 
   def app_author?(author, release_app_slug)
@@ -346,27 +376,28 @@ module ReleaseApproval
   # line, a "\ No newline" marker, a file's mode, rename or copy header, or a binary marker. Context, hunk headers and
   # index lines (blob hashes, which differ on another base) are not part of the change. A file with no text hunk
   # still appears under its path (a mode change of a binary file, say), so such a change is compared too.
-  FILE_OPERATION = /\A(old mode|new mode|new file mode|deleted file mode|rename from|rename to|copy from|copy to|similarity index|dissimilarity index|Binary files |GIT binary patch)/
+  # The similarity score of a rename or copy is not a file operation: a clean cherry-pick moves it (93% on one base, 94%
+  # on another) without changing what the commit does. The rename and copy paths themselves are still compared.
+  FILE_OPERATION = /\A(old mode|new mode|new file mode|deleted file mode|rename from|rename to|copy from|copy to|Binary files |GIT binary patch)/
 
   def changed_lines(patch)
     changes = {}
-    path = nil
-    in_hunk = false
-    patch.to_s.each_line do |line|
-      line = line.delete_suffix("\n")
-      if line.start_with?("diff --git ")
-        # The new side's path, decoded like every other header read (a quoted header names the same file as a bare one).
-        path = header_paths(line).last || line
-        changes[path] ||= []
-        in_hunk = false
-      elsif path.nil?
-        next
-      elsif line.start_with?("@@")
-        in_hunk = true
-      elsif in_hunk
-        changes[path] << line if line.start_with?("+", "-", "\\")
-      elsif FILE_OPERATION.match?(line)
-        changes[path] << line
+    patch.to_s.b.split(/(?=^diff --git )/).each do |block|
+      next unless block.start_with?("diff --git ")
+
+      # The new side's path, decoded like every other header read (a quoted header names the same file as a bare one).
+      path = block_paths(block).last || block.lines.first.to_s.chomp
+      changes[path] ||= []
+      in_hunk = false
+      block.lines.drop(1).each do |raw|
+        line = raw.delete_suffix("\n")
+        if line.start_with?("@@")
+          in_hunk = true
+        elsif in_hunk
+          changes[path] << line if line.start_with?("+", "-", "\\")
+        elsif FILE_OPERATION.match?(line)
+          changes[path] << line
+        end
       end
     end
     changes
@@ -415,6 +446,11 @@ module ReleaseApproval
         warn "refused: the base is #{pr.dig('base', 'ref')} at #{pr.dig('base', 'sha')}, not #{expected_base} at #{expected_base_sha}; the run for that base judges it"
         return false
       end
+      # The branch NAME is part of the target too: the same commit on another branch is another PR for this rule (review on #1558).
+      if expected_base && pr.dig("base", "ref") != expected_base
+        warn "refused: the base branch is #{pr.dig('base', 'ref')}, not #{expected_base}; the run for that branch judges it"
+        return false
+      end
       return :not_mine if owned_by_back_merge?(pr, expected_sha)
 
       slug = ENV["RELEASE_APP_SLUG"]
@@ -427,10 +463,12 @@ module ReleaseApproval
       moved = after.dig("head", "sha")
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       reasons << "the base moved to #{after.dig('base', 'ref')} during the judgement" if expected_base_sha && after.dig("base", "sha") != expected_base_sha
+      reasons << "the base branch changed to #{after.dig('base', 'ref')} during the judgement" if expected_base && after.dig("base", "ref") != expected_base
       # The empty-forward notice is posted only now, after the final read: a head or base that moved during the judgement
       # is not the commit the notice would name, and that commit gets its own judgement.
       if reasons.include?(ReleaseApproval::EMPTY_FORWARD) && moved == expected_sha &&
-         (expected_base_sha.nil? || after.dig("base", "sha") == expected_base_sha)
+         (expected_base_sha.nil? || after.dig("base", "sha") == expected_base_sha) &&
+         (expected_base.nil? || after.dig("base", "ref") == expected_base)
         comment_empty_forward(number, expected_sha)
       end
       reasons.each { |reason| warn "refused: #{reason}" }
@@ -452,13 +490,15 @@ module ReleaseApproval
     # A run refusing the judged target itself also dismisses the approval on that target. The reviews are listed first,
     # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
     # kept. An unreadable target raises, and a dismissal that fails raises, so the caller fails.
-    def dismiss_approvals(number, approver:, judged_head:, judged_base:, refused:)
+    def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
       approvals.each do |review|
         live_head, live_base, live_ref = live_target(number)
-        own_refusal = refused && judged_head == live_head && judged_base == live_base
+        # A refusal dismisses the approval on the judged target only when that target is still the live one, branch name
+        # included: a refusal for another branch at the same commit must not dismiss a review that stands for this one.
+        own_refusal = refused && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
         next if !own_refusal && review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
 
         @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
@@ -474,10 +514,15 @@ module ReleaseApproval
     # the live target, and the caller withholds its own approval. The judged run did not refuse anything here, so the
     # dismissal is not a refusal: an approval that matches a base the PR has returned to is kept. :head_moved changes
     # nothing here; the caller dismisses what the new head does not stand behind.
+    # A PR that is closed or a draft now is :not_open: nothing is approved, whatever its SHAs say (the caller skips it).
     def target_state(number, judged_head:, judged_base:, judged_ref:, approver:)
-      live_head, live_base, live_ref = live_target(number)
+      pr = api("repos/#{@repo}/pulls/#{number}")
+      return :not_open unless pr["state"] == "open" && pr["draft"] != true
+
+      live_head, live_base, live_ref = live_target_of(number, pr)
       if live_base != judged_base || live_ref != judged_ref
-        dismiss_approvals(number, approver: approver, judged_head: judged_head, judged_base: judged_base, refused: false)
+        dismiss_approvals(number, approver: approver, judged_head: judged_head, judged_base: judged_base, judged_ref: judged_ref,
+                          refused: false)
         return :base_moved
       end
       live_head == judged_head ? :current : :head_moved
@@ -486,7 +531,10 @@ module ReleaseApproval
     # The PR's head commit, base commit and base branch name as GitHub has them now. Never trusted from a caller or an
     # earlier read.
     def live_target(number)
-      pr = api("repos/#{@repo}/pulls/#{number}")
+      live_target_of(number, api("repos/#{@repo}/pulls/#{number}"))
+    end
+
+    def live_target_of(number, pr)
       head = pr.dig("head", "sha")
       base = pr.dig("base", "sha")
       ref = pr.dig("base", "ref")
@@ -657,7 +705,9 @@ module ReleaseApproval
       comments = api("repos/#{@repo}/issues/#{number}/comments", list: true)
       return if comments.any? { |c| c["body"].to_s.include?(MARKER_EMPTY_FORWARD) && c["body"].to_s.include?(sha) }
 
-      body = "#{MARKER_EMPTY_FORWARD}\nEmpty forward at commit #{sha}: its change is already on the branch (or the cherry-pick found nothing to apply). It is not approved. Close it if the change is on the target branch; it was not closed automatically."
+      body = "#{MARKER_EMPTY_FORWARD}\nEmpty forward at commit #{sha}: the judged commit has no changes against the target branch. " \
+             "If the cherry-pick conflicted instead, the conflict instructions on this PR say how to resolve it. It is not approved. " \
+             "Close it only after confirming the fix is already on the target branch; it was not closed automatically."
       @runner.call(["api", "-X", "POST", "repos/#{@repo}/issues/#{number}/comments", "-f", "body=#{body}"])
     rescue StandardError
       raise CommentFailed, "the empty-forward comment on ##{number} could not be posted; nothing was approved, and a rerun posts it"
@@ -682,20 +732,14 @@ module ReleaseApproval
     def pull_request_facts(pr)
       reviews = api("repos/#{@repo}/pulls/#{pr.fetch('number')}/reviews", list: true)
       trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
-      # A forward is judged through its original (the bot check is there); any other PR is a fix of its own, so a bot
-      # that opened it is not a fix a person made.
-      bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type")) &&
-            ReleaseApproval.original_number(pr.dig("head", "ref").to_s).nil?
-      # A fix (an ordinary PR) counts any standing approval from a person, as the documented rule says: an owner's approval
-      # does not stop a second collaborator's from counting. A forward keeps the strict rule (owner or CodeRabbit, and no
-      # other approver), and a bot's approval counts for nothing on a fix. A forward's original is judged on its own, in
-      # original_judgement and forward_refusals.
+      # A fix (an ordinary PR) counts any standing approval, bots included: the rule the base branch has always applied,
+      # restored at the owner's decision (the narrowing to people was reverted). A forward keeps the strict rule (owner or
+      # CodeRabbit, and no other approver). A forward's original is judged on its own, in original_judgement and
+      # forward_refusals.
       forward = !ReleaseApproval.original_number(pr.dig("head", "ref").to_s).nil?
-      people = reviews.reject { |review| review.dig("user", "type") == "Bot" }
-      person_trusted, person_other = ReleaseApproval.standing_approvals(people, owner: owner, author: pr.dig("user", "login"))
-      approved = forward ? (trusted.positive? && other.zero?) : (person_trusted + person_other).positive?
+      approved = forward ? (trusted.positive? && other.zero?) : ReleaseApproval.approval_standing?(reviews)
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
-                      merged: !pr["merged_at"].nil?, bot: bot,
+                      merged: !pr["merged_at"].nil?,
                       approved: approved || app_forward_approved?(pr, reviews))
     end
 
@@ -749,17 +793,20 @@ if __FILE__ == $PROGRAM_NAME
   BRANCH_PATTERN = %r{\A[\w./-]+\z}
   command, number, expected = ARGV
   if command == "dismiss"
-    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA refused|clean`: see Cli#dismiss_approvals.
+    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean`: see Cli#dismiss_approvals.
     judged_base = ARGV[3].to_s
-    mode = ARGV[4]
-    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && judged_base.match?(SHA_PATTERN) && %w[refused clean].include?(mode)
-      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA refused|clean"
+    judged_ref = ARGV[4].to_s
+    mode = ARGV[5]
+    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && judged_base.match?(SHA_PATTERN) &&
+           judged_ref.match?(BRANCH_PATTERN) && %w[refused clean].include?(mode)
+      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean"
       exit 2
     end
     begin
       dismissed = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO"))
                                       .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"), judged_head: expected,
-                                                         judged_base: judged_base, refused: mode == "refused")
+                                                         judged_base: judged_base, judged_ref: judged_ref,
+                                                         refused: mode == "refused")
     rescue StandardError => e
       # The class only: a message can carry a URL or a response body.
       warn "could not dismiss the approvals on ##{number}: #{e.class}"
@@ -788,7 +835,8 @@ if __FILE__ == $PROGRAM_NAME
     # `still PR HEAD BASE_REF BASE_SHA`: the approve step's last read, right before the approval. Exit 0 when the PR still
     # has that head and that base commit; 1 when only the head moved (the caller dismisses what the new head does not stand
     # behind); 3 when the base commit moved (the approvals that do not match the live target were dismissed first, and the
-    # caller withholds its own approval); 2 when it cannot be read or dismissed.
+    # caller withholds its own approval); 4 when the PR is closed or a draft now (nothing is approved, whatever its SHAs
+    # say); 2 when it cannot be read or dismissed.
     base_ref = ARGV[3].to_s
     base_sha = ARGV[4].to_s
     unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && base_ref.match?(BRANCH_PATTERN) && base_sha.match?(SHA_PATTERN)
@@ -803,7 +851,7 @@ if __FILE__ == $PROGRAM_NAME
       exit 2
     end
     puts state
-    exit({ current: 0, head_moved: 1, base_moved: 3 }.fetch(state))
+    exit({ current: 0, head_moved: 1, base_moved: 3, not_open: 4 }.fetch(state))
   end
   unless command == "check" && number && expected&.match?(SHA_PATTERN) && ARGV[3].to_s.match?(BRANCH_PATTERN) && ARGV[4].to_s.match?(SHA_PATTERN)
     warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF BASE_SHA | owned PR_NUMBER HEAD_SHA | still ... | dismiss ..."

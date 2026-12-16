@@ -856,11 +856,18 @@ class ReleaseApprovalTest < Minitest::Test
     refute ReleaseApproval.bot_author?("someone", "User")
   end
 
-  def test_a_bot_opened_merged_pr_is_not_a_merged_fix_into_a_release_branch
+  # Restored at the owner's decision: a bot-opened PR into a release branch that carries a standing approval is a merged
+  # fix, as on the base branch. The narrowing that refused it is reverted.
+  def test_an_approved_bot_opened_merged_pr_is_a_merged_fix_into_a_release_branch
     bot_fix = commit("m3", author: "someone", files: ["app/Feature.kt"],
-                           prs: [ReleaseApproval::PullRequest.new(number: 1540, base_ref: BRANCH, merged: true, approved: true, bot: true)])
-    # The bot-opened PR is no merged fix, so the commit has no approved fix PR (not "approved", whatever its review says).
-    assert_equal ["the fix PR into release/1.8.0 has no approval"], refusals(bot_fix).map { |r| r[:reason] }
+                           prs: [ReleaseApproval::PullRequest.new(number: 1540, base_ref: BRANCH, merged: true, approved: true)])
+    assert_equal [], refusals(bot_fix).map { |r| r[:reason] }
+  end
+
+  def test_an_unapproved_merged_pr_is_still_not_a_fix_into_a_release_branch
+    fix = commit("m4", author: "someone", files: ["app/Feature.kt"],
+                       prs: [ReleaseApproval::PullRequest.new(number: 1541, base_ref: BRANCH, merged: true, approved: false)])
+    assert_equal ["the fix PR into release/1.8.0 has no approval"], refusals(fix).map { |r| r[:reason] }
   end
 
   # CodeRabbit round 3 on #1558: a CRLF is content, and only the LF that ends a line is a separator.
@@ -1135,7 +1142,7 @@ class ApprovalDismissalTest < Minitest::Test
 
         return "{}"
       end
-      return JSON.generate("head" => { "sha" => next_live }, "base" => { "sha" => BASE, "ref" => BASE_REF }) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate("state" => "open", "draft" => false, "head" => { "sha" => next_live }, "base" => { "sha" => BASE, "ref" => BASE_REF }) if path.match?(%r{/pulls/\d+\z})
       return JSON.generate([@reviews]) if path.end_with?("/reviews")
 
       raise "no answer for #{path}"
@@ -1152,9 +1159,9 @@ class ApprovalDismissalTest < Minitest::Test
       "body" => "<!-- release-approval: base=#{base} ref=#{ref} -->" }
   end
 
-  def dismiss(gh, judged:, refused:, base: BASE)
+  def dismiss(gh, judged:, refused:, base: BASE, ref: BASE_REF)
     ReleaseApproval::Cli.new(repo: REPO, runner: gh).dismiss_approvals(7, approver: APPROVER, judged_head: judged,
-                                                                        judged_base: base, refused: refused)
+                                                                        judged_base: base, judged_ref: ref, refused: refused)
   end
 
   # The late cleanup: H1's run finishes after H2 is approved. It judged H1 cleanly, so it removes what the live head H2
@@ -1193,6 +1200,19 @@ class ApprovalDismissalTest < Minitest::Test
     gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "DISMISSED", OLD), review(2, APPROVER, "COMMENTED", OLD)])
     assert_equal [], dismiss(gh, judged: HEAD, refused: true)
     assert_equal [], gh.dismissed_ids
+  end
+
+  # A refusal for another branch at the same commit does not dismiss a review that stands for the live branch (the judged
+  # branch must match the live one before the refusal counts as the target's own).
+  def test_a_refusal_for_another_branch_at_the_same_commit_keeps_the_review_for_the_live_branch
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal [], dismiss(gh, judged: HEAD, refused: true, ref: "release/1.8.0")
+  end
+
+  # The same refusal for the live branch itself does dismiss it.
+  def test_a_refusal_for_the_live_branch_dismisses_its_review
+    gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1], dismiss(gh, judged: HEAD, refused: true, ref: BASE_REF)
   end
 
   # An unreadable live head is not guessed: nothing is removed, and the run fails.
@@ -1248,7 +1268,7 @@ class ApprovalDismissalTest < Minitest::Test
       File.chmod(0o755, File.join(dir, "gh"))
       env = { "PATH" => "#{dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "STUB_LIVE" => "a" * 40,
               "APPROVER_LOGIN" => APPROVER, "STUB_FAIL_READ" => fail_read ? "1" : "0" }
-      Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", "a" * 40, BASE, "refused")
+      Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", "a" * 40, BASE, "develop", "refused")
     end
   end
 
@@ -1419,7 +1439,7 @@ class ApproverOwnershipOrderTest < Minitest::Test
     text = judge_step
     owned = text.index("release_approval.rb owned")
     assert owned, "the judge step must ask whether the back-merge workflow owns the PR"
-    assert owned < text.index('dismiss "$number" "$HEAD_SHA" "$base_sha" clean'), "ownership must be read before any clean dismissal"
+    assert owned < text.index('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean'), "ownership must be read before any clean dismissal"
   end
 
   def test_an_empty_slug_is_logged_not_silent
@@ -1496,7 +1516,7 @@ class RetargetTest < Minitest::Test
 
   def pr(head:, base:)
     sha = base == "main" ? MAIN_SHA : BASE_SHA
-    { "head" => { "sha" => head }, "base" => { "ref" => base, "sha" => sha } }
+    { "state" => "open", "draft" => false, "head" => { "sha" => head }, "base" => { "ref" => base, "sha" => sha } }
   end
 
   def review(id, login, state, commit, base: BASE_SHA, ref: "develop")
@@ -1591,6 +1611,24 @@ class RetargetTest < Minitest::Test
     assert_equal :base_moved, state_of(gh)
     assert_equal [1], gh.dismissed
   end
+
+  # A closed or draft PR is not approvable whatever its SHAs say: the still gate reports :not_open and nothing is dismissed.
+  def test_a_draft_pr_with_the_judged_target_is_not_open
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop").merge("draft" => true)], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal :not_open, state_of(gh)
+    assert_equal [], gh.dismissed
+  end
+
+  def test_a_closed_pr_with_the_judged_target_is_not_open
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop").merge("state" => "closed")], reviews: [])
+    assert_equal :not_open, state_of(gh)
+  end
+
+  # An open, non-draft PR with the judged target is still current.
+  def test_an_open_pr_with_the_judged_target_is_current
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop")], reviews: [])
+    assert_equal :current, state_of(gh)
+  end
 end
 
 # The approve step reads the judged base and runs the still gate before it submits (the workflow's own text).
@@ -1623,14 +1661,20 @@ class EmptyForwardReadTest < Minitest::Test
   class Gh
     attr_reader :comments
 
-    # heads: the head each PR read returns, the last repeating (a head that moves during the judgement).
-    def initialize(heads: [HEAD])
+    # heads: the head each PR read returns, the last repeating (a head that moves during the judgement). refs: the base
+    # branch each read returns, the same way (a branch renamed during the judgement).
+    def initialize(heads: [HEAD], refs: ["develop"])
       @comments = []
       @heads = heads.dup
+      @refs = refs.dup
     end
 
     def next_head
       @heads.size > 1 ? @heads.shift : @heads.first
+    end
+
+    def next_ref
+      @refs.size > 1 ? @refs.shift : @refs.first
     end
 
     def call(args)
@@ -1638,15 +1682,15 @@ class EmptyForwardReadTest < Minitest::Test
       raise "the empty forward's diff must not be read" if args.include?("Accept: application/vnd.github.diff")
       return(@comments << args) && "{}" if args.include?("POST") && path.end_with?("/comments")
       return "[[]]" if path.end_with?("/comments")
-      return JSON.generate(pr(next_head)) if path.match?(%r{/pulls/7\z})
+      return JSON.generate(pr(next_head, next_ref)) if path.match?(%r{/pulls/7\z})
       return JSON.generate("files" => [], "commits" => [], "total_commits" => 0) if path.include?("/compare/")
 
       raise "no answer for #{path}"
     end
 
-    def pr(head)
+    def pr(head, ref)
       { "number" => 7, "state" => "open", "draft" => false, "mergeable" => true, "merged_at" => nil,
-        "head" => { "sha" => head, "ref" => "forward/pr-1534-to-develop" }, "base" => { "ref" => "develop", "sha" => BASE },
+        "head" => { "sha" => head, "ref" => "forward/pr-1534-to-develop" }, "base" => { "ref" => ref, "sha" => BASE },
         "user" => { "login" => "release-app[bot]" } }
     end
   end
@@ -1669,6 +1713,7 @@ class EmptyForwardReadTest < Minitest::Test
     assert_includes err, ReleaseApproval::EMPTY_FORWARD
     assert_equal 1, gh.comments.size
     assert(gh.comments.first.any? { |arg| arg.include?(HEAD) }, "the notice names the commit it is about")
+    assert(gh.comments.first.any? { |arg| arg.include?("has no changes against the target branch") }, "the notice says what it found")
   end
 
   # The head moves after the pinned comparison was read: the notice would land on the new head and name no commit, so it is
@@ -1682,6 +1727,116 @@ class EmptyForwardReadTest < Minitest::Test
     refute result
     assert_includes err, "the head moved to #{other}"
     assert_empty gh.comments
+  end
+
+  # The base branch is part of the target: a rename to another branch during the judgement refuses it, and the notice
+  # (about a commit on the judged branch) is not posted.
+  def test_a_base_branch_renamed_during_the_judgement_is_refused_and_gets_no_notice
+    gh = Gh.new(refs: ["develop", "release/1.8.0"])
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+    result = nil
+    _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
+    refute result
+    assert_includes err, "the base branch changed to release/1.8.0 during the judgement"
+    assert_empty gh.comments
+  end
+
+  # The initial read names another branch at the same commit: refused before anything is judged.
+  def test_a_base_branch_other_than_the_judged_one_is_refused_before_judging
+    gh = Gh.new(refs: ["release/1.8.0"])
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+    result = nil
+    _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
+    refute result
+    assert_includes err, "the base branch is release/1.8.0, not develop"
+    assert_empty gh.comments
+  end
+end
+
+# Paths, rename scores and nested changelogs in a diff, as the judge reads them.
+class DiffPathTest < Minitest::Test
+  TEXT_WITH_SPACE_B = <<~DIFF.freeze
+    diff --git a/docs/a b/c.md b/docs/a b/c.md
+    index 1111111..2222222 100644
+    --- a/docs/a b/c.md
+    +++ b/docs/a b/c.md
+    @@ -1 +1 @@
+    -old
+    +new
+  DIFF
+
+  RENAME_WITH_SPACE_B = <<~DIFF.freeze
+    diff --git a/docs/old b/x.md b/docs/new b/x.md
+    similarity index 90%
+    rename from docs/old b/x.md
+    rename to docs/new b/x.md
+    index 1111111..2222222 100644
+    --- a/docs/old b/x.md
+    +++ b/docs/new b/x.md
+    @@ -1 +1 @@
+    -old
+    +new
+  DIFF
+
+  def rename_at(score, to: "docs/new.md")
+    <<~DIFF
+      diff --git a/docs/old.md b/#{to}
+      similarity index #{score}%
+      rename from docs/old.md
+      rename to #{to}
+      index 1111111..2222222 100644
+      --- a/docs/old.md
+      +++ b/#{to}
+      @@ -1 +1 @@
+      -old
+      +new
+    DIFF
+  end
+
+  # A path with " b/" in it is read whole from its ---/+++ lines, not split at the first " b/" of its header.
+  def test_a_text_change_to_a_path_containing_b_slash_is_read_whole
+    assert_equal ["docs/a b/c.md"], ReleaseApproval.changed_lines(TEXT_WITH_SPACE_B).keys
+    assert_equal ["docs/a b/c.md"], ReleaseApproval.send(:diff_paths, TEXT_WITH_SPACE_B).to_a
+  end
+
+  # A rename names both sides from its rename lines, and both sides count as paths.
+  def test_a_rename_of_a_path_containing_b_slash_names_both_sides
+    assert_equal ["docs/new b/x.md"], ReleaseApproval.changed_lines(RENAME_WITH_SPACE_B).keys
+    assert_equal ["docs/old b/x.md", "docs/new b/x.md"].sort, ReleaseApproval.send(:diff_paths, RENAME_WITH_SPACE_B).to_a.sort
+  end
+
+  # A header-only change (a mode change) names its path only in the diff --git line: a path with " b/" is read whole there.
+  def test_a_mode_change_to_a_path_containing_b_slash_is_read_whole
+    mode = "diff --git a/docs/a b/c.md b/docs/a b/c.md\nold mode 100644\nnew mode 100755\n"
+    assert_equal ["docs/a b/c.md"], ReleaseApproval.changed_lines(mode).keys
+    assert_equal ["docs/a b/c.md"], ReleaseApproval.send(:diff_paths, mode).to_a
+  end
+
+  # A pure rename (no hunk, no ---/+++ lines) names both sides from its rename lines alone.
+  def test_a_pure_rename_of_a_path_containing_b_slash_names_both_sides_from_its_rename_lines
+    pure = "diff --git a/docs/old b/x.md b/docs/new b/x.md\nsimilarity index 100%\nrename from docs/old b/x.md\nrename to docs/new b/x.md\n"
+    assert_equal ["docs/old b/x.md", "docs/new b/x.md"].sort, ReleaseApproval.send(:diff_paths, pure).to_a.sort
+  end
+
+  # The similarity score is not a change: a clean cherry-pick moves it (93% on one base, 94% on another) and is the same.
+  def test_a_similarity_score_that_moves_does_not_change_the_comparison
+    assert ReleaseApproval.same_change?(rename_at(93), rename_at(94))
+  end
+
+  # The rename's destination still counts: a cherry-pick that renames to another path is not the same change.
+  def test_a_rename_to_another_path_is_not_the_same_change
+    refute ReleaseApproval.same_change?(rename_at(93), rename_at(93, to: "docs/elsewhere.md"))
+  end
+
+  # The producer resets only top-level changelogs (forward-fix.sh), so a nested one stays in the expected patch.
+  def test_a_nested_changelog_is_kept_and_a_top_level_one_is_dropped_on_a_release_branch
+    nested = "diff --git a/docs/changelog/archive/1.7.1.md b/docs/changelog/archive/1.7.1.md\n--- a/docs/changelog/archive/1.7.1.md\n" \
+             "+++ b/docs/changelog/archive/1.7.1.md\n@@ -1 +1 @@\n-a\n+b\n"
+    top = "diff --git a/docs/changelog/1.7.1.md b/docs/changelog/1.7.1.md\n--- a/docs/changelog/1.7.1.md\n" \
+          "+++ b/docs/changelog/1.7.1.md\n@@ -1 +1 @@\n-a\n+b\n"
+    kept = ReleaseApproval.drop_other_notes(nested + top, "release/1.8.0")
+    assert_includes kept, "docs/changelog/archive/1.7.1.md"
+    refute_includes kept, "docs/changelog/1.7.1.md"
   end
 end
 
@@ -1720,9 +1875,10 @@ class ApprovedRuleTest < Minitest::Test
     assert approved?([review("ann")])
   end
 
-  def test_a_bots_approval_of_a_fix_does_not_count
+  # Restored at the owner's decision: an ordinary fix counts any standing approval, a bot's included.
+  def test_a_bots_approval_of_a_fix_counts_as_the_base_rule_always_did
     bot = { "user" => { "login" => "some-app[bot]", "type" => "Bot" }, "state" => "APPROVED" }
-    refute approved?([bot])
+    assert approved?([bot])
   end
 
   def test_a_fix_nobody_approved_is_not_approved
