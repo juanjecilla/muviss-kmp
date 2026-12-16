@@ -402,10 +402,16 @@ module ReleaseApproval
     # again when the head moved while its commits and checks were read: only the head that was judged is approved.
     # Returns true (approvable), false (refused, with the reasons on stderr), or :not_mine (the back-merge workflow owns it:
     # nothing is judged, refused or dismissed).
-    def check(number, expected_sha)
+    # expected_base is what the CLI always passes (the base the listing read); a caller without it judges the head alone.
+    def check(number, expected_sha, expected_base: nil)
       pr = api("repos/#{@repo}/pulls/#{number}")
       unless pr.dig("head", "sha") == expected_sha
         warn "refused: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
+        return false
+      end
+      # The base is part of what is judged: a PR retargeted after the listing is a different PR (review on #1558).
+      if expected_base && pr.dig("base", "ref") != expected_base
+        warn "refused: the base is #{pr.dig('base', 'ref')}, not #{expected_base}; the run for that base judges it"
         return false
       end
       return :not_mine if owned_by_back_merge?(pr, expected_sha)
@@ -416,8 +422,10 @@ module ReleaseApproval
                 when ReleaseApproval::FORWARD_HEAD then forward_reasons(number, pr, slug, expected_sha)
                 else release_reasons(number, pr, slug, expected_sha)
                 end
-      moved = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
+      after = api("repos/#{@repo}/pulls/#{number}")
+      moved = after.dig("head", "sha")
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
+      reasons << "the base moved to #{after.dig('base', 'ref')} during the judgement" if expected_base && after.dig("base", "ref") != expected_base
       reasons.each { |reason| warn "refused: #{reason}" }
       reasons.empty?
     end
@@ -427,13 +435,14 @@ module ReleaseApproval
     # its approval, and a head read once at the start would call it stale. Approvals on the live head stay, except when
     # the judged head IS the live head and was refused (then its own approval goes too). An unreadable live head raises,
     # so nothing is removed on a guess, and a dismissal that fails raises, so the caller fails.
-    def dismiss_approvals(number, approver:, judged:, refused:)
+    # all: true dismisses every approver approval, whatever head it names (a base that changed makes them all stale).
+    def dismiss_approvals(number, approver:, judged:, refused:, all: false)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
       approvals.each do |review|
         live = live_head(number)
-        keep = refused && judged == live ? nil : live
+        keep = all || (refused && judged == live) ? nil : live
         next if keep && review["commit_id"] == keep
 
         @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
@@ -441,6 +450,21 @@ module ReleaseApproval
         dismissed << review.fetch("id")
       end
       dismissed
+    end
+
+    # The approval's last gate, read immediately before it is submitted (the workflow's approve step). Returns :current
+    # when the PR still has the judged head AND base. A base that changed dismisses every approver approval on the PR
+    # first (they were judged against another base); a failed dismissal raises. A head that moved only is left to the
+    # caller, which dismisses the approvals the new head does not stand behind.
+    def target_state(number, judged_head:, judged_base:, approver:)
+      pr = api("repos/#{@repo}/pulls/#{number}")
+      if pr.dig("base", "ref") != judged_base
+        dismiss_approvals(number, approver: approver, judged: judged_head, refused: true, all: true)
+        return :base_moved
+      end
+      return :head_moved unless pr.dig("head", "sha") == judged_head
+
+      :current
     end
 
     # The PR's head as GitHub has it now. Never trusted from a caller or an earlier read.
@@ -724,12 +748,31 @@ if __FILE__ == $PROGRAM_NAME
     puts(owned ? "owned by the back-merge workflow" : "not owned by the back-merge workflow")
     exit(owned ? 0 : 1)
   end
-  unless command == "check" && number && expected&.match?(/\A\h{40}\z/)
-    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA | owned PR_NUMBER HEAD_SHA | dismiss ..."
+  if command == "still"
+    # `still PR HEAD BASE`: the approve step's last read, right before the approval. Exit 0 when the PR still has that
+    # head and base; 1 when only the head moved (the caller dismisses what the new head does not stand behind); 3 when
+    # the base changed (every approver approval on the PR was dismissed first); 2 when it cannot be read or dismissed.
+    base = ARGV[3].to_s
+    unless number&.match?(/\A\d+\z/) && expected&.match?(/\A\h{40}\z/) && base.match?(%r{\A[\w./-]+\z})
+      warn "usage: release_approval.rb still PR_NUMBER HEAD_SHA BASE_REF"
+      exit 2
+    end
+    begin
+      state = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).target_state(number, judged_head: expected, judged_base: base,
+                                                                              approver: ENV.fetch("APPROVER_LOGIN"))
+    rescue StandardError => e
+      warn "could not read ##{number}: #{e.class}"
+      exit 2
+    end
+    puts state
+    exit({ current: 0, head_moved: 1, base_moved: 3 }.fetch(state))
+  end
+  unless command == "check" && number && expected&.match?(/\A\h{40}\z/) && ARGV[3].to_s.match?(%r{\A[\w./-]+\z})
+    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF | owned PR_NUMBER HEAD_SHA | still ... | dismiss ..."
     exit 2
   end
   begin
-    ok = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).check(number, expected)
+    ok = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).check(number, expected, expected_base: ARGV[3])
   rescue ReleaseApproval::CommentFailed => e
     warn e.message
     exit 2

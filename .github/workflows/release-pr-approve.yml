@@ -141,7 +141,7 @@ jobs:
             # An approval for any other head is stale the moment this run starts (the head is the one judged here).
             dismiss "$number" "$HEAD_SHA" clean
             set +e
-            ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" 2> refusals.txt
+            ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" "$base" 2> refusals.txt
             status=$?
             set -e
             # Exit 3 is "not mine" (the same predicate as above, read on this head): no refusal, no dismissal, no comment.
@@ -169,13 +169,24 @@ jobs:
               dismiss "$number" "$HEAD_SHA" refused
               continue
             fi
-            # The approval names only the head that passed: a push during the judgement leaves it unapproved.
-            live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
-            if [ "$live" != "$HEAD_SHA" ]; then
-              dismiss "$number" "$HEAD_SHA" clean
-              echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
-              continue
-            fi
+            # The approval names only the head and the base that passed (#1558): a push or a retarget during the judgement
+            # leaves it unapproved. A base change dismisses every approval the approver holds on this PR, since each was
+            # judged against another base; a head change dismisses the approvals the new head does not stand behind.
+            still=0
+            ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" >/dev/null || still=$?
+            case "$still" in
+              0) ;;
+              1)
+                dismiss "$number" "$HEAD_SHA" clean
+                echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              3)
+                echo "- #$number: its base changed during judging; not approved, and the approver approvals on it are dismissed." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              *)
+                echo "::error::Could not re-read #$number before approving (exit $still); nothing was approved for it."
+                exit 1 ;;
+            esac
             # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
             existing="$(gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
                  --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA) | .id')"

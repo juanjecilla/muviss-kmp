@@ -1026,7 +1026,7 @@ class ApprovalExitStatusTest < Minitest::Test
       File.write(count_file, (reads + 1).to_s)
       moved = ENV["STUB_MOVE"] == "1" && reads >= 1
       puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => "release/1.8.0" },
-                         "base" => { "ref" => "main", "sha" => base }, "user" => { "login" => "someone" },
+                         "base" => { "ref" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? "develop" : "main"), "sha" => base }, "user" => { "login" => "someone" },
                          "draft" => false, "mergeable" => true, "merged_at" => nil)
     elsif path.include?("/compare/")
       puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1)
@@ -1059,11 +1059,11 @@ class ApprovalExitStatusTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
   end
 
-  def run_check(move: false, fail_read: false)
+  def run_check(move: false, fail_read: false, retarget: false)
     env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
             "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_STATE" => @state,
-            "STUB_MOVE" => move ? "1" : "0", "STUB_FAIL" => fail_read ? "1" : "0" }
-    Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA)
+            "STUB_MOVE" => move ? "1" : "0", "STUB_FAIL" => fail_read ? "1" : "0", "STUB_RETARGET" => retarget ? "1" : "0" }
+    Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA, "main")
   end
 
   def test_an_approvable_head_exits_zero
@@ -1077,6 +1077,13 @@ class ApprovalExitStatusTest < Minitest::Test
     assert_equal 1, status.exitstatus, err
     assert_includes err, "the head moved to #{OTHER_SHA}"
     assert_includes out, "not approvable"
+  end
+
+  # A retarget between the listing and the judgement's end is a different PR: refused, not approved (review on #1558).
+  def test_a_retarget_during_the_judgement_exits_one_as_a_refusal
+    _out, err, status = run_check(retarget: true)
+    assert_equal 1, status.exitstatus, err
+    assert_includes err, "the base moved to develop"
   end
 
   def test_an_api_error_exits_two_and_approves_nothing
@@ -1413,5 +1420,120 @@ class RubyFloorTest < Minitest::Test
         refute text.include?(api), "#{File.basename(path)} uses #{api}, which needs Ruby 3.2"
       end
     end
+  end
+end
+
+# The approve step's last gate (#1558, round 5): a PR retargeted after the judgement is a different PR, so its approvals
+# are dismissed before anything is approved. The fake serves the PR (the last read repeats) and records every dismissal.
+class RetargetTest < Minitest::Test
+  REPO = "muviss/app".freeze
+  APPROVER = "muviss-approver[bot]".freeze
+  HEAD = ("a" * 40).freeze
+  OLD = ("b" * 40).freeze
+
+  class Gh
+    attr_reader :dismissed
+
+    def initialize(pulls:, reviews: [], fail_dismissal: false)
+      @pulls = pulls.dup
+      @reviews = reviews
+      @fail_dismissal = fail_dismissal
+      @dismissed = []
+    end
+
+    def call(args)
+      path = args.last
+      if path.end_with?("/dismissals")
+        raise "gh exited 1" if @fail_dismissal
+
+        @dismissed << path[%r{reviews/(\d+)/dismissals}, 1].to_i
+        return "{}"
+      end
+      return JSON.generate(next_pull) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate([@reviews]) if path.end_with?("/reviews")
+
+      raise "no answer for #{path}"
+    end
+
+    def next_pull
+      @pulls.size > 1 ? @pulls.shift : @pulls.first
+    end
+  end
+
+  def pr(head:, base:)
+    { "head" => { "sha" => head }, "base" => { "ref" => base } }
+  end
+
+  def review(id, login, state, commit)
+    { "id" => id, "user" => { "login" => login }, "state" => state, "commit_id" => commit }
+  end
+
+  def state_of(gh, head: HEAD, base: "develop")
+    ReleaseApproval::Cli.new(repo: REPO, runner: gh).target_state(7, judged_head: head, judged_base: base, approver: APPROVER)
+  end
+
+  # A base changed: every approval the approver holds is dismissed, whatever head it names. A person's is left alone.
+  def test_a_retargeted_pr_dismisses_every_approver_approval
+    reviews = [review(1, APPROVER, "APPROVED", HEAD), review(2, APPROVER, "APPROVED", OLD), review(3, "ann", "APPROVED", HEAD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")], reviews: reviews)
+    assert_equal :base_moved, state_of(gh)
+    assert_equal [1, 2], gh.dismissed
+  end
+
+  # The head AND the base moved: the approval on the live head was judged against another base too, so it goes as well.
+  def test_a_retarget_with_a_moved_head_dismisses_the_approval_on_the_live_head_too
+    reviews = [review(1, APPROVER, "APPROVED", HEAD), review(2, APPROVER, "APPROVED", OLD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")], reviews: reviews)
+    assert_equal :base_moved, state_of(gh, head: OLD, base: "develop")
+    assert_equal [1, 2], gh.dismissed
+  end
+
+  # Only the head moved: the caller dismisses what the new head does not stand behind, so nothing is dismissed here.
+  def test_a_head_that_moved_alone_is_left_to_the_caller
+    gh = Gh.new(pulls: [pr(head: OLD, base: "develop")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal :head_moved, state_of(gh)
+    assert_equal [], gh.dismissed
+  end
+
+  def test_an_unchanged_target_is_current_and_dismisses_nothing
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal :current, state_of(gh)
+    assert_equal [], gh.dismissed
+  end
+
+  # The judge is given the base the listing read. A PR already on another base is refused before anything is judged.
+  def test_a_pr_on_another_base_than_the_listing_read_is_refused_before_judging
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")])
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+    result = nil
+    _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop") }
+    refute result
+    assert_includes err, "the base is main, not develop"
+  end
+
+  # A dismissal that fails raises: the approval is not made on top of a stale one.
+  def test_a_failed_dismissal_on_a_retarget_raises
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")], reviews: [review(1, APPROVER, "APPROVED", HEAD)], fail_dismissal: true)
+    assert_raises(RuntimeError) { state_of(gh) }
+  end
+end
+
+# The approve step reads the judged base and runs the still gate before it submits (the workflow's own text).
+class ApproverRetargetOrderTest < Minitest::Test
+  def step_run
+    workflow = YAML.load_file(File.expand_path("../../.github/workflows/release-pr-approve.yml", __dir__))
+    workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []).filter_map { |step| step["run"] } }
+            .find { |run| run.include?("release_approval.rb check") } or flunk "no judge step"
+  end
+
+  def test_the_judge_is_given_the_base_the_listing_read
+    assert_includes step_run, %(release_approval.rb check "$number" "$HEAD_SHA" "$base")
+  end
+
+  def test_the_still_gate_runs_before_the_approval_is_posted
+    text = step_run
+    still = text.index("release_approval.rb still \"$number\" \"$HEAD_SHA\" \"$base\"")
+    assert still, "the approve step must re-read the head and base through the still gate"
+    assert still < text.index("-X POST"), "the gate must run before the approval is posted"
   end
 end
