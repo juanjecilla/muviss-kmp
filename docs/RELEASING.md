@@ -1204,7 +1204,10 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   only, both names present), writes the key to both, and proves the new key with a
   short-lived token sent as a Bearer header to `GET /app`, printing only the App's
   slug and id. `--check-only` verifies without
-  writing. A rotation is not finished until the OLD key is revoked in the App's
+  writing. The App ID is required for a live write: the stored IDs cannot be read back, so a key
+  without the ID cannot be checked against GitHub, and the script refuses to write it. A key the
+  owner cannot prove may still be written with `--pem <new .pem> --unproven`, which states the
+  risk and asks for the word UNPROVEN to be typed; nothing else about it is checked. A rotation is not finished until the OLD key is revoked in the App's
   settings, and the .pem is deleted: the script says so and cannot do either.
   Without the App the workflow fails at its first step and says why; the PR stays open.
 - **Actions is not allowed to approve pull requests, on purpose.** That setting

@@ -1663,8 +1663,36 @@ out="$(run_rot --app-id 42 --pem "$rk/key.pem" --check-only 2>&1)" && rc=0 || rc
 expect_eq "--check-only passes on a good setup" "$rc" "0"
 expect_eq "--check-only writes nothing" "$(ls "$rk/state" | grep -c '^set\.')" "0"
 expect_eq "--check-only says so" "$(grep -c 'check only: nothing was written' <<<"$out")" "1"
-out="$(run_rot --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
-expect_eq "without --app-id the key is stored and not proven" "$(grep -c 'not proven' <<<"$out")" "1"
+# Without --app-id the key is not proven, and a live write is refused: the stored App IDs are write-only, so nothing here can
+# check the key against them. Nothing is written.
+reset_state
+out="$(run_rot --pem "$rk/key.pem" </dev/null 2>&1)" && rc=0 || rc=$?
+expect_eq "a PEM-only live write is refused" "$rc" "1"
+expect_eq "and it says the key is not proven and how to prove it" "$(grep -c 'the key is not proven (no --app-id)' <<<"$out")" "1"
+expect_eq "and nothing is written when the key is not proven" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+# --unproven writes the key after the risk is stated and the word UNPROVEN is typed. The IDs stay as they are.
+reset_state
+out="$(printf 'UNPROVEN\n' | run_rot --pem "$rk/key.pem" --unproven 2>&1)" && rc=0 || rc=$?
+expect_eq "an unproven write with the typed word is accepted" "$rc" "0"
+expect_eq "the unproven write states the risk" "$(grep -c 'UNPROVEN: the new key is not checked against GitHub' <<<"$out")" "1"
+expect_eq "the unproven write stores the key in back-merge" "$(cmp -s "$rk/key.pem" "$rk/state/set.back-merge.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "the unproven write stores the key in release-approval" "$(cmp -s "$rk/key.pem" "$rk/state/set.release-approval.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "the unproven write does not touch the App IDs" "$(ls "$rk/state" | grep -c 'APPROVER_APP_ID')" "0"
+expect_eq "the unproven write says the key is not proven" "$(grep -c 'not proven' <<<"$out")" "1"
+
+# A different word, or none, refuses the unproven write and writes nothing.
+reset_state
+out="$(printf 'yes\n' | run_rot --pem "$rk/key.pem" --unproven 2>&1)" && rc=0 || rc=$?
+expect_eq "an unproven write without the typed word is refused" "$rc" "1"
+expect_eq "and nothing is written without the typed word" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+out="$(run_rot --pem "$rk/key.pem" --unproven </dev/null 2>&1)" && rc=0 || rc=$?
+expect_eq "an unproven write with no input is refused" "$rc" "1"
+
+# --check-only needs neither the flag nor the word: it writes nothing.
+reset_state
+out="$(run_rot --pem "$rk/key.pem" --check-only </dev/null 2>&1)" && rc=0 || rc=$?
+expect_eq "--check-only without --app-id passes and writes nothing" "$rc$(ls "$rk/state" | grep -c '^set\.')" "00"
 out="$(run_rot 2>&1)" && rc=0 || rc=$?
 expect_eq "no --pem is a usage error" "$rc" "2"
 rm -rf "$rk"

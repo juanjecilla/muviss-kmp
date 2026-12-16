@@ -4,7 +4,12 @@
 # release-approval (release-pr-approve.yml). The App is the one owner-setup.sh
 # creates; this only replaces its key, after the new one has been checked.
 #
-#   scripts/release/rotate-approver-key.sh [--app-id N] --pem /path/key.pem [--check-only]
+#   scripts/release/rotate-approver-key.sh --app-id N --pem /path/key.pem [--check-only]
+#   scripts/release/rotate-approver-key.sh --pem /path/key.pem --unproven
+#
+# A key is written only when it is proven to authenticate as the App: --app-id N is required for a live write, and the
+# stored App IDs are write-only, so this script cannot read them back to check a key against. Without --app-id the
+# script refuses. --unproven writes the key anyway, after stating the risk and reading the words UNPROVEN typed on stdin.
 #
 # Before anything is written, the key must parse as an RSA private key, and each
 # environment must allow exactly the develop branch and hold both secret names.
@@ -20,18 +25,20 @@ APPROVER_ENVS=(back-merge release-approval)
 APPROVER_BRANCH=develop
 
 usage() {
-  echo "usage: rotate-approver-key.sh [--app-id N] --pem /path/key.pem [--check-only]" >&2
+  echo "usage: rotate-approver-key.sh --app-id N --pem /path/key.pem [--check-only] | --pem /path/key.pem --unproven" >&2
   exit 2
 }
 
 app_id=""
 pem=""
 check_only=0
+unproven=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --app-id) app_id="${2:-}"; shift 2 ;;
     --pem) pem="${2:-}"; shift 2 ;;
     --check-only) check_only=1; shift ;;
+    --unproven) unproven=1; shift ;;
     -h | --help) usage ;;
     *) usage ;;
   esac
@@ -107,6 +114,20 @@ if [ -n "$app_id" ]; then
   )" || { echo "refused: the new key did not authenticate as app $app_id" >&2; exit 1; }
   echo "proof: the new key authenticates as $app"
 else
+  # Not proven: a live write needs --unproven and the typed word. A check-only run writes nothing, so it needs neither.
+  if [ "$check_only" -ne 1 ]; then
+    if [ "$unproven" -ne 1 ]; then
+      echo "refused: the key is not proven (no --app-id), so it is not written. Pass --app-id N to prove it against GitHub," >&2
+      echo "or pass --unproven to write it anyway, which leaves a key GitHub may not accept in place of a working one." >&2
+      exit 1
+    fi
+    echo "UNPROVEN: the new key is not checked against GitHub, and APPROVER_APP_ID is left as it is." >&2
+    echo "If the key does not authenticate, the approval consumers stop until a working key is written." >&2
+    printf 'Type UNPROVEN to write the key to both environments: ' >&2
+    confirm=""
+    IFS= read -r confirm || confirm=""
+    [ "$confirm" = "UNPROVEN" ] || { echo "refused: not confirmed; nothing was written" >&2; exit 1; }
+  fi
   echo "no --app-id: the key is not proven, and APPROVER_APP_ID is left as it is"
 fi
 
