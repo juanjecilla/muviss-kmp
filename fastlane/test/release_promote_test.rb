@@ -1321,6 +1321,31 @@ class ReleasePromotionTest < Minitest::Test
     refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
   end
 
+  # The retire workflow's dry run (DRY_RUN=true): every check runs, and what it would do is printed. Nothing is saved or closed.
+  def test_a_dry_run_retire_saves_and_closes_nothing_and_says_what_it_would_do
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    before = issue_for("1.8.0")["body"]
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: false, out: @out, ios: @ios).retire("1.8.0", "1.9.0")
+    assert_includes @out.string, "dry run: 1.8.0 would be retired in favour of 1.9.0"
+    assert_equal before, issue_for("1.8.0")["body"], "the marker is not saved"
+    refute issue_for("1.8.0")["closed"], "the issue is not closed"
+    assert_empty @github.calls.select { |kind, *| %i[close_issue save].include?(kind) }, "no write reaches GitHub"
+  end
+
+  def test_a_dry_run_retire_still_refuses_what_an_apply_would_refuse
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) do
+      ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                           apply: false, out: @out, ios: @ios).retire("1.8.0", "1.8.1")
+    end
+    assert_match(/superseded, not retired/, error.message)
+  end
+
   # Retire review (#1572): an iOS-only override reaches production without a Play date, so the iOS track is checked too.
   def test_retire_refuses_a_version_whose_ios_track_has_begun_production
     @github.issues.clear

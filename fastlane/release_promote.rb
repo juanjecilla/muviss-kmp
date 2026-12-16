@@ -333,6 +333,12 @@ class ReleasePromotion
     if fresh_ios && fresh_ios["stage"] != ReleaseStages::DONE && (fresh_ios["rc_tag"] || fresh_ios["testflight_rc"] || ios_still_ramping?(fresh))
       raise "#{version}'s iOS track took an upload while it was being retired; nothing was retired"
     end
+    # A dry run (DRY_RUN=true in retire-release.yml) runs every check above and stops here: nothing is saved or closed.
+    unless @apply
+      @out.puts("dry run: #{version} would be retired in favour of #{by}: its marker would record #{by}, and its issue would " \
+                "close. Nothing was saved or closed.")
+      return
+    end
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
     # Another session may have written its own replacement after ours: the write has no precondition (#1589). The issue
     # is closed only with the replacement the marker records now, and not at all when that is not ours.
@@ -1190,7 +1196,9 @@ if __FILE__ == $PROGRAM_NAME
     # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
     promotion = ReleasePromotion.new(github: github, git: ReleasePromotionAdapters::Git.new,
                                      play: ReleasePromotionAdapters::Play.new(ENV.to_h.select { |k, _| %w[PLAY_SERVICE_ACCOUNT_JSON PLAY_RELEASE_STATUS].include?(k) }),
-                                     sentry: nil, today: Date.today, apply: true,
+                                     sentry: nil, today: Date.today,
+                                     # Only retire has a dry run (DRY_RUN=true); the other commands always act.
+                                     apply: command != "retire" || ENV["DRY_RUN"] != "true",
                                      out: ReleasePromotion::CAPTURED_ANSWERS.include?(command) ? $stderr : $stdout,
                                      ios: ReleasePromotionAdapters::AppStore.new(ENV.to_h))
     case command

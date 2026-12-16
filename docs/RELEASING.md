@@ -949,6 +949,15 @@ Two checks read the retirement afterwards, and they answer differently when the 
   marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
   again. A version with no release issue is not retired. No permission is added for either check.
 
+**Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
+repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
+from the default branch with `version` and `by` (both X.Y.Z). `dry_run` is ticked by default: that run checks everything
+the command checks and prints what it would do in the job summary; it saves and closes nothing. To retire, dispatch again
+with `dry_run` unticked and approve the `production` environment deployment, as for a production promotion. Set
+`ios_never_built` only when TestFlight truly lists no build for the version's release candidates; the command refuses
+otherwise, and says why. The apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
+ramp change rather than editing production beside it. The workflow's only write is the release issue (`issues: write`).
+
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
 

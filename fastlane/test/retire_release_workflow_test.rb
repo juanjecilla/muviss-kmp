@@ -1,0 +1,104 @@
+require "minitest/autorun"
+require "yaml"
+
+# The manual retire workflow (#1571, #1582): its trigger, inputs, permissions, the Play serialisation group, the production
+# gate on the apply job, the pinned actions, and the secrets it reads, which must be ones release-promote already reads.
+class RetireReleaseWorkflowTest < Minitest::Test
+  REPO = File.expand_path("../..", __dir__)
+
+  def workflow(name)
+    YAML.load_file(File.join(REPO, ".github/workflows", name))
+  end
+
+  def retire
+    @retire ||= workflow("retire-release.yml")
+  end
+
+  def trigger
+    retire["on"] || retire[true]
+  end
+
+  def job(name)
+    retire.fetch("jobs").fetch(name)
+  end
+
+  def test_the_only_trigger_is_a_manual_dispatch
+    assert_equal %w[workflow_dispatch], trigger.keys
+  end
+
+  def test_the_inputs_are_version_by_ios_never_built_and_dry_run
+    inputs = trigger.fetch("workflow_dispatch").fetch("inputs")
+    assert_equal %w[by dry_run ios_never_built version], inputs.keys.sort
+    assert inputs["version"]["required"], "version is required"
+    assert inputs["by"]["required"], "by is required"
+    assert_equal "boolean", inputs["ios_never_built"]["type"]
+    assert_equal false, inputs["ios_never_built"]["default"]
+    assert_match(/truly lists no build/, inputs["ios_never_built"]["description"])
+    assert_equal "boolean", inputs["dry_run"]["type"]
+    assert_equal true, inputs["dry_run"]["default"], "a dispatch is a dry run until dry_run is unticked"
+  end
+
+  def test_the_workflow_grants_only_contents_read_and_the_apply_job_issues_write
+    assert_equal({ "contents" => "read" }, retire["permissions"])
+    assert_equal({ "contents" => "read", "issues" => "write" }, job("retire")["permissions"],
+                 "the retire command edits and closes the release issue, and nothing more")
+    assert_equal({ "contents" => "read", "issues" => "read" }, job("retire-dry-run")["permissions"],
+                 "the dry run only reads the issue")
+  end
+
+  def test_both_jobs_share_the_play_promote_group_and_never_cancel
+    %w[retire-dry-run retire].each do |name|
+      concurrency = job(name).fetch("concurrency")
+      assert_equal "play-promote", concurrency["group"], "#{name} takes the group every Play writer takes (#1582)"
+      assert_equal false, concurrency["cancel-in-progress"], "#{name} never cancels a run queued behind it"
+    end
+  end
+
+  def test_the_apply_job_waits_for_the_production_environment_and_the_dry_run_does_not
+    assert_equal "production", job("retire")["environment"]
+    refute job("retire-dry-run").key?("environment"), "the dry run needs no approval: it changes nothing"
+    assert_equal "${{ !inputs.dry_run }}", job("retire")["if"]
+    assert_equal "${{ inputs.dry_run }}", job("retire-dry-run")["if"]
+  end
+
+  def test_every_action_is_pinned_to_a_full_commit_sha
+    retire.fetch("jobs").each_value do |j|
+      j.fetch("steps").each do |step|
+        next unless step["uses"]
+        assert_match(/@[0-9a-f]{40}\z/, step["uses"], "#{step['uses']} is pinned to a full sha")
+      end
+    end
+  end
+
+  def test_the_secrets_read_are_ones_release_promote_already_reads
+    promote = workflow("release-promote.yml").fetch("jobs").fetch("promote").fetch("steps")
+    known = promote.flat_map { |s| (s["env"] || {}).values }.grep(/secrets\./).uniq
+    used = retire.fetch("jobs").values.flat_map { |j| j.fetch("steps") }.flat_map { |s| (s["env"] || {}).values }
+                 .grep(/secrets\./).uniq
+    assert_empty used - known, "retire reads only secrets the promote job already reads"
+    refute_includes used, "${{ secrets.RELEASE_APP_PRIVATE_KEY }}", "no App key: the command needs no App token"
+    refute_includes used, "${{ secrets.RELEASE_APP_ID }}", "no App id: the command needs no App token"
+  end
+
+  def test_the_run_steps_print_no_secret_and_write_the_summary_from_the_command_log
+    retire.fetch("jobs").each_value do |j|
+      j.fetch("steps").each do |step|
+        next unless step["run"]
+        refute_match(/echo\s+.*secrets\./, step["run"], "no step echoes a secret")
+        refute_match(/set -x/, step["run"], "no step traces its commands")
+      end
+    end
+    run = job("retire")["steps"].find { |s| s["name"] == "Retire the version" }.fetch("run")
+    assert_match(/ruby fastlane\/release_promote\.rb "\$\{ARGS\[@\]\}"/, run)
+    assert_match(/ARGS=\(retire "\$VERSION" "\$BY"\)/, run)
+    assert_match(/--ios-never-built/, run)
+    assert_match(/GITHUB_STEP_SUMMARY/, run)
+  end
+
+  def test_the_dry_run_sets_dry_run_true_and_the_apply_job_sets_it_false
+    dry = job("retire-dry-run")["steps"].find { |s| s["name"] == "Print what the retirement would do" }
+    assert_equal "true", dry.dig("env", "DRY_RUN")
+    apply = job("retire")["steps"].find { |s| s["name"] == "Retire the version" }
+    assert_equal "false", apply.dig("env", "DRY_RUN")
+  end
+end
