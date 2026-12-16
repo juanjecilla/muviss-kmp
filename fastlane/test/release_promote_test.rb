@@ -1411,6 +1411,93 @@ class ReleasePromotionTest < Minitest::Test
     shell.define_singleton_method(:capture, original) if original
   end
 
+  # The real App Store Connect adapter over a scripted transport: /v1/apps answers one app, /v1/builds answers what each
+  # test gives. No network and no key: the token source is a fixed string.
+  class ScriptedAsc
+    attr_reader :paths
+
+    def initialize(builds_status:, builds_body:)
+      @builds_status = builds_status
+      @builds_body = builds_body
+      @paths = []
+    end
+
+    def call(_method, uri, _token, _body)
+      @paths << uri.path
+      case uri.path
+      when "/v1/apps" then [200, JSON.generate("data" => [{ "id" => "app1" }])]
+      when "/v1/builds" then [@builds_status, @builds_body]
+      else raise "unexpected #{uri.path}"
+      end
+    end
+  end
+
+  def stale_track_with_a_remote_rc
+    stale_ios_track
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+  end
+
+  def retire_against_asc(status:, body:, ios_never_built:)
+    env = { "APP_STORE_CONNECT_KEY_ID" => "k", "APP_STORE_CONNECT_ISSUER_ID" => "i", "APP_STORE_CONNECT_KEY_P8" => "p" }
+    ios = ReleasePromotionAdapters::AppStore.new(env, transport: ScriptedAsc.new(builds_status: status, builds_body: body),
+                                                      token_source: -> { "token" })
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: true, out: @out, ios: ios).retire("1.8.0", "1.8.1", ios_never_built: ios_never_built)
+  end
+
+  # A failed build-list lookup is never "no build", so the acknowledgement cannot retire past it (CodeRabbit, #1572 r6).
+  def test_a_404_on_the_build_list_refuses_even_with_the_acknowledgement
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 404, body: "", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_503_on_the_build_list_refuses_even_with_the_acknowledgement
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 503, body: "", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_successful_empty_build_list_with_the_acknowledgement_retires
+    stale_track_with_a_remote_rc
+    retire_against_asc(status: 200, body: JSON.generate("data" => []), ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_successful_empty_build_list_without_the_acknowledgement_refuses
+    stale_track_with_a_remote_rc
+    assert_raises(RuntimeError) { retire_against_asc(status: 200, body: JSON.generate("data" => []), ios_never_built: false) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_listed_build_refuses_with_the_acknowledgement
+    stale_track_with_a_remote_rc
+    listed = JSON.generate("data" => [{ "id" => "b1", "type" => "builds" }])
+    assert_raises(RuntimeError) { retire_against_asc(status: 200, body: listed, ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_200_without_a_data_list_is_a_failed_lookup_not_an_empty_one
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 200, body: "{}", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_strict_build_list_raises_on_a_404_where_the_ios_run_reads_none
+    transport = ->(_method, uri, _token, _body) { uri.path == "/v1/builds" ? [404, ""] : [200, "{}"] }
+    client = AppStoreConnect::Client.new(key_id: "k", issuer_id: "i", key_pem: "p", transport: transport, token_source: -> { "t" })
+    error = assert_raises(AppStoreConnect::Error) { client.build_ids("app1", "1.8.0", 1_080_001) }
+    assert_match(/HTTP 404/, error.message)
+  end
+
+  # The iOS run keeps the reading it has always had: a 404 on the build lookup is nil there, and the client's strict
+  # read is only for retirement. Pinned so that changing one does not silently change the other.
+  def test_the_ios_run_build_lookup_still_reads_a_404_as_no_build
+    transport = ->(_method, uri, _token, _body) { uri.path == "/v1/builds" ? [404, ""] : [200, JSON.generate("data" => [{ "id" => "app1" }])] }
+    client = AppStoreConnect::Client.new(key_id: "k", issuer_id: "i", key_pem: "p", transport: transport, token_source: -> { "t" })
+    assert_nil client.build_id("app1", "1.8.0", 1_080_001)
+  end
+
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
   def test_retire_refuses_when_testflight_cannot_be_read
     @github.issues.clear

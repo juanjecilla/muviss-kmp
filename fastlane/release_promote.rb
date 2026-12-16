@@ -1025,19 +1025,32 @@ module ReleasePromotionAdapters
     KEYS = { key_id: "APP_STORE_CONNECT_KEY_ID", issuer_id: "APP_STORE_CONNECT_ISSUER_ID",
              key_pem: "APP_STORE_CONNECT_KEY_P8" }.freeze
 
-    def initialize(env)
+    # transport and token_source exist for the tests, which drive this adapter over a scripted answer; production uses the
+    # real HTTP transport and the key.
+    def initialize(env, transport: nil, token_source: nil)
       @env = env
+      @transport = transport
+      @token_source = token_source
     end
 
+    # Whether TestFlight lists a build of this version and code, in any processing state. The lookups are strict: a
+    # failed answer (a 404 included) raises, and only a successful empty list is "no build".
     def build_listed?(version, code)
       missing = KEYS.values.select { |name| @env[name].to_s.empty? }
       raise "the App Store Connect key is not set (#{missing.join(', ')}): TestFlight cannot be checked" unless missing.empty?
 
-      client = AppStoreConnect::Client.new(**KEYS.to_h { |arg, name| [arg, @env.fetch(name)] })
-      app = client.app_id(BUNDLE_ID)
+      client = AppStoreConnect::Client.new(**connection)
+      app = client.app_id(BUNDLE_ID, strict: true)
       raise "App Store Connect has no app for #{BUNDLE_ID}; TestFlight cannot be checked" unless app
 
-      !client.build_id(app, version, code).nil?
+      !client.build_ids(app, version, code).empty?
+    end
+
+    def connection
+      args = KEYS.to_h { |arg, name| [arg, @env.fetch(name)] }
+      args[:transport] = @transport if @transport
+      args[:token_source] = @token_source if @token_source
+      args
     end
   end
 
