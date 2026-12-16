@@ -936,7 +936,9 @@ Its table, rules, lanes and the owner runbook are in section 9 ("9.4 The staged 
 It refuses while the TestFlight lists a build for one of the version's release candidates and the iOS track has no record
 of it, and a version cut before the iOS track is checked the same way (a build with no marker is an upload, not an empty
 track). It refuses a version whose production has begun, and it closes the release issue only with the replacement the
-marker records.
+marker records. A retirement the marker already records is finished by a rerun naming that replacement or the live
+release its chain resolves to (a replacement that retired after the first close failed); the marker keeps the replacement
+it recorded. A new retirement naming a replacement that is already retired is refused.
 
 Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
 

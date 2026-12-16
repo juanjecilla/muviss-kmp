@@ -1736,6 +1736,47 @@ class ReleasePromotionTest < Minitest::Test
     assert issue_for("1.8.0")["closed"]
   end
 
+  # The sequence from review of #1572 (round 10): the close fails after the save, the recorded replacement then retires
+  # into a newer release, and the rerun names either the recorded replacement or that release. Both must close the issue,
+  # and the marker must stay coherent: it keeps the replacement it recorded, which the newer release succeeds.
+  def retire_then_replacement_retires
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    add_version("1.10.0", "internal")
+    @play.newest_codes = { "production" => 1_070_103 }
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    refute issue_for("1.8.0")["closed"], "the first close failed"
+    retire("1.9.0", "1.10.0")
+    assert_equal "1.9.0", state_of("1.8.0")["retired_in"]
+  end
+
+  def test_a_failed_close_is_finished_when_retried_with_the_recorded_replacement_after_it_retires
+    retire_then_replacement_retires
+    retire("1.8.0", "1.9.0")
+    assert issue_for("1.8.0")["closed"], "the retry with the recorded replacement closes the issue"
+    assert_equal "1.9.0", state_of("1.8.0")["retired_in"], "the marker keeps the replacement it recorded"
+    assert_equal "done", state_of("1.8.0")["stage"]
+  end
+
+  def test_a_failed_close_is_finished_when_retried_with_the_live_release_the_replacement_retired_into
+    retire_then_replacement_retires
+    retire("1.8.0", "1.10.0")
+    assert issue_for("1.8.0")["closed"], "the retry with the live release closes the issue"
+    assert_equal "1.9.0", state_of("1.8.0")["retired_in"], "the marker stays coherent with the chain it recorded"
+    assert_equal "done", state_of("1.8.0")["stage"]
+  end
+
+  # A NEW retirement naming an already-retired replacement is still refused: only a recorded retirement is finished.
+  def test_a_new_retirement_naming_a_retired_replacement_is_still_refused
+    retire_then_replacement_retires
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.1", "1.9.0") }
+    assert_match(/was retired in favour of 1\.10\.0/, error.message)
+    refute issue_for("1.8.1")["closed"]
+  end
+
   def test_a_version_below_production_retires_once_production_is_read
     @github.issues.clear
     add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")

@@ -283,8 +283,8 @@ class ReleasePromotion
     # A retirement already recorded for this version by this release is being finished (the save landed, the close did
     # not): production may have moved past the version since, and that must not stop the recovery. Only a new
     # retirement asks production, which is why the production check follows this one.
-    recorded = state["stage"] == ReleaseStages::DONE && state["retired_in"] == by
-    unless recorded
+    recovering = recovery_of?(state, by)
+    unless recovering
       # The marker alone cannot prove production never began: a Play promotion can succeed and its marker save fail,
       # leaving the version in beta. Play is asked what is on production (fail closed if it cannot be read).
       newest = @play.newest("production")
@@ -296,8 +296,8 @@ class ReleasePromotion
 
     if state["stage"] == ReleaseStages::DONE
       # Idempotent: a rerun after the save finishes the close if the first one failed, and says nothing new otherwise.
-      return @out.puts("#{version} is already retired in #{state['retired_in']}; nothing to retire") if state["retired_in"] == by && issue["state"].to_s.casecmp?("closed")
-      raise "#{version} is #{state['stage']}, not a version still in internal or beta: retire applies only to those" unless state["retired_in"] == by
+      return @out.puts("#{version} is already retired in #{state['retired_in']}; nothing to retire") if recovering && issue["state"].to_s.casecmp?("closed")
+      raise "#{version} is #{state['stage']}, not a version still in internal or beta: retire applies only to those" unless recovering
     else
       raise "#{version} is in #{state['stage']}, not internal or beta: retire applies only to those" unless [ReleaseStages::INTERNAL, ReleaseStages::BETA].include?(state["stage"])
     end
@@ -305,8 +305,12 @@ class ReleasePromotion
     raise "no release issue for #{by}: the retire cannot say where #{version}'s changes ship" unless find(by).first
     # The replacement must be a live release. One the train already retired ships nothing, so the changes would point at a
     # version the guarded promotion refuses (review on #1572, round 9). Recorded retirements are followed to the live one.
-    live = live_release_for(by)
-    raise "#{by} was retired in favour of #{live}: retire names #{live}, the live release, not #{by}; nothing was retired" unless live == by
+    # A recorded retirement being finished is not a new one: its replacement may have retired since (into a newer release),
+    # so the recovery accepts the replacement the marker records or the live release that its chain resolves to.
+    unless recovering
+      live = live_release_for(by)
+      raise "#{by} was retired in favour of #{live}: retire names #{live}, the live release, not #{by}; nothing was retired" unless live == by
+    end
 
     state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
     # A dormant iOS track (internal, nothing uploaded, not in flight) ends with the release. The iOS run selects only its
@@ -335,8 +339,23 @@ class ReleasePromotion
     _issue, recorded = find(version)
     recorded_by = recorded && recorded["retired_in"]
     raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
-          "nothing was closed" unless recorded_by == by
+          "nothing was closed" unless recorded_by == by || recovery_of?(recorded, by)
     @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+  end
+
+  # Whether the marker already records a retirement that this command finishes: the version is DONE with a replacement,
+  # and the replacement named now is that replacement or the live release its chain resolves to. A new retirement, one
+  # the marker does not record, is judged on its own (its replacement must be live: #1572 round 9).
+  def recovery_of?(state, by)
+    return false unless state && state["stage"] == ReleaseStages::DONE && state["retired_in"]
+
+    recorded = state["retired_in"]
+    return true if recorded == by
+
+    live_release_for(by) == live_release_for(recorded)
+  rescue RuntimeError
+    # A chain that cannot be read is not the one recorded: the caller's own refusal names the mismatch.
+    false
   end
 
   # Whether the retire command ended this version's iOS track. The RC workflow asks before its TestFlight upload, so a
