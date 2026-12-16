@@ -86,6 +86,7 @@ module ReleaseGates
         reasons << "the beta track's newest build is not #{facts[:rc_tag]} (versionCode #{facts[:rc_code]}): production promotes from beta"
       end
     end
+    reasons << "the beta track could not be read" if facts[:check_beta] && facts[:beta_has_rc].nil?
     reasons << "Sentry: #{facts[:sentry]}" if facts[:sentry]
     Array(facts[:others_in_beta]).each do |other|
       reasons << "#{other} is still on the beta track; it moves to production first"
@@ -449,6 +450,13 @@ class ReleasePromotion
     facts[:ci_green] = safe("CI") { head && @github.checks_green?(head) } if head
     facts[:rc_code] = safe("version code") { @git.version_code(rc) }
     facts[:sentry] = facts[:rc_code] ? sentry_hold(version, facts[:rc_code]) : nil
+    # Only the RC workflow records a candidate's track (record-track), so a candidate uploaded to beta by hand
+    # (play-promote upload) reads as not on beta. Ask Play before the beta step promotes it again: a second upload
+    # of the same versionCode is a conflict, not a no-op.
+    if step == :beta && facts[:rc_code] && facts[:rc_track] != "beta"
+      facts[:check_beta] = true
+      facts[:beta_has_rc] = safe("beta track") { @play.carries?("beta", facts[:rc_code]) }
+    end
     # Production promotes from the beta track, so it must carry this RC before
     # anything is merged (#349): checked after the merge, a mismatch would
     # leave main released and Play not.
@@ -534,7 +542,7 @@ class ReleasePromotion
       # A candidate that went straight to beta (a fix RC on a version whose stage is
       # still internal, or a release cut to beta by hand) is already where this step
       # puts it: the step is a no-op, and the beta week starts when it arrived.
-      already = facts[:rc_track] == "beta"
+      already = facts[:rc_track] == "beta" || facts[:beta_has_rc] == true
       unless already
         problem = act("promote #{rc} to open beta") { @play.promote_to_beta(facts[:rc_code]) }
         return [problem, state] if problem
