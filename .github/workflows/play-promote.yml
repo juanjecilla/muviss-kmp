@@ -53,29 +53,46 @@ jobs:
   # Manual actions that change Google Play's production track wait for the `production` environment's required
   # reviewers (#1545). The approval is a job of its own, with no concurrency group, so a run waiting for it holds
   # nothing: halt and resume and the daily ramp keep running. The work job below needs it, and takes the group.
+  # It needs the snapshot, so the production baseline is read before the approver is asked (#1563). Its output names the
+  # snapshot attempt it was approved against; the work job refuses a snapshot taken on another attempt.
   approve-production:
     if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
+    needs: snapshot-production
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: production
     permissions:
       contents: read
+    outputs:
+      snapshot_attempt: ${{ steps.approved.outputs.snapshot_attempt }}
     steps:
       - name: Production approved
-        run: echo "The production environment approved this run."
+        id: approved
+        env:
+          SNAPSHOT_ATTEMPT: ${{ needs.snapshot-production.outputs.attempt }}
+        run: |
+          echo "snapshot_attempt=$SNAPSHOT_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "The production environment approved this run."
 
   # The state production had at dispatch, read before the approval is asked for (#1562). It has no environment, so it
   # runs at once and reads only: the work job compares production with this after the approval, and refuses a change
   # that a halt or a replacement made meanwhile (fastlane/production_guard.rb). The snapshot is read with the same
   # read-only credential the work job uses.
+  # The snapshot opens a Play edit, and Play invalidates an open edit of the same account when another opens. So it takes
+  # the play-promote group the halt, resume and ramp edits take (#1563). Not cancel-in-progress: a halt queued behind it
+  # must not be cancelled. It holds the group only for its read, never while the approver is asked.
   snapshot-production:
     if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
     permissions:
       contents: read
     outputs:
       state: ${{ steps.snapshot.outputs.state }}
+      attempt: ${{ steps.snapshot.outputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,9 +107,11 @@ jobs:
         id: snapshot
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bundle exec fastlane android production_state out:"$RUNNER_TEMP/before.json"
           echo "state=$(tr -d '\n' < "$RUNNER_TEMP/before.json")" >> "$GITHUB_OUTPUT"
+          echo "attempt=$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   # The production change. Shares the play-promote group with halt, resume and the daily ramp (the same staged
   # release, one edit at a time), and never waits on the approval itself.
@@ -120,6 +139,19 @@ jobs:
         uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           bundler-cache: true
+
+      # The approval was given against the snapshot of its own attempt. A rerun of failed jobs retries the snapshot without
+      # the approval, so a snapshot from a later attempt is a different baseline: the change is refused, and a fresh run
+      # needs a fresh approval (#1563).
+      - name: Check the approval and the snapshot are from the same attempt
+        env:
+          APPROVED_ATTEMPT: ${{ needs.approve-production.outputs.snapshot_attempt }}
+          SNAPSHOT_ATTEMPT: ${{ needs.snapshot-production.outputs.attempt }}
+        run: |
+          if [ -z "$APPROVED_ATTEMPT" ] || [ "$APPROVED_ATTEMPT" != "$SNAPSHOT_ATTEMPT" ]; then
+            echo "::error::The approval was given against another snapshot attempt than this one. Start a new run to approve it again." >&2
+            exit 1
+          fi
 
       # After the approval: refuse the change if the staged release was halted, or production was replaced, since the
       # dispatch (#1562). The snapshot is what the approver was shown; the check runs before anything is changed.

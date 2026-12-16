@@ -502,7 +502,8 @@ class HotfixPathTest < Minitest::Test
     jobs = workflow("play-promote.yml")["jobs"]
     snap = jobs.fetch("snapshot-production")
     refute snap.key?("environment"), "the snapshot runs before the approval, so it must not wait on the environment"
-    refute snap.key?("concurrency"), "a read holds no group"
+    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, snap["concurrency"],
+                 "the snapshot opens a Play edit, so it takes the group the other edits take (#1563)")
     assert_equal({ "contents" => "read" }, snap["permissions"])
     assert_equal snap["if"], jobs.fetch("promote-production")["if"]
     assert_equal "${{ steps.snapshot.outputs.state }}", snap.dig("outputs", "state")
@@ -579,6 +580,36 @@ class HotfixPathTest < Minitest::Test
     gate = workflow("play-promote.yml").dig("jobs", "approve-production")
     refute gate.key?("concurrency"), "a run waiting for the approval must not hold play-promote"
     assert_equal({ "contents" => "read" }, gate["permissions"])
+  end
+
+  # #1563 (outside diff): the approver is asked only after the production baseline is read, and the approval carries the
+  # snapshot attempt it was given against, so the work job can refuse a snapshot from another attempt.
+  def test_the_gate_waits_for_the_snapshot_and_names_the_attempt_it_approved
+    gate = workflow("play-promote.yml").dig("jobs", "approve-production")
+    assert_equal "snapshot-production", gate["needs"]
+    assert_equal "${{ steps.approved.outputs.snapshot_attempt }}", gate.dig("outputs", "snapshot_attempt")
+    approved = steps(gate).find { |s| s["id"] == "approved" }
+    assert_equal "${{ needs.snapshot-production.outputs.attempt }}", approved.dig("env", "SNAPSHOT_ATTEMPT")
+    assert_includes approved["run"], "snapshot_attempt=$SNAPSHOT_ATTEMPT"
+  end
+
+  def test_the_snapshot_publishes_the_attempt_it_ran_on
+    snap = workflow("play-promote.yml").dig("jobs", "snapshot-production")
+    assert_equal "${{ steps.snapshot.outputs.attempt }}", snap.dig("outputs", "attempt")
+    assert_equal "${{ github.run_attempt }}", steps(snap).find { |s| s["id"] == "snapshot" }.dig("env", "RUN_ATTEMPT")
+  end
+
+  # The work job refuses a change whose approval was given against another attempt's snapshot, before the recheck runs.
+  def test_the_work_job_refuses_an_approval_given_for_another_snapshot_attempt
+    steps = steps(workflow("play-promote.yml").dig("jobs", "promote-production"))
+    check = steps.index { |s| s["name"] == "Check the approval and the snapshot are from the same attempt" }
+    recheck = steps.index { |s| s["name"] == "Recheck production since the dispatch" }
+    refute_nil check
+    assert check < recheck, "the attempt check must run before the recheck"
+    env = steps[check]["env"]
+    assert_equal "${{ needs.approve-production.outputs.snapshot_attempt }}", env["APPROVED_ATTEMPT"]
+    assert_equal "${{ needs.snapshot-production.outputs.attempt }}", env["SNAPSHOT_ATTEMPT"]
+    assert_includes steps[check]["run"], '[ -z "$APPROVED_ATTEMPT" ] || [ "$APPROVED_ATTEMPT" != "$SNAPSHOT_ATTEMPT" ]'
   end
 
   def test_both_work_jobs_have_identical_permissions_and_runner

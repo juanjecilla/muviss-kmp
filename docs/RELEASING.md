@@ -371,6 +371,14 @@ state. Halt and resume are not rechecked: they are not gated, and the work job h
 `play-promote` group from the recheck to its end, so a halt cannot land between the
 check and the change.
 
+The snapshot takes the `play-promote` group for its read (#1563): it opens a Play edit,
+and Play invalidates an open edit of the same account when another opens. It is not
+cancelled by a halt queued behind it. The approver is asked only after the snapshot
+(`approve-production` needs it), and the approval records the snapshot attempt it was
+given against. A rerun of failed jobs retries the snapshot but not the approval, so the
+work job refuses a snapshot from another attempt: a run whose snapshot was retried needs
+a fresh approval.
+
 ### Staged releases (ADR 0030)
 
 | When | Stage | What happens |
