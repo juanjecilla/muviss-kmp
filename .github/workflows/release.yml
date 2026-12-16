@@ -132,6 +132,23 @@ jobs:
         with:
           bundler-cache: true
 
+      # This job replays a candidate tagged earlier: its branch may be gone, and a retirement recorded after the tag
+      # would otherwise reach production unchecked (#1572). Fail CLOSED: a marker that cannot be read stops the
+      # promotion, a retired version stops it, and rerunning the job asks again. No permission is added (issues: write
+      # already covers the read). Both promote paths below come after this step.
+      - name: Refuse to promote a retired version
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          RETIRED="$(ruby fastlane/release_promote.rb retired "$VERSION")"
+          if [ "$RETIRED" = true ]; then
+            echo "::error::$VERSION was retired: its changes ship in a newer release. Nothing is promoted."
+            exit 1
+          fi
+
       - name: Promote the beta RC to production (20%)
         if: ${{ !startsWith(github.head_ref, 'hotfix/') }}
         env:

@@ -611,6 +611,83 @@ The branch needs this change before its next candidate: a branch cut earlier
 keeps the old `release-rc.yml`, which still uploads to internal. Merge the change
 into `hotfix/X.Y.Z` (a PR into that branch) so the next candidate is built with it.
 
+### Release PR approval (#1521)
+
+A release or hotfix PR into `main` is approved by the approver App, not by the
+release App (which authored it and cannot approve it), when every commit on it is
+one of two things:
+
+- a fix merged into the branch through an **approved** PR (its base is the
+  branch, and it has an approving review);
+- a **bot notes commit**: authored by `github-actions[bot]` or the release App,
+  touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
+  or `CHANGELOG.md` for that branch's own version, and nothing else.
+
+Anything else is refused, and the job summary names the commit. Approval is for
+the head SHA only, so a new push is judged again; GitHub still requires the
+checks before a merge. `release-pr-approve.yml` runs the judgement
+(`fastlane/release_approval.rb check`) once a CI or PR guards run completes, for
+the open release PRs whose head is that commit, and approves a PR only when the
+judgement passes on that head. It runs through `workflow_run`, so GitHub takes
+its definition, and the script it checks out, from the default branch (`develop`),
+never from a pull request. The `release-approval` environment's key is released
+only to that branch (owner step 1). A head that moves during the judgement is not
+approved, and a head that is still running its checks is judged again when the
+last of those checks completes. Until the workflow and the script are on
+`develop`, nothing is approved and the PR stays with a person.
+
+**Who approves what.** The approver App approves each PR below when its rule
+passes, on the head SHA, and a new push (a `synchronize`) is judged again. GitHub
+still requires the checks before any merge. The release App never approves its own PR.
+
+| PR | Opened by | Approved when | Refused |
+|---|---|---|---|
+| `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
+| a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
+
+Each fix PR's review standing is each reviewer's last decisive review: an approval
+that a later request for changes overturned does not count, and a later comment does
+not erase an approval. A refusal is a successful run with the reasons in the job
+summary, and a head that moved during the judgement is one of those refusals: the
+run succeeds, approves nothing, and the run for the new head judges it. A judgement
+that could not be made (an API error) fails the job and approves nothing.
+
+Back-merge and forward PRs are not judged by this rule yet (see the follow-up PR for
+the approval rules). Until it lands, the bash rules below decide them as before.
+A forward into `release/*` that a forward bot approved and merged is a merged, approved
+fix, so a release PR that carries it passes this rule (the merge commit names that PR).
+
+The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto.yml`
+(a clean cherry-pick) decide back-merge and forward PRs. They are to be consolidated
+into this rule in the follow-up PR.
+
+**Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
+head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
+`scripts/release/owner-setup.sh` creates it that way. `require_last_push_approval` stays
+off. Develop and the release/hotfix ruleset are unchanged (develop's stale dismissal stays
+off, #986). The owner set the flag on the existing main ruleset by hand; the script only
+creates a missing ruleset, so a fresh setup gets it from the script. The approver App
+then re-approves each safe head on the run for it, so a push to a release PR costs one
+approval round, not a person's review.
+
+This workflow adds a second, in-repository invalidation for the same PR, which covers
+the gap GitHub cannot: a run that refuses, holds or moves on a head dismisses every
+approval the approver holds on the PR, and before judging, every approval for an earlier
+head is dismissed. A dismissal that fails fails the job, so a stale approval is never left
+standing silently. The approver's token already has the pull-request write it needs to
+approve, so no permission is added. Until the run for the new head completes (CI first,
+then this workflow), the ruleset's dismissal is what removes the old approval.
+
+**Owner steps** (not done by this change):
+1. Create the `release-approval` environment, and give it the existing approver
+   App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same
+   secrets `back-merge` uses, restricted to this environment. Its deployment
+   branch rule must allow only `develop` (the default branch): a pull request's
+   branch then cannot reach the key.
+2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
+   its notes commits are recognised as bot commits.
+3. Let the change reach `develop` (the default branch): the workflow and the script run from there.
+
 ### A release branch conflicts with main
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
@@ -874,6 +951,28 @@ same fix; it is not a sign that the release is wrong.
 
 iOS walks the same three stages as Play, one week apart, on the same RC binary (ADR 0033).
 Its table, rules, lanes and the owner runbook are in section 9 ("9.4 The staged train for iOS").
+
+### Retiring a version (#1572)
+
+`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`.
+It refuses while the TestFlight lists a build for one of the version's release candidates and the iOS track has no record
+of it, and a version cut before the iOS track is checked the same way (a build with no marker is an upload, not an empty
+track). It refuses a version whose production has begun, and it closes the release issue only with the replacement the
+marker records. A retirement the marker already records is finished by a rerun naming that replacement or the live
+release its chain resolves to (a replacement that retired after the first close failed); the marker keeps the replacement
+it recorded. A new retirement naming a replacement that is already retired is refused.
+
+Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
+
+- **The RC workflow's iOS upload** asks `ios-retired` before it uploads. A retired version is not uploaded again. A marker
+  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
+- **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
+  a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
+  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
+  again. A version with no release issue is not retired. No permission is added for either check.
+
+Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
+(`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
 
 ### Release notes
 
