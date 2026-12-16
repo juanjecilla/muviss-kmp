@@ -169,14 +169,20 @@ class ReleaseApprovalTest < Minitest::Test
   class FakeGh
     attr_reader :calls
 
-    def initialize(answers)
+    # diffs: the text served to a diff read (Accept: application/vnd.github.diff), by path.
+    def initialize(answers, diffs = {})
       @answers = answers
+      @diffs = diffs
       @calls = []
     end
 
     def call(args)
       @calls << args
       path = args.last
+      if args.any? { |arg| arg.to_s.include?("application/vnd.github.diff") }
+        return @diffs.fetch(path) { raise "no diff for #{path}" }
+      end
+
       value = @answers.fetch(path) { raise "no answer for #{path}" }
       JSON.generate(value)
     end
@@ -739,7 +745,9 @@ class ReleaseApprovalTest < Minitest::Test
   # An original that merged without an owner or CodeRabbit approval is refused through the CLI, the workflow's path.
 
   def test_a_forward_of_an_unapproved_original_is_refused_through_the_cli
-    gh = FakeGh.new(forward_answers(reviews: []))
+    diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH,
+              "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => "" }
+    gh = FakeGh.new(forward_answers(reviews: []), diffs)
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
     reasons = cli.send(:forward_reasons, 1535, forward_pr_json, APP, HEAD)
     assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"], reasons
@@ -773,8 +781,8 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   def forward_answers(reviews:)
-    merge = ("e" * 40)
-    parent = ("f" * 40)
+    merge = ORIG_MERGE
+    parent = ORIG_PARENT
     {
       "repos/#{REPO}/pulls/1535" => forward_pr_json,
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }] },
@@ -783,8 +791,113 @@ class ReleaseApprovalTest < Minitest::Test
                                       "user" => { "login" => "someone" }, "merged_at" => "t", "merge_commit_sha" => merge },
       "repos/#{REPO}/pulls/1534/reviews" => [reviews],
       "repos/#{REPO}/commits/#{merge}" => { "parents" => [{ "sha" => parent }] },
-      "repos/#{REPO}/compare/#{parent}...#{merge}" => "",
     }
+  end
+
+  # --- renames across versions, and a forward's own approval (CodeRabbit round 3 on #1558) ---------
+
+  CROSS_RENAME = "diff --git a/docs/changelog/1.7.1.md b/docs/changelog/1.8.0.md\nsimilarity index 100%\n" \
+                 "rename from docs/changelog/1.7.1.md\nrename to docs/changelog/1.8.0.md\n".freeze
+  OWN_RENAME = "diff --git a/fastlane/release-notes/v1.8.0/en-US.txt b/fastlane/release-notes/v1.8.0/en-GB.txt\n" \
+               "similarity index 100%\nrename from fastlane/release-notes/v1.8.0/en-US.txt\n" \
+               "rename to fastlane/release-notes/v1.8.0/en-GB.txt\n".freeze
+
+  def test_a_rename_of_another_versions_notes_into_a_release_is_refused_with_its_reason
+    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
+    reasons = forward_reasons(to_release, original(), fwd: FORWARD_PATCH, orig_patch: ORIGINAL_PATCH + CROSS_RENAME)
+    assert_equal 1, reasons.size
+    assert_match(/renames release notes across versions/, reasons.first)
+  end
+
+  def test_a_rename_inside_the_release_version_is_compared_as_any_other_change
+    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
+    assert_equal [], forward_reasons(to_release, original(), fwd: OWN_RENAME, orig_patch: OWN_RENAME)
+    assert_equal ["the forward is not the same change as #1534"],
+                 forward_reasons(to_release, original(), fwd: FORWARD_PATCH, orig_patch: OWN_RENAME)
+  end
+
+  def test_a_rename_is_compared_on_develop_where_the_notes_are_kept
+    assert_equal [], forward_reasons(forward(), original(), fwd: CROSS_RENAME, orig_patch: CROSS_RENAME)
+  end
+
+  # The approver App's own approval of a forward into release/*: the narrow exception, through the CLI path a release
+  # PR is judged on. Every other approval stays refused.
+
+  APPROVER = "muviss-approver[bot]".freeze
+  FWD_HEAD = ("f" * 40).freeze
+  FWD_BASE = ("9" * 40).freeze
+  ORIG_MERGE = ("e" * 40).freeze
+  ORIG_PARENT = ("c" * 40).freeze
+
+  def approver_review(state, commit, login: APPROVER, type: "Bot")
+    { "user" => { "login" => login, "type" => type }, "state" => state, "commit_id" => commit }
+  end
+
+  def release_judgement_answers(approver_reviews:, original_reviews: [review("muviss", "APPROVED")])
+    forward_pr = { "number" => 1535, "head" => { "ref" => "forward/pr-1534-to-release-1.8.0", "sha" => FWD_HEAD },
+                   "base" => { "ref" => "release/1.8.0", "sha" => FWD_BASE }, "user" => { "login" => "#{APP}[bot]" },
+                   "draft" => false, "merged_at" => "t" }
+    {
+      "repos/#{REPO}/pulls/9" => { "head" => { "sha" => HEAD, "ref" => "release/1.8.0" },
+                                   "base" => { "ref" => "main", "sha" => BASE_SHA }, "user" => { "login" => "someone" },
+                                   "draft" => false, "mergeable" => true, "merged_at" => nil },
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => [{ "sha" => "c1", "author" => { "login" => "#{APP}[bot]" } }],
+                                                         "total_commits" => 1 },
+      "repos/#{REPO}/commits/c1/files?per_page=100" => [[{ "filename" => "fastlane/Fastfile" }]],
+      "repos/#{REPO}/commits/c1/pulls" => [[forward_pr]],
+      "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
+      "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/commits/#{FWD_HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }] },
+      "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => { "login" => "someone" },
+                                      "merged_at" => "t", "merge_commit_sha" => ORIG_MERGE },
+      "repos/#{REPO}/pulls/1534/reviews" => [original_reviews],
+      "repos/#{REPO}/commits/#{ORIG_MERGE}" => { "parents" => [{ "sha" => ORIG_PARENT }] },
+    }
+  end
+
+  def release_judgement_diffs
+    { "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => FORWARD_PATCH,
+      "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+  end
+
+  def release_judged?(answers, diffs: release_judgement_diffs, approver: APPROVER)
+    gh = FakeGh.new(answers, diffs)
+    ENV["RELEASE_APP_SLUG"] = APP
+    ENV["APPROVER_LOGIN"] = approver
+    ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("9", HEAD)
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+    ENV.delete("APPROVER_LOGIN")
+  end
+
+  def test_the_approver_apps_approval_on_a_clean_forward_head_counts_for_the_release_rule
+    assert release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)]))
+  end
+
+  def test_an_approval_on_an_older_forward_head_does_not_count
+    refute release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", OLD)]))
+  end
+
+  def test_a_dismissed_approver_approval_does_not_count
+    reviews = [approver_review("APPROVED", FWD_HEAD), approver_review("DISMISSED", FWD_HEAD)]
+    refute release_judged?(release_judgement_answers(approver_reviews: reviews))
+  end
+
+  def test_another_bots_approval_on_the_forward_does_not_count
+    other = approver_review("APPROVED", FWD_HEAD, login: "dependabot[bot]")
+    refute release_judged?(release_judgement_answers(approver_reviews: [other]))
+    as_user = approver_review("APPROVED", FWD_HEAD, type: "User")
+    refute release_judged?(release_judgement_answers(approver_reviews: [as_user]))
+  end
+
+  def test_no_approver_identity_configured_counts_no_forward_approval
+    refute release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)]), approver: "")
+  end
+
+  def test_a_forward_whose_original_is_not_owner_approved_does_not_count
+    answers = release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)], original_reviews: [])
+    refute release_judged?(answers)
   end
 
   def test_a_merge_of_an_approved_forward_into_the_release_branch_is_approvable

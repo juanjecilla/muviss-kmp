@@ -175,6 +175,23 @@ module ReleaseApproval
     end.join
   end
 
+  # A rename or copy that moves notes of one version into another, or into code (or the reverse), on a release line. The
+  # producer resets only the other version's side, and the patch text does not carry the destination's content for a
+  # pure rename, so the forward cannot be compared line for line. Refused, not guessed. A rename whose sides are all
+  # other versions' notes is dropped whole, as drop_other_notes does.
+  def cross_version_rename?(patch, target)
+    return false unless target.to_s.start_with?("release/")
+
+    want = target.to_s.delete_prefix("release/")
+    patch.to_s.split(/(?=^diff --git )/).any? do |block|
+      next false unless block.lines.any? { |line| line.start_with?("rename from ", "copy from ") }
+
+      paths = block.lines.first.to_s.chomp.match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures.to_a
+      others = paths.map { |path| (version = notes_version(path)) && version != want }
+      others.any? && !others.all?
+    end
+  end
+
   # A binary change is named by its "Binary files" or "GIT binary patch" line, which carries no content identity on a
   # comparison against another base. Two different images would then read the same, so a binary change is never
   # judged the same as another.
@@ -255,6 +272,8 @@ module ReleaseApproval
     return ["original ##{match[1]} has no standing approval from the owner or CodeRabbit"] if original[:trusted].to_i.zero?
     return ["original ##{match[1]} has a standing approval from someone other than the owner or CodeRabbit"] if original[:other].to_i.positive?
     # The original is compared as it lands on this target: the other versions' notes are not part of the forward.
+    return ["the original renames release notes across versions, which the forward's patch cannot be compared with: a person judges it"] \
+      if cross_version_rename?(original_patch, pr[:base_ref])
     original_change = drop_other_notes(original_patch, pr[:base_ref])
     return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_change)
 
@@ -395,15 +414,20 @@ module ReleaseApproval
     end
 
     def forward_reasons(number, pr, slug, sha)
+      reasons = forward_judgement(number, pr, slug, sha)
+      comment_empty_forward(number) if reasons.include?(ReleaseApproval::EMPTY_FORWARD)
+      reasons
+    end
+
+    # The forward rule on the head sha, with no side effect (forward_reasons adds the empty-forward comment).
+    def forward_judgement(number, pr, slug, sha)
       facts = pr_facts(number, pr, sha)
       original_number = ReleaseApproval.original_number(facts[:head_ref])
       original, original_patch = original_number ? original_judgement(original_number) : [nil, ""]
-      reasons = ReleaseApproval.forward_refusals(
+      ReleaseApproval.forward_refusals(
         pr: facts, original: original, checks: head_checks(sha), release_app_slug: slug,
         forward_patch: raw(compare_path(facts[:base_sha], sha)), original_patch: original_patch
       )
-      comment_empty_forward(number) if reasons.include?(ReleaseApproval::EMPTY_FORWARD)
-      reasons
     end
 
     def owner
@@ -512,7 +536,31 @@ module ReleaseApproval
       trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
                       merged: !pr["merged_at"].nil?,
-                      approved: trusted.positive? && other.zero?)
+                      approved: (trusted.positive? && other.zero?) || app_forward_approved?(pr, reviews))
+    end
+
+    # The narrow exception for a forward's own approval (#1558 round 3). A forward into release/* is approved by the
+    # approver App, not by the owner or CodeRabbit, and the release rule must count that approval, or the release PR's
+    # forward commits are refused and a person must judge a change the rules already passed. Nothing else is trusted:
+    #   - the PR is the release App's forward/pr-N-to-release-X into release/X, and N's original stands as the
+    #     owner's or CodeRabbit's fix (judged again below);
+    #   - the approver's own last decisive review, by its exact login as a Bot, is an APPROVED one on the PR's head
+    #     (a dismissal or a changes request after it voids it, and another bot's approval never counts);
+    #   - the forward is judged again now against that head, with the forward rule: the review text is never the evidence.
+    # APPROVER_LOGIN is the approver token's own identity (the workflow's app-slug), so no other bot is named.
+    def app_forward_approved?(pr, reviews)
+      approver = ENV["APPROVER_LOGIN"].to_s
+      slug = ENV["RELEASE_APP_SLUG"]
+      return false if approver.empty? || slug.to_s.empty?
+      return false unless ReleaseApproval.original_number(pr.dig("head", "ref").to_s) && pr.dig("base", "ref").to_s.start_with?("release/")
+      return false unless ReleaseApproval.app_author?(pr.dig("user", "login"), slug)
+
+      head = pr.dig("head", "sha").to_s
+      last = reviews.select { |r| r.dig("user", "login") == approver && ReleaseApproval::DECISIVE_REVIEWS.include?(r["state"]) }.last
+      return false unless last && last["state"] == "APPROVED" && last["commit_id"] == head && last.dig("user", "type") == "Bot"
+
+      # A merged forward was mergeable when it merged; GitHub may no longer report that, so it is not re-read.
+      forward_judgement(pr.fetch("number"), pr.merge("mergeable" => true), slug, head).empty?
     end
 
     # Lists are paginated and slurped into one array of pages, then flattened; a
