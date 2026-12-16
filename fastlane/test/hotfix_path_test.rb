@@ -245,7 +245,7 @@ class HotfixPathTest < Minitest::Test
     assert_includes run, 'dismiss "$number" "$HEAD_SHA" "$base_sha" refused'
     assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
-    assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha -->" gh api --paginate'
+    assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate'
   end
 
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for

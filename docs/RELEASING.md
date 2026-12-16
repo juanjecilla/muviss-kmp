@@ -676,13 +676,20 @@ binary file is refused, because a binary diff does not show its content. A heade
 path is read the way git writes it: a non-ASCII or special name arrives C-quoted with
 octal escapes, and both forms name the same bytes.
 
-The approval is bound to the PR's head **and** base commit as the listing read them. Each approval names the base commit it
-was judged against in its body (a marker the approve step writes), and an approval counts as current only when its commit is
-the live head and its named base is the live base commit. A refusal dismisses the approval on the refused head and any
-approval judged against another base; a base change dismisses every approval that does not match the live target, and an
-approval that names no base is dismissed too, so the run that judged the live target approves it again. The judge refuses
-a PR whose base commit changed before or during the judgement, and the approve step reads both again right before it
-submits (`release_approval.rb still`). The re-read is the last gate: a retarget between it and the submission is the window
+The approval is bound to the PR's head **and** base as the listing read them: the base commit and the base branch name. Each
+approval names both in its body (a marker the approve step writes), and an approval counts as current only when its commit is
+the live head and its named base commit and branch name are the live ones. A refusal dismisses the approval on the refused
+head and any approval judged against another base; a base change dismisses every approval that does not match the live target,
+and an approval that names no base, or names a commit without a branch, is dismissed too, so the run that judged the live
+target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
+approvals do not stand. The judge refuses a PR whose base commit or branch changed before or during the judgement, and the
+approve step reads both again right before it submits (`release_approval.rb still`).
+
+Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
+and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
+
+A fix counts any standing approval from a person, so an owner's approval does not stop a second collaborator's from counting.
+A forward's original is held to the owner or CodeRabbit with no other approver, as before. A bot's approval counts for neither. The re-read is the last gate: a retarget between it and the submission is the window
 that remains (#1599).
 
 **Which workflow owns which PR (#1558).** Two workflows act on a back-merge into develop,

@@ -190,7 +190,7 @@ jobs:
                 exit 1 ;;
             esac
             # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
-            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha -->" gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
+            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
                  --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA and (.body | contains(env.BASE_MARKER))) | .id')"
             if [ -n "$existing" ]; then
               echo "#$number is already approved on $HEAD_SHA"
@@ -198,5 +198,5 @@ jobs:
             fi
             gh api -X POST "repos/$GH_REPO/pulls/$number/reviews" \
               -f commit_id="$HEAD_SHA" -f event=APPROVE \
-              -f body="Approved by the release-approval rule for this PR (#1521). <!-- release-approval: base=$base_sha -->"
+              -f body="Approved by the release-approval rule for this PR (#1521). <!-- release-approval: base=$base_sha ref=$base -->"
           done <<<"$prs"
