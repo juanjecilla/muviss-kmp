@@ -197,6 +197,57 @@ class HotfixPathTest < Minitest::Test
     assert_operator promote.index('google_play_track_version_codes(track: "production"'), :<, promote.index("plan = PlayTarget.promotion_plan(")
   end
 
+  # The approver's key is an environment secret. The workflow that reaches it is trusted only if no pull request
+  # can change what runs: a workflow_run runs the definition from the default branch, and the environment allows
+  # that branch alone (#1532, CodeRabbit round 1). These tests pin that shape.
+  def test_the_release_pr_approver_runs_only_from_a_completed_check_on_the_default_branch
+    wf = workflow("release-pr-approve.yml")
+    on_events = wf[true] || wf["on"]
+    assert_equal %w[workflow_run], on_events.keys, "no pull_request trigger: a PR must not run this job"
+    assert_equal ["CI", "PR guards"], on_events["workflow_run"]["workflows"]
+    assert_equal ["completed"], on_events["workflow_run"]["types"]
+    assert_equal({ "contents" => "read" }, wf["permissions"])
+  end
+
+  def test_the_approver_job_is_gated_to_its_environment_and_to_same_repository_heads
+    job = workflow("release-pr-approve.yml").dig("jobs", "approve")
+    assert_equal "release-approval", job["environment"]
+    assert_equal "github.event.workflow_run.head_repository.full_name == github.repository", job["if"]
+    assert_equal({ "contents" => "read", "pull-requests" => "read" }, job["permissions"])
+  end
+
+  def test_the_approver_checks_out_the_default_branch_and_never_the_pr
+    job = workflow("release-pr-approve.yml").dig("jobs", "approve")
+    checkout = steps(job).find { |st| st["uses"].to_s.start_with?("actions/checkout") }
+    assert_equal "${{ github.event.repository.default_branch }}", checkout["with"]["ref"]
+    text = YAML.dump(job)
+    refute_includes text, "github.event.pull_request", "nothing in the job reads the PR event"
+  end
+
+  def test_the_approver_judges_and_approves_only_the_head_it_checked_and_only_release_shapes
+    job = workflow("release-pr-approve.yml").dig("jobs", "approve")
+    run = step_named(steps(job), "Judge and approve the release PRs on this head")["run"]
+    assert_includes run, "ruby fastlane/release_approval.rb check"
+    assert_includes run, 'main:release/*|main:hotfix/*)'
+    assert_includes run, 'check "$number" "$HEAD_SHA"'
+    assert_includes run, 'commit_id="$HEAD_SHA" -f event=APPROVE'
+    env = step_named(steps(job), "Judge and approve the release PRs on this head")["env"]
+    assert_equal "${{ github.event.workflow_run.head_sha }}", env["HEAD_SHA"]
+    assert_equal "${{ steps.approver.outputs.token }}", env["GH_TOKEN"]
+    # The head is re-read before the judgement and again before the approval: a push in between is not approved.
+    assert_operator run.index('"$live" != "$HEAD_SHA"'), :<, run.index("ruby fastlane/release_approval.rb check")
+    assert_operator run.rindex('"$live" != "$HEAD_SHA"'), :>, run.index("ruby fastlane/release_approval.rb check")
+    assert_operator run.rindex('"$live" != "$HEAD_SHA"'), :<, run.index('commit_id="$HEAD_SHA"')
+    # #1521 invalidation: stale approvals go before judging, every approval goes on a refusal, a hold or a moved head,
+    # and a failed dismissal fails the job (the dismiss helper exits 1).
+    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3"'
+    assert_operator run.index('dismiss "$number" "$HEAD_SHA" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'dismiss "$number" "$HEAD_SHA" refused'
+    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
+    # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
+    assert_includes run, 'existing="$(gh api --paginate'
+  end
+
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for
   # it, and the finalize after a change must use what Play lists then, not the candidate's code.
   def test_the_upload_lane_writes_no_supersede_under_validate_only_and_reads_production_after_the_change
