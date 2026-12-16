@@ -868,6 +868,9 @@ checks the beta track before it waits, so the missed promotion fails early.
     RC run from the branch head. A push made with `GITHUB_TOKEN` starts no RC run (the
     header of `release-rc.yml` says so), and a commit whose message quotes a skip marker
     starts no push or pull request run at all.
+    If the line's version is already tagged, that push fails the RC tag job and builds
+    no candidate. A person deletes the leftover branch, and the fix ships in a new
+    version, as under "Not present".
   - Not present: the forward opens (a code conflict still opens it, for a person), and
     the merged forward is a push to the release branch, so it is a new RC on that
     line's own track. Unless that line's version is already tagged: a release branch
