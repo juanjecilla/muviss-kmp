@@ -871,7 +871,7 @@ checks the beta track before it waits, so the missed promotion fails early.
     If the line's version is already tagged, that push fails the RC tag job and builds
     no candidate. A person deletes the leftover branch, and the fix ships in a new
     version, as under "Not present".
-  - Not present: the forward opens (a code conflict still opens it, for a person), and
+  - Not present: the forward opens unless its cherry-pick comes out empty (below), and
     the merged forward is a push to the release branch, so it is a new RC on that
     line's own track. Unless that line's version is already tagged: a release branch
     can outlive its shipping, because its delete is best-effort (`release.yml`
@@ -880,6 +880,14 @@ checks the beta track before it waits, so the missed promotion fails early.
     no pre-release exists and the fix reaches only that branch. The fix ships in a
     new version; a person deletes the leftover branch so later forwards stop
     targeting it.
+  - Not present, but the cherry-pick is empty: the presence check compares blobs, so
+    a later commit on the target that edited the same file reads as not present, yet
+    the pick can still come out empty because the target already holds the change.
+    Then the forward opens no PR, pushes nothing and starts no RC; it logs
+    `already there, skipped`. Check the line's candidate for the fix, as under
+    "Present": when the candidate's commit contains the fix, that RC is the carrier.
+    When it lacks the fix, push a new commit with no skip marker, using the release
+    App's token, as described there.
   - Scope: this is checked on the fix commit's paths only. A line can differ on
     other files for unrelated reasons and still be present for this fix.
 - **The marker is written by several workflows.** The release RC job's TestFlight
