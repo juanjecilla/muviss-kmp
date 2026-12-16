@@ -2,6 +2,10 @@ require "minitest/autorun"
 require "date"
 require "json"
 require "stringio"
+require "open3"
+require "rbconfig"
+require "tmpdir"
+require "yaml"
 require_relative "../release_promote"
 
 # Fakes for the four adapters. Each records what it was asked; a value set to
@@ -1539,6 +1543,70 @@ class ReleasePromotionTest < Minitest::Test
     refute promotion_for_test.ios_retired_answer("1.8.0")
   end
 
+  # Review on #1572, round 8. A version cut before the iOS track has no track, so the RC workflow's upload leaves no
+  # marker: the TestFlight build is the only record. Retirement checks TestFlight for such a version too.
+  def pre_ios_beta(version = "1.8.0")
+    @github.issues.clear
+    add_version(version, "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "internal", "ios" => nil)
+  end
+
+  def test_retire_refuses_a_pre_ios_version_whose_build_testflight_lists
+    pre_ios_beta
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = { 1_080_001 => true }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/is on TestFlight/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  def test_retire_refuses_a_pre_ios_version_with_an_rc_and_no_build_unless_the_operator_says_ios_never_built
+    pre_ios_beta
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    assert_match(/--ios-never-built/, assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }.message)
+    refute issue_for("1.8.0")["closed"]
+
+    retire("1.8.0", "1.8.1", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  # The retirement of a pre-iOS version ends on the top-level marker only: no iOS track is created for it.
+  def test_retire_of_a_pre_ios_version_creates_no_ios_track
+    pre_ios_beta
+    retire("1.8.0", "1.8.1")
+    assert_nil ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
+  end
+
+  # The RC workflow's question for a pre-iOS version: its top-level retirement answers true, so the upload is skipped.
+  def test_ios_retired_is_true_for_a_pre_ios_version_retire_ended
+    pre_ios_beta
+    refute promotion_for_test.ios_retired_answer("1.8.0")
+    retire("1.8.0", "1.8.1")
+    assert promotion_for_test.ios_retired_answer("1.8.0")
+  end
+
+  # The production job's question at the promote boundary: a retired version is refused, an active one is not.
+  def test_retired_is_true_once_retire_has_ended_the_version
+    pre_ios_beta
+    refute promotion_for_test.retired?("1.8.0")
+    retire("1.8.0", "1.8.1")
+    assert promotion_for_test.retired?("1.8.0")
+  end
+
+  def test_retired_is_false_for_a_version_with_no_release_issue
+    refute promotion_for_test.retired?("9.9.9")
+  end
+
+  # Fails closed: a marker that cannot be read is not answered false, because a retired version must not be promoted.
+  def test_retired_raises_for_an_unreadable_marker_so_nothing_is_promoted
+    @github.issues.clear
+    @github.issues << { "number" => 9, "title" => ReleaseStages.title("1.8.0"), "body" => "<!-- muviss-release: {broken -->" }
+    assert_raises(RuntimeError) { promotion_for_test.retired?("1.8.0") }
+  end
+
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
   def test_retire_refuses_when_testflight_cannot_be_read
     @github.issues.clear
@@ -2002,5 +2070,68 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :done, outcome.status
     assert_equal "beta", state_of("1.1.0")["stage"]
     refute(@play.calls.any? { |c| c.is_a?(Integer) }, "the recorded beta candidate is not promoted again")
+  end
+end
+
+# The workflows read release_promote.rb's stdout into variables and GITHUB_OUTPUT (review on #1572). Pinned against the
+# workflows themselves: a command a workflow captures must be on the list, and nothing else may be.
+class CapturedAnswersTest < Minitest::Test
+  WORKFLOWS = Dir[File.expand_path("../../.github/workflows/*.yml", __dir__)].freeze
+
+  def test_the_commands_the_workflows_capture_are_exactly_the_captured_answers
+    captured = WORKFLOWS.flat_map { |path| File.read(path).scan(/\$\(ruby fastlane\/release_promote\.rb (\S+)/).flatten }
+    refute_empty captured
+    assert_equal captured.uniq.sort, ReleasePromotion::CAPTURED_ANSWERS.sort
+  end
+end
+
+# The workflow's own answer, run as a process with a gh on the PATH (the real CLI, stdout as the workflow reads it).
+class RetirementAnswerProcessTest < Minitest::Test
+  SCRIPT = File.expand_path("../release_promote.rb", __dir__)
+  BROKEN_MARKER = { "number" => 5, "title" => "Release 1.8.0", "body" => "<!-- muviss-release: {\"version\":\"1.8.0\",} -->", "state" => "open" }.freeze
+
+  # A gh that lists one release issue whose marker is malformed: the warning the CLI prints for it must not reach stdout.
+  def run_cli(*args)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "listing.json"), "#{JSON.generate(BROKEN_MARKER)}\n")
+      File.write(File.join(dir, "gh"), "#!/bin/sh\ncat \"#{dir}/listing.json\"\n")
+      File.chmod(0o755, File.join(dir, "gh"))
+      env = { "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "GH_REPO" => "muviss/app", "GH_TOKEN" => "test-token" }
+      Open3.capture3(env, RbConfig.ruby, SCRIPT, *args)
+    end
+  end
+
+  # The workflow assigns the answer to GITHUB_OUTPUT, so stdout is exactly the answer and nothing else.
+  def test_ios_retired_stdout_is_exactly_the_boolean_and_the_warning_goes_to_stderr
+    out, err, status = run_cli("ios-retired", "1.8.0")
+    assert status.success?, err
+    assert_equal "false\n", out
+    assert_includes err, "not valid JSON"
+  end
+
+  # Unreadable is a failed step for the production job: its stdout is empty and its exit status is nonzero.
+  def test_retired_fails_closed_with_empty_stdout_when_the_marker_cannot_be_read
+    out, err, status = run_cli("retired", "1.8.0")
+    refute status.success?
+    assert_equal "", out
+    assert_includes err, "cannot be read"
+  end
+end
+
+# The production job checks retirement before either promote path, and fails closed (review on #1572, body).
+class ProductionRetirementPinTest < Minitest::Test
+  def steps
+    YAML.load_file(File.expand_path("../../.github/workflows/release.yml", __dir__)).fetch("jobs").fetch("promote").fetch("steps")
+  end
+
+  def test_the_retirement_check_runs_before_either_promote_step
+    names = steps.map { |step| step["name"].to_s }
+    check = names.index("Refuse to promote a retired version")
+    assert check, "the production job must check retirement"
+    assert check < names.index("Promote the beta RC to production (20%)")
+    assert check < names.index("Promote the hotfix candidate straight to production")
+    run = steps[check]["run"]
+    assert_includes run, "release_promote.rb retired"
+    assert_includes run, "set -euo pipefail"
   end
 end

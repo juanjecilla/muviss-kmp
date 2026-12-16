@@ -141,6 +141,12 @@ end
 class ReleasePromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
 
+  # Commands whose stdout a workflow captures into a variable (`$(ruby ...)`) and writes to GITHUB_OUTPUT or a gate. Their
+  # stdout is the answer alone: every diagnostic goes to stderr. A diagnostic on stdout (a warning about a malformed
+  # marker, say) reached GITHUB_OUTPUT as a second line and broke the output file (review on #1572). The test pins this
+  # list against the workflows.
+  CAPTURED_ANSWERS = %w[rc-track ios-retired retired].freeze
+
   def initialize(github:, git:, play:, sentry:, today:, apply:, out: $stdout, ios: nil)
     @github = github
     @git = git
@@ -302,7 +308,10 @@ class ReleasePromotion
     # internal and beta tracks, so an unmarked one would be picked again and hold on a closed issue. DONE is the marker
     # the iOS code already treats as ended (ios_still_ramping? and IosPromotion's live records).
     ios = ReleaseStages.ios_of(state)
-    confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) if ios && ios["stage"] != ReleaseStages::DONE
+    # A version with no iOS track (cut before ADR 0033) is checked too: the RC workflow's iOS job uploads its candidates
+    # whether or not a track exists, and record-testflight writes nothing without one, so TestFlight is the only record
+    # of such an upload (review on #1572). Only a version that has a track gets the track's marker written below.
+    confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) unless ios && ios["stage"] == ReleaseStages::DONE
     state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
       if ios && ios["stage"] != ReleaseStages::DONE
     # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
@@ -330,11 +339,34 @@ class ReleasePromotion
   # then goes on as it did before this check, so a marker that cannot be read cannot stall iOS (and Play is not asked).
   def ios_retired_answer(version)
     _issue, state = find(version)
-    ios = state && ReleaseStages.ios_of(state)
-    ios ? ios["stage"] == ReleaseStages::DONE && !ios["retired_in"].nil? : false
+    return false unless state
+
+    ios = ReleaseStages.ios_of(state)
+    return ios["stage"] == ReleaseStages::DONE && !ios["retired_in"].nil? if ios
+
+    # No iOS track (cut before ADR 0033): retire recorded the retirement on the top-level marker and created no track,
+    # so that marker is the answer. Without it the next branch push would upload to a closed version (review on #1572).
+    retired_marker?(state)
   rescue StandardError => e
     warn "::notice::the iOS retirement of #{version} cannot be read (#{e.class}); the upload goes on as before"
     false
+  end
+
+  # Whether retire ended this version, asked at the production promote boundary (release.yml's promote job): the job
+  # replays a candidate that was tagged earlier, so a retirement recorded after the tag must stop it here. This fails
+  # CLOSED, unlike ios_retired_answer: a retired version must not reach production, and a release issue whose marker
+  # cannot be read raises, which stops the step; rerunning the job asks again. A version with no release issue is not
+  # retired, since retire needs an issue to have happened.
+  def retired?(version)
+    issue, state = find(version)
+    return false unless issue
+    raise "#{version}'s release marker cannot be read; nothing is promoted" unless state
+
+    retired_marker?(state)
+  end
+
+  def retired_marker?(state)
+    state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
   end
 
   # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
@@ -1105,13 +1137,14 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "mark-superseding", "finalize-superseded"
-    # rc-track prints its answer on stdout for $(...): everything else goes to stderr.
+  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "retired", "mark-superseding", "finalize-superseded"
+    # The captured answers (ReleasePromotion::CAPTURED_ANSWERS) print their answer on stdout for $(...): all diagnostics
+    # go to stderr there, and everything else goes to stdout.
     # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
     promotion = ReleasePromotion.new(github: github, git: ReleasePromotionAdapters::Git.new,
                                      play: ReleasePromotionAdapters::Play.new(ENV.to_h.select { |k, _| %w[PLAY_SERVICE_ACCOUNT_JSON PLAY_RELEASE_STATUS].include?(k) }),
                                      sentry: nil, today: Date.today, apply: true,
-                                     out: command == "rc-track" ? $stderr : $stdout,
+                                     out: ReleasePromotion::CAPTURED_ANSWERS.include?(command) ? $stderr : $stdout,
                                      ios: ReleasePromotionAdapters::AppStore.new(ENV.to_h))
     case command
     when "complete" then promotion.complete(args.fetch(0))
@@ -1119,6 +1152,7 @@ if __FILE__ == $PROGRAM_NAME
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
     when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"))
     when "ios-retired" then puts(promotion.ios_retired_answer(args.fetch(0)) ? "true" : "false")
+    when "retired" then puts(promotion.retired?(args.fetch(0)) ? "true" : "false")
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
     when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0, "").split(",").reject(&:empty?))
     when "record-rc" then promotion.record_rc(args.fetch(0))
