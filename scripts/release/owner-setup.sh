@@ -9,6 +9,7 @@
 #
 # Usage:  scripts/release/owner-setup.sh          # walk every step
 #         scripts/release/owner-setup.sh --list   # show status only
+#         scripts/release/owner-setup.sh --allow-different-app   # a repair may store a different App (see do_approver)
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
@@ -16,6 +17,9 @@ REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || { echo "gh is
 DONE_FILE="$(git rev-parse --git-dir)/owner-setup.done"
 touch "$DONE_FILE"
 LIST_ONLY="${1:-}"
+# A repair over a stored approver App ID is refused unless this flag is given (#1604): see do_approver.
+ALLOW_DIFFERENT_APP=0
+for arg in "$@"; do [ "$arg" = "--allow-different-app" ] && ALLOW_DIFFERENT_APP=1; done
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -103,67 +107,97 @@ do_app_perms() {
   wait_enter && mark app-read-perms
 }
 
-# --- the approver App, for the back-merge PR --------------------------------------
-# back-merge-auto.yml approves release.yml's back-merge PR: the release App
-# opened it, so its own approval does not count, and CodeRabbit skips
-# App-authored PRs (#890). The approver's key is an environment secret, and the
-# environment runs on develop only, so a workflow on a pushed branch cannot
-# read it and approve its own PR. (Letting Actions approve pull requests would
-# give every workflow on every branch that power; leave that setting off.)
-# The deployment policies of the back-merge environment as "type:name" pairs,
-# joined. Exactly "branch:develop" is the only state the workflow can run in: a
-# tag rule named develop does not admit a branch run, and any other rule would
-# let the approver's key be read from a branch the workflow never reviewed.
+# --- the approver App, for the back-merge, forward and release PR approvals ------
+# back-merge-auto.yml and forward-auto.yml approve the back-merge and forward PRs;
+# release-pr-approve.yml approves a release PR when its commits are judged safe
+# (#1532). Each needs the approver's key, and each keeps it in an environment that
+# only develop may use: a workflow on a pushed branch cannot read it and approve its
+# own PR. (Letting Actions approve pull requests would give every workflow on every
+# branch that power; leave that setting off.) rotate-approver-key.sh replaces the
+# key in both environments once the new one is checked.
+APPROVER_ENVS=(back-merge release-approval)
+# The deployment policies of an environment as "type:name" pairs, joined. Exactly
+# "branch:develop" is the only state the workflows can run in: a tag rule named
+# develop does not admit a branch run, and any other rule would let the approver's
+# key be read from a branch the workflow never reviewed.
 approver_policies() {
-  gh api "repos/$REPO/environments/back-merge/deployment-branch-policies?per_page=100" \
+  gh api "repos/$REPO/environments/$1/deployment-branch-policies?per_page=100" \
     --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(",")' 2>/dev/null
 }
+approver_env_ready() {
+  [ "$(approver_policies "$1")" = "branch:develop" ] \
+    && gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_PRIVATE_KEY \
+    && gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID
+}
 check_approver() {
-  [ "$(approver_policies)" = "branch:develop" ] \
-    && gh secret list --repo "$REPO" --env back-merge --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_PRIVATE_KEY \
-    && gh secret list --repo "$REPO" --env back-merge --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID
+  local env
+  for env in "${APPROVER_ENVS[@]}"; do approver_env_ready "$env" || return 1; done
 }
 do_approver() {
-  say "The back-merge PR (main into develop, after every release) and the forward PRs (a fix"
-  say "carried into develop or a newer release line) are approved by a workflow, and only when"
-  say "they are untouched or provably the same change. Create a second private GitHub App for that approval:"
+  say "The back-merge PR (main into develop, after every release), the forward PRs (a fix"
+  say "carried into develop or a newer release line) and the release PRs are approved by a"
+  say "workflow, and only when they are untouched or provably the same change. Create a second"
+  say "private GitHub App for that approval:"
   say "  name: muviss-approver   homepage: https://github.com/$REPO   webhook: off"
   say "  repository permissions: Pull requests RW, Metadata R. Nothing else."
   say "  where can it be installed: only this account"
   say "Then: generate a private key (.pem), and install the App on $REPO only."
   open_url "https://github.com/settings/apps/new"
   wait_enter || return 1
-  local app_id pem
+  local app_id pem env
   read -r -p "    App ID (numeric, on the App's page): " app_id
   read -r -p "    Path to the downloaded .pem: " pem
   [ -n "$app_id" ] && [ -f "$pem" ] || { say "need both"; return 1; }
-  say "Its key goes into a 'back-merge' environment that only develop may use."
-  printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
-    | gh api -X PUT "repos/$REPO/environments/back-merge" --input - >/dev/null || return 1
-  # Add the develop branch rule if it is missing, then verify the whole list
-  # before either secret is written: a rule that is already there is not removed
-  # by this script, so an extra one stops setup and is named for the owner.
-  if [ "$(approver_policies)" != "branch:develop" ]; then
-    gh api -X POST "repos/$REPO/environments/back-merge/deployment-branch-policies" \
-      -f name=develop -f type=branch >/dev/null || return 1
-  fi
-  if [ "$(approver_policies)" != "branch:develop" ]; then
-    say "The back-merge environment allows more than the develop branch: $(approver_policies)"
-    say "Remove the other deployment rules on the environment, then run the wizard again."
-    say "The approver's key was not stored."
+  # A stored APPROVER_APP_ID cannot be read back, so this run cannot tell the same App from a different one. Storing a
+  # different App leaves the previous App's approvals standing (#1604), so that is refused unless --allow-different-app
+  # is given. The same App is rotated instead (rotate-approver-key.sh).
+  local stored=""
+  for env in "${APPROVER_ENVS[@]}"; do
+    gh secret list --repo "$REPO" --env "$env" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID && stored="$stored $env"
+  done
+  if [ -n "$stored" ] && [ "$ALLOW_DIFFERENT_APP" -ne 1 ]; then
+    say "APPROVER_APP_ID is already stored in:$stored, and its value cannot be read back here."
+    say "The same App: rotate its key with scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>."
+    say "A different App: run the wizard with --allow-different-app, then dismiss the previous App's approvals"
+    say "on the open release and forward PRs by hand (docs/RELEASING.md, approver App)."
+    say "Nothing was stored."
     return 1
   fi
-  # Both writes must succeed. On a failure, what was written is removed, so the
-  # next run finds the step not done and stores both again from the same .pem.
-  if gh secret set APPROVER_APP_ID --repo "$REPO" --env back-merge --body "$app_id" >/dev/null \
-    && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env back-merge <"$pem" >/dev/null; then
-    say "Delete the .pem from your downloads once it is in a password manager."
-    return 0
-  fi
-  say "Storing the approver's secrets failed; removing what was written. Run the wizard again."
-  gh secret delete APPROVER_APP_ID --repo "$REPO" --env back-merge >/dev/null 2>&1 || true
-  gh secret delete APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env back-merge >/dev/null 2>&1 || true
-  return 1
+  openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
+    || { say "the .pem does not parse as an unencrypted RSA private key; nothing was stored"; return 1; }
+  for env in "${APPROVER_ENVS[@]}"; do
+    say "Its key goes into the '$env' environment, which only develop may use."
+    printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
+      | gh api -X PUT "repos/$REPO/environments/$env" --input - >/dev/null || return 1
+    # Add the develop branch rule if it is missing, then verify the whole list
+    # before either secret is written: a rule that is already there is not removed
+    # by this script, so an extra one stops setup and is named for the owner.
+    if [ "$(approver_policies "$env")" != "branch:develop" ]; then
+      gh api -X POST "repos/$REPO/environments/$env/deployment-branch-policies" \
+        -f name=develop -f type=branch >/dev/null || return 1
+    fi
+    if [ "$(approver_policies "$env")" != "branch:develop" ]; then
+      say "The $env environment allows more than the develop branch: $(approver_policies "$env")"
+      say "Remove the other deployment rules on the environment, then run the wizard again."
+      say "The approver's key was not stored."
+      return 1
+    fi
+  done
+  # Both writes must succeed for an environment. On a failure, what was written
+  # there is removed, so the next run finds the step not done and stores both again.
+  for env in "${APPROVER_ENVS[@]}"; do
+    if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
+      && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null; then
+      continue
+    fi
+    say "Storing the approver's secrets in $env failed; removing what was written there. Run the wizard again."
+    gh secret delete APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+    gh secret delete APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+    return 1
+  done
+  say "Delete the .pem from your downloads once it is in a password manager."
+  say "To replace the key later: scripts/release/rotate-approver-key.sh --app-id $app_id --pem <new .pem>"
+  return 0
 }
 
 # --- 5. rulesets ---------------------------------------------------------------
