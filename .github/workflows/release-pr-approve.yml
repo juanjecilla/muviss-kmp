@@ -113,6 +113,19 @@ jobs:
               main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*) ;;
               *) echo "- #$number (\`$ref\` into \`$base\`): not a release PR this rule judges." >> "$GITHUB_STEP_SUMMARY"; continue ;;
             esac
+            # The back-merge workflow owns an untouched tagged back-merge (back-merge.sh decide merges it). Nothing here
+            # judges, refuses or dismisses it: a refusal would dismiss the approval that its merge needs (#1558).
+            owned_status=0
+            ruby fastlane/release_approval.rb owned "$number" "$HEAD_SHA" >/dev/null || owned_status=$?
+            case "$owned_status" in
+              0)
+                echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              1) ;;
+              *)
+                echo "::error::Could not tell whether the back-merge workflow owns #$number (exit $owned_status); nothing was approved for it."
+                exit 1 ;;
+            esac
             # The head must still be this commit before judging. A push after this run is judged by its own run.
             live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
             if [ "$live" != "$HEAD_SHA" ]; then
@@ -126,6 +139,11 @@ jobs:
             ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" 2> refusals.txt
             status=$?
             set -e
+            # Exit 3 is "not mine" (the same predicate as above, read on this head): no refusal, no dismissal, no comment.
+            if [ "$status" -eq 3 ]; then
+              echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             if [ "$status" -gt 1 ]; then
               dismiss "$number" "$HEAD_SHA" refused
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."

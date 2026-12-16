@@ -33,8 +33,13 @@ decide() {
     || { echo "ignore: not opened by the release App"; return; }
 
   local tag="${HEAD_REF#back-merge/}" tagged
-  tagged="$(git rev-parse --verify -q "refs/tags/$tag^{commit}")" \
-    || { echo "hold: the tag $tag does not exist"; return; }
+  # TAGGED_SHA: the tag's commit when the caller already read it (the approval judge's checkout has no tags, #1558).
+  if [ -n "${TAGGED_SHA:-}" ]; then
+    tagged="$TAGGED_SHA"
+  else
+    tagged="$(git rev-parse --verify -q "refs/tags/$tag^{commit}")" \
+      || { echo "hold: the tag $tag does not exist"; return; }
+  fi
   [ "${HEAD_SHA:-}" = "$tagged" ] \
     || { echo "hold: the branch moved past $tag (a hand resolution needs a person's review)"; return; }
   [ "${TESTED_SHA:-}" = "$tagged" ] \

@@ -672,7 +672,21 @@ most 300 files: a change that reaches the limit is refused, and a person judges 
 forward's original is judged from its merge commit against that commit's first parent.
 When the target is a release branch, the other versions' release notes are dropped from
 the original first, as `forward-fix.sh` drops them, and a forward whose change includes a
-binary file is refused, because a binary diff does not show its content.
+binary file is refused, because a binary diff does not show its content. A header's
+path is read the way git writes it: a non-ASCII or special name arrives C-quoted with
+octal escapes, and both forms name the same bytes.
+
+**Which workflow owns which PR (#1558).** Two workflows act on a back-merge into develop,
+and they must not both act on the same PR. `back-merge-auto.yml` merges a back-merge
+the release App opened when its head is exactly the release tag's commit, once that
+commit's required checks have passed (`scripts/release/back-merge.sh decide` decides the
+first part; the workflow waits for the second). `release-pr-approve.yml`
+(the approver App) judges the other release PRs and back-merges. For an untouched,
+tagged back-merge it first asks `release_approval.rb owned`, which runs the same
+`decide` predicate: when it says yes, the approver neither judges, refuses nor
+dismisses that PR, so a refusal can never remove the approval the merge needs. A
+back-merge that moved past its tag, or carries anything the tag does not, is not owned
+by `back-merge-auto`, and the approver judges it as before.
 
 **Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
 head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and

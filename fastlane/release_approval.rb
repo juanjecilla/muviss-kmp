@@ -22,6 +22,8 @@
 # Needs GH_REPO and GH_TOKEN for gh. The workflow (release-pr-approve.yml) mints the approver App's token and
 # approves the PR's head SHA only when this says so.
 require "json"
+# Set is autoloaded only from Ruby 3.2; the Gemfile allows 3.1, where to_set is a NoMethodError (a crash, not a verdict).
+require "set"
 
 module ReleaseApproval
   # Commit authors the train makes. The release App's bot login is <slug>[bot].
@@ -170,8 +172,7 @@ module ReleaseApproval
 
     want = target.to_s.delete_prefix("release/")
     patch.to_s.split(/(?=^diff --git )/).reject do |block|
-      a, b = block.lines.first.to_s.delete_suffix("\n").match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures
-      [a, b].compact.any? { |path| (version = notes_version(path)) && version != want }
+      header_paths(block.lines.first.to_s).any? { |path| (version = notes_version(path)) && version != want }
     end.join
   end
 
@@ -186,7 +187,7 @@ module ReleaseApproval
     patch.to_s.split(/(?=^diff --git )/).any? do |block|
       next false unless block.lines.any? { |line| line.start_with?("rename from ", "copy from ") }
 
-      paths = block.lines.first.to_s.delete_suffix("\n").match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures.to_a
+      paths = header_paths(block.lines.first.to_s)
       others = paths.map { |path| (version = notes_version(path)) && version != want }
       others.any? && !others.all?
     end
@@ -233,13 +234,36 @@ module ReleaseApproval
     base.to_s == "develop" || base.to_s.match?(%r{\Arelease/\d+\.\d+\.\d+\z})
   end
 
-  # The paths a diff names, on either side of each header (a rename names both). Read line by line without stripping
-  # CRLF, so a path is exact.
+  # A `diff --git` header's two paths, as bytes (a rename names both). Git C-quotes a path that holds a quote, a
+  # backslash, a control character or any non-ASCII byte (core.quotepath): "a/docs/caf\303\251.md". Unquoted, the bytes
+  # are the path itself. A header whose unquoted name contains " b/" is split at the first one: that can only make a
+  # file look missing, which refuses a forward, never approves one.
+  GIT_HEADER = %r{\Adiff --git (?<a>"(?:[^"\\]|\\.)*"|a/.+?) (?<b>"(?:[^"\\]|\\.)*"|b/.+)\z}
+  GIT_ESCAPES = { "a" => "\a", "b" => "\b", "t" => "\t", "n" => "\n", "v" => "\v", "f" => "\f", "r" => "\r",
+                  '"' => '"', "\\" => "\\" }.freeze
+
+  def header_paths(line)
+    match = line.b.delete_suffix("\n").match(GIT_HEADER) or return []
+    [side_path(match[:a], "a/"), side_path(match[:b], "b/")]
+  end
+
+  # One side without its a/ or b/ prefix. A quoted side is unquoted first: the prefix is inside the quotes.
+  def side_path(token, prefix)
+    unquote_git(token).delete_prefix(prefix)
+  end
+
+  def unquote_git(token)
+    return token unless token.start_with?('"')
+
+    token[1...-1].gsub(/\\([0-7]{3}|.)/) do
+      code = Regexp.last_match(1)
+      code.match?(/\A[0-7]{3}\z/) ? code.to_i(8).chr : GIT_ESCAPES.fetch(code, code)
+    end
+  end
+
+  # The paths a diff names, as bytes. Read as bytes, so a path compares with a file name from the API by its bytes.
   def diff_paths(patch)
-    patch.to_s.each_line.flat_map do |line|
-      a, b = line.delete_suffix("\n").match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures
-      [a, b].compact
-    end.to_set
+    patch.to_s.b.each_line.flat_map { |line| header_paths(line) }.to_set
   end
 
   def app_author?(author, release_app_slug)
@@ -285,7 +309,8 @@ module ReleaseApproval
     return [INCOMPLETE_LISTING] if pr[:incomplete]
     return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
     return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
-    missing = pr[:files].reject { |path| diff_paths(forward_patch).include?(path) }
+    shown = diff_paths(forward_patch)
+    missing = pr[:files].reject { |path| shown.include?(path.b) }
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
     return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
     return ["mergeability is not known yet"] if pr[:mergeable].nil?
@@ -330,7 +355,8 @@ module ReleaseApproval
     patch.to_s.each_line do |line|
       line = line.delete_suffix("\n")
       if line.start_with?("diff --git ")
-        path = line[%r{ b/(.+)\z}, 1] || line
+        # The new side's path, decoded like every other header read (a quoted header names the same file as a bare one).
+        path = header_paths(line).last || line
         changes[path] ||= []
         in_hunk = false
       elsif path.nil?
@@ -365,6 +391,7 @@ module ReleaseApproval
     DISMISSAL_MESSAGE = "Dismissed by the release-approval rule (#1521): this approval is not for the PR's current head, " \
                         "or the rule no longer approves the PR."
     MARKER_EMPTY_FORWARD = "<!-- release-approval:empty-forward -->"
+    BACK_MERGE_SCRIPT = File.expand_path("../scripts/release/back-merge.sh", __dir__).freeze
 
     def initialize(repo:, runner: nil)
       @repo = repo
@@ -373,12 +400,15 @@ module ReleaseApproval
 
     # Judges the PR on expected_sha. Refuses, without judging further, when the PR's head is not expected_sha, and
     # again when the head moved while its commits and checks were read: only the head that was judged is approved.
+    # Returns true (approvable), false (refused, with the reasons on stderr), or :not_mine (the back-merge workflow owns it:
+    # nothing is judged, refused or dismissed).
     def check(number, expected_sha)
       pr = api("repos/#{@repo}/pulls/#{number}")
       unless pr.dig("head", "sha") == expected_sha
         warn "refused: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
         return false
       end
+      return :not_mine if owned_by_back_merge?(pr, expected_sha)
 
       slug = ENV["RELEASE_APP_SLUG"]
       reasons = case pr.dig("head", "ref")
@@ -392,27 +422,71 @@ module ReleaseApproval
       reasons.empty?
     end
 
-    # Dismisses the approver App's APPROVED reviews on the PR whose commit is not keep (nil dismisses every one). The
-    # Dismisses the approver App's APPROVED reviews that the live head does not stand behind. The live head is read
-    # here, not trusted from the caller: a run judging an older head can finish after a newer head was approved, and
-    # its cleanup must not remove that approval. Approvals on the live head stay, except when the judged head IS the
-    # live head and was refused (then its own approval goes too). An unreadable live head raises, so nothing is removed
-    # on a guess, and a dismissal that fails raises, so the caller fails.
+    # Dismisses the approver App's APPROVED reviews that the live head does not stand behind. The reviews are listed
+    # first, then the live head is read again before EACH dismissal: a successor approved while this run works must keep
+    # its approval, and a head read once at the start would call it stale. Approvals on the live head stay, except when
+    # the judged head IS the live head and was refused (then its own approval goes too). An unreadable live head raises,
+    # so nothing is removed on a guess, and a dismissal that fails raises, so the caller fails.
     def dismiss_approvals(number, approver:, judged:, refused:)
+      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
+      approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
+      dismissed = []
+      approvals.each do |review|
+        live = live_head(number)
+        keep = refused && judged == live ? nil : live
+        next if keep && review["commit_id"] == keep
+
+        @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
+                      "repos/#{@repo}/pulls/#{number}/reviews/#{review.fetch('id')}/dismissals"])
+        dismissed << review.fetch("id")
+      end
+      dismissed
+    end
+
+    # The PR's head as GitHub has it now. Never trusted from a caller or an earlier read.
+    def live_head(number)
       live = api("repos/#{@repo}/pulls/#{number}").dig("head", "sha")
       raise "the live head of ##{number} could not be read" unless live.is_a?(String) && live.match?(/\A\h{40}\z/)
 
-      keep = refused && judged == live ? nil : live
-      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
-      stale = reviews.select do |review|
-        review.dig("user", "login") == approver && review["state"] == "APPROVED" &&
-          (keep.nil? || review["commit_id"] != keep)
-      end
-      stale.each do |review|
-        @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
-                      "repos/#{@repo}/pulls/#{number}/reviews/#{review.fetch('id')}/dismissals"])
-      end
-      stale.map { |review| review.fetch("id") }
+      live
+    end
+
+    # The PR's ownership on sha, read from GitHub: see owned_by_back_merge?.
+    def owned_pr?(number, sha)
+      owned_by_back_merge?(api("repos/#{@repo}/pulls/#{number}"), sha)
+    end
+
+    # True when scripts/release/back-merge.sh decide would merge this PR: an untouched back-merge into develop whose head
+    # is its release tag's commit, opened by the release App. That workflow owns the merge, so this judge neither judges
+    # nor dismisses the PR. Both read one predicate (decide), so they cannot disagree about which PRs are theirs. The
+    # tag's commit comes from the API because this job's checkout has no tags.
+    def owned_by_back_merge?(pr, sha)
+      head = pr.dig("head", "ref").to_s
+      slug = ENV["RELEASE_APP_SLUG"].to_s
+      return false unless pr.dig("head", "sha") == sha && pr.dig("base", "ref") == "develop" && !slug.empty?
+      return false unless head.match?(ReleaseApproval::BACK_MERGE_HEAD)
+
+      tagged = tag_commit(head.delete_prefix("back-merge/"))
+      return false unless tagged
+
+      verdict = IO.popen({ "BASE_REF" => "develop", "HEAD_REF" => head, "SAME_REPO" => (pr.dig("head", "repo", "full_name") == @repo).to_s,
+                           "AUTHOR" => pr.dig("user", "login").to_s, "APP_LOGIN" => "#{slug}[bot]", "HEAD_SHA" => sha,
+                           "TESTED_SHA" => sha, "TAGGED_SHA" => tagged }, [BACK_MERGE_SCRIPT, "decide"],
+                         err: %i[child out], &:read)
+      raise "back-merge.sh decide exited #{$?&.exitstatus}" unless $?&.success?
+
+      verdict.lines.last.to_s.strip == "merge"
+    end
+
+    # The commit a tag names, or nil when the tag does not exist. matching-refs is a prefix match, so the exact ref is picked.
+    def tag_commit(tag)
+      ref = api("repos/#{@repo}/git/matching-refs/tags/#{tag}").find { |candidate| candidate["ref"] == "refs/tags/#{tag}" }
+      return nil unless ref
+
+      object = ref.fetch("object")
+      return object.fetch("sha") if object["type"] == "commit"
+
+      api("repos/#{@repo}/git/tags/#{object.fetch('sha')}").dig("object", "sha")
     end
 
     private
@@ -634,8 +708,24 @@ if __FILE__ == $PROGRAM_NAME
     puts "dismissed #{dismissed.size} approval(s) on ##{number}"
     exit 0
   end
+  if command == "owned"
+    # `owned PR HEAD_SHA`: exit 0 when the back-merge workflow owns the PR (the judge and the cleanup both leave it alone),
+    # 1 when it does not, 2 when that cannot be read. Read-only.
+    unless number&.match?(/\A\d+\z/) && expected&.match?(/\A\h{40}\z/)
+      warn "usage: release_approval.rb owned PR_NUMBER HEAD_SHA"
+      exit 2
+    end
+    begin
+      owned = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).owned_pr?(number, expected)
+    rescue StandardError => e
+      warn "could not read ##{number}: #{e.class}"
+      exit 2
+    end
+    puts(owned ? "owned by the back-merge workflow" : "not owned by the back-merge workflow")
+    exit(owned ? 0 : 1)
+  end
   unless command == "check" && number && expected&.match?(/\A\h{40}\z/)
-    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA"
+    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA | owned PR_NUMBER HEAD_SHA | dismiss ..."
     exit 2
   end
   begin
@@ -647,6 +737,10 @@ if __FILE__ == $PROGRAM_NAME
     # The class only: a message can carry a URL or a response body.
     warn "could not judge ##{number}: #{e.class}"
     exit 2
+  end
+  if ok == :not_mine
+    puts "not judged: the back-merge workflow owns this PR (scripts/release/back-merge.sh decide)"
+    exit 3
   end
   puts(ok ? "approvable" : "not approvable: a person judges the refused commits")
   exit(ok ? 0 : 1)

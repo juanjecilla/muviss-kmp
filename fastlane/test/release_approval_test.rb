@@ -2,6 +2,7 @@
 #   ruby fastlane/test/release_approval_test.rb
 require "minitest/autorun"
 require "open3"
+require "yaml"
 require_relative "../release_approval"
 
 class ReleaseApprovalTest < Minitest::Test
@@ -623,6 +624,8 @@ class ReleaseApprovalTest < Minitest::Test
         "repos/muviss/app/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt",
                                                                            "previous_filename" => "app/Feature.kt" }] },
         "repos/muviss/app/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+        # No tag: the back-merge is not owned by the back-merge workflow, so the judge judges it.
+        "repos/muviss/app/git/matching-refs/tags/v1.8.0" => [],
       }
       JSON.generate(answers.fetch(path))
     end
@@ -882,6 +885,33 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal Encoding::BINARY, cli.send(:raw, "repos/muviss/app/compare/a...b").encoding
   end
 
+  # Git prints docs/café.md either as the raw bytes or C-quoted with octal escapes (core.quotepath). The API names the
+  # file in UTF-8. All three must agree on the path, or a valid forward is refused as omitting its own file.
+  CAFE_UNQUOTED = FORWARD_PATCH.gsub("fastlane/Fastfile") { "docs/café.md" }
+  CAFE_QUOTED = FORWARD_PATCH.gsub("a/fastlane/Fastfile") { '"a/docs/caf\303\251.md"' }
+                             .gsub("b/fastlane/Fastfile") { '"b/docs/caf\303\251.md"' }
+
+  def test_a_quoted_and_an_unquoted_non_ascii_header_name_the_same_bytes
+    want = "docs/café.md".b
+    assert_includes ReleaseApproval.diff_paths(CAFE_UNQUOTED), want
+    assert_includes ReleaseApproval.diff_paths(CAFE_QUOTED), want
+  end
+
+  def test_a_quoted_header_decodes_its_escapes
+    patch = %(diff --git "a/say \\"hi\\"\\t.md" "b/say \\"hi\\"\\t.md"\n)
+    assert_equal ["say \"hi\"\t.md".b], ReleaseApproval.diff_paths(patch).to_a
+  end
+
+  # The original names the file unquoted, the forward quoted: the same file, so the same change.
+  def test_a_forward_whose_diff_shows_a_quoted_non_ascii_file_is_not_refused_as_omitted
+    assert_equal [], forward_reasons(forward(files: ["docs/café.md"]), fwd: CAFE_QUOTED, orig_patch: CAFE_UNQUOTED)
+  end
+
+  def test_a_quoted_forward_still_refuses_a_file_its_diff_omits
+    assert_equal ["the diff does not show app/Other.kt, so it cannot be judged whole"],
+                 forward_reasons(forward(files: ["docs/café.md", "app/Other.kt"]), fwd: CAFE_QUOTED)
+  end
+
   # The approver App's own approval of a forward into release/*: the narrow exception, through the CLI path a release
   # PR is judged on. Every other approval stays refused.
 
@@ -1070,11 +1100,19 @@ class ApprovalDismissalTest < Minitest::Test
   class Gh
     attr_reader :calls
 
-    def initialize(live:, reviews:, fail_dismissal: false)
+    # live_sequence: the heads successive PR reads return, the last repeating, for a head that moves during a run.
+    def initialize(live:, reviews:, fail_dismissal: false, live_sequence: [])
       @live = live
+      @live_sequence = live_sequence.dup
       @reviews = reviews
       @fail_dismissal = fail_dismissal
       @calls = []
+    end
+
+    def next_live
+      return @live if @live_sequence.empty?
+
+      @live_sequence.size > 1 ? @live_sequence.shift : @live_sequence.first
     end
 
     def call(args)
@@ -1085,7 +1123,7 @@ class ApprovalDismissalTest < Minitest::Test
 
         return "{}"
       end
-      return JSON.generate("head" => { "sha" => @live }) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate("head" => { "sha" => next_live }) if path.match?(%r{/pulls/\d+\z})
       return JSON.generate([@reviews]) if path.end_with?("/reviews")
 
       raise "no answer for #{path}"
@@ -1155,6 +1193,22 @@ class ApprovalDismissalTest < Minitest::Test
     assert_raises(RuntimeError) { dismiss(gh, judged: HEAD, refused: true) }
   end
 
+  # The head moves while the cleanup works. The reviews are listed first, then the head is read before EACH dismissal:
+  # HEAD's approval, approved while this run worked, is kept. A head read once at the start (OLD) would call it stale.
+  def test_a_successor_approval_made_during_the_cleanup_is_kept
+    gh = Gh.new(live: HEAD, live_sequence: [OLD, HEAD],
+                reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [], dismiss(gh, judged: OLD, refused: false)
+    assert_equal [], gh.dismissed_ids
+  end
+
+  # The head moves to a successor after the listing: the approval of the old head goes, the successor's stays.
+  def test_an_approval_of_a_head_that_moved_on_is_dismissed_once_the_successor_is_live
+    gh = Gh.new(live: HEAD, live_sequence: [HEAD],
+                reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1], dismiss(gh, judged: OLD, refused: false)
+  end
+
   # A stub gh on the PATH that exits nonzero. Its stdout is JSON on purpose: a reply from a failed call must never be
   # used as an answer, and the dismissal's exit status must reach the job as a failure (exit 2).
   STUB = <<~RUBY
@@ -1194,5 +1248,166 @@ class ApprovalDismissalTest < Minitest::Test
   def test_the_cli_exits_two_when_the_live_read_exits_nonzero
     _out, err, status = run_dismiss(fail_read: true)
     assert_equal 2, status.exitstatus, err
+  end
+end
+
+# The back-merge workflow owns an untouched tagged back-merge (#1558): back-merge.sh decide merges it. The approval judge
+# must leave that PR alone: no judgement, no refusal, no dismissal. Both read the same predicate (decide), so they cannot
+# disagree about which PRs are theirs.
+class BackMergeOwnershipTest < Minitest::Test
+  REPO = "muviss/app".freeze
+  HEAD = ("a" * 40).freeze
+  OTHER = ("b" * 40).freeze
+  SLUG = "muviss-release".freeze
+  APPROVER = "muviss-approver[bot]".freeze
+
+  # Answers the reads a back-merge PR needs, and records every write (a dismissal or a comment).
+  class Gh
+    attr_reader :writes
+
+    def initialize(pr:, matching: [], tag_object: nil, reviews: [])
+      @pr = pr
+      @matching = matching
+      @tag_object = tag_object
+      @reviews = reviews
+      @writes = []
+    end
+
+    def call(args)
+      path = args.last
+      return (@writes << args) && "{}" if args.include?("-X") || args.include?("--method")
+      return JSON.generate(@pr) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate(@matching) if path.include?("/git/matching-refs/")
+      return JSON.generate(@tag_object) if path.include?("/git/tags/")
+      return JSON.generate([@reviews]) if path.end_with?("/reviews")
+
+      raise "no answer for #{path}"
+    end
+  end
+
+  def pr(head: HEAD, ref: "back-merge/v1.2.3", base: "develop", author: "#{SLUG}[bot]")
+    { "number" => 7, "head" => { "sha" => head, "ref" => ref, "repo" => { "full_name" => REPO } },
+      "base" => { "ref" => base }, "user" => { "login" => author } }
+  end
+
+  def tag_at(sha, ref: "refs/tags/v1.2.3", type: "commit")
+    [{ "ref" => ref, "object" => { "type" => type, "sha" => sha } }]
+  end
+
+  def cli(gh)
+    ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+  end
+
+  def with_slug(value = SLUG)
+    old = ENV["RELEASE_APP_SLUG"]
+    ENV["RELEASE_APP_SLUG"] = value
+    yield
+  ensure
+    ENV["RELEASE_APP_SLUG"] = old
+  end
+
+  def test_an_untouched_tagged_back_merge_is_owned_and_the_judge_returns_not_mine_without_a_write
+    gh = Gh.new(pr: pr, matching: tag_at(HEAD), reviews: [{ "id" => 1, "user" => { "login" => APPROVER },
+                                                            "state" => "APPROVED", "commit_id" => OTHER }])
+    with_slug do
+      assert cli(gh).owned_pr?(7, HEAD)
+      assert_equal :not_mine, cli(gh).check(7, HEAD)
+    end
+    assert_empty gh.writes, "an owned PR must not be refused, dismissed or commented on"
+  end
+
+  def test_an_annotated_tag_is_followed_to_the_commit_it_names
+    gh = Gh.new(pr: pr, matching: tag_at(("t" * 40), type: "tag"), tag_object: { "object" => { "sha" => HEAD } })
+    with_slug { assert cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_tag_on_another_commit_leaves_the_pr_to_the_judge
+    gh = Gh.new(pr: pr, matching: tag_at(OTHER))
+    with_slug { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_missing_tag_leaves_the_pr_to_the_judge
+    with_slug { refute cli(Gh.new(pr: pr, matching: [])).owned_pr?(7, HEAD) }
+  end
+
+  # matching-refs is a prefix match: a release candidate's tag is not the version's tag.
+  def test_a_candidate_tag_is_not_the_version_tag
+    gh = Gh.new(pr: pr, matching: tag_at(HEAD, ref: "refs/tags/v1.2.3-rc1"))
+    with_slug { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_back_merge_opened_by_a_person_is_not_owned
+    gh = Gh.new(pr: pr(author: "ann"), matching: tag_at(HEAD))
+    with_slug { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_head_that_moved_past_the_judged_sha_is_not_owned
+    gh = Gh.new(pr: pr(head: OTHER), matching: tag_at(HEAD))
+    with_slug { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_pr_into_a_release_branch_is_not_owned_by_the_back_merge_workflow
+    gh = Gh.new(pr: pr(base: "main"), matching: tag_at(HEAD))
+    with_slug { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_without_the_release_app_slug_nothing_is_owned
+    gh = Gh.new(pr: pr, matching: tag_at(HEAD))
+    with_slug(nil) { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_the_legacy_predicate_merges_the_same_pr_it_is_asked_about
+    verdict, status = Open3.capture2(
+      { "BASE_REF" => "develop", "HEAD_REF" => "back-merge/v1.2.3", "SAME_REPO" => "true", "AUTHOR" => "#{SLUG}[bot]",
+        "APP_LOGIN" => "#{SLUG}[bot]", "HEAD_SHA" => HEAD, "TESTED_SHA" => HEAD, "TAGGED_SHA" => HEAD },
+      File.expand_path("../../scripts/release/back-merge.sh", __dir__), "decide"
+    )
+    assert status.success?
+    assert_equal "merge", verdict.lines.last.strip
+  end
+end
+
+# The approver job checks ownership before it judges, refuses or dismisses anything, and treats "not mine" (exit 3) as a
+# skip. Read from the workflow's own text: a reorder fails here, not in a rare race on a live PR.
+class ApproverOwnershipOrderTest < Minitest::Test
+  def judge_step
+    workflow = YAML.load_file(File.expand_path("../../.github/workflows/release-pr-approve.yml", __dir__))
+    runs = workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []).filter_map { |step| step["run"] } }
+    runs.find { |run| run.include?("release_approval.rb check") } or flunk "no judge step"
+  end
+
+  def test_the_ownership_check_runs_before_the_first_dismissal
+    text = judge_step
+    owned = text.index("release_approval.rb owned")
+    assert owned, "the judge step must ask whether the back-merge workflow owns the PR"
+    assert owned < text.index('dismiss "$number" "$HEAD_SHA" clean'), "ownership must be read before any clean dismissal"
+  end
+
+  def test_not_mine_is_a_skip_before_the_refusal_branch
+    text = judge_step
+    assert text.index('"$status" -eq 3'), "exit 3 (not mine) must be handled"
+    assert text.index('"$status" -eq 3') < text.index('"$status" -gt 1'), "exit 3 must not reach the refusal branch"
+  end
+end
+
+# gemfile: ruby ">= 3.1". Set is autoloaded only from 3.2, and some APIs are newer still: a fastlane file must work on 3.1.
+class RubyFloorTest < Minitest::Test
+  FILES = Dir[File.expand_path("../*.rb", __dir__)].freeze
+
+  def test_a_file_that_uses_set_requires_it
+    FILES.each do |path|
+      next unless File.read(path).match?(/\bto_set\b|\bSet\.|\bSet\[/)
+
+      assert_match(/^require "set"$/, File.read(path), "#{File.basename(path)} uses Set without require \"set\" (Ruby 3.1)")
+    end
+  end
+
+  def test_no_api_newer_than_ruby_31_is_used
+    FILES.each do |path|
+      text = File.read(path)
+      ["Data.define", "bytesplice"].each do |api|
+        refute text.include?(api), "#{File.basename(path)} uses #{api}, which needs Ruby 3.2"
+      end
+    end
   end
 end
