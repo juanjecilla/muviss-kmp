@@ -809,15 +809,77 @@ class ReleaseApprovalTest < Minitest::Test
     assert_match(/renames release notes across versions/, reasons.first)
   end
 
+  OWN_RENAME_FILES = ["fastlane/release-notes/v1.8.0/en-US.txt", "fastlane/release-notes/v1.8.0/en-GB.txt"].freeze
+  CROSS_RENAME_FILES = ["docs/changelog/1.7.1.md", "docs/changelog/1.8.0.md"].freeze
+
   def test_a_rename_inside_the_release_version_is_compared_as_any_other_change
-    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
+    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0", files: OWN_RENAME_FILES)
     assert_equal [], forward_reasons(to_release, original(), fwd: OWN_RENAME, orig_patch: OWN_RENAME)
+    other_change = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0", files: ["fastlane/Fastfile"])
     assert_equal ["the forward is not the same change as #1534"],
-                 forward_reasons(to_release, original(), fwd: FORWARD_PATCH, orig_patch: OWN_RENAME)
+                 forward_reasons(other_change, original(), fwd: FORWARD_PATCH, orig_patch: OWN_RENAME)
   end
 
   def test_a_rename_is_compared_on_develop_where_the_notes_are_kept
-    assert_equal [], forward_reasons(forward(), original(), fwd: CROSS_RENAME, orig_patch: CROSS_RENAME)
+    assert_equal [], forward_reasons(forward(files: CROSS_RENAME_FILES), original(), fwd: CROSS_RENAME, orig_patch: CROSS_RENAME)
+  end
+
+  # CodeRabbit round 3 on #1558: the target is develop or a release branch, nothing else.
+
+  def test_a_forward_into_a_hotfix_branch_is_refused_before_anything_else
+    hotfix = forward(head_ref: "forward/pr-1534-to-hotfix-1.8.0", base_ref: "hotfix/1.8.0")
+    assert_equal ["the forward targets hotfix/1.8.0, which is neither develop nor a release branch"], forward_reasons(hotfix)
+  end
+
+  def test_only_develop_and_x_y_z_release_branches_are_forward_targets
+    assert ReleaseApproval.forward_target?("develop")
+    assert ReleaseApproval.forward_target?("release/1.8.0")
+    refute ReleaseApproval.forward_target?("hotfix/1.8.0")
+    refute ReleaseApproval.forward_target?("release/1.8")
+    refute ReleaseApproval.forward_target?("main")
+  end
+
+  # CodeRabbit round 3 on #1558: a bot-opened fix is not a person's fix, through either path.
+
+  def test_an_original_opened_by_a_bot_is_refused_and_a_person_s_is_not
+    assert_equal ["original #1534 was opened by a bot, not a person"], forward_reasons(forward(), original(bot: true))
+    assert_equal [], forward_reasons(forward(), original(bot: false))
+  end
+
+  def test_a_bot_author_is_recognised_by_type_or_login
+    assert ReleaseApproval.bot_author?("dependabot[bot]", "Bot")
+    assert ReleaseApproval.bot_author?("dependabot[bot]", nil)
+    assert ReleaseApproval.bot_author?("renovate-bot", "Bot")
+    refute ReleaseApproval.bot_author?("someone", "User")
+  end
+
+  def test_a_bot_opened_merged_pr_is_not_a_merged_fix_into_a_release_branch
+    bot_fix = commit("m3", author: "someone", files: ["app/Feature.kt"],
+                           prs: [ReleaseApproval::PullRequest.new(number: 1540, base_ref: BRANCH, merged: true, approved: true, bot: true)])
+    # The bot-opened PR is no merged fix, so the commit has no approved fix PR (not "approved", whatever its review says).
+    assert_equal ["the fix PR into release/1.8.0 has no approval"], refusals(bot_fix).map { |r| r[:reason] }
+  end
+
+  # CodeRabbit round 3 on #1558: a CRLF is content, and only the LF that ends a line is a separator.
+
+  def test_a_crlf_line_is_not_the_same_change_as_its_lf_line
+    lf = "diff --git a/run.sh b/run.sh\n@@ -0,0 +1 @@\n+#!/bin/sh\n"
+    crlf = "diff --git a/run.sh b/run.sh\n@@ -0,0 +1 @@\n+#!/bin/sh\r\n"
+    refute ReleaseApproval.same_change?(lf, crlf)
+    assert_equal ["+#!/bin/sh\r"], ReleaseApproval.changed_lines(crlf)["run.sh"]
+  end
+
+  # A diff that does not show every file the forward changes is truncated, and is not judged as the whole change.
+
+  def test_a_diff_that_does_not_show_every_file_the_forward_changes_is_refused
+    files = ["fastlane/Fastfile", "app/Other.kt"]
+    assert_equal ["the diff does not show app/Other.kt, so it cannot be judged whole"],
+                 forward_reasons(forward(files: files), fwd: FORWARD_PATCH)
+  end
+
+  def test_the_raw_diff_is_bytes_so_a_non_utf8_byte_does_not_raise
+    cli = ReleaseApproval::Cli.new(repo: "muviss/app", runner: ->(_args) { "+\xFF\n".dup.force_encoding("UTF-8") })
+    assert_equal Encoding::BINARY, cli.send(:raw, "repos/muviss/app/compare/a...b").encoding
   end
 
   # The approver App's own approval of a forward into release/*: the narrow exception, through the CLI path a release
@@ -833,7 +895,8 @@ class ReleaseApprovalTest < Minitest::Test
     { "user" => { "login" => login, "type" => type }, "state" => state, "commit_id" => commit }
   end
 
-  def release_judgement_answers(approver_reviews:, original_reviews: [review("muviss", "APPROVED")])
+  def release_judgement_answers(approver_reviews:, original_reviews: [review("muviss", "APPROVED")],
+                                original_author: { "login" => "someone", "type" => "User" })
     forward_pr = { "number" => 1535, "head" => { "ref" => "forward/pr-1534-to-release-1.8.0", "sha" => FWD_HEAD },
                    "base" => { "ref" => "release/1.8.0", "sha" => FWD_BASE }, "user" => { "login" => "#{APP}[bot]" },
                    "draft" => false, "merged_at" => "t" }
@@ -849,7 +912,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/commits/#{FWD_HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }] },
-      "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => { "login" => "someone" },
+      "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => original_author,
                                       "merged_at" => "t", "merge_commit_sha" => ORIG_MERGE },
       "repos/#{REPO}/pulls/1534/reviews" => [original_reviews],
       "repos/#{REPO}/commits/#{ORIG_MERGE}" => { "parents" => [{ "sha" => ORIG_PARENT }] },
@@ -893,6 +956,12 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_no_approver_identity_configured_counts_no_forward_approval
     refute release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)]), approver: "")
+  end
+
+  def test_a_forward_of_a_fix_a_bot_opened_does_not_count_even_with_the_owners_approval
+    answers = release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)],
+                                        original_author: { "login" => "dependabot[bot]", "type" => "Bot" })
+    refute release_judged?(answers)
   end
 
   def test_a_forward_whose_original_is_not_owner_approved_does_not_count

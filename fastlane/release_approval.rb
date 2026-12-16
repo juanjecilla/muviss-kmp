@@ -46,7 +46,7 @@ module ReleaseApproval
   # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
   Commit = Struct.new(:sha, :author, :files, :prs, :complete, keyword_init: true)
   COMMIT_FILES_CAP = 3000
-  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, keyword_init: true)
+  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, :bot, keyword_init: true)
 
   # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
   OWN_CHECKS = ["approve"].freeze
@@ -115,7 +115,7 @@ module ReleaseApproval
   end
 
   def merged_fix?(commit, branch)
-    commit.prs.any? { |pr| pr.base_ref == branch && pr.merged && pr.approved }
+    commit.prs.any? { |pr| pr.base_ref == branch && pr.merged && pr.approved && !pr.bot }
   end
 
   # Whether a PR has an approval standing: the last decisive review of each reviewer decides for that reviewer.
@@ -170,7 +170,7 @@ module ReleaseApproval
 
     want = target.to_s.delete_prefix("release/")
     patch.to_s.split(/(?=^diff --git )/).reject do |block|
-      a, b = block.lines.first.to_s.chomp.match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures
+      a, b = block.lines.first.to_s.delete_suffix("\n").match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures
       [a, b].compact.any? { |path| (version = notes_version(path)) && version != want }
     end.join
   end
@@ -186,7 +186,7 @@ module ReleaseApproval
     patch.to_s.split(/(?=^diff --git )/).any? do |block|
       next false unless block.lines.any? { |line| line.start_with?("rename from ", "copy from ") }
 
-      paths = block.lines.first.to_s.chomp.match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures.to_a
+      paths = block.lines.first.to_s.delete_suffix("\n").match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures.to_a
       others = paths.map { |path| (version = notes_version(path)) && version != want }
       others.any? && !others.all?
     end
@@ -222,6 +222,26 @@ module ReleaseApproval
   FORWARD_HEAD = %r{\Aforward/pr-(\d+)-to-(.+)\z}
 
   # The release App's bot login, or nil when the repository has no slug configured (then nothing is the App's).
+  # A person opened it unless GitHub types the account a Bot, or its login is a bot's.
+  def bot_author?(login, type)
+    login = login.to_s
+    type.to_s == "Bot" || login.end_with?(BOT_APP_SUFFIX) || BOT_AUTHORS.include?(login)
+  end
+
+  # The base a forward may target: develop, or a release branch (X.Y.Z). A hotfix branch is never one.
+  def forward_target?(base)
+    base.to_s == "develop" || base.to_s.match?(%r{\Arelease/\d+\.\d+\.\d+\z})
+  end
+
+  # The paths a diff names, on either side of each header (a rename names both). Read line by line without stripping
+  # CRLF, so a path is exact.
+  def diff_paths(patch)
+    patch.to_s.each_line.flat_map do |line|
+      a, b = line.delete_suffix("\n").match(%r{\Adiff --git a/(.+) b/(.+)\z})&.captures
+      [a, b].compact
+    end.to_set
+  end
+
   def app_author?(author, release_app_slug)
     !release_app_slug.nil? && !release_app_slug.empty? && author == "#{release_app_slug}#{BOT_APP_SUFFIX}"
   end
@@ -263,10 +283,14 @@ module ReleaseApproval
     return ["the PR is a draft"] if pr[:draft]
     return [EMPTY_FORWARD] if pr[:files].empty?
     return [INCOMPLETE_LISTING] if pr[:incomplete]
+    return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
     return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
+    missing = pr[:files].reject { |path| diff_paths(forward_patch).include?(path) }
+    return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
     return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
     return ["mergeability is not known yet"] if pr[:mergeable].nil?
     return ["original ##{match[1]} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
+    return ["original ##{match[1]} was opened by a bot, not a person"] if original[:bot]
     # A fix that merged without an owner or CodeRabbit approval is held for a person by forward-approve.sh; the App's
     # approval of its forward is no better than that hold.
     return ["original ##{match[1]} has no standing approval from the owner or CodeRabbit"] if original[:trusted].to_i.zero?
@@ -304,7 +328,7 @@ module ReleaseApproval
     path = nil
     in_hunk = false
     patch.to_s.each_line do |line|
-      line = line.chomp
+      line = line.delete_suffix("\n")
       if line.start_with?("diff --git ")
         path = line[%r{ b/(.+)\z}, 1] || line
         changes[path] ||= []
@@ -470,7 +494,8 @@ module ReleaseApproval
         patch = raw(compare_path(parent, merge))
       end
       trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
-      [{ number: number, base_ref: pr.dig("base", "ref"), merged: merged, trusted: trusted, other: other }, patch]
+      bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type"))
+      [{ number: number, base_ref: pr.dig("base", "ref"), merged: merged, trusted: trusted, other: other, bot: bot }, patch]
     end
 
     # Every page of the check runs on the head: the endpoint returns 30 by default.
@@ -516,7 +541,7 @@ module ReleaseApproval
     end
 
     def raw(path)
-      @runner.call(["api", "-H", "Accept: application/vnd.github.diff", path])
+      @runner.call(["api", "-H", "Accept: application/vnd.github.diff", path]).b
     end
 
     def commit_facts(raw)
@@ -534,8 +559,12 @@ module ReleaseApproval
     def pull_request_facts(pr)
       reviews = api("repos/#{@repo}/pulls/#{pr.fetch('number')}/reviews", list: true)
       trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
+      # A forward is judged through its original (the bot check is there); any other PR is a fix of its own, so a bot
+      # that opened it is not a fix a person made.
+      bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type")) &&
+            ReleaseApproval.original_number(pr.dig("head", "ref").to_s).nil?
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
-                      merged: !pr["merged_at"].nil?,
+                      merged: !pr["merged_at"].nil?, bot: bot,
                       approved: (trusted.positive? && other.zero?) || app_forward_approved?(pr, reviews))
     end
 
