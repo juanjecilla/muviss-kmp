@@ -10,8 +10,10 @@
 # environment must allow exactly the develop branch and hold both secret names.
 # The key and the App ID go to gh on stdin: never as an argument, never echoed.
 # The new key is then checked by a short-lived JWT against GET /app (printing
-# only the App's slug and id). A rotation is only finished when the OLD key is
-# revoked in the App's settings, which this script cannot do: it says so.
+# only the App's slug and id). The JWT is sent as a Bearer header through curl's
+# config on stdin: gh would send it as a token, which GitHub refuses for an App
+# JWT, and the JWT is never an argument. A rotation is only finished when the OLD
+# key is revoked in the App's settings, which this script cannot do: it says so.
 set -euo pipefail
 
 APPROVER_ENVS=(back-merge release-approval)
@@ -52,10 +54,22 @@ approver_policies() {
     --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(",")' 2>/dev/null
 }
 
+# The environment's mode as "protected_branches custom_branch_policies". The rule list above is only enforced while
+# custom mode is on: with it off, stored rules are not what decides who may deploy, so the list cannot be trusted.
+approver_env_mode() {
+  gh api "repos/$REPO/environments/$1" \
+    --jq '"\(.deployment_branch_policy.protected_branches) \(.deployment_branch_policy.custom_branch_policies)"' 2>/dev/null
+}
+
 # Exactly one rule, the develop branch, and both secret names present. Names only:
 # a secret's value cannot be read back, and none is printed here.
 assert_env_ready() {
-  local env="$1" policies names n
+  local env="$1" policies names n mode
+  mode="$(approver_env_mode "$env")" || mode=""
+  if [ "$mode" != "false true" ]; then
+    echo "refused: $env does not use custom deployment branch policies (found '${mode:-unknown}', need 'false true')" >&2
+    return 1
+  fi
   policies="$(approver_policies "$env")" || policies=""
   if [ "$policies" != "branch:$APPROVER_BRANCH" ]; then
     echo "refused: $env allows '${policies:-no rule}', not only branch:$APPROVER_BRANCH" >&2
@@ -81,8 +95,16 @@ if [ -n "$app_id" ]; then
   header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
   payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)"
   signature="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$pem" | b64url)"
-  app="$(GH_TOKEN="$header.$payload.$signature" gh api /app --jq '"\(.slug) (app id \(.id))"')" \
-    || { echo "refused: the new key did not authenticate as app $app_id" >&2; exit 1; }
+  jwt="$header.$payload.$signature"
+  # Bearer, through curl's config on stdin: the JWT is never an argument, and gh would send it as "token", which
+  # GitHub does not accept for an App JWT.
+  app="$(
+    {
+      printf 'url = "https://api.github.com/app"\n'
+      printf 'header = "Accept: application/vnd.github+json"\n'
+      printf 'header = "Authorization: Bearer %s"\n' "$jwt"
+    } | curl -fsS --config - | ruby -rjson -e 'a = JSON.parse(STDIN.read); puts "#{a.fetch("slug")} (app id #{a.fetch("id")})"'
+  )" || { echo "refused: the new key did not authenticate as app $app_id" >&2; exit 1; }
   echo "proof: the new key authenticates as $app"
 else
   echo "no --app-id: the key is not proven, and APPROVER_APP_ID is left as it is"

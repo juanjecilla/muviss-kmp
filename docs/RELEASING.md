@@ -1178,9 +1178,10 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   workflow on a pushed branch cannot. `owner-setup.sh` creates and checks both
   environments' rules and secret names. To replace the key, run
   `scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>`: it checks
-  the .pem parses, checks both environments (develop only, both names present),
-  writes the key to both, and proves the new key with a short-lived token from
-  `GET /app`, printing only the App's slug and id. `--check-only` verifies without
+  the .pem parses, checks both environments (custom deployment policies on, develop
+  only, both names present), writes the key to both, and proves the new key with a
+  short-lived token sent as a Bearer header to `GET /app`, printing only the App's
+  slug and id. `--check-only` verifies without
   writing. A rotation is not finished until the OLD key is revoked in the App's
   settings, and the .pem is deleted: the script says so and cannot do either.
   Without the App the workflow fails at its first step and says why; the PR stays open.

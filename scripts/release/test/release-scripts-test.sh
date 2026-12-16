@@ -1579,15 +1579,34 @@ case "$*" in
     name="$(awk '{print $3}' <<<"$*")"
     env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
     cat >"$S/set.$env.$name" ;;
-  "api /app"*)
-    [ -z "${RK_APP_FAIL:-}" ] && [ "$(awk -F. '{print NF}' <<<"$GH_TOKEN")" = 3 ] && echo "muviss-approver (app id 42)" || exit 1 ;;
+  *"/environments/"*)
+    env="$(sed -n 's|.*environments/\([^ ]*\).*|\1|p' <<<"$*")"
+    cat "$S/mode.$env" 2>/dev/null || echo "false true" ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 STUB
 chmod +x "$rk/bin/gh"
+# curl answers only GET /app with a Bearer header whose token has three parts. The JWT arrives on stdin as a config
+# line, and the stub records its argument list (never the token) so a test can show the token is not an argument.
+cat >"$rk/bin/curl" <<'STUB'
+#!/bin/bash
+S="$RK_STATE"
+echo "$*" >>"$S/curl.argv.log"
+cfg="$(cat)"
+header="$(sed -n 's/^header = "Authorization: \(.*\)"$/\1/p' <<<"$cfg")"
+scheme="${header%% *}"
+token="${header#* }"
+if [ -n "${RK_APP_FAIL:-}" ] || [ "$scheme" != "Bearer" ] || [ "$(awk -F. '{print NF}' <<<"$token")" != 3 ]; then
+  echo '{"message":"Bad credentials"}' >&2
+  exit 22
+fi
+echo '{"slug":"muviss-approver","id":42}'
+STUB
+chmod +x "$rk/bin/curl"
+O
 ROT="$SCRIPTS/rotate-approver-key.sh"
 run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" "$ROT" "$@") ; }
-reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.*; }
+reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.* "$rk/state"/mode.*; }
 
 openssl genrsa -out "$rk/key.pem" 2048 2>/dev/null
 echo "not a key" >"$rk/junk.pem"
@@ -1599,12 +1618,20 @@ expect_eq "back-merge receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.b
 expect_eq "release-approval receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.release-approval.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
 expect_eq "the app id is written to both environments" "$(cat "$rk/state/set.back-merge.APPROVER_APP_ID")$(cat "$rk/state/set.release-approval.APPROVER_APP_ID")" "4242"
 expect_eq "the proof prints the slug and id only" "$(grep -c 'proof: the new key authenticates as muviss-approver (app id 42)' <<<"$out")" "1"
+expect_eq "the proof token is never an argument of curl" "$(grep -c 'eyJ' "$rk/state/curl.argv.log" 2>/dev/null || true)" "0"
 pem_line="$(sed -n 2p "$rk/key.pem")"
 expect_eq "no line of the key appears in the output" "$(grep -cF "$pem_line" <<<"$out")" "0"
 expect_eq "no line of the key appears in any gh argument" "$(grep -cF "$pem_line" "$rk/state/argv.log")" "0"
 expect_eq "the output says the old key still needs revoking" "$(grep -c 'revoke the OLD key' <<<"$out")" "1"
 out2="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc2=0 || rc2=$?
 expect_eq "a rerun is idempotent" "$rc2" "0"
+
+reset_state
+echo "true true" >"$rk/state/mode.release-approval"
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "an environment that uses the rule list without custom mode is refused" "$rc" "1"
+expect_eq "and it names the mode" "$(grep -c 'does not use custom deployment branch policies' <<<"$out")" "1"
+expect_eq "and no secret is written when the mode is wrong" "$(ls "$rk/state" | grep -c '^set\.')" "0"
 
 reset_state
 out="$(run_rot --pem "$rk/junk.pem" 2>&1)" && rc=0 || rc=$?
