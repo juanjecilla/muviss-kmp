@@ -986,6 +986,28 @@ same fix; it is not a sign that the release is wrong.
 iOS walks the same three stages as Play, one week apart, on the same RC binary (ADR 0033).
 Its table, rules, lanes and the owner runbook are in section 9 ("9.4 The staged train for iOS").
 
+### Retiring a version (#1572)
+
+`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`.
+It refuses while the TestFlight lists a build for one of the version's release candidates and the iOS track has no record
+of it, and a version cut before the iOS track is checked the same way (a build with no marker is an upload, not an empty
+track). It refuses a version whose production has begun, and it closes the release issue only with the replacement the
+marker records. A retirement the marker already records is finished by a rerun naming that replacement or the live
+release its chain resolves to (a replacement that retired after the first close failed); the marker keeps the replacement
+it recorded. A new retirement naming a replacement that is already retired is refused.
+
+Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
+
+- **The RC workflow's iOS upload** asks `ios-retired` before it uploads. A retired version is not uploaded again. A marker
+  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
+- **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
+  a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
+  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
+  again. A version with no release issue is not retired. No permission is added for either check.
+
+Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
+(`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
+
 ### Release notes
 
 The train writes them; nobody has to (`scripts/release/release-notes.sh`, run

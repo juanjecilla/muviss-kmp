@@ -16,6 +16,20 @@ class HotfixPathTest < Minitest::Test
     YAML.load_file(File.join(REPO, ".github/workflows", name))
   end
 
+  # The iOS job is skipped once the retire command has ended the version's iOS track, and the tag job asks the marker
+  # with the issues read it already has (no permission added).
+  def test_the_rc_workflow_skips_the_ios_upload_for_a_retired_version
+    rc = workflow("release-rc.yml")
+    tag_steps = steps(rc.dig("jobs", "tag"))
+    check = tag_steps.find { |s| s["id"] == "ios-retired" }
+    refute_nil check, "the tag job asks whether the iOS track was retired"
+    assert_match(/release_promote\.rb ios-retired "\$VERSION"/, check["run"])
+    assert_equal "${{ steps.ios-retired.outputs.retired }}", rc.dig("jobs", "tag", "outputs", "ios_retired")
+    assert_includes rc.dig("jobs", "ios", "if"), "needs.tag.outputs.ios_retired != 'true'"
+    assert_equal "read", rc.dig("jobs", "tag", "permissions", "issues"), "the check reads issues the tag job already had"
+    assert_nil rc.dig("jobs", "ios", "permissions"), "the iOS job gains no permission"
+  end
+
   def steps(job)
     job.fetch("steps")
   end

@@ -36,6 +36,7 @@ jobs:
     outputs:
       tag: ${{ steps.next.outputs.tag }}
       track: ${{ steps.track.outputs.track }}
+      ios_retired: ${{ steps.ios-retired.outputs.retired }}
     steps:
       - name: Check for the release App
         id: has-app
@@ -149,6 +150,21 @@ jobs:
             exit 1
           fi
           echo "track=$TRACK" >> "$GITHUB_OUTPUT"
+
+      # A version whose iOS track the retire command ended is not uploaded to TestFlight again: an upload now would
+      # land on a closed issue. The answer is read from the same marker, with this job's issues read (no permission is
+      # added), and the iOS job is skipped on "true". An unreadable marker answers "false" (a notice says so), so the
+      # upload goes on as before and a marker read failure cannot stall iOS. Play is not asked.
+      - name: Check whether the iOS track was retired
+        id: ios-retired
+        env:
+          BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${BRANCH#*/}"
+          RETIRED=$(ruby fastlane/release_promote.rb ios-retired "$VERSION" 2>/dev/null) || RETIRED=false
+          echo "retired=$RETIRED" >> "$GITHUB_OUTPUT"
 
   build:
     needs: tag
@@ -266,7 +282,7 @@ jobs:
   # notice rather than failing the RC.
   ios:
     needs: tag
-    if: needs.tag.outputs.tag != ''
+    if: needs.tag.outputs.tag != '' && needs.tag.outputs.ios_retired != 'true'
     runs-on: macos-15
     timeout-minutes: 75
     outputs:
