@@ -1210,6 +1210,14 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   risk and asks for the word UNPROVEN to be typed; nothing else about it is checked. A rotation is not finished until the OLD key is revoked in the App's
   settings, and the .pem is deleted: the script says so and cannot do either.
   Without the App the workflow fails at its first step and says why; the PR stays open.
+
+  The approver is one App, and its key is rotated, not replaced by another App. The setup
+  wizard refuses to store a different App's ID over a stored one, because a stored ID cannot
+  be read back to tell the two apart; it stores nothing and says so. Running it with
+  `--allow-different-app` is the rare repair case. Then the previous App's approvals must be
+  dismissed by hand: revoking its key does not remove reviews it already posted, and the
+  approval workflow only dismisses the approver App's own login. Revoke the previous App's
+  key and dismiss its approvals on each open release and forward PR, or they stand.
 - **Actions is not allowed to approve pull requests, on purpose.** That setting
   covers the whole repository: any workflow on any pushed branch that asks for
   `pull-requests: write` could approve its own PR, which makes `develop`'s one

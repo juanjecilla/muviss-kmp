@@ -957,6 +957,61 @@ else
   else fail "a branch that advanced after the merge: could not delete the ref, fallback not tested"; fi
 fi
 
+# owner-setup.sh do_approver (#1604): a repair over a stored APPROVER_APP_ID is refused unless --allow-different-app is
+# given, and nothing is written. The function is lifted out and run under a gh stub, with its prompts answered on stdin.
+if command -v openssl >/dev/null; then
+  ap="$(mktemp -d)"
+  mkdir -p "$ap/bin" "$ap/state"
+  openssl genrsa -out "$ap/key.pem" 2048 2>/dev/null
+  cat >"$ap/bin/gh" <<'STUB'
+#!/bin/bash
+# Stub gh for do_approver: names come from state/names.ENV, secret writes are recorded as state/set.ENV.NAME.
+S="$AP_STATE"; env=""; prev=""
+for a in "$@"; do case "$prev" in --env) env="$a" ;; esac; prev="$a"; done
+case "$*" in
+  *"secret list"*) cat "$S/names.$env" 2>/dev/null; exit 0 ;;
+  *"secret set"*) cat >"$S/set.$env.$3"; exit 0 ;;
+  *"deployment-branch-policies"*) echo "branch:develop"; exit 0 ;;
+  *"environments/"*) cat >/dev/null; exit 0 ;;
+esac
+exit 0
+STUB
+  chmod +x "$ap/bin/gh"
+  {
+    echo 'REPO=muviss/app'
+    echo 'APPROVER_ENVS=(back-merge release-approval)'
+    sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'say() { printf "    %s\n" "$*"; }'
+    echo 'wait_enter() { read -r a || true; return 0; }'
+    echo 'open_url() { :; }'
+    echo 'ALLOW_DIFFERENT_APP="$1"'
+    echo 'do_approver; echo "exit=$?"'
+  } >"$ap/harness.sh"
+  run_approver() { # $1 = allow flag (0 or 1)
+    rm -f "$ap/state"/set.* ; (PATH="$ap/bin:$PATH" AP_STATE="$ap/state" bash "$ap/harness.sh" "$1" 2>&1 <<INPUT
+
+42
+$ap/key.pem
+INPUT
+)
+  }
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.back-merge"
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.release-approval"
+  out="$(run_approver 0)"
+  expect_eq "a repair over a stored App ID is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and it names the environments that hold it" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
+  expect_eq "and it points at the rotation for the same App" "$(grep -c 'rotate its key with' <<<"$out")" "1"
+  expect_eq "and nothing is written when refused" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  out="$(run_approver 1)"
+  expect_eq "with --allow-different-app the repair is stored" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
+  rm -f "$ap/state"/names.*
+  out="$(run_approver 0)"
+  expect_eq "a first install with no stored ID is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
+  rm -rf "$ap"
+fi
+
 # owner-setup.sh: the release-and-hotfix ruleset body (#985). The script talks to gh
 # on load, so only the JSON producer is lifted out and run.
 if command -v jq >/dev/null; then

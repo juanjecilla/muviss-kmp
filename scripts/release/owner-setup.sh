@@ -9,6 +9,7 @@
 #
 # Usage:  scripts/release/owner-setup.sh          # walk every step
 #         scripts/release/owner-setup.sh --list   # show status only
+#         scripts/release/owner-setup.sh --allow-different-app   # a repair may store a different App (see do_approver)
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
@@ -16,6 +17,9 @@ REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || { echo "gh is
 DONE_FILE="$(git rev-parse --git-dir)/owner-setup.done"
 touch "$DONE_FILE"
 LIST_ONLY="${1:-}"
+# A repair over a stored approver App ID is refused unless this flag is given (#1604): see do_approver.
+ALLOW_DIFFERENT_APP=0
+for arg in "$@"; do [ "$arg" = "--allow-different-app" ] && ALLOW_DIFFERENT_APP=1; done
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -144,6 +148,21 @@ do_approver() {
   read -r -p "    App ID (numeric, on the App's page): " app_id
   read -r -p "    Path to the downloaded .pem: " pem
   [ -n "$app_id" ] && [ -f "$pem" ] || { say "need both"; return 1; }
+  # A stored APPROVER_APP_ID cannot be read back, so this run cannot tell the same App from a different one. Storing a
+  # different App leaves the previous App's approvals standing (#1604), so that is refused unless --allow-different-app
+  # is given. The same App is rotated instead (rotate-approver-key.sh).
+  local stored=""
+  for env in "${APPROVER_ENVS[@]}"; do
+    gh secret list --repo "$REPO" --env "$env" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID && stored="$stored $env"
+  done
+  if [ -n "$stored" ] && [ "$ALLOW_DIFFERENT_APP" -ne 1 ]; then
+    say "APPROVER_APP_ID is already stored in:$stored, and its value cannot be read back here."
+    say "The same App: rotate its key with scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>."
+    say "A different App: run the wizard with --allow-different-app, then dismiss the previous App's approvals"
+    say "on the open release and forward PRs by hand (docs/RELEASING.md, approver App)."
+    say "Nothing was stored."
+    return 1
+  fi
   openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
     || { say "the .pem does not parse as an unencrypted RSA private key; nothing was stored"; return 1; }
   for env in "${APPROVER_ENVS[@]}"; do
