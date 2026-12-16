@@ -16,6 +16,17 @@
 # so they are taken as the release branch wrote them, and the PR is not empty
 # (#529, #718).
 #
+# A fix made straight on main (a production fix, SOURCE_BRANCH main) forwards to
+# every open release/* branch, then develop: production is older than all of them.
+#
+# "Already present" (ADR 0030, RELEASING.md "Forwarding a fix"): a target has the
+# fix when every path the fix changes, outside the release-only notes and the
+# changelog, holds the same blob on the target as in the fix commit (a path the
+# fix deletes must be absent there too). Only the resulting state counts, so a
+# fix that landed by another route (a squash, a copy) is present, and a target
+# that differs on any one path is not. A present target gets no PR and no RC: an
+# open forward PR for it is closed with a comment instead.
+#
 #   forward-fix.sh targets SOURCE_BRANCH                       newer open release/* branches, then develop
 #   forward-fix.sh forward PR SOURCE_BRANCH MERGE_SHA TARGET   open the forward PR into TARGET
 #   forward-fix.sh all PR SOURCE_BRANCH MERGE_SHA              every target, one PR each
@@ -37,11 +48,16 @@ trap 'rm -f "$FORWARD_FIX_RUNNING_COPY"' EXIT
 
 # The newer open release/* branches for a source branch, then develop. "Newer"
 # is by version (sort -V), so a hotfix/1.0.1 forwards to release/1.1.0 but not
-# to release/1.0.0.
+# to release/1.0.0. A fix on main is newer than nothing: every open line gets it.
 targets() {
   local source="$1" version open v
   version="${source#*/}"
   open="$(git ls-remote --heads origin 'release/*' | sed -n 's#.*refs/heads/release/##p')"
+  if [ "$source" = main ]; then
+    for v in $open; do echo "release/$v"; done | sort -V
+    echo develop
+    return 0
+  fi
   for v in $open; do
     [ "$v" = "$version" ] && continue
     if [ "$(printf '%s\n%s\n' "$version" "$v" | sort -V | tail -1)" = "$v" ]; then
@@ -79,10 +95,10 @@ skip_other_version_notes() {
     [ -n "$version" ] || continue
     [ "$version" = "$want" ] && continue
     if git cat-file -e "origin/$target:$path" 2>/dev/null; then
-      git checkout -q "origin/$target" -- "$path" || return 1
-      git add -- "$path" || return 1
+      git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
+      git --literal-pathspecs add -- "$path" || return 1
     else
-      git rm -q -f --ignore-unmatch -- "$path" || return 1
+      git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
     fi
     if [[ " $SKIPPED_NOTES " != *" $version "* ]]; then
       echo "skipped v$version notes for $target" >&2
@@ -110,8 +126,8 @@ resolve_release_notes() {
     fi
   done <<<"$unmerged"
   while read -r code path; do
-    git checkout --theirs -- "$path" || return 1
-    git add -- "$path" || return 1
+    git --literal-pathspecs checkout --theirs -- "$path" || return 1
+    git --literal-pathspecs add -- "$path" || return 1
   done <<<"$unmerged"
 }
 
@@ -122,6 +138,66 @@ pick_args() {
   if [ "$parents" -gt 2 ]; then echo "-m 1"; fi
 }
 
+# The entry of PATH on origin/TARGET as "MODE BLOB", empty when the target lacks it. The
+# pathspec of ls-tree matches patterns, so only the entry whose name is exactly PATH counts,
+# and the records are read NUL-separated so a quoted or non-ASCII name is the name it is.
+# A failed lookup fails the call.
+target_entry() {
+  local target="$1" want="$2" tmp rec meta name mode blob found=""
+  tmp="$(mktemp)" || return 1
+  if ! git --literal-pathspecs ls-tree -z "origin/$target" -- "$want" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    meta="${rec%%$'\t'*}"
+    name="${rec#*$'\t'}"
+    if [ "$name" = "$want" ]; then
+      read -r mode _ blob <<<"$meta"
+      found="$mode $blob"
+    fi
+  done <"$tmp"
+  rm -f "$tmp"
+  printf '%s' "$found"
+}
+
+# True when the fix is already on origin/$target. Every path the fix changes that the
+# target takes must have the same file mode and blob there (or be absent, for a
+# deletion). The release notes and changelog of another version than the target's
+# line are not the target's to take: they are dropped on that line (skip_other_version_notes),
+# so they do not count. A target line compares the notes of its own version; develop takes
+# every version's notes, so it compares them all. The records are read NUL-separated from
+# `git diff --raw -z`, so a non-ASCII or quoted path is compared as the bytes it is. The
+# check fails closed: a lookup that fails, or a path the fix adds or changes that the
+# target lacks, is not present. A fix whose only changes are other versions' notes has
+# nothing to compare, so it is never present.
+fix_present() {
+  local target="$1" sha="$2" records meta path m_new b_new have
+  local counted=0 present=1
+  records="$(mktemp)" || return 1
+  if ! git diff --raw -z --no-renames --no-abbrev "$sha^1" "$sha" >"$records"; then
+    rm -f "$records"
+    return 1
+  fi
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    if [[ "$path" =~ ^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$) ]]; then
+      [ "$target" = develop ] || [ "$(notes_version "$path")" = "${target#release/}" ] || continue
+    fi
+    counted=$((counted + 1))
+    # meta is ":<old mode> <new mode> <old blob> <new blob> <status>"
+    read -r _ m_new _ b_new _ <<<"${meta#:}" || { present=0; break; }
+    have="$(target_entry "$target" "$path")" || { present=0; break; }
+    if [ "$m_new" = 000000 ]; then
+      # A deletion is present when the target does not have the path.
+      [ -z "$have" ] || { present=0; break; }
+    else
+      [ "$have" = "$m_new $b_new" ] || { present=0; break; }
+    fi
+  done <"$records"
+  rm -f "$records"
+  [ "$counted" -gt 0 ] && [ "$present" -eq 1 ]
+}
+
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
@@ -130,12 +206,32 @@ forward() {
   SKIPPED_NOTES=""
 
   existing="$(gh pr list --repo "$GH_REPO" --head "$branch" --state open --json number --jq '.[0].number // ""')"
+
+  git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target"
+  if fix_present "$target" "$sha"; then
+    # Present: no PR, no branch, no RC. An open forward for it is now empty, so it
+    # is closed with the reason rather than left holding the promotion.
+    if [ -n "$existing" ]; then
+      # Its head branch goes too, but only when it is this repository's own branch: a
+      # PR from a fork that happens to carry the same branch name keeps its branch.
+      # A plain flag, not an array: bash 3.2 (macOS) reads an empty array under set -u as unbound.
+      local delete_flag=""
+      if [ "$(gh pr view --repo "$GH_REPO" "$existing" --json isCrossRepository --jq .isCrossRepository 2>/dev/null)" = false ]; then
+        delete_flag=yes
+      fi
+      gh pr close --repo "$GH_REPO" "$existing" ${delete_flag:+--delete-branch} --comment \
+        "Closed by the forward bot: the fix from #$pr is already on \`$target\` (every path it changes matches), so this forward is empty and no RC is needed on that line." >/dev/null
+      echo "forward #$pr to $target: already on $target, closed #$existing (no RC)"
+    else
+      echo "forward #$pr to $target: already on $target, no PR and no RC"
+    fi
+    return 0
+  fi
   if [ -n "$existing" ]; then
     echo "forward #$pr to $target: already open as #$existing"
     return 0
   fi
 
-  git fetch --quiet origin "$target"
   git switch -q -C "$branch" "origin/$target"
   # shellcheck disable=SC2046
   flags="$(pick_args "$sha")"
@@ -177,6 +273,14 @@ forward() {
     else
       echo "forward #$pr to $target: already there, skipped"
     fi
+    return 0
+  fi
+  # Recheck just before publishing: the fix may have reached the target since the fetch above
+  # (another forward, or a merge). A PR now would be empty, so none is pushed. This narrows the
+  # window, it does not close it: see the issue on serializing forwards per target.
+  git fetch --quiet --no-tags origin "+refs/heads/$target:refs/remotes/origin/$target"
+  if fix_present "$target" "$sha"; then
+    echo "forward #$pr to $target: already on $target (it landed while forwarding), no PR and no RC"
     return 0
   fi
   git push -q --force origin "HEAD:refs/heads/$branch"
