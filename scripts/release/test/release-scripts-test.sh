@@ -7,6 +7,9 @@ REPO_ROOT="$(cd "$SCRIPTS/../.." && pwd)"
 failures=0
 pass() { printf '  \033[32mok\033[0m   %s\n' "$1"; }
 fail() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; failures=$((failures + 1)); }
+# A setup command that fails must stop the run: a fixture built on the wrong state passes its assertions
+# without testing anything (CodeRabbit round 2 on #1548).
+must() { "$@" || { printf '  \033[31mSETUP FAILED\033[0m %s\n' "$*" >&2; exit 1; }; }
 expect_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: expected '$3', got '$2'"; fi; }
 
 new_repo() {
@@ -186,14 +189,33 @@ git -C "$ov" switch -q -c main "$ov_init"
 git -C "$ov" merge -q --no-ff --no-edit release/1.0.0 >/dev/null 2>&1; expect_eq "merges release/1.0.0 into main" "$?" "0"
 git -C "$ov" merge -q --no-ff --no-edit release/1.1.0 >/dev/null 2>&1; expect_eq "then release/1.1.0 merges into main with no conflict" "$?" "0"
 
+echo "start-release.sh --slot (#1250)"
+sl_origin="$(mktemp -d)"; git -C "$sl_origin" init -q --bare -b develop
+sl="$(new_repo)"; mkdir -p "$sl/scripts/release" "$sl/scripts/store" "$sl/fastlane/metadata/android/en-US" "$sl/fastlane/metadata/android/es-ES"
+cp "$SCRIPTS/start-release.sh" "$SCRIPTS/release-notes.sh" "$SCRIPTS/previous-release.sh" "$sl/scripts/release/"; cp "$REPO_ROOT/scripts/store/check-listing.sh" "$sl/scripts/store/"
+for l in en-US es-ES; do echo T >"$sl/fastlane/metadata/android/$l/title.txt"; echo S >"$sl/fastlane/metadata/android/$l/short_description.txt"; echo F >"$sl/fastlane/metadata/android/$l/full_description.txt"; done
+git -C "$sl" add -A; commit "$sl" "chore: init"; git -C "$sl" remote add origin "$sl_origin"; git -C "$sl" push -q origin develop
+commit "$sl" "feat(triage): snooze a card"; git -C "$sl" push -q origin develop
+(cd "$sl" && scripts/release/start-release.sh 1.2.0 --stagger-checked --slot 2026-12-07 >/dev/null 2>&1); expect_eq "--slot cuts the release" "$?" "0"
+expect_eq "the branch's first commit records its slot as a trailer" "$(git -C "$sl" log -1 --format='%(trailers:key=Muviss-Release-Slot,valueonly)' release/1.2.0)" "2026-12-07"
+git -C "$sl" switch -q develop; commit "$sl" "fix(search): after"; git -C "$sl" push -q origin develop
+(cd "$sl" && scripts/release/start-release.sh 1.3.0 --stagger-checked --slot 2026-13-01 >/dev/null 2>&1); expect_eq "an impossible --slot date is refused" "$?" "1"
+(cd "$sl" && scripts/release/start-release.sh 1.3.0 --stagger-checked --slot >/dev/null 2>&1); expect_eq "--slot without a date is refused" "$?" "1"
+(cd "$sl" && scripts/release/start-release.sh 1.3.0 --stagger-checked >/dev/null 2>&1); expect_eq "a cut without --slot still cuts (a hand cut)" "$?" "0"
+expect_eq "and records no slot trailer" "$(git -C "$sl" log -1 --format='%(trailers:key=Muviss-Release-Slot,valueonly)' release/1.3.0)" ""
+
 echo "release-issue.sh (ADR 0030)"
 # A fake gh: records every call, answers the reads the script makes.
 fakebin="$(mktemp -d)"
 cat >"$fakebin/gh" <<'FAKEGH'
 #!/bin/bash
 echo "gh $*" >>"$FAKE_GH_LOG"
+# A created issue's body is copied out before the script deletes it, when a test asks for it (FAKE_BODY_OUT).
+if [ "$1 $2" = "issue create" ] && [ -n "${FAKE_BODY_OUT:-}" ]; then
+  while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cp "$2" "$FAKE_BODY_OUT"; shift; done
+fi
 case "$*" in
-  "issue list"*"title,body"*) printf '%s' "${FAKE_ISSUES_JSON:-[]}" ;;
+  "issue list"*"title,body"*) if [ -n "${FAKE_ISSUES_FILE:-}" ]; then cat "$FAKE_ISSUES_FILE"; else printf '%s' "${FAKE_ISSUES_JSON:-[]}"; fi ;;
   "issue list"*) printf '%s' "${FAKE_TITLES:-}" ;;
   "api --paginate"*) printf '%s' "${FAKE_MILESTONE:-}" ;;
 esac
@@ -230,13 +252,82 @@ expect_eq "a version in beta does not hold the train" "$(ruby -rjson -e 'print J
 expect_eq "labels are created idempotently (release, release-blocker)" "$(grep -c 'label create' "$FAKE_GH_LOG")" "2"
 # #1169: a late scheduled run (or a manual dispatch) after this slot was cut must find that cut, not report a hold.
 cut_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
-expect_eq "a late run finds the manual cut of its slot" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" "1.8.0"
-expect_eq "a cut before the slot is not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-12-02)" ""
+# The version cut-in-slot prints; a run that exits nonzero reports its status and output instead, so it cannot pass as
+# an empty answer (#1231).
+slot_cut() {
+  local out rc
+  out="$(cd "$r7" && FAKE_ISSUES_JSON="$1" PATH="$fakebin:$PATH" "$RI" cut-in-slot "$2" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then printf '%s' "$out"; else printf 'exit %s: %s' "$rc" "$out"; fi
+}
+expect_eq "a late run finds the manual cut of its slot" "$(slot_cut "$cut_json" 2026-11-30)" "1.8.0"
+expect_eq "a cut before the slot is not this slot's cut" "$(slot_cut "$cut_json" 2026-12-02)" ""
 held_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-23\"} -->"}]'
-expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(cd "$r7" && FAKE_ISSUES_JSON="$held_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30)" ""
+expect_eq "last week's version still in internal is a genuine hold, not this slot's cut" "$(slot_cut "$held_json" 2026-11-30)" ""
+# #1231: an impossible cut_on in a hand-edited marker is valid JSON. It skips that one issue; the valid cut beside it still counts.
+bad_cut_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-13-01\"} -->"},{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\"} -->"}]'
+expect_eq "an impossible cut_on beside a valid cut does not fail the lookup" "$(slot_cut "$bad_cut_json" 2026-11-30)" "1.8.0"
+alone_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-13-01\"} -->"}]'
+expect_eq "an impossible cut_on alone is not a cut and does not fail the lookup" "$(slot_cut "$alone_json" 2026-11-30)" ""
 : >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_ISSUES_JSON="$cut_json" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 >/dev/null)
 expect_eq "cut-in-slot reads the release issues with their bodies" "$(grep -c -- 'issue list --label release --state all' "$FAKE_GH_LOG")" "1"
 PATH="$fakebin:$PATH" "$SCRIPTS/release-issue.sh" bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
+# #1249 and #1178: an issue that records another slot, or was adopted, is not this slot's cut. One that records this
+# slot is, whatever its cut_on says.
+new_slot_json='[{"title":"Release 1.7.0","body":"<!-- muviss-release: {\"version\":\"1.7.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\",\"slot\":\"2026-11-23\"} -->"}]'
+expect_eq "#1249 a later-cut issue that records an earlier slot is not this slot's cut" "$(slot_cut "$new_slot_json" 2026-11-30)" ""
+adopted_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-11-30\",\"adopted\":true} -->"}]'
+expect_eq "#1178 an adopted issue dated on the slot's day is not the slot's cut" "$(slot_cut "$adopted_json" 2026-11-30)" ""
+own_json='[{"title":"Release 1.8.0","body":"<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\",\"slot\":\"2026-11-30\"} -->"}]'
+expect_eq "#1249 an issue that records this slot is its cut, whatever its cut_on" "$(slot_cut "$own_json" 2026-11-30)" "1.8.0"
+# ensure records the slot it was cut for; adopt records the adoption (no slot: it was not cut for one).
+body_out="$(mktemp)"
+: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_TITLES="" FAKE_BODY_OUT="$body_out" PATH="$fakebin:$PATH" "$RI" ensure 1.9.0 2026-12-07 2026-12-07 >/dev/null)
+expect_eq "#1249 a new issue records the slot it was cut for" "$(grep -c -- '"slot":"2026-12-07"' "$body_out")" "1"
+expect_eq "and is not marked adopted" "$(grep -c -- '"adopted"' "$body_out")" "0"
+: >"$FAKE_GH_LOG"; (cd "$r7" && FAKE_TITLES="" FAKE_BODY_OUT="$body_out" PATH="$fakebin:$PATH" "$RI" adopt 1.1.0 >/dev/null)
+expect_eq "#1178 an adopted issue is marked adopted" "$(grep -c -- '"adopted":true' "$body_out")" "1"
+expect_eq "and records no slot" "$(grep -c -- '"slot"' "$body_out")" "0"
+expect_eq "and is dated from its branch's first commit" "$(grep -c -- '"cut_on":"2026-10-05"' "$body_out")" "1"
+# #1250: a release branch that records its slot is that slot's cut when its issue never landed (the create failed
+# after the push). A retry must find it, not adopt it and report a hold for the slot's own cut.
+r9="$(new_repo)"; mkdir -p "$r9/scripts/release" "$r9/fastlane"
+cp "$SCRIPTS/release-issue.sh" "$r9/scripts/release/"; cp "$REPO_ROOT/fastlane/release_stages.rb" "$r9/fastlane/"
+commit "$r9" "chore: init"; o9="$(mktemp -d)"; git -C "$o9" init -q --bare -b develop
+git -C "$r9" remote add origin "$o9"; git -C "$r9" push -q origin develop
+git -C "$r9" switch -q -c release/1.9.0; git -C "$r9" commit -q --allow-empty -m "chore(release): start 1.9.0" -m "Muviss-Release-Slot: 2026-12-07"
+git -C "$r9" push -q origin release/1.9.0; git -C "$r9" switch -q develop
+R9="$r9/scripts/release/release-issue.sh"
+slot_cut9() { (cd "$r9" && FAKE_ISSUES_JSON='[]' PATH="$fakebin:$PATH" "$R9" cut-in-slot "$1" 2>&1); }
+expect_eq "#1250 a branch that records this slot is its cut when no issue exists" "$(slot_cut9 2026-12-07)" "1.9.0"
+expect_eq "#1250 a branch that records another slot is not this slot's cut" "$(slot_cut9 2026-12-14)" ""
+body9="$(mktemp)"; cut9="$(cd "$r9" && PATH="$fakebin:$PATH" "$R9" cut-date 1.9.0)"
+(cd "$r9" && FAKE_TITLES="" FAKE_BODY_OUT="$body9" PATH="$fakebin:$PATH" "$R9" ensure 1.9.0 "$cut9" 2026-12-07 >/dev/null)
+expect_eq "#1250 the retry creates the missing issue with its slot" "$(grep -c -- '"slot":"2026-12-07"' "$body9")" "1"
+# #1336 review: a release branch that cannot be read fails the lookup. Skipping it would let the workflow adopt the
+# slot's own branch (an adopted issue with no slot, which ensure never corrects).
+gitshim="$(mktemp -d)"; real_git="$(command -v git)"
+cat >"$gitshim/git" <<SHIM
+#!/bin/bash
+[ "\$1" = fetch ] && [[ "\$*" == *release/* ]] && exit 128
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$gitshim/git"
+unreadable_out="$(cd "$r9" && FAKE_ISSUES_JSON='[]' PATH="$gitshim:$fakebin:$PATH" "$R9" cut-in-slot 2026-12-07 2>&1)"; unreadable_rc=$?
+expect_eq "#1336 an unreadable release branch fails cut-in-slot" "$([ "$unreadable_rc" -ne 0 ] && echo failed || echo "exit 0: $unreadable_out")" "failed"
+expect_eq "#1336 and names the branch" "$(grep -c 'cannot read release/1.9.0' <<<"$unreadable_out")" "1"
+rm -rf "$gitshim"
+# #1336 review: the issue list reaches Ruby on stdin, not in an environment variable (Linux caps one at 128 KiB, and
+# macOS caps argv + env at 1 MiB). A list past both still answers.
+big_issues="$(mktemp)"
+ruby -rjson -e '
+  filler = "x" * 2000
+  list = (1..600).map { |i| { "title" => "Release 0.#{i}.0", "body" => "<!-- muviss-release: {\"version\":\"0.#{i}.0\",\"stage\":\"done\",\"cut_on\":\"2020-01-01\"} -->\n#{filler}" } }
+  list << { "title" => "Release 1.8.0", "body" => "<!-- muviss-release: {\"version\":\"1.8.0\",\"stage\":\"internal\",\"cut_on\":\"2026-12-01\",\"slot\":\"2026-11-30\"} -->" }
+  print JSON.generate(list)' >"$big_issues"
+expect_eq "#1336 a release issue list over 1 MiB still answers cut-in-slot" "$(cd "$r7" && FAKE_ISSUES_FILE="$big_issues" PATH="$fakebin:$PATH" "$RI" cut-in-slot 2026-11-30 2>&1 || echo failed)" "1.8.0"
+expect_eq "#1336 and plan" "$(cd "$r7" && FAKE_ISSUES_FILE="$big_issues" PATH="$fakebin:$PATH" "$RI" plan 2>/dev/null | ruby -rjson -e 'print JSON.parse(STDIN.read).key?("adopt") ? "json" : "no"' 2>/dev/null || echo failed)" "json"
+rm -f "$big_issues"
+
 
 echo "version-code.sh (ADR 0030)"
 expect_eq "1.1.0-rc4 is 1010004" "$("$SCRIPTS/version-code.sh" v1.1.0-rc4)" "1010004"
@@ -263,6 +354,7 @@ cat >"$ffbin/gh" <<'FAKEGH'
 echo "gh $*" >>"$FAKE_GH_LOG"
 case "$*" in
   "pr list"*) printf '%s' "${FAKE_OPEN_PR:-}" ;;
+  "pr view"*) printf '%s' "${FAKE_CROSS:-false}" ;;
 esac
 exit 0
 FAKEGH
@@ -287,6 +379,21 @@ git -C "$f" push -q origin release/1.4.0; git -C "$f" switch -q develop
 ff() { (cd "$f" && PATH="$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" "$@"); }
 expect_eq "a hotfix forwards to every newer release line, then develop" "$(ff targets hotfix/1.0.1 | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
 expect_eq "a release forwards only to newer ones and develop" "$(ff targets release/1.2.0 | tr '\n' ' ')" "release/1.3.0 release/1.4.0 develop "
+expect_eq "a fix made on main forwards to every open line, then develop" "$(ff targets main | tr '\n' ' ')" "release/1.1.0 release/1.2.0 release/1.3.0 release/1.4.0 develop "
+# The propagation matrix by stage (ADR 0030, 2026-12-12): a fix made on a stage reaches
+# the newer stages and develop, and never an older one. Stage order is version order,
+# because one version is in each stage at a time (hotfix/1.7.1 is in production).
+m="$(new_repo)"; mkdir -p "$m/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$m/scripts/release/"
+echo base >"$m/a.txt"; git -C "$m" add -A; commit "$m" "chore: init"
+mo="$(mktemp -d)"; git -C "$mo" init -q --bare -b develop; git -C "$m" remote add origin "$mo"
+git -C "$m" push -q origin develop
+for b in hotfix/1.7.1 release/1.8.0 release/1.9.0; do
+  git -C "$m" switch -q -c "$b" develop; git -C "$m" push -q origin "$b"; git -C "$m" switch -q develop
+done
+mt() { (cd "$m" && PATH="$ffbin:$PATH" "$m/scripts/release/forward-fix.sh" targets "$1" | tr '\n' ' '); }
+expect_eq "a production fix (hotfix) reaches beta, internal and develop" "$(mt hotfix/1.7.1)" "release/1.8.0 release/1.9.0 develop "
+expect_eq "a beta fix reaches internal and develop, not production" "$(mt release/1.8.0)" "release/1.9.0 develop "
+expect_eq "an internal fix reaches develop only, never an older stage" "$(mt release/1.9.0)" "develop "
 : >"$FAKE_GH_LOG"; expect_eq "a clean cherry-pick opens its PR" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: opened (clean)"
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
@@ -297,8 +404,87 @@ expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo
 expect_eq "a merge commit is forwarded as its branch's change (-m 1)" "$(ff forward 8 release/1.1.0 "$MERGESHA" release/1.2.0 >/dev/null && git -C "$fo" show forward/pr-8-to-release-1.2.0:side.txt)" "side"
 : >"$FAKE_GH_LOG"; expect_eq "an open forward PR is not opened twice" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: already open as #9"
 expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
-: >"$FAKE_GH_LOG"; expect_eq "a target that already has the fix is skipped" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already there, skipped"
+: >"$FAKE_GH_LOG"; expect_eq "a target that already has the fix is skipped" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, no PR and no RC"
 expect_eq "and gets no PR or branch" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.4.0 >/dev/null && echo pushed)" "0"
+: >"$FAKE_GH_LOG"; expect_eq "a present fix closes the open forward for that line" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0)" "forward #7 to release/1.4.0: already on release/1.4.0, closed #9 (no RC)"
+expect_eq "closed with a pr close, and no PR is opened" "$(grep -c 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c 'pr create' "$FAKE_GH_LOG")" "10"
+# Partly present: release/1.31.0 has two.txt as the fix does, but not three.txt. Every
+# path must match, so the line still gets the forward (and its RC) rather than a skip.
+must git -C "$f" switch -q -c release/1.31.0 develop; echo two >"$f/two.txt"; must git -C "$f" add -A; commit "$f" "chore: the 1.31.0 line has the first file"
+must git -C "$f" push -q origin release/1.31.0; must git -C "$f" switch -q develop
+git -C "$f" switch -q -c split release/1.1.0; echo two >"$f/two.txt"; echo three >"$f/three.txt"; git -C "$f" add -A
+commit "$f" "fix: touches two files"; SPLITSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a line that differs on one path is not present: forwarded" "$(ff forward 30 release/1.1.0 "$SPLITSHA" release/1.31.0)" "forward #30 to release/1.31.0: opened (clean)"
+expect_eq "and it gets its PR" "$(grep -c -- '--base release/1.31.0 --head forward/pr-30-to-release-1.31.0' "$FAKE_GH_LOG")" "1"
+# CodeRabbit round 1 (#1548): presence reads the paths NUL-separated and compares the mode as well as the blob.
+# forward() leaves the repo on its forward branch, so each block starts from develop.
+git -C "$f" switch -q develop
+git -C "$f" switch -q -c accent release/1.1.0; printf 'caf\n' >"$f/caf\303\251.txt"; git -C "$f" add -A
+commit "$f" "fix: a non-ASCII path"; ACCENTSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.23.0 develop; printf 'caf\n' >"$f/caf\303\251.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.23.0 line has the accented file"; git -C "$f" push -q origin release/1.23.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.24.0 develop; git -C "$f" push -q origin release/1.24.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII path already on the line is present: no PR" "$(ff forward 40 release/1.1.0 "$ACCENTSHA" release/1.23.0)" "forward #40 to release/1.23.0: already on release/1.23.0, no PR and no RC"
+expect_eq "and no PR is created for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII path missing from the line is not present: forwarded" "$(ff forward 40 release/1.1.0 "$ACCENTSHA" release/1.24.0)" "forward #40 to release/1.24.0: opened (clean)"
+# A fix that only changes a file's executable bit: the blob is the same on both lines, only the mode differs.
+git -C "$f" switch -q develop
+echo "run" >"$f/run.sh"; git -C "$f" add -A; commit "$f" "chore: a script with no executable bit"; git -C "$f" push -q origin develop
+git -C "$f" switch -q -c modefix develop; chmod +x "$f/run.sh"; git -C "$f" add -A; commit "$f" "fix: make the script executable"
+MODESHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.21.0 modefix; git -C "$f" push -q origin release/1.21.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.25.0 develop; git -C "$f" push -q origin release/1.25.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a mode-only fix already on the line (same blob, same mode) is present" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.21.0)" "forward #41 to release/1.21.0: already on release/1.21.0, no PR and no RC"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a mode-only fix the line lacks (same blob, other mode) is not present: forwarded" "$(ff forward 41 release/1.1.0 "$MODESHA" release/1.25.0)" "forward #41 to release/1.25.0: opened (clean)"
+git -C "$f" switch -q develop
+# CodeRabbit (#1548): the presence lookup takes the entry named exactly as the fix names it (ls-tree
+# matches patterns), and the release notes count only where they are forwarded.
+git -C "$f" switch -q develop
+echo x >"$f/a*b.txt"; git -C "$f" add -A; commit "$f" "fix: a path with a glob character"; GLOBSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" reset -q --hard HEAD~1; git -C "$f" switch -q -c release/1.26.0 develop; echo x >"$f/axb.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.26.0 line has a similar file"; git -C "$f" push -q origin release/1.26.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a similar name with the same blob is not the fix's path: forwarded" "$(ff forward 42 release/1.1.0 "$GLOBSHA" release/1.26.0)" "forward #42 to release/1.26.0: opened (clean)"
+git -C "$f" switch -q develop
+# A path that ls-tree would read as pathspec magic (":/x.txt" is the top-level x.txt) is not the target's entry of that name.
+git -C "$f" switch -q develop; mkdir -p "$f/:"; echo x >"$f/:/x.txt"; git -C "$f" add -A; commit "$f" "fix: a file under a directory named colon"
+COLONSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" reset -q --hard HEAD~1
+git -C "$f" switch -q -c release/1.30.0 develop; echo x >"$f/x.txt"; git -C "$f" add -A
+commit "$f" "chore: the 1.30.0 line has x.txt at the top"; git -C "$f" push -q origin release/1.30.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a magic-looking name resolves to another entry: not present, forwarded" "$(ff forward 44 release/1.1.0 "$COLONSHA" release/1.30.0)" "forward #44 to release/1.30.0: opened (clean)"
+git -C "$f" switch -q develop
+# CodeRabbit round 2 (#1548): a fix that DELETES a literal ":/x.txt". The target that still has the file gets the
+# deletion (the file is not a deletion already made); a target that lacks it already has the deletion.
+must git -C "$f" switch -q -c colon develop; mkdir -p "$f/:"; echo x >"$f/:/x.txt"; must git -C "$f" add -A
+commit "$f" "chore: a literal colon-named file"
+must git -C "$f" switch -q -c colondel; rm -f "$f/:/x.txt"; must git -C "$f" add -A; commit "$f" "fix: delete the literal colon-named file"
+DELSHA="$(git -C "$f" rev-parse HEAD)"
+must git -C "$f" switch -q -c release/1.32.0 colon; must git -C "$f" push -q origin release/1.32.0
+must git -C "$f" switch -q -c release/1.33.0 colondel; must git -C "$f" push -q origin release/1.33.0; must git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a deletion of a literal path the target still has is forwarded" "$(ff forward 46 release/1.1.0 "$DELSHA" release/1.32.0)" "forward #46 to release/1.32.0: opened (clean)"
+: >"$FAKE_GH_LOG"; expect_eq "a deletion the target already made is present" "$(ff forward 46 release/1.1.0 "$DELSHA" release/1.33.0)" "forward #46 to release/1.33.0: already on release/1.33.0, no PR and no RC"
+git -C "$f" switch -q develop
+# The fix changes code and the 1.27.0 notes. Its own line lacks the notes: not present. Another line that
+# has the code and no 1.27.0 notes: present, since those notes are never forwarded there.
+git -C "$f" switch -q -c notesfix release/1.1.0; mkdir -p "$f/fastlane/release-notes/v1.27.0"; echo code27 >"$f/code27.txt"
+echo "Notes 1.27.0." >"$f/fastlane/release-notes/v1.27.0/en-US.txt"; git -C "$f" add -A; commit "$f" "fix: code and the 1.27.0 notes"
+NOTESSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.27.0 develop; echo code27 >"$f/code27.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.27.0 line has the code, not the notes"
+git -C "$f" push -q origin release/1.27.0; git -C "$f" switch -q develop
+git -C "$f" switch -q -c release/1.29.0 develop; echo code27 >"$f/code27.txt"; git -C "$f" add -A; commit "$f" "chore: the 1.29.0 line has the code and no notes"
+git -C "$f" push -q origin release/1.29.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "the line's own version's notes are missing: forwarded, notes and all" "$(ff forward 43 release/1.1.0 "$NOTESSHA" release/1.27.0)" "forward #43 to release/1.27.0: opened (clean)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "another version's notes are never forwarded: the code is there, so present" "$(ff forward 43 release/1.1.0 "$NOTESSHA" release/1.29.0)" "forward #43 to release/1.29.0: already on release/1.29.0, no PR and no RC"
+git -C "$f" switch -q develop
+# A forward closed as present: its head branch goes too, but only when the PR is this repository's own.
+: >"$FAKE_GH_LOG"; FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0 >/dev/null
+expect_eq "a same-repository forward is closed with its branch deleted" "$(grep -c -- 'pr close --repo muviss/test 9 --delete-branch' "$FAKE_GH_LOG")" "1"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; FAKE_OPEN_PR=9 FAKE_CROSS=true ff forward 7 release/1.1.0 "$FIXSHA" release/1.4.0 >/dev/null
+expect_eq "a fork's PR is closed but its branch is left alone" "$(grep -c -- 'pr close --repo muviss/test 9' "$FAKE_GH_LOG")$(grep -c -- '--delete-branch' "$FAKE_GH_LOG")" "10"
+git -C "$f" switch -q develop
 ff bogus >/dev/null 2>&1; expect_eq "an unknown command is refused" "$?" "2"
 
 # #526/#527 (#529): a hand edit to the release notes exists only on the release
@@ -903,9 +1089,474 @@ expect_eq "a 429 that stays is retried only once" "$(grep -c run "$calls")" "2"
 retry_run 9 "Compilation error. See log for more details"
 expect_eq "any other failure is not retried" "$(grep -c run "$calls")" "1"
 rm -f "$fake" "$calls"
+echo "forward-approve.sh (#573)"
+# The automatic approval of a forward PR: it is approved and merged only when
+# it is provably the fix already merged. Real git objects; the GitHub reads go
+# to a fake gh that prints FA_ORIG (the original PR) and FA_REVIEWS.
+APP_EMAIL="1+muviss-release[bot]@users.noreply.github.com"
+fw="$(new_repo)"
+rev() { git -C "$fw" rev-parse "$1"; }
+put() { printf "$2" >"$fw/$1"; git -C "$fw" add -- "$1"; }
+ctl() { GIT_AUTHOR_EMAIL="$APP_EMAIL" GIT_COMMITTER_EMAIL="$APP_EMAIL" git -C "$fw" "$@"; }
+put f.txt 'a\nb\nc\nd\ne\n'; git -C "$fw" commit -q -m "chore: init"; D0="$(rev HEAD)"
+git -C "$fw" switch -q -c release/1.0.0
+put f.txt 'a\nb fixed\nc\nd\ne\n'; git -C "$fw" commit -q -m "fix: b"; O="$(rev HEAD)"
+git -C "$fw" switch -q -c side2 "$D0"
+put f.txt 'a\nb\nc\nd\ne fixed\n'; git -C "$fw" commit -q -m "fix: e"
+git -C "$fw" switch -q release/1.0.0; git -C "$fw" merge -q --no-ff side2 -m "Merge side2"; M="$(rev HEAD)"
+git -C "$fw" switch -q -c develop "$D0" 2>/dev/null || git -C "$fw" switch -q develop
+put f.txt 'x\na\nb\nc\nd\ne\n'; git -C "$fw" commit -q -m "feat: x"; D1="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"
+ctl cherry-pick "$O" >/dev/null 2>&1; C1="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"; ctl cherry-pick -m 1 "$M" >/dev/null 2>&1; CM="$(rev HEAD)"
+# A forward commit made by a person (default identity), same change.
+git -C "$fw" switch -q --detach "$D1"; git -C "$fw" cherry-pick "$O" >/dev/null 2>&1; C_id="$(rev HEAD)"
+# A person's extra commit on top of the forward commit.
+git -C "$fw" switch -q --detach "$C1"; put g.txt 'hand\n'; git -C "$fw" commit -q -m "fix: hand edit"; C_extra="$(rev HEAD)"
+# One commit as the App, but a different tree from the original's change.
+git -C "$fw" switch -q --detach "$D1"; put f.txt 'x\na\nb fixed\nc\nd\ne fixed\nz\n'; ctl commit -q -am "forward"; C_tree="$(rev HEAD)"
+# An empty forward commit as the App.
+git -C "$fw" switch -q --detach "$D1"; ctl commit -q --allow-empty -m "forward"; C_empty="$(rev HEAD)"
+# A develop that changed the same line: the original conflicts there.
+git -C "$fw" switch -q --detach "$D1"; put f.txt 'x\na\nb other\nc\nd\ne\n'; git -C "$fw" commit -q -m "feat: other"; D2="$(rev HEAD)"
+put f.txt 'x\na\nb other\nc\nd\ne fixed\n'; ctl commit -q -am "forward"; C_conflict="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"
+
+orig_json() { # merge sha, base ref, merged?, login
+  printf '{"merged_at":%s,"base":{"ref":"%s"},"user":{"login":"%s"},"merge_commit_sha":"%s"}' \
+    "$([ "${3:-yes}" = yes ] && echo '"2026-11-01T00:00:00Z"' || echo null)" "${2:-release/1.0.0}" "${4:-alice}" "$1"
+}
+OK_ORIG="$(orig_json "$O")"
+OK_MERGE="$(orig_json "$M")"
+fdbin="$(mktemp -d)"
+cat >"$fdbin/gh" <<'FAKEGH'
+#!/bin/bash
+case "$*" in
+  *"/reviews"*)
+    # The real --jq filter runs on the fake reviews, so the author rule is exercised.
+    expr=""; prev=""
+    for a in "$@"; do [ "$prev" = --jq ] && expr="$a"; prev="$a"; done
+    printf '%s' "${FA_REVIEWS:-[]}" | jq -r "$expr" ;;
+  "api "*) printf '%s' "${FA_ORIG:-}" ;;
+esac
+exit 0
+FAKEGH
+chmod +x "$fdbin/gh"
+# fdecide HEAD_REF BASE_REF AUTHOR SAME_REPO HEAD_SHA TESTED_SHA ORIG_JSON REVIEWS_JSON
+rv() { printf '[{"id":%s,"state":"%s","user":{"login":"%s","type":"%s"}}]' "$1" "$2" "$3" "$4"; }
+R_OK="$(rv 1 APPROVED juanjecilla User)"
+R_CR="$(rv 1 APPROVED 'coderabbitai[bot]' Bot)"
+R_BOB="$(rv 1 APPROVED bob User)"
+R_SELF="$(rv 1 APPROVED alice User)"
+R_NONE='[]'
+R_CHANGED='[{"id":1,"state":"APPROVED","user":{"login":"juanjecilla","type":"User"}},{"id":2,"state":"CHANGES_REQUESTED","user":{"login":"juanjecilla","type":"User"}}]'
+R_DISMISSED='[{"id":1,"state":"DISMISSED","user":{"login":"juanjecilla","type":"User"}}]'
+R_CR_COMMENTED='[{"id":1,"state":"APPROVED","user":{"login":"coderabbitai[bot]","type":"Bot"}},{"id":2,"state":"COMMENTED","user":{"login":"coderabbitai[bot]","type":"Bot"}}]'
+R_BOTH='[{"id":1,"state":"APPROVED","user":{"login":"juanjecilla","type":"User"}},{"id":2,"state":"APPROVED","user":{"login":"bob","type":"User"}}]'
+R_LOOKALIKE_LOGIN="$(rv 1 APPROVED juanjecilla2 User)"
+R_LOOKALIKE_BOT="$(rv 1 APPROVED 'juanjecilla[bot]' Bot)"
+R_CR_AS_USER="$(rv 1 APPROVED 'coderabbitai[bot]' User)"
+R_CR_NO_SUFFIX="$(rv 1 APPROVED coderabbitai Bot)"
+R_PREFIX_BOT="$(rv 1 APPROVED 'xcoderabbitai[bot]' Bot)"
+fdecide() {
+  (cd "$fw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
+    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
+    PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
+}
+FB=forward/pr-7-to-develop
+base_at() { git -C "$fw" update-ref refs/remotes/origin/develop "$1"; git -C "$fw" update-ref refs/remotes/origin/release/1.0.0 "$O"; }
+base_at "$D1"
+expect_eq "an untouched forward commit merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a forward of a merge commit merges (first parent)" \
+  "$(fdecide $FB develop app/muviss-release true "$CM" "$CM" "$OK_MERGE" "$R_OK")" "merge"
+expect_eq "a PR a person opened is not forwarded by this" \
+  "$(fdecide $FB develop alice true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a fork's forward branch is not approved" \
+  "$(fdecide $FB develop app/muviss-release false "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a head moved since CI ran on it waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a forward into a branch other than its target waits" \
+  "$(fdecide $FB release/1.0.0 app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a branch that is not a forward branch is ignored" \
+  "$(fdecide feat/x develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "ignore"
+expect_eq "a forward to a release line that is not the base is held" \
+  "$(fdecide forward/pr-7-to-release-1.1.0 develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original that is not merged waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 no)" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original into develop is not a release fix" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" develop)" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original a bot opened waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes muviss-release[bot])" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original whose only approval is its author's waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
+expect_eq "an approval by another human alone waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
+expect_eq "the owner and another human both approving waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
+expect_eq "a look-alike login (owner prefix) does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
+expect_eq "a look-alike bot named after the owner does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
+expect_eq "CodeRabbit's login as a User does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
+expect_eq "a CodeRabbit login without the bot suffix does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
+expect_eq "a bot whose login only ends in CodeRabbit's does not count" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
+expect_eq "an owner approval changed later by request is void" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval that was dismissed is void" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
+expect_eq "a later comment does not void a CodeRabbit approval" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
+expect_eq "an original with no standing approval waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
+expect_eq "a forward branch with a person's commit on top waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C_extra" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a forward commit that is not the original's change waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_tree" "$C_tree" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an empty forward commit waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_empty" "$C_empty" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "a forward commit a person made waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_id" "$C_id" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+base_at "$D2"
+expect_eq "a forward that would need conflict resolution waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_conflict" "$C_conflict" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+base_at "$D1"
+# A forward commit whose parent is not on the base: the branch carries two commits beyond it.
+git -C "$fw" switch -q --detach "$D0"; git -C "$fw" switch -q -c side3; put h.txt 'side\n'; git -C "$fw" commit -q -m "side"; S3="$(rev HEAD)"
+ctl cherry-pick -n "$O" >/dev/null 2>&1; ctl commit -q -m "forward off side" >/dev/null 2>&1; C_side="$(rev HEAD)"
+git -C "$fw" switch -q --detach "$D1"
+expect_eq "a forward whose parent is not on the base waits" \
+  "$(fdecide $FB develop app/muviss-release true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
+
+echo "forward-approve.sh release notes (#1209)"
+# forward-fix.sh drops another version's release notes on a newer line, and takes
+# the picked side of a delete/modify conflict on a note. The verifier must agree
+# with it, and hold every other difference. Real git objects, as above.
+nw="$(new_repo)"
+git -C "$nw" config rerere.enabled false
+nrev() { git -C "$nw" rev-parse "$1"; }
+nput() { mkdir -p "$nw/$(dirname "$1")"; printf '%b' "$2" >"$nw/$1"; git -C "$nw" add -- "$1"; }
+nctl() { GIT_AUTHOR_EMAIL="$APP_EMAIL" GIT_COMMITTER_EMAIL="$APP_EMAIL" git -C "$nw" "$@"; }
+nsw() { git -C "$nw" switch -q --detach "$1"; }
+nref() { git -C "$nw" update-ref "refs/remotes/origin/$1" "$2"; }
+# Stage PICK on TARGET (conflicts included) and seal it as the App, keeping PICK's author.
+nstage() { nsw "$1"; nctl cherry-pick -n "$2" >/dev/null 2>&1 || true; }
+nseal() { nctl commit -q --allow-empty -C "$1"; }
+# ndecide HEAD_REF BASE_REF HEAD_SHA ORIGINAL_SHA, against the refs set by nref.
+ndecide() {
+  (cd "$nw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR=app/muviss-release SAME_REPO=true HEAD_SHA="$3" TESTED_SHA="$3" \
+    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla \
+    FA_ORIG="$(orig_json "$4")" FA_REVIEWS="$R_OK" PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
+}
+N1=fastlane/release-notes/v1.0.0/en-US.txt
+N2=fastlane/release-notes/v1.1.0/en-US.txt
+L=docs/changelog/1.0.0.txt
+X='x\na\nb\nc\nd\ne\n'
+nput f.txt 'a\nb\nc\nd\ne\n'; nput "$N1" 'Notes one.\n'; nput "$N2" 'Notes two.\n'; nput "$L" 'Plain one.\n'
+git -C "$nw" commit -q -m "chore: init"; B0="$(nrev HEAD)"
+# The originals, merged into a release branch: O1 changes code and the 1.0.0 note,
+# O2 code and the 1.1.0 note, O4 a plain file that looks like a changelog.
+nsw "$B0"; nput f.txt 'a\nb fixed\nc\nd\ne\n'; nput "$N1" 'Notes one fixed.\n'; git -C "$nw" commit -q -m "fix: b"; O1="$(nrev HEAD)"
+nsw "$B0"; nput f.txt 'a\nb\nc\nd\ne fixed\n'; nput "$N2" 'Notes two fixed.\n'; git -C "$nw" commit -q -m "fix: e"; O2="$(nrev HEAD)"
+nsw "$B0"; nput "$L" 'Plain one fixed.\n'; git -C "$nw" commit -q -m "fix: plain"; O4="$(nrev HEAD)"
+# The targets the forwards go to.
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; R1="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; nput "$N1" 'Notes one target.\n'; git -C "$nw" commit -q -m "feat: r1 note"; R1B="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" rm -q -- "$N1"; git -C "$nw" commit -q -m "feat: r1 no 1.0.0 note"; R1C="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" rm -q -- "$N2"; git -C "$nw" commit -q -m "feat: r1 no 1.1.0 note"; R1D="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; nput "$N2" 'Notes two target.\n'; git -C "$nw" commit -q -m "feat: r1 own note"; R1F="$(nrev HEAD)"
+nsw "$B0"; nput f.txt 'a\nb other\nc\nd\ne\n'; nput "$N1" 'Notes one target.\n'; git -C "$nw" commit -q -m "feat: other b"; R1G="$(nrev HEAD)"
+nsw "$B0"; git -C "$nw" rm -q -- f.txt; git -C "$nw" commit -q -m "feat: no f"; R1E="$(nrev HEAD)"
+nsw "$B0"; git -C "$nw" rm -q -- "$N1"; git -C "$nw" commit -q -m "feat: develop has no 1.0.0 note"; D1="$(nrev HEAD)"
+# release/1.1.0 is R1. The forwards below are what forward-fix.sh commits, then variants of them.
+nref release/1.1.0 "$R1"
+nstage "$R1" "$O1"; nctl checkout -q "$R1" -- "$N1"; nseal "$O1"; F1="$(nrev HEAD)"
+nstage "$R1" "$O1"; nseal "$O1"; FKEEP="$(nrev HEAD)"
+nsw "$FKEEP"; nctl checkout -q "$R1" -- f.txt; nctl commit -q --amend --no-edit; FNOCODE="$(nrev HEAD)"
+nsw "$F1"; nput "$N1" 'Hand edit.\n'; nctl commit -q --amend --no-edit; FWRONG="$(nrev HEAD)"
+nsw "$F1"; nput extra.txt 'extra\n'; nctl commit -q --amend --no-edit; FEXTRA="$(nrev HEAD)"
+nstage "$R1" "$O2"; nseal "$O2"; F6="$(nrev HEAD)"
+nstage "$R1" "$O2"; nctl checkout -q "$R1" -- "$N2"; nseal "$O2"; FN5="$(nrev HEAD)"
+nstage "$R1" "$O4"; nctl checkout -q "$R1" -- "$L"; nseal "$O4"; FLIKE="$(nrev HEAD)"
+nstage "$R1B" "$O1"; nctl checkout -q --ours -- "$N1"; nctl add -- "$N1"; nseal "$O1"; F2="$(nrev HEAD)"
+nstage "$R1C" "$O1"; nctl rm -q -- "$N1"; nseal "$O1"; F3="$(nrev HEAD)"
+nstage "$R1D" "$O2"; nctl checkout -q --theirs -- "$N2"; nctl add -- "$N2"; nseal "$O2"; F5="$(nrev HEAD)"
+nstage "$R1F" "$O2"; nctl checkout -q --ours -- "$N2"; nctl add -- "$N2"; nseal "$O2"; FUU_SAME="$(nrev HEAD)"
+nstage "$R1G" "$O1"; nctl checkout -q --ours -- f.txt "$N1"; nctl add -- f.txt "$N1"; nseal "$O1"; FUU_CODE="$(nrev HEAD)"
+nstage "$R1E" "$O1"; nctl rm -q -- f.txt; nctl checkout -q "$R1E" -- "$N1"; nseal "$O1"; FDU_CODE="$(nrev HEAD)"
+nstage "$D1" "$O1"; nctl checkout -q --theirs -- "$N1"; nctl add -- "$N1"; nseal "$O1"; FDU_DEV="$(nrev HEAD)"
+nstage "$D1" "$O1"; nctl rm -q -- "$N1"; nseal "$O1"; FDU_DEV_DROP="$(nrev HEAD)"
+
+# Positives: the forward is the original's change, with the notes as forward-fix.sh leaves them.
+expect_eq "a notes-carrying forward into a newer release line merges without the other version's note" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$F1" "$O1")" "merge"
+expect_eq "another version's note edited on the target is kept as the target has it (a conflict)" \
+  "$(nref release/1.1.0 "$R1B"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$F2" "$O1")" "merge"
+expect_eq "another version's note the target deleted stays deleted" \
+  "$(nref release/1.1.0 "$R1C"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$F3" "$O1")" "merge"
+expect_eq "a note the target deleted (develop never had it) takes the picked side" \
+  "$(nref develop "$D1"; ndecide forward/pr-1-to-develop develop "$FDU_DEV" "$O1")" "merge"
+expect_eq "the same-version note the target deleted takes the picked side" \
+  "$(nref release/1.1.0 "$R1D"; ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$F5" "$O2")" "merge"
+expect_eq "the same-version note is kept on its own line" \
+  "$(nref release/1.1.0 "$R1"; ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$F6" "$O2")" "merge"
+expect_eq "develop takes every version's note, so the plain forward merges" \
+  "$(nref develop "$R1"; ndecide forward/pr-1-to-develop develop "$FKEEP" "$O1")" "merge"
+
+# Holds: a forward that differs from the rules, in any other way, still waits.
+nref release/1.1.0 "$R1"
+expect_eq "a forward that keeps another version's note on a newer line waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FKEEP" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a forward that drops the code change and keeps the note waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FNOCODE" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a forward whose note a person edited waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FWRONG" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a forward with an extra file beside the notes waits" \
+  "$(ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FEXTRA" "$O1" | cut -d: -f1)" "hold"
+expect_eq "the same-version note dropped from a forward waits" \
+  "$(ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$FN5" "$O2" | cut -d: -f1)" "hold"
+expect_eq "a changelog-like file that is not a release note is not dropped" \
+  "$(ndecide forward/pr-4-to-release-1.1.0 release/1.1.0 "$FLIKE" "$O4" | cut -d: -f1)" "hold"
+expect_eq "a same-version note both sides changed still waits" \
+  "$(nref release/1.1.0 "$R1F"; ndecide forward/pr-2-to-release-1.1.0 release/1.1.0 "$FUU_SAME" "$O2" | cut -d: -f1)" "hold"
+expect_eq "another version's note conflicting beside a code conflict waits" \
+  "$(nref release/1.1.0 "$R1G"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FUU_CODE" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a code file the target deleted (delete/modify) waits" \
+  "$(nref release/1.1.0 "$R1E"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FDU_CODE" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a develop note the forward dropped instead of taking the picked side waits" \
+  "$(nref develop "$D1"; ndecide forward/pr-1-to-develop develop "$FDU_DEV_DROP" "$O1" | cut -d: -f1)" "hold"
+nref release/1.1.0 "$R1"
+rm -rf "$fdbin" "$nw"
+
+echo "release-forward.yml runs the script from the base revision (ci hardening)"
+fwd="$REPO_ROOT/.github/workflows/release-forward.yml"
+expect_eq "the checkout is the base revision" "$(grep -c 'ref: ${{ github.event.pull_request.base.sha }}' "$fwd")" "1"
+expect_eq "no checkout is the merged commit" "$(grep -c 'ref: .*merge_commit_sha' "$fwd")" "0"
+expect_eq "the checkout persists no credential" "$(grep -c 'persist-credentials: false' "$fwd")" "1"
+expect_eq "the checkout takes no token" "$(grep -c '^ *token: ' "$fwd")" "0"
+
+# The Yarn locks are upgraded before their store checks (#1180). The Intel macOS leg runs only the Wasm
+# lane (#1157), then verifies its downloads in a second run without the write flag, because write mode
+# keeps a wrong existing checksum without failing.
+argsfake="$(mktemp)"; args="$(mktemp)"
+cat >"$argsfake" <<'FAKE'
+#!/usr/bin/env bash
+{ echo "--- call"; printf '%s\n' "$@"; } >>"$FAKE_ARGS"
+case " $* " in *" --write-verification-metadata "*) exit 0 ;; esac
+exit "${FAKE_VERIFY_STATUS:-0}"
+FAKE
+chmod +x "$argsfake"
+run_lanes() { # <lanes> [verify status] -> the arguments of each gradle call, in "$args"
+  : >"$args"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$argsfake" FAKE_ARGS="$args" FAKE_VERIFY_STATUS="${2:-0}" UPDATE_VERIFICATION_LANES="$1" "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+}
+# The upgrades must be the first tasks named, not only ahead of the store tasks: a webpack or optimize
+# task depends on its store check (Kotlin 2.4's postInstallTasks), so any task that consumes a lock
+# named before the upgrades pulls a store check ahead of them (#1267 review; `./gradlew -m` shows it).
+upgrades_first() { # -> "yes" when, in the first call, both upgrades precede every task that reads a lock
+  awk '/--- call/{n++} n==1' "$args" | awk '
+    /^(kotlinUpgradeYarnLock|kotlinWasmUpgradeYarnLock)$/ { up++; next }
+    /(Webpack|Optimize|NpmInstall|StoreYarnLock|Distribution|BinaryenSetup|NodeJsSetup|resolveAllDependencies|^jvmTest|^compileKotlin)$/ { if (up < 2) bad = 1 }
+    END { print (up == 2 && !bad) ? "yes" : "no" }'
+}
+run_lanes all
+expect_eq "the full lanes exit cleanly on the fake gradle" "$status" "0"
+expect_eq "the full lanes make one gradle call" "$(grep -c -- '--- call' "$args")" "1"
+up=$(grep -n -x kotlinWasmUpgradeYarnLock "$args" | cut -d: -f1); st=$(grep -n -x kotlinWasmStoreYarnLock "$args" | cut -d: -f1)
+expect_eq "the Wasm lock is upgraded before its store check" "$([ -n "$up" ] && [ -n "$st" ] && [ "$up" -lt "$st" ] && echo yes)" "yes"
+up=$(grep -n -x kotlinUpgradeYarnLock "$args" | cut -d: -f1); st=$(grep -n -x kotlinStoreYarnLock "$args" | cut -d: -f1)
+expect_eq "the JS lock is upgraded before its store check" "$([ -n "$up" ] && [ -n "$st" ] && [ "$up" -lt "$st" ] && echo yes)" "yes"
+expect_eq "the full lanes upgrade both locks before any task that reads one (webpack too)" "$(upgrades_first)" "yes"
+expect_eq "the full lanes keep the resolve-all init script" "$(grep -c resolve-all "$args")" "1"
+run_lanes wasm
+expect_eq "the wasm lane exits cleanly on the fake gradle" "$status" "0"
+expect_eq "the wasm lane makes a write run and a verify run" "$(grep -c -- '--- call' "$args")" "2"
+expect_eq "the verify run has no write flag" "$(awk '/--- call/{n++} n==2' "$args" | grep -c -x -- --write-verification-metadata)" "0"
+expect_eq "the verify run checks the Binaryen archive" "$(awk '/--- call/{n++} n==2' "$args" | grep -c -x kotlinWasmBinaryenSetup)" "1"
+expect_eq "the write run names the Binaryen setup" "$(awk '/--- call/{n++} n==1' "$args" | grep -c -x kotlinWasmBinaryenSetup)" "1"
+expect_eq "the wasm lane runs the optimize task" "$(grep -c -x ':app:webApp:compileProductionExecutableKotlinWasmJsOptimize' "$args")" "1"
+expect_eq "the wasm lane skips resolveAllDependencies" "$(grep -c -x resolveAllDependencies "$args")" "0"
+expect_eq "the wasm lane runs without the resolve-all init script" "$(grep -c resolve-all "$args")" "0"
+expect_eq "the wasm lane still upgrades both locks" "$(grep -c -x -e kotlinUpgradeYarnLock -e kotlinWasmUpgradeYarnLock "$args")" "2"
+expect_eq "the wasm lane upgrades both locks before any task that reads one" "$(upgrades_first)" "yes"
+run_lanes wasm 1
+expect_eq "a failed strict verification fails the wasm leg" "$status" "1"
+expect_eq "and says the downloads failed verification" "$(grep -c '::error::strict verification of the Wasm lane' <<<"$out")" "1"
+out="$(UPDATE_VERIFICATION_GRADLEW="$argsfake" FAKE_ARGS="$args" UPDATE_VERIFICATION_LANES=bogus "$SCRIPTS/../gradle/update-verification.sh" 2>&1)"; status=$?
+expect_eq "an unknown lane is refused" "$status" "2"
+rm -f "$argsfake" "$args"
+
+# A write run that adds an also-trust to an existing pin fails the leg before the strict run trusts it
+# (#1267 review). The script runs from a copy of the files it reads, so the fake can rewrite the
+# metadata without touching the repository's.
+pins_tree="$(mktemp -d)"; pins_args="$(mktemp)"
+mkdir -p "$pins_tree/scripts" "$pins_tree/gradle"
+cp -R "$REPO_ROOT/scripts/gradle" "$pins_tree/scripts/gradle"
+cp "$REPO_ROOT/gradle/verification-metadata.xml" "$REPO_ROOT/gradle/libs.versions.toml" "$pins_tree/gradle/"
+pinsfake="$(mktemp)"
+cat >"$pinsfake" <<'FAKE'
+#!/usr/bin/env bash
+{ echo "--- call"; printf '%s\n' "$@"; } >>"$FAKE_ARGS"
+case " $* " in
+  *" --write-verification-metadata "*)
+    # Gradle's answer to a download that differs from its pin: keep the pin, add an also-trust.
+    [ -z "$FAKE_ALSO_TRUST" ] || python3 -I - gradle/verification-metadata.xml <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s, n = re.subn(r'(<artifact name="binaryen-130-x86_64-macos\.tar\.gz">\s*<sha256 value="[0-9a-f]{64}"[^>]*?)/>',
+               r'\1>\n               <also-trust value="' + "f" * 64 + r'"/>\n            </sha256>', s, count=1)
+assert n == 1, "no Binaryen macOS x86_64 pin to plant an also-trust on"
+open(p, "w", encoding="utf-8").write(s)
+PY
+    ;;
+esac
+exit 0
+FAKE
+chmod +x "$pinsfake"
+run_pins() { # <also-trust: 1 or empty>
+  : >"$pins_args"
+  out="$(UPDATE_VERIFICATION_GRADLEW="$pinsfake" FAKE_ARGS="$pins_args" FAKE_ALSO_TRUST="$1" UPDATE_VERIFICATION_LANES=wasm "$pins_tree/scripts/gradle/update-verification.sh" 2>&1)"; status=$?
+}
+run_pins ""
+expect_eq "a write run that keeps every pin passes" "$status" "0"
+run_pins 1
+expect_eq "a write run that adds an also-trust to a pin fails the leg" "$status" "1"
+expect_eq "and names the pin that changed" "$(grep -c '::error::com.github.webassembly:binaryen:130 binaryen-130-x86_64-macos.tar.gz sha256: the pin changed' <<<"$out")" "1"
+expect_eq "and skips the strict run, which would accept the also-trust" "$(grep -c -- '--- call' "$pins_args")" "1"
+rm -rf "$pins_tree" "$pinsfake" "$pins_args"
 
 echo "iOS build-time values match Android and desktop (#1161)"
 ruby "$SCRIPTS/test/build_env_parity_test.rb" || fail "iOS release candidate env drifted from Android's"
+
+echo "ship-release.yml: the DIRTY path, the union check's identity (#1331 review)"
+# Read the real workflow, not a copy: the wait step's env and its run script.
+SHIP_WF="$SCRIPTS/../../.github/workflows/ship-release.yml"
+WAIT_STEP='s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x| x["id"] == "wait" }'
+# (1) The union --check builds a commit, and commit-tree needs an identity. The wait step must carry one;
+# the push step still sets the App's own identity in git config, which an env var would override.
+expect_eq "the wait step carries a git identity for the union check" "$(ruby -ryaml -e "$WAIT_STEP"'
+env = s["env"] || {}
+print %w[GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL].all? { |k| env[k].to_s != "" } ? "yes" : "no"' "$SHIP_WF")" "yes"
+# The identity it carries is the one commit-tree is run with: without one, git refuses (no ident), with it, it builds.
+ident_repo="$(mktemp -d)"; git -C "$ident_repo" init -q
+ct_tree="$(git -C "$ident_repo" mktree </dev/null)"
+run_commit_tree() { (cd "$ident_repo" && env -i PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$@" git -c user.useConfigOnly=true commit-tree "$ct_tree" -m check >/dev/null 2>&1); echo $?; }
+no_ident="$(run_commit_tree)"
+if [ "$no_ident" = 0 ]; then fail "commit-tree with no identity built a commit: the test does not model the runner"; else pass "commit-tree with no identity refuses"; fi
+ct_env="$(ruby -ryaml -e "$WAIT_STEP"'
+print %w[GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL].map { |k| "#{k}=#{s.fetch("env", {})[k]}" }.join(" ")' "$SHIP_WF")"
+expect_eq "commit-tree with the wait step's identity builds" "$(run_commit_tree env $ct_env)" "0"
+rm -rf "$ident_repo"
+# (2) The DIRTY path must require every rule context green on HEAD, through the same reader as the clean path. It
+# used to accept "no check failed" (CHECKS=pass with nothing reported), which let the App push on an unchecked head.
+expect_eq "the DIRTY path requires every rule context green on HEAD" "$(ruby -ryaml -e "$WAIT_STEP"'
+dirty = s["run"][/if \[\[ "\$STATE" == \*DIRTY\* \]\]; then\n(.*?)\n\s+sleep 60/m, 1].to_s
+print dirty.include?(%q{ruby "$RM" unmet "$HEAD"}) ? "yes" : "no"' "$SHIP_WF")" "yes"
+# (3) The runbook's Step 3 completes the merge before pushing, or the push sends the unchanged ref: both commands are
+# there, once each, and the commit comes first.
+step3="$(sed -n '/^3\. Stage each/,/^4\. /p' "$SCRIPTS/../../docs/RELEASING.md")"
+expect_eq "RELEASING.md Step 3 commits the merge once" "$(grep -c 'git commit --no-edit' <<<"$step3")" "1"
+expect_eq "RELEASING.md Step 3 pushes the branch once" "$(grep -c 'git push origin release/' <<<"$step3")" "1"
+commit_at="$(grep -n 'git commit --no-edit' <<<"$step3" | head -1 | cut -d: -f1)"
+push_at="$(grep -n 'git push origin release/' <<<"$step3" | head -1 | cut -d: -f1)"
+expect_eq "RELEASING.md Step 3 commits before it pushes" "$([ -n "$commit_at" ] && [ -n "$push_at" ] && [ "$commit_at" -lt "$push_at" ] && echo yes || echo no)" "yes"
+# (4) A blocking review holds the union as it holds the clean merge: the DIRTY gate reads the PR's reviewDecision.
+expect_eq "the DIRTY path requires an APPROVED review decision" "$(ruby -ryaml -e "$WAIT_STEP"'
+dirty = s["run"][/if \[\[ "\$STATE" == \*DIRTY\* \]\]; then\n(.*?)\n\s+sleep 60/m, 1].to_s
+print dirty.match?(/DECISION="\$\{STATE%% \*\}"/) && dirty.include?(%q{[ "$DECISION" = APPROVED ] || NOT_READY=}) ? "yes" : "no"' "$SHIP_WF")" "yes"
+# (5) union exits 3 when git merges the refs cleanly (GitHub's DIRTY is stale). The wait step polls on it rather than
+# sending the operator to a hand merge, and the push step names it rather than calling it unreadable.
+expect_eq "the wait step polls again when the union check finds a clean merge" "$(ruby -ryaml -e "$WAIT_STEP"'
+arm = s["run"][/^\s*3\) (.*?) ;;$/, 1].to_s
+print arm.start_with?("NOT_READY=") && !arm.include?("by hand") ? "yes" : "no"' "$SHIP_WF")" "yes"
+expect_eq "the push step names a clean merge (exit 3)" "$(ruby -ryaml -e '
+s = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] }.find { |x| x["id"] == "union" }
+print s["run"].match?(/^\s*3\) MSG=.*cleanly/) ? "yes" : "no"' "$SHIP_WF")" "yes"
+expect_eq "release_merge.rb's clean exit is 3" "$(ruby -r "$SCRIPTS/../../fastlane/release_merge.rb" -e 'print ReleaseMerge::Cli::CLEAN')" "3"
+
+echo "release-promote.yml: the replaced-run record stays read-only on a dry run (#1339 review)"
+PROMOTE_WF="$SCRIPTS/../../.github/workflows/release-promote.yml"
+# The record step writes comments, so it runs only when the promotion acts: on a schedule, or a dispatch with
+# dry_run unticked. Its condition is the promotion's own DRY_RUN=false condition.
+expect_eq "the record step runs only when the promotion acts" "$(ruby -ryaml -e '
+steps = YAML.load_file(ARGV[0])["jobs"].values.flat_map { |j| j["steps"] || [] }
+record = steps.find { |x| x["run"].to_s.include?("fastlane/replaced_runs.rb") }
+acts = %q{github.event_name == '"'"'schedule'"'"' || (github.event_name == '"'"'workflow_dispatch'"'"' && inputs.dry_run == false)}
+print record && record["if"].to_s.include?(acts) ? "yes" : "no: #{record && record["if"].inspect}"' "$PROMOTE_WF")" "yes"
+# The run-name records the mode replaced_runs.rb judges by (#1339 review): its expression is evaluated here for each
+# mode, with GitHub's && / || / falsy semantics (Ruby's are the same for these values; an unset input is nil), and
+# must give exactly ReplacedRuns' title for that mode, so a rename on either side fails.
+expect_eq "release-promote's run-name gives each mode its ReplacedRuns title" "$(ruby -ryaml -r "$SCRIPTS/../../fastlane/replaced_runs.rb" -e '
+expr = YAML.load_file(ARGV[0])["run-name"].to_s[/\A\$\{\{(.*)\}\}\z/m, 1].to_s
+code = expr.gsub("github.event_name", "ev").gsub("inputs.rehearse", "re").gsub("inputs.dry_run", "dr")
+title = ->(ev, re, dr) { eval(code) }
+cases = { %w[schedule] + [nil, nil] => ReplacedRuns::TITLE_SCHEDULED,
+          ["workflow_dispatch", false, false] => ReplacedRuns::TITLE_DISPATCH,
+          ["workflow_dispatch", false, true] => ReplacedRuns::TITLE_DRY_RUN,
+          ["workflow_dispatch", true, false] => ReplacedRuns::TITLE_REHEARSAL,
+          ["workflow_dispatch", true, true] => ReplacedRuns::TITLE_REHEARSAL }
+bad = expr.empty? ? ["no run-name"] : cases.reject { |args, want| title.call(*args) == want }.map { |args, want| "#{args.inspect} -> #{title.call(*args).inspect}, not #{want.inspect}" }
+print bad.empty? ? "yes" : bad.join("; ")' "$PROMOTE_WF")" "yes"
+# The Sunday recovery command must act: dry_run defaults to true, so a bare re-run only evaluates.
+expect_eq "RELEASING.md's Sunday recovery passes dry_run=false" "$(grep -c 'gh workflow run release-promote.yml -f dry_run=false' "$SCRIPTS/../../docs/RELEASING.md")" "1"
+
+# #1531 (CodeRabbit round 2): a fresh candidate dispatched from develop has no notes
+# in its checkout; they come from the candidate's own tag, and the tag wins.
+echo "candidate-notes.sh (#1531)"
+cn="$(new_repo)"
+commit "$cn" "chore: develop before the release"
+git -C "$cn" switch -q -c release/1.9.1; mkdir -p "$cn/fastlane/release-notes/v1.9.1"
+echo "Notes for 1.9.1." >"$cn/fastlane/release-notes/v1.9.1/en-US.txt"; git -C "$cn" add -A; commit "$cn" "chore(release): cut the 1.9.1 notes"
+git -C "$cn" tag v1.9.1-rc1; git -C "$cn" switch -q develop
+cn_run() { (cd "$cn" && "$SCRIPTS/candidate-notes.sh" "$@"); }
+expect_eq "a fresh candidate's notes are not on develop" "$(test -e "$cn/fastlane/release-notes/v1.9.1/en-US.txt" && echo yes || echo no)" "no"
+expect_eq "the tag's notes are written from the tag" "$(cn_run v1.9.1-rc1 >/dev/null && cat "$cn/fastlane/release-notes/v1.9.1/en-US.txt")" "Notes for 1.9.1."
+expect_eq "the script reports how many files it wrote" "$(cn_run v1.9.1-rc1)" "wrote 1 release-note file(s) from v1.9.1-rc1"
+echo "Stale develop copy." >"$cn/fastlane/release-notes/v1.9.1/en-US.txt"
+cn_run v1.9.1-rc1 >/dev/null
+expect_eq "a copy already in the checkout is overwritten by the tag's" "$(cat "$cn/fastlane/release-notes/v1.9.1/en-US.txt")" "Notes for 1.9.1."
+rm -rf "$cn/fastlane/release-notes/v1.9.1"
+git -C "$cn" tag v1.9.2-rc1 develop
+out="$(cn_run v1.9.2-rc1 2>&1)" && rc=0 || rc=$?
+expect_eq "a tag with no notes for its version fails" "$rc" "1"
+expect_eq "and says so" "$(tail -n 1 <<<"$out")" "v1.9.2-rc1 has no release notes under fastlane/release-notes/v1.9.2/"
+out="$(cn_run v1.9.1 2>&1)" && rc=0 || rc=$?
+expect_eq "a release tag (no rc) is refused as a candidate" "$rc" "2"
+out="$(cn_run v9.9.9-rc1 2>&1)" && rc=0 || rc=$?
+expect_eq "a candidate tag not in the clone fails" "$rc" "1"
+
+# CodeRabbit round 3 (#1531): the version's directory is replaced as a whole, so a locale only the checkout
+# has cannot survive a tag that lacks it, and no other version's notes are touched.
+cn2="$(new_repo)"; commit "$cn2" "chore: develop"
+mkdir -p "$cn2/fastlane/release-notes/v2.0.0"; echo "EN one." >"$cn2/fastlane/release-notes/v2.0.0/en-US.txt"
+git -C "$cn2" add -A; commit "$cn2" "chore: 2.0.0 notes, en only"; git -C "$cn2" tag v2.0.0-rc1
+echo "ES two." >"$cn2/fastlane/release-notes/v2.0.0/es-ES.txt"; echo "EN two." >"$cn2/fastlane/release-notes/v2.0.0/en-US.txt"
+git -C "$cn2" add -A; commit "$cn2" "chore: 2.0.0 notes, both"; git -C "$cn2" tag v2.0.0-rc2
+git -C "$cn2" switch -q --detach v2.0.0-rc1
+cn2_run() { (cd "$cn2" && "$SCRIPTS/candidate-notes.sh" "$@"); }
+echo "Checkout-only Spanish." >"$cn2/fastlane/release-notes/v2.0.0/es-ES.txt"
+mkdir -p "$cn2/fastlane/release-notes/v1.0.0"; echo "Another version." >"$cn2/fastlane/release-notes/v1.0.0/es-ES.txt"
+cn2_run v2.0.0-rc1 >/dev/null
+expect_eq "a locale only the checkout has is gone when the tag lacks it" "$(test -e "$cn2/fastlane/release-notes/v2.0.0/es-ES.txt" && echo kept || echo gone)" "gone"
+expect_eq "the tag's own locale is written from the tag" "$(cat "$cn2/fastlane/release-notes/v2.0.0/en-US.txt")" "EN one."
+expect_eq "another version's notes are untouched" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
+cn2_run v2.0.0-rc2 >/dev/null
+expect_eq "a tag with both locales writes both from the tag" "$(cat "$cn2/fastlane/release-notes/v2.0.0/es-ES.txt")" "ES two."
+expect_eq "and the English is the tag's too" "$(cat "$cn2/fastlane/release-notes/v2.0.0/en-US.txt")" "EN two."
+expect_eq "another version's notes still untouched after a second run" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
+out="$(cn2_run "" 2>&1)" && rc=0 || rc=$?
+expect_eq "an empty version argument is refused" "$rc" "2"
+out="$(cn2_run v2.0.0../../x-rc1 2>&1)" && rc=0 || rc=$?
+expect_eq "an odd tag that would escape the notes tree is refused" "$rc" "2"
+out="$(cn2_run v2.0.0-rc1/../../../ 2>&1)" && rc=0 || rc=$?
+expect_eq "a path-like tag is refused" "$rc" "2"
+expect_eq "refusals delete nothing" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

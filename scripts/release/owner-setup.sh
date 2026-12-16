@@ -124,8 +124,9 @@ check_approver() {
     && gh secret list --repo "$REPO" --env back-merge --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID
 }
 do_approver() {
-  say "The back-merge PR (main into develop, after every release) is approved by a workflow,"
-  say "and only when it is untouched. Create a second private GitHub App for that approval:"
+  say "The back-merge PR (main into develop, after every release) and the forward PRs (a fix"
+  say "carried into develop or a newer release line) are approved by a workflow, and only when"
+  say "they are untouched or provably the same change. Create a second private GitHub App for that approval:"
   say "  name: muviss-approver   homepage: https://github.com/$REPO   webhook: off"
   say "  repository permissions: Pull requests RW, Metadata R. Nothing else."
   say "  where can it be installed: only this account"
@@ -232,12 +233,15 @@ do_rulesets() {
   [ -n "$missing" ] || { say "all four rulesets already exist"; return 0; }
   say "Missing:$missing (existing ones are left unchanged)"
   confirm "Create the missing rulesets?" || return 1
-  local c='{"context":"build"},{"context":"desktop"},{"context":"ios"},{"context":"Release tooling tests"}'
-  # Stale-approval dismissal is off on develop on purpose until the owner decides
-  # (#986): turning it on changes the review policy of every PR into develop.
+  # `ios` is left out on purpose while its UI smoke step is unreliable (#1567, #784);
+  # it still runs on every PR. Put {"context":"ios"} back once it is green again.
+  local c='{"context":"build"},{"context":"desktop"},{"context":"Release tooling tests"}'
+  # Main dismisses a stale approval when its head moves (owner decision, 2026-12-15): the approver App re-approves each
+  # safe head on the run for it (release-pr-approve.yml). Last-push approval stays off. Develop stays off (#986): turning
+  # it on changes the review policy of every PR into develop.
   if ! grep -qx main <<<"$existing"; then
     ruleset_branch main refs/heads/main '["merge"]' \
-      "[$c,{\"context\":\"PRs into main come from release/* or hotfix/*\"},{\"context\":\"Release notes are final\"}]" false false \
+      "[$c,{\"context\":\"PRs into main come from release/* or hotfix/*\"},{\"context\":\"Release notes are final\"}]" true false \
       | gh api -X POST "repos/$REPO/rulesets" --input - >/dev/null || return 1
   fi
   if ! grep -qx develop <<<"$existing"; then
