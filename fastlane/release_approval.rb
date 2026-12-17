@@ -345,10 +345,14 @@ module ReleaseApproval
     !release_app_slug.nil? && !release_app_slug.empty? && author == "#{release_app_slug}#{BOT_APP_SUFFIX}"
   end
 
-  # Whether the forward commit was committed by the release App. Its workflows commit as
+  # Whether the forward commit's recorded committer is the release App. Its workflows commit as
   # "<id>+<slug>[bot]@users.noreply.github.com" (release-forward.yml), the address forward-approve.sh compares with, and
   # GitHub resolves it to the App's Bot account. Both must agree: the email names that account's id. committer is
   # { login:, type:, id:, email: } as the compare listing reads it, or nil when the judged commit was not listed.
+  # This is the identity the commit records, as in the Bash rule, not proof that the App made it: whoever can push to the
+  # forward branch can record it. What bounds such a commit is the rest of the rule (one commit, the merged original's
+  # exact patch, its standing approval, green checks). Requiring a verified signature is an owner decision (#1624; the
+  # forwards are unsigned today).
   def app_committed?(committer, release_app_slug)
     return false unless committer && app_author?(committer[:login], release_app_slug) && committer[:type] == "Bot"
     return false unless committer[:id].is_a?(Integer)
@@ -428,9 +432,10 @@ module ReleaseApproval
       count = pr[:commit_count] ? "#{pr[:commit_count]} commits" : "an unknown number of commits"
       return ["the forward is #{count} ahead of #{pr[:base_ref]}, not one: a person judges it"]
     end
-    # The Bash rule holds a forward commit the release App did not commit (forward-approve.sh compares its committer email
-    # with the App's), and so does this one: an App-opened forward that a person committed is the person's change, whatever
-    # it matches (review on #1558, round 12). An unknown committer is refused, not guessed.
+    # The Bash rule holds a forward commit whose recorded committer is not the release App (forward-approve.sh compares its
+    # committer email with the App's), and so does this one: an App-opened forward that a person committed is the person's
+    # change, whatever it matches (review on #1558, round 12). An unknown committer is refused, not guessed. The recorded
+    # committer is not verified provenance (app_committed?, #1624).
     return ["the forward commit was not committed by the release App: a person judges it"] unless app_committed?(pr[:committer], release_app_slug)
     return [INCOMPLETE_LISTING] if pr[:incomplete]
 

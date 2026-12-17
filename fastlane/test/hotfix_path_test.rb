@@ -260,9 +260,11 @@ class HotfixPathTest < Minitest::Test
     assert_includes run, 'dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused'
     assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
     # A PR that is closed or a draft at the final read (still exit 4) is skipped: no approval, and no review POST after it.
-    assert_includes run, %q{    4)
-      echo "- #$number: it is closed or a draft now; not approved."
+    # The skip is written to the job summary, which already says "Approvable" (review on #1558, round 13).
+    assert_includes run, %q{
+      echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY"
       continue ;;}
+    assert_match(/^ *4\)\n(?: *#.*\n)* *echo "- #\$number: it is closed or a draft now; not approved\." >> "\$GITHUB_STEP_SUMMARY"\n *continue ;;/, run)
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
     assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate'
   end
