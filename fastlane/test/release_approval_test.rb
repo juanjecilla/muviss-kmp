@@ -2155,6 +2155,8 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert read < approved
     current = reuse.index("is already approved") or flunk "no current-approval report"
     dismissed = reuse.index("was dismissed during judging; not approved again") or flunk "a dismissal is not reported"
+    # Nothing starts a run after a dismissal, so the summary tells the operator how to have the PR judged again.
+    assert_includes reuse[dismissed..], "Rerun its checks, or push to its head, to have it judged again."
     assert reuse.index('if [ -n "$standing" ]') < current, "already approved is reported only for a standing review"
     assert current < dismissed
     refute_includes reuse, "-X POST", "a dismissed approval is not approved again in this run"
