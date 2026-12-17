@@ -776,9 +776,10 @@ then this workflow), the ruleset's dismissal is what removes the old approval.
    both environments.
    To rotate the approver App's private key, generate a new key on the App's settings
    page, store it as `APPROVER_APP_PRIVATE_KEY` in both environments
-   (`gh secret set APPROVER_APP_PRIVATE_KEY --env back-merge < <key file>`, and the
-   same with `--env release-approval`: the key arrives on stdin, not in the command
-   line), then delete the old key on the App's page. Only secret names appear here; the key itself never goes in
+   (`gh secret set APPROVER_APP_PRIVATE_KEY --env back-merge < '/path/to/new-approver-key.pem'`
+   and `gh secret set APPROVER_APP_PRIVATE_KEY --env release-approval < '/path/to/new-approver-key.pem'`,
+   with the example path replaced by the downloaded key's path: the key arrives on
+   stdin, not in the command line), then delete the old key on the App's page. Only secret names appear here; the key itself never goes in
    a command line or a file in the repository.
 2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
    its notes commits are recognised as bot commits.
