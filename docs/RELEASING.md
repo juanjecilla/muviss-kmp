@@ -1314,11 +1314,16 @@ until 1.4.0 that PR waited for a person every week.
 it with a merge commit as the release App. It bypasses nothing: `develop`'s ruleset still
 requires the approval and the checks, and GitHub refuses the merge without them.
 
-- **Untouched only.** The approval says "this is the release that already
-  shipped", not "this code was reviewed". It is given only while the PR head is
-  the commit the `vX.Y.Z` tag is on (`scripts/release/back-merge.sh decide`). A
-  branch someone pushed to, to resolve a conflict, is new code: it waits for a
-  person, and the "Release X.Y.Z" issue says so once.
+- **Untouched only, for this workflow.** `back-merge-auto.yml`'s approval says
+  "this is the release that already shipped", not "this code was reviewed". It
+  gives it only while the PR head is the commit the `vX.Y.Z` tag is on
+  (`scripts/release/back-merge.sh decide`). A branch someone pushed to, to
+  resolve a conflict, is new code and this workflow leaves it alone, and the
+  "Release X.Y.Z" issue says so once. The approval rule then judges it (see
+  **Release PR approval** above): a resolution whose only change against
+  `develop` is the release notes of `vX.Y.Z` can be approved there. A
+  resolution the rule refuses waits for a person, and the job summary names
+  the file or check that refused it.
 - **A conflicting back-merge never reaches the workflow.** GitHub runs no CI on
   a PR it cannot merge, so nothing triggers it. The nightly train run comments
   on the release issue when a back-merge PR has been open for more than a day
