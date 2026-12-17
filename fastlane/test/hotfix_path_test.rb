@@ -263,7 +263,10 @@ class HotfixPathTest < Minitest::Test
     assert_includes run, %q{
       echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY"
       continue ;;}
-    assert_match(/^ *4\)\n(?: *#.*\n)* *echo "- #\$number: it is closed or a draft now; not approved\." >> "\$GITHUB_STEP_SUMMARY"\n *continue ;;/, run)
+    # The 4) arm must belong to the dispatch on the final read's exit, not to any other case (review on #1558, round 18).
+    assert_includes run, 'ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?'
+    still_case = run[/^ *case "\$still" in\n.*?^ *esac/m] or flunk "no dispatch on the final read's exit"
+    assert_match(/^ *4\)\n(?: *#.*\n)* *echo "- #\$number: it is closed or a draft now; not approved\." >> "\$GITHUB_STEP_SUMMARY"\n *continue ;;/, still_case)
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
     assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate'
   end
