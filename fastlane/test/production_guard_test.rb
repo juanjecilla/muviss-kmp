@@ -34,7 +34,7 @@ class ProductionGuardTest < Minitest::Test
 
   def test_a_release_halted_since_the_dispatch_is_refused
     reason = refusal(state(staged: staged), state(staged: staged(status: "halted")))
-    assert_match(/halted after the dispatch/, reason)
+    assert_match(/halted after the snapshot/, reason)
   end
 
   def test_a_release_already_halted_at_the_dispatch_is_not_a_halt_since_it
@@ -48,7 +48,7 @@ class ProductionGuardTest < Minitest::Test
 
   def test_a_different_release_staged_since_the_dispatch_is_refused
     reason = refusal(state(staged: staged(codes: [1_070_102])), state(staged: staged(codes: [1_080_002])))
-    assert_match(/production changed after the dispatch/, reason)
+    assert_match(/production changed after the snapshot/, reason)
   end
 
   def test_a_staged_release_that_completed_since_the_dispatch_is_refused
@@ -69,7 +69,7 @@ class ProductionGuardTest < Minitest::Test
   def test_a_halt_and_a_replacement_give_both_reasons
     reason = refusal(state(staged: staged(codes: [1_070_102])),
                      state(staged: staged(codes: [1_080_002], status: "halted")))
-    assert_match(/halted after the dispatch; production changed/, reason)
+    assert_match(/halted after the snapshot; production changed/, reason)
   end
 
   def test_the_codes_compare_as_sets_not_in_their_order
@@ -104,7 +104,7 @@ class ProductionGuardTest < Minitest::Test
     with_files(state(staged: staged), state(staged: staged(status: "halted"))) do |b, a|
       _out, err, status = run_guard("check", b, a)
       assert_equal 1, status.exitstatus
-      assert_includes err, "halted after the dispatch"
+      assert_includes err, "halted after the snapshot"
     end
   end
 

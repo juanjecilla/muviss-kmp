@@ -497,13 +497,13 @@ class HotfixPathTest < Minitest::Test
   end
 
   # #1562: after the approval the work job re-reads production and refuses the change if it was halted or replaced since
-  # the dispatch. The snapshot is read at dispatch, before the approval, by a job with no environment and no group.
-  def test_the_snapshot_is_read_at_dispatch_by_a_read_only_job_with_no_environment
+  # this run's snapshot. The snapshot is read before the approval, by a job with no environment and its own group.
+  def test_the_snapshot_is_read_by_a_read_only_job_with_no_environment_and_its_own_group
     jobs = workflow("play-promote.yml")["jobs"]
     snap = jobs.fetch("snapshot-production")
     refute snap.key?("environment"), "the snapshot runs before the approval, so it must not wait on the environment"
-    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, snap["concurrency"],
-                 "the snapshot opens a Play edit, so it takes the group the other edits take (#1563)")
+    assert_equal({ "group" => "production-snapshot", "cancel-in-progress" => false }, snap["concurrency"],
+                 "the snapshot must not take play-promote: a queued snapshot would replace a pending halt (#1563, round 2)")
     assert_equal({ "contents" => "read" }, snap["permissions"])
     assert_equal snap["if"], jobs.fetch("promote-production")["if"]
     assert_equal "${{ steps.snapshot.outputs.state }}", snap.dig("outputs", "state")
@@ -512,7 +512,7 @@ class HotfixPathTest < Minitest::Test
 
   def test_the_work_job_refuses_a_changed_production_before_it_runs_fastlane
     steps = steps(workflow("play-promote.yml").dig("jobs", "promote-production"))
-    recheck = steps.index { |s| s["name"] == "Recheck production since the dispatch" }
+    recheck = steps.index { |s| s["name"] == "Recheck production since the snapshot" }
     run = steps.index { |s| s["name"] == "Run fastlane" }
     refute_nil recheck
     assert recheck < run, "the recheck must run before the change"
@@ -525,6 +525,34 @@ class HotfixPathTest < Minitest::Test
   def test_the_ungated_job_has_no_recheck_and_no_snapshot
     ungated = workflow("play-promote.yml").dig("jobs", "promote-ungated")
     refute_match(/production_guard|production_state/, YAML.dump(ungated), "halt and resume are not rechecked")
+  end
+
+  # A snapshot in play-promote could replace a halt waiting behind a running job (one pending run per group), and the
+  # replaced-run reporter does not watch this workflow. So only the change and the halt take the group (#1563, round 2).
+  def test_no_snapshot_takes_the_play_promote_group_so_it_cannot_replace_a_pending_halt
+    jobs = workflow("play-promote.yml")["jobs"]
+    in_group = jobs.select { |_, j| j.dig("concurrency", "group") == "play-promote" }.keys.sort
+    assert_equal %w[promote-production promote-ungated], in_group
+  end
+
+  # The halt is refused by Play when a snapshot or ramp edit invalidated its open edit; the step retries it once. Only the
+  # ungated job runs halt, and its retry is the only one (a halt is idempotent).
+  def test_the_halt_retries_once_when_an_open_edit_was_invalidated
+    run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-ungated")), "Run fastlane")["run"]
+    assert_includes run, "bundle exec fastlane android halt || { sleep 20; bundle exec fastlane android halt; } ;;"
+    assert_includes run, "resume) bundle exec fastlane android resume ;;"
+    production_run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-production")), "Run fastlane")["run"]
+    refute_includes production_run, "android halt", "the promote-production job never runs halt"
+  end
+
+  # The promote-production rerun promise was false once the recheck refused a rerun after the upload moved production
+  # (#1614). The comment says what the rerun does, and points at the open issue.
+  def test_the_upload_comment_does_not_promise_a_rerun_always_finishes_the_supersede
+    text = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-production")), "Run fastlane")["run"]
+    refute_includes text, "a rerun from any point finishes the supersede",
+                    "the promote-production comment must not promise what the recheck refuses (#1614)"
+    assert_includes text, "A rerun finishes that supersede only while production is the state this run"
+    assert_includes text, "production upload is #1614"
   end
 
   # ---- the manual production gate (#1545) -----------------------------------------------------
@@ -603,7 +631,7 @@ class HotfixPathTest < Minitest::Test
   def test_the_work_job_refuses_an_approval_given_for_another_snapshot_attempt
     steps = steps(workflow("play-promote.yml").dig("jobs", "promote-production"))
     check = steps.index { |s| s["name"] == "Check the approval and the snapshot are from the same attempt" }
-    recheck = steps.index { |s| s["name"] == "Recheck production since the dispatch" }
+    recheck = steps.index { |s| s["name"] == "Recheck production since the snapshot" }
     refute_nil check
     assert check < recheck, "the attempt check must run before the recheck"
     env = steps[check]["env"]
