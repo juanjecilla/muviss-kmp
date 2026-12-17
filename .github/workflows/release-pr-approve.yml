@@ -175,8 +175,15 @@ jobs:
               continue
             fi
             if [ "$status" -gt 1 ]; then
-              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
+              # The reason goes out before the cleanup, so a dismissal that fails cannot hide it. The rule's stderr names a
+              # failed empty-forward notice or the error class only, never a URL or a response body (review on #1558, round 15).
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
+              sed 's/^/  /' refusals.txt
+              {
+                echo "- #$number: could not be judged (exit $status); nothing was approved:"
+                sed 's/^/  - /' refusals.txt
+              } >> "$GITHUB_STEP_SUMMARY"
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               exit 1
             fi
             {
@@ -196,9 +203,14 @@ jobs:
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               continue
             fi
+            # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
+            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
+                 --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA and (.body | contains(env.BASE_MARKER))) | .id')"
             # The approval names only the head and the base commit that passed (#1558): a push or a retarget during the
             # judgement leaves it unapproved. A base change dismisses the approvals judged against a base other than the live
             # one (each names its base in its body); a head change dismisses the approvals the new head does not stand behind.
+            # The gate runs after the paginated review read, so a move during that read is caught too (review on #1558,
+            # round 15). The interval between this last read and the POST below remains (#1599, #1613).
             still=0
             ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?
             case "$still" in
@@ -224,9 +236,6 @@ jobs:
                 echo "::error::Could not re-read #$number before approving (exit $still); nothing was approved for it."
                 exit 1 ;;
             esac
-            # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
-            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
-                 --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA and (.body | contains(env.BASE_MARKER))) | .id')"
             if [ -n "$existing" ]; then
               echo "#$number is already approved on $HEAD_SHA"
               continue
