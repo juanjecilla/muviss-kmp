@@ -103,9 +103,10 @@ jobs:
           }
           # The open, non-draft PRs whose head is this commit, from this repository.
           # Without the variable no PR is recognised as owned by back-merge-auto, so the judge handles every PR as before
-          # the ownership rule (#1558). Say so in the run, not silently.
+          # the ownership rule (#1558). Its cleanup still keeps an unmarked approval on an untouched tagged back-merge's head,
+          # which may be back-merge-auto's (dismiss_approvals, review on #1558, round 14). Say so in the run, not silently.
           if [ -z "$RELEASE_APP_SLUG" ]; then
-            echo "::notice title=Back-merge ownership::RELEASE_APP_SLUG is empty; no back-merge is recognised as owned by back-merge-auto, so each is judged as before."
+            echo "::notice title=Back-merge ownership::RELEASE_APP_SLUG is empty; no back-merge is recognised as owned by back-merge-auto, so each is judged as before, and an unmarked approval on a back-merge head at its release tag is kept."
           fi
           prs="$(gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
             --jq '.[] | select(.state == "open" and .draft == false and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref, .base.sha] | @tsv')"

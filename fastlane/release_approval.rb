@@ -408,6 +408,13 @@ module ReleaseApproval
       count = pr[:commit_count] ? "#{pr[:commit_count]} commits" : "an unknown number of commits"
       return ["the forward is #{count} ahead of #{pr[:base_ref]}, not one: a person judges it"]
     end
+    # The Bash rule holds a forward commit that is a merge (forward-approve.sh reads its parents), and so does this one: a merge
+    # one commit ahead passes the count, because its second parent is already reachable from the base (review on #1558,
+    # round 14). forward-fix.sh makes single-parent commits (a cherry-pick, an empty commit). A commit missing from the listing is refused, not guessed.
+    unless pr[:parent_count] == 1
+      parents = pr[:parent_count] ? "has #{pr[:parent_count]} parents" : "has an unknown number of parents"
+      return ["the forward commit #{parents}, not one: a person judges it"]
+    end
     # The Bash rule holds a forward commit whose recorded committer is not the release App (forward-approve.sh compares its
     # committer email with the App's), and so does this one: an App-opened forward that a person committed is the person's
     # change, whatever it matches (review on #1558, round 12). An unknown committer is refused, not guessed. The recorded
@@ -602,6 +609,9 @@ module ReleaseApproval
         # read, not taken from the run's earlier `owned` answer, which a retarget away and back can make stale (review on
         # #1558, round 11).
         next if owned_by_back_merge?(live, live_head)
+        # Without RELEASE_APP_SLUG ownership cannot be read, so an untouched tagged back-merge may still be the back-merge
+        # workflow's: its approval (on the live head, with no base marker) is kept, never dismissed (review on #1558, round 14).
+        next if review["commit_id"] == live_head && approval_target(review).nil? && ownership_unknown?(live, live_head)
 
         # A refusal dismisses the approval on the judged target only when that target is still the live one, branch name
         # included: a refusal for another branch at the same commit must not dismiss a review that stands for this one.
@@ -673,6 +683,19 @@ module ReleaseApproval
       raise "back-merge.sh decide exited #{$?&.exitstatus}" unless $?&.success?
 
       verdict.lines.last.to_s.strip == "merge"
+    end
+
+    # True when RELEASE_APP_SLUG is empty and the PR is a back-merge into develop whose head is sha and is its release tag's
+    # commit: the shape back-merge-auto.yml merges, whose author (the release App) cannot be checked without the slug. The
+    # cleanup keeps that workflow's approval on such a PR rather than guess (review on #1558, round 14).
+    def ownership_unknown?(pr, sha)
+      return false unless ENV["RELEASE_APP_SLUG"].to_s.empty?
+
+      head = pr.dig("head", "ref").to_s
+      return false unless pr.dig("head", "sha") == sha && pr.dig("base", "ref") == "develop"
+      return false unless head.match?(ReleaseApproval::BACK_MERGE_HEAD)
+
+      tag_commit(head.delete_prefix("back-merge/")) == sha
     end
 
     # The commit a tag names, or nil when the tag does not exist. matching-refs is a prefix match, so the exact ref is picked.
@@ -754,9 +777,11 @@ module ReleaseApproval
       listed = Array(compare["commits"]).find { |c| c["sha"] == sha }
       committer = listed && { login: listed.dig("committer", "login"), type: listed.dig("committer", "type"),
                               id: listed.dig("committer", "id"), email: listed.dig("commit", "committer", "email") }
+      # Its parents, from the same listed commit (the forward rule needs exactly one); nil when it is not listed.
+      parent_count = listed && listed["parents"].is_a?(Array) ? listed["parents"].size : nil
       { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"), base_sha: base_sha,
         author: pr.dig("user", "login").to_s, files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
-        commit_count: commit_count.is_a?(Integer) ? commit_count : nil, committer: committer,
+        commit_count: commit_count.is_a?(Integer) ? commit_count : nil, committer: committer, parent_count: parent_count,
         draft: pr["draft"] == true, mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
     end
 
