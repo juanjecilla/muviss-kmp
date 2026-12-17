@@ -888,6 +888,11 @@ checks the beta track before it waits, so the missed promotion fails early.
     "Present": when the candidate's commit contains the fix, that RC is the carrier.
     When it lacks the fix, push a new commit with no skip marker, using the release
     App's token, as described there.
+  - A fix whose only changes are another version's release notes: the line needs no
+    new RC. The candidate never contains those notes, so the push described above
+    would start an RC that cannot carry the fix. The forward opens no PR, pushes
+    nothing and starts no RC; it logs `nothing left once the other version's release
+    notes are skipped`, not `already there, skipped`.
   - Scope: this is checked on the fix commit's paths only. A line can differ on
     other files for unrelated reasons and still be present for this fix.
 - **The marker is written by several workflows.** The release RC job's TestFlight
