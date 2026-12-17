@@ -81,15 +81,20 @@ is_release_notes_glob() {
 # The index forward-fix.sh's merge is written into, when a path is not the tree's.
 index_git() { GIT_INDEX_FILE="$FA_INDEX" git "$@"; }
 
-# Puts PATH in the index as REV has it, or removes it where REV does not.
+# Puts PATH in the index as REV has it, or removes it where REV does not. Only a
+# file is put back: where REV has a directory at PATH (a pick that replaced a
+# notes directory with a file), the file is removed and the directory's files
+# come back on their own, as each is listed too. A tree entry in the index is
+# not a directory (review on #1558, round 19). --replace lets a file take the
+# place of a directory the pick added, and the reverse.
 take_from() { # REV PATH
-  local mode blob entry
+  local mode type blob entry
   entry="$(git ls-tree "$1" -- "$2")" || return 1
-  if [ -z "$entry" ]; then
+  read -r mode type blob _ <<<"$entry"
+  if [ -z "$entry" ] || [ "$type" = tree ]; then
     index_git update-index --force-remove -- "$2"
   else
-    read -r mode _ blob _ <<<"$entry"
-    index_git update-index --add --cacheinfo "$mode" "$blob" "$2"
+    index_git update-index --add --replace --cacheinfo "$mode" "$blob" "$2"
   fi
 }
 
