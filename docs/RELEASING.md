@@ -712,6 +712,8 @@ target (exit 5), not a refusal: nothing is judged on that base, so the workflow 
 approval the live target does not stand behind goes, one that does stays) and moves on to the next PR. Every
 dismissal reads the PR's ownership again on its own live read and leaves a back-merge the back-merge workflow owns alone,
 so a retarget away from `develop` and back between the `owned` read and the cleanup does not remove that workflow's approval.
+A release, hotfix or back-merge head on a base this rule does not judge (a back-merge retargeted from `develop` to `main`, say)
+is not judged, but it gets the same clean dismissal first, so an approval judged against its old base does not stay standing.
 The approve step reads both again right before it submits (`release_approval.rb still`).
 
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale

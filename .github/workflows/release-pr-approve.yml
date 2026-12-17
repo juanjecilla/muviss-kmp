@@ -29,7 +29,8 @@ name: Approve a release PR
 #
 # Invalidation (#1521): main's ruleset does not dismiss stale approvals on a push (docs/RELEASING.md "Release PR
 # approval"), so this workflow does it. Before judging, every approval the approver holds on a release PR for an
-# earlier head is dismissed. A refused, held or moved head dismisses every approval the approver holds on the PR. A
+# earlier head is dismissed. A release-shaped head on a base this rule does not judge (a retargeted PR) is not judged,
+# but loses every approval its live target does not stand behind. A refused, held or moved head dismisses every approval the approver holds on the PR. A
 # dismissal that fails fails the job.
 on:
   workflow_run:
@@ -122,6 +123,14 @@ jobs:
             [ -n "$number" ] || continue
             case "$base:$ref" in
               main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*|release/*:sync/main-into-release-*) ;;
+              # A release-shaped head on another base was retargeted (its head may be unchanged). Nothing judges it here,
+              # but an approval judged against its old base must not stay standing: the clean dismissal reads the live
+              # head, base and ref itself, and leaves an owned PR (and an approval the live target stands behind) alone
+              # (review on #1558, round 17).
+              *:release/*|*:hotfix/*|*:back-merge/*)
+                dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                echo "- #$number (\`$ref\` into \`$base\`): not a target this rule judges; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
               *) echo "- #$number (\`$ref\` into \`$base\`): not a release PR this rule judges." >> "$GITHUB_STEP_SUMMARY"; continue ;;
             esac
             # The back-merge workflow owns an untouched tagged back-merge (back-merge.sh decide merges it). Nothing here

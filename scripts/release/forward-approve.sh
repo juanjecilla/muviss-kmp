@@ -140,11 +140,12 @@ build_expected() { # PARENT BASE PICK WANT
   done <<<"$conflicted"
 
   # Every other version's note is the parent's, whether the pick changed it, added
-  # it, or removed it: skip_other_version_notes restores it wherever it differs.
-  while IFS= read -r p; do
+  # it, or removed it: skip_other_version_notes restores it wherever it differs. NUL-separated,
+  # as forward-fix.sh reads them: a quoted name is C-quoted in a line list (review on #1558, round 17).
+  while IFS= read -r -d '' p; do
     is_other_version_note "$p" "$want" || continue
     take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
-  done < <({ git ls-tree -r --name-only "$tree"; git ls-tree -r --name-only "$parent"; } | sort -u)
+  done < <({ git ls-tree -r -z --name-only "$tree"; git ls-tree -r -z --name-only "$parent"; } | sort -zu)
 
   EXPECTED_TREE="$(index_git write-tree)" || { WHY="could not write the expected tree"; return 1; }
 }
