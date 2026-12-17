@@ -647,7 +647,7 @@ still requires the checks before any merge. The release App never approves its o
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is not empty, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green (a docs/ADR conflict resolved as the union the approver recomputes counts as clean) | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically. A conflicting forward is never empty: it carries its markers and waits for a person |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -685,8 +685,10 @@ the live head and its named base commit and branch name are the live ones. A ref
 head and any approval judged against another base; a base change dismisses every approval that does not match the live target,
 and an approval that names no base, or names a commit without a branch, is dismissed too, so the run that judged the live
 target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
-approvals do not stand. The judge refuses a PR whose base commit or branch changed before or during the judgement, and the
-approve step reads both again right before it submits (`release_approval.rb still`).
+approvals do not stand. A base commit or branch that differs from the listed one, before or during the judgement, is a stale
+target (exit 5), not a refusal: nothing is judged on that base, so the workflow dismisses clean (an
+approval the live target does not stand behind goes, one that does stays) and moves on to the next PR.
+The approve step reads both again right before it submits (`release_approval.rb still`).
 
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
 and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
@@ -1172,8 +1174,9 @@ Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
 - **release-tags** (`refs/tags/v*`): only admins and the `muviss-release` App
   create, move or delete them.
 
-The approval is **CodeRabbit**'s (`.coderabbit.yaml`, request-changes workflow):
-it approves once every comment it made is resolved. If it is unavailable, an
+The approval is any one approving review. On ordinary PRs it is **CodeRabbit**'s
+(`.coderabbit.yaml`, request-changes workflow): it approves once every comment it
+made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
 
@@ -1359,6 +1362,22 @@ The approval rests on the original's review by the owner or CodeRabbit only. A
 `release/*` fix needs no approval to merge (that ruleset asks for checks only),
 so an original that merged without either review holds here. Until a live
 forward PR has run, nothing here is verified end to end (#573).
+
+**A manually resolved forward.** When the automatic cherry-pick does not give the
+original's tree (a conflict, a person's edit, or a second commit), the PR stays open
+for a person. A person who resolves it and merges it is not covered by the App's
+approval: the App's rule judges the automatic comparison only, so the App's approval
+cannot stand in for a manual resolution. The release judge reads the forward PR's own
+reviews and counts only an approval from the owner or CodeRabbit, with no other
+approver on that PR (the strict rule, unchanged). In practice:
+
+- **Ask the owner to review and approve the forward PR before it merges**, or have the
+  owner merge it. CodeRabbit skips App-opened PRs, so it does not review a forward.
+- **An approval from another maintainer does not count, and it blocks the forward while
+  it stands.** The rule requires that no other approver is on the PR, so a maintainer's
+  approval must be dismissed for the owner's to count.
+- Until the forward meets this rule, the release PR's judge refuses the commit it
+  brought in, and a person judges that commit there.
 
 ### The release App
 
@@ -2060,7 +2079,7 @@ Who is in brackets: **Owner** does it by hand, **CI** does it on a tag or a sche
 7. Sentry token, org and project (O8). **Owner**, then the wizard stores three secrets.
 8. TestFlight internal and external groups, the public link, Beta App Review information (O10). **Owner**, then the wizard stores two variables.
 9. App Privacy, age rating, price and availability, EU DSA trader answer, export compliance (O12 to O16). **Owner**
-10. Replace the four review-contact placeholders, decide the support URL (O11, O17). **Owner**
+10. Fill the three review-contact placeholders still open (O11), confirm the support URL (O17). **Owner**
 11. Run `scripts/release/apple-setup.sh --verify` (9.3). **Owner**, read-only.
 12. Cut the first release candidate (O18). **Owner** cuts it, **CI** builds and uploads it.
 13. Work through the first-live-run checklist (9.6) and record each answer on the release issue. **Owner**
@@ -2144,9 +2163,9 @@ Not stored: the Developer ID `.p12` (`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEV
 - Yields: two group names and a public link.
 - Verify: open the public link in Safari on a phone that is not signed in to Apple's TestFlight. It should offer to join the group.
 
-**O11. Replace the review-contact placeholders.** Owner. Decision needed (below).
-- `fastlane/metadata/ios/review_information/{first_name,last_name,email_address,phone_number}.txt` each say `REPLACE_BEFORE_SUBMIT`. `ios release` refuses to run while any file under `fastlane/metadata/ios` still contains that string.
-- **Owner decision:** these files live in git. The repo goes public at the public flip (#81), so a personal phone number or email there would be public too. Either (a) fill them with a contact address you are happy to publish, or (b) enter the contact in App Store Connect's App Review Information box and change `IosRelease.placeholder_files` (and the Fastfile check) to skip the review-contact files. (b) is a small code change: ask the agent before the first `ios release`.
+**O11. Fill the review-contact placeholders.** Owner. Decision needed (below).
+- `fastlane/metadata/ios/review_information/email_address.txt` is `support@muvissapp.com`. `first_name.txt`, `last_name.txt` and `phone_number.txt` still say `REPLACE_BEFORE_SUBMIT`. `ios release` refuses to run while any file under `fastlane/metadata/ios` still contains that string.
+- **Owner decision:** these files live in git, and the repo is public, so a personal name or phone number there is public too. Either (a) fill them with a contact you are happy to publish, or (b) enter the contact in App Store Connect's App Review Information box and change `IosRelease.placeholder_files` (and the Fastfile check) to skip those files. (b) is a small code change: ask the agent before the first `ios release`.
 - Verify: `grep -rn REPLACE_BEFORE_SUBMIT fastlane/metadata/ios` prints nothing.
 
 **O12. App Privacy questionnaire.** Owner. verify in UI for the labels.
