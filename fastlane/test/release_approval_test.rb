@@ -558,6 +558,20 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal [ReleaseApproval::EMPTY_FORWARD], forward_reasons(forward(files: []))
   end
 
+  # Review on #1558, round 10: the target is checked before the empty return, so a forward on the wrong base is reported as
+  # that, not as empty (and so is not commented on as empty). Its empty check still holds on a valid target.
+  def test_an_empty_forward_on_the_wrong_base_is_refused_as_the_wrong_base
+    reasons = forward_reasons(forward(files: [], base_ref: "main"))
+    refute_includes reasons, ReleaseApproval::EMPTY_FORWARD
+    assert_equal ["the forward targets main, which is neither develop nor a release branch"], reasons
+  end
+
+  def test_an_empty_forward_with_a_mismatched_branch_name_is_refused_as_the_branch_not_empty
+    reasons = forward_reasons(forward(files: [], base_ref: "release/1.8.0"))
+    refute_includes reasons, ReleaseApproval::EMPTY_FORWARD
+    assert_equal ["the forward does not target its branch (release/1.8.0)"], reasons
+  end
+
   def test_a_forward_with_a_different_change_is_refused
     different = FORWARD_PATCH.sub("+another line", "+something else")
     assert_equal ["the forward is not the same change as #1534"], forward_reasons(fwd: different)
@@ -1023,6 +1037,48 @@ class ReleaseApprovalTest < Minitest::Test
     fix = commit("m4", author: "someone", files: ["app/Feature.kt"],
                        prs: [ReleaseApproval::PullRequest.new(number: 1541, base_ref: BRANCH, merged: true, approved: false)])
     assert_equal ["the fix PR into release/1.8.0 has no approval"], refusals(fix).map { |r| r[:reason] }
+  end
+
+  # Review on #1558, round 10: an associated forward whose App-exception read fails must not abort a commit that an
+  # independently approved fix already qualifies, in either order. The read's error is raised only when nothing qualifies.
+  def failing_forward(number)
+    ReleaseApproval::PullRequest.new(number: number, base_ref: BRANCH, merged: true, approved: false,
+                                     app_forward: -> { raise "compare read failed" })
+  end
+
+  def approved_fix(number)
+    ReleaseApproval::PullRequest.new(number: number, base_ref: BRANCH, merged: true, approved: true)
+  end
+
+  def test_a_failed_forward_read_does_not_stop_an_approved_fix_listed_after_it
+    c = commit("r1", files: ["app/Feature.kt"], prs: [failing_forward(1601), approved_fix(1602)])
+    assert_equal [], refusals(c).map { |r| r[:reason] }
+  end
+
+  def test_a_failed_forward_read_does_not_stop_an_approved_fix_listed_before_it
+    c = commit("r2", files: ["app/Feature.kt"], prs: [approved_fix(1602), failing_forward(1601)])
+    assert_equal [], refusals(c).map { |r| r[:reason] }
+  end
+
+  def test_a_failed_forward_read_with_nothing_else_qualifying_raises_rather_than_refusing
+    c = commit("r3", files: ["app/Feature.kt"], prs: [failing_forward(1601)])
+    error = assert_raises(RuntimeError) { refusals(c) }
+    assert_equal "compare read failed", error.message
+  end
+
+  def test_a_failed_forward_read_after_an_unapproved_fix_still_raises_rather_than_refusing
+    unapproved = ReleaseApproval::PullRequest.new(number: 1603, base_ref: BRANCH, merged: true, approved: false)
+    c = commit("r4", files: ["app/Feature.kt"], prs: [unapproved, failing_forward(1601)])
+    assert_raises(RuntimeError) { refusals(c) }
+  end
+
+  def test_an_app_forward_is_not_read_when_an_approved_fix_already_qualifies
+    read = false
+    probe = ReleaseApproval::PullRequest.new(number: 1604, base_ref: BRANCH, merged: true, approved: false,
+                                             app_forward: -> { read = true; false })
+    c = commit("r5", files: ["app/Feature.kt"], prs: [approved_fix(1602), probe])
+    assert_equal [], refusals(c).map { |r| r[:reason] }
+    refute read, "the App forward read ran although an approved fix already qualified"
   end
 
   # CodeRabbit round 3 on #1558: a CRLF is content, and only the LF that ends a line is a separator.
@@ -1888,6 +1944,14 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert_includes branch, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
     refute_includes branch, "refused", "a stale target is never dismissed as a refusal"
     assert_includes branch, "continue", "the next PR is judged"
+  end
+
+  # Review on #1558, round 10: no run judges a PR whose base moved, because a base move brings no CI run for its head.
+  # The summary must not say that one does; it names the step that does judge it (a rerun of its checks, or a push).
+  def test_a_stale_target_summary_does_not_claim_a_later_run_judges_it
+    branch = step_run[/"\$status" -eq 5.*?continue/m] or flunk "no stale branch"
+    refute_includes branch, "the run for the new base judges it"
+    assert_includes branch, "Rerun its checks, or push to it, to have it judged."
   end
 end
 
