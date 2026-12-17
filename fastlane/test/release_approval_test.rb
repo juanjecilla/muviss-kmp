@@ -492,15 +492,15 @@ class ReleaseApprovalTest < Minitest::Test
 
   def forward(overrides = {})
     { number: 1535, head_ref: "forward/pr-1534-to-develop", base_ref: "develop", author: "#{APP}[bot]",
-      files: ["fastlane/Fastfile"], commit_count: 1, committer: APP_COMMITTER, draft: false, mergeable: true,
+      files: ["fastlane/Fastfile"], commit_count: 1, committer: APP_COMMITTER, parent_count: 1, draft: false, mergeable: true,
       merged: false }.merge(overrides)
   end
 
-  # The compare listing's entry for a forward commit, committed by the release App unless overridden.
+  # The compare listing's entry for a forward commit, committed by the release App with one parent unless overridden.
   def listed_commit(sha, login: "#{APP}[bot]", type: "Bot", id: APP_BOT_ID,
-                    email: "#{APP_BOT_ID}+#{APP}[bot]@users.noreply.github.com")
+                    email: "#{APP_BOT_ID}+#{APP}[bot]@users.noreply.github.com", parents: [BASE_SHA])
     { "sha" => sha, "committer" => { "login" => login, "type" => type, "id" => id },
-      "commit" => { "committer" => { "email" => email } } }
+      "commit" => { "committer" => { "email" => email } }, "parents" => parents.map { |p| { "sha" => p } } }
   end
 
   def original(overrides = {})
@@ -806,6 +806,52 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_a_forward_with_one_commit_is_not_refused_for_its_count
     assert_equal [], forward_reasons(forward(commit_count: 1))
+  end
+
+  # The Bash rule holds a forward commit that is a merge (forward-approve.sh), and so does this one: a merge one commit ahead
+  # passes the count, because its second parent is already reachable from the base (review on #1558, round 14).
+  MERGE_HEAD = "the forward commit has 2 parents, not one: a person judges it".freeze
+
+  def test_a_forward_whose_commit_is_a_merge_is_refused
+    assert_equal [MERGE_HEAD], forward_reasons(forward(parent_count: 2))
+    assert_equal ["the forward commit has 0 parents, not one: a person judges it"], forward_reasons(forward(parent_count: 0))
+  end
+
+  def test_a_forward_whose_parent_count_is_unknown_is_refused_not_guessed
+    assert_equal ["the forward commit has an unknown number of parents, not one: a person judges it"],
+                 forward_reasons(forward(parent_count: nil))
+  end
+
+  # Through the judgement: the parents are read from the same listed commit as the committer.
+  def forward_judgement_with_listing(commits)
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    answers_hash["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]["commits"] = commits
+    diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH,
+              "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: FakeGh.new(answers_hash, diffs).method(:call))
+    cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+  end
+
+  def test_a_merge_forward_is_refused_through_the_judgement
+    assert_equal [MERGE_HEAD], forward_judgement_with_listing([listed_commit(HEAD, parents: [BASE_SHA, ORIG_MERGE])])
+  end
+
+  def test_a_single_parent_forward_passes_through_the_judgement
+    assert_equal [], forward_judgement_with_listing([listed_commit(HEAD, parents: [BASE_SHA])])
+  end
+
+  # A listed commit with no parents field is not guessed to have one.
+  def test_a_listed_commit_without_parents_is_refused_through_the_judgement
+    commit = listed_commit(HEAD)
+    commit.delete("parents")
+    assert_equal ["the forward commit has an unknown number of parents, not one: a person judges it"],
+                 forward_judgement_with_listing([commit])
+  end
+
+  # The judged commit missing from the listing is refused, as the committer check refuses it.
+  def test_a_forward_whose_commit_is_not_listed_is_refused_through_the_judgement
+    assert_equal ["the forward commit has an unknown number of parents, not one: a person judges it"],
+                 forward_judgement_with_listing([listed_commit("b" * 40)])
   end
 
   # The Bash rule holds a forward commit the release App did not commit (forward-approve.sh), and so does this one: an
@@ -1707,6 +1753,56 @@ class BackMergeOwnershipTest < Minitest::Test
     dismissed = with_slug do
       cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "develop",
                                    refused: false)
+    end
+    assert_equal [1], dismissed
+  end
+
+  # Review on #1558, round 14: without RELEASE_APP_SLUG the approver cannot tell that an untouched tagged back-merge is
+  # back-merge-auto's, so it judges and refuses it. Its cleanup must still keep that workflow's approval (on the head, with
+  # no base marker), on a refusal and on a clean dismissal alike.
+  def unknown_slug_dismissal(matching:, approval:, refused:)
+    gh = Gh.new(pr: pr, matching: matching, reviews: [approval])
+    dismissed = with_slug(nil) do
+      cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "develop",
+                                   refused: refused)
+    end
+    [dismissed, gh.writes]
+  end
+
+  def test_without_the_slug_the_cleanup_keeps_the_back_merge_workflows_approval_on_an_untouched_tagged_head
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    [false, true].each do |refused|
+      dismissed, writes = unknown_slug_dismissal(matching: tag_at(HEAD), approval: approval, refused: refused)
+      assert_equal [], dismissed
+      assert_empty writes, "an approval whose owner cannot be read is never dismissed (refused: #{refused})"
+    end
+  end
+
+  def test_without_the_slug_an_unmarked_approval_on_an_untagged_head_is_still_dismissed
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    assert_equal [1], unknown_slug_dismissal(matching: tag_at(OTHER), approval: approval, refused: false).first
+  end
+
+  # The judge's own approvals carry the base marker: one the live target does not stand behind still goes.
+  def test_without_the_slug_a_marked_approval_on_an_old_head_is_still_dismissed
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => OTHER,
+                 "body" => "<!-- release-approval: base=#{BASE_SHA} ref=develop -->" }
+    assert_equal [1], unknown_slug_dismissal(matching: tag_at(HEAD), approval: approval, refused: false).first
+  end
+
+  # An unmarked approval on an earlier head is not the one back-merge-auto posted for the tagged head: it goes.
+  def test_without_the_slug_an_unmarked_approval_on_an_old_head_is_still_dismissed
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => OTHER, "body" => "" }
+    assert_equal [1], unknown_slug_dismissal(matching: tag_at(HEAD), approval: approval, refused: false).first
+  end
+
+  # With the slug set the rule is the ownership one: a person's tagged back-merge is not owned, and its approval goes.
+  def test_with_the_slug_a_persons_tagged_back_merge_loses_an_unmarked_approval
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    gh = Gh.new(pr: pr(author: "ann"), matching: tag_at(HEAD), reviews: [approval])
+    dismissed = with_slug do
+      cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "develop",
+                                   refused: true)
     end
     assert_equal [1], dismissed
   end

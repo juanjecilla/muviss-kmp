@@ -668,14 +668,29 @@ A forward into `release/*` is approved too, so a fix forwarded into a release
 branch passes the release rule once it is merged there (the merge commit then
 names that approved PR).
 
-The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto.yml`
-(a clean cherry-pick) approve the same PRs. They are consolidated into this rule by
-this PR; until it reaches `develop`, they decide alone.
+Two bash workflows still decide some of these PRs on their own, and their results can
+differ from this rule's:
+
+- `back-merge-auto.yml` owns an untouched tagged back-merge (its head is the release
+  tag's commit): it approves and merges it, and this approver skips it (see "Which
+  workflow owns which PR" below).
+- `forward-auto.yml` (`scripts/release/forward-approve.sh`) judges forwards by
+  rebuilding the cherry-pick and comparing git trees. It can approve a clean forward
+  that changes a binary file, which this rule refuses because a binary diff does not
+  show its content.
+
+All three approve as the approver App. Tell them apart by the review body: this
+rule's approval ends with a `release-approval: base=… ref=…` marker, and each bash
+workflow's names its own workflow and has no marker. A refusal here can dismiss
+`forward-auto.yml`'s approval on a forward this rule refuses (#1626).
 
 **What the approval rule reads (#1521).** A back-merge or a forward is judged on the
 comparison of its base commit with the head being judged, both read by SHA, so a head
 that moves during the judgement cannot change what was read. That comparison lists at
 most 300 files: a change that reaches the limit is refused, and a person judges it. A
+forward must be one commit ahead of its target, and that commit must have exactly one
+parent and the release App as its committer, as `forward-approve.sh` requires: a merge
+commit, or a commit the comparison does not list, is held for a person. A
 forward's original is judged from its merge commit against that commit's first parent.
 When the target is a release branch, the other versions' release notes are dropped from
 the original first, as `forward-fix.sh` drops them, and a forward whose change includes a
@@ -727,7 +742,10 @@ back-merge that moved past its tag, or carries anything the tag does not, is not
 by `back-merge-auto`, and the approver judges it as before. The ownership check needs
 the `RELEASE_APP_SLUG` repository variable: when it is missing, `owned` returns false and
 the old behaviour returns (every back-merge is judged), and the approver job logs a
-notice saying so.
+notice saying so. Without the variable the approver still never dismisses what may be
+`back-merge-auto`'s approval: on a back-merge into develop whose head is its release
+tag's commit, an approval on that head with no base marker is kept (the approver's own
+approvals carry the marker, so a stale one of those is still dismissed).
 
 **Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
 head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
