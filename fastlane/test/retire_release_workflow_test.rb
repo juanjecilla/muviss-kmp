@@ -46,12 +46,16 @@ class RetireReleaseWorkflowTest < Minitest::Test
                  "the dry run only reads the issue")
   end
 
-  def test_both_jobs_share_the_play_promote_group_and_never_cancel
-    %w[retire-dry-run retire].each do |name|
-      concurrency = job(name).fetch("concurrency")
-      assert_equal "play-promote", concurrency["group"], "#{name} takes the group every Play writer takes (#1582)"
-      assert_equal false, concurrency["cancel-in-progress"], "#{name} never cancels a run queued behind it"
-    end
+  # Only the apply job is serialised with the Play writers (#1582). The dry run must not take the group: a pending Play halt
+  # in play-promote would be replaced by a queued preview, and the replaced-run reporter does not watch play-promote.yml.
+  def test_only_the_apply_job_takes_the_play_promote_group_and_never_cancels
+    concurrency = job("retire").fetch("concurrency")
+    assert_equal "play-promote", concurrency["group"], "the apply job takes the group every Play writer takes (#1582)"
+    assert_equal false, concurrency["cancel-in-progress"], "the apply job never cancels a run queued behind it"
+  end
+
+  def test_the_dry_run_takes_no_concurrency_group_so_it_cannot_replace_a_queued_halt
+    refute job("retire-dry-run").key?("concurrency"), "a preview in play-promote could replace a pending Play halt"
   end
 
   def test_the_apply_job_waits_for_the_production_environment_and_the_dry_run_does_not

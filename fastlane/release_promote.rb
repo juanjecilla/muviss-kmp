@@ -333,10 +333,15 @@ class ReleasePromotion
     if fresh_ios && fresh_ios["stage"] != ReleaseStages::DONE && (fresh_ios["rc_tag"] || fresh_ios["testflight_rc"] || ios_still_ramping?(fresh))
       raise "#{version}'s iOS track took an upload while it was being retired; nothing was retired"
     end
+    # The replacement this retirement keeps: the one the marker records once the write below lands. A recovery keeps the
+    # replacement it recorded (a rerun naming a later live release does not move it), so the report and the close both say
+    # this value, never the `by` the caller named (review on #1616).
+    retained = state["retired_in"]
     # A dry run (DRY_RUN=true in retire-release.yml) runs every check above and stops here: nothing is saved or closed.
     unless @apply
-      @out.puts("dry run: #{version} would be retired in favour of #{by}: its marker would record #{by}, and its issue would " \
-                "close. Nothing was saved or closed.")
+      named = retained == by ? "" : " (named #{by}; the marker keeps the replacement it already records)"
+      @out.puts("dry run: #{version} would be retired in favour of #{retained}#{named}: its marker would record #{retained}, " \
+                "and its issue would close with that replacement. Nothing was saved or closed.")
       return
     end
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
@@ -347,6 +352,15 @@ class ReleasePromotion
     raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
           "nothing was closed" unless recorded_by == by || recovery_of?(recorded, by)
     @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+    # The close is the last write this command makes, and a writer that read the marker before it can still write a whole
+    # body over it (the lost update, #1596). Read it once more: a marker that no longer records the retirement fails the
+    # job, visibly, rather than reporting a retirement that the production guard cannot see. The window after this read is
+    # the remaining race, filed on its own (see docs/RELEASING.md, "Retiring a version").
+    _issue, durable = find(version)
+    kept = durable && durable["retired_in"]
+    raise "#{version} was closed, but its marker now records #{kept.inspect}, not #{recorded_by}: the retirement is not " \
+          "durable and the production guard cannot see it. Run retire again to finish it, and check the release issue." \
+      unless kept == recorded_by
   end
 
   # Whether the marker already records a retirement that this command finishes: the version is DONE with a replacement,

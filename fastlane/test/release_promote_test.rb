@@ -1866,6 +1866,53 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal "1.8.2", ReleaseStages.parse(issue_for("1.8.0")["body"])["retired_in"]
   end
 
+  # Review on #1616: a close that failed after 1.8.0 recorded 1.9.0, and 1.9.0 was later retired into 1.10.0. A rerun naming
+  # 1.10.0 is valid, and apply keeps the replacement the marker records (1.9.0). The dry run reports that value, not `by`.
+  def recovery_fixture
+    @github.issues.clear
+    add_version("1.8.0", "done", "retired_in" => "1.9.0", "ios" => nil)
+    add_version("1.9.0", "done", "retired_in" => "1.10.0", "ios" => nil)
+    add_version("1.10.0", "internal", "ios" => nil)
+  end
+
+  def test_a_dry_run_of_a_recovery_reports_the_replacement_apply_keeps_not_the_one_named
+    recovery_fixture
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: false, out: @out, ios: @ios).retire("1.8.0", "1.10.0")
+    assert_includes @out.string, "would be retired in favour of 1.9.0"
+    refute_includes @out.string, "would record 1.10.0", "the marker would keep 1.9.0, so the report does not say 1.10.0"
+    refute issue_for("1.8.0")["closed"], "a dry run closes nothing"
+  end
+
+  def test_apply_of_that_recovery_closes_with_the_replacement_it_keeps
+    recovery_fixture
+    retire("1.8.0", "1.10.0")
+    assert issue_for("1.8.0")["closed"]
+    body = issue_for("1.8.0")["body"]
+    assert_equal "1.9.0", ReleaseStages.parse(body)["retired_in"], "the marker keeps 1.9.0"
+    closes = @github.calls.select { |kind, _n, _body| kind == :close_issue }.map(&:last)
+    assert(closes.any? { |text| text.include?("its changes ship in 1.9.0") }, "the close names 1.9.0, not 1.10.0")
+  end
+
+  # The close is followed by a read of the marker (review on #1616): a writer that read before the close and wrote a whole
+  # body after it leaves a marker that no longer records the retirement, and the job must fail rather than report success.
+  def test_a_marker_overwritten_after_the_close_fails_the_retirement_visibly
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.9.0", "internal", "ios" => nil)
+    @github.singleton_class.prepend(Module.new do
+      def close_issue(number, body)
+        super
+        issue = issues.find { |i| i["number"] == number }
+        state = ReleaseStages.parse(issue["body"])
+        state["retired_in"] = "1.10.0"
+        issue["body"] = ReleaseStages.render(state)
+      end
+    end)
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_match(/was closed, but its marker now records "1\.10\.0", not 1\.9\.0/, error.message)
+  end
+
   # A replacement whose marker cannot be read is not guessed at: nothing is retired.
   def test_retire_refuses_when_the_replacements_marker_cannot_be_read
     @github.issues.clear

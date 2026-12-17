@@ -955,8 +955,15 @@ from the default branch with `version` and `by` (both X.Y.Z). `dry_run` is ticke
 the command checks and prints what it would do in the job summary; it saves and closes nothing. To retire, dispatch again
 with `dry_run` unticked and approve the `production` environment deployment, as for a production promotion. Set
 `ios_never_built` only when TestFlight truly lists no build for the version's release candidates; the command refuses
-otherwise, and says why. The apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
-ramp change rather than editing production beside it. The workflow's only write is the release issue (`issues: write`).
+otherwise, and says why. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
+ramp change rather than editing production beside it. The dry run takes no group: it only reads, and a preview queued in
+`play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
+names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
+named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.
+The workflow's only write is the release issue (`issues: write`). Two races remain between the retirement and the other
+writers, and neither is closed by that re-read: a Release RC upload decided on an earlier marker read (#1617), and a
+whole-body marker write from Release RC after the close (#1618). Until they are fixed, do not retire a version while a
+release candidate for it is being built.
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
