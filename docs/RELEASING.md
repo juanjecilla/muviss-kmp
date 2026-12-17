@@ -669,11 +669,14 @@ a back-merge that a person resolved by merging `develop` in is approvable when
 the only files left are its notes, because `develop`'s tree wins everywhere else.
 A forward into `release/*` is approved too, so a fix forwarded into a release
 branch passes the release rule once it is merged there (the merge commit then
-names that approved PR). That holds only when the forward passes this rule's forward
-check, which the release rule runs again on the merged forward. A forward that
-`forward-auto.yml` alone approved and that this rule refuses (a clean forward that
-changes a binary file, see below) does not count, so the release PR it lands in
-still needs a person's approval.
+names that approved PR). A merged forward counts in one of two ways. A forward whose
+standing approval is the owner's or CodeRabbit's, with no other approver, counts as
+it is, with no automatic comparison: that is how a manually resolved forward
+qualifies (see "A manually resolved forward" below). A forward approved by the
+approver App counts only when it passes this rule's forward check, which the release
+rule runs again on the merged forward. A forward that `forward-auto.yml` alone
+approved and that this rule refuses (a clean forward that changes a binary file, see
+below) does not count, so the release PR it lands in still needs a person's approval.
 
 Two bash workflows still decide some of these PRs on their own, and their results can
 differ from this rule's:
