@@ -276,7 +276,7 @@ class ReleaseApprovalTest < Minitest::Test
     ENV["RELEASE_APP_SLUG"] = APP
     result = nil
     capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
-    refute_equal true, result, "a head that moved is never approved"
+    assert_equal :stale, result, "a head that moved during the judgement is stale, not approved or refused"
     refute(gh.calls.any? { |c| c.last.end_with?("/pulls/7/commits") }, "the live listing, which H2 can move, is never read")
   ensure
     ENV.delete("RELEASE_APP_SLUG")
