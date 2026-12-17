@@ -13,11 +13,12 @@
 # without credentials (fastlane/test/release_approval_test.rb).
 #
 #   ruby fastlane/release_approval.rb check PR_NUMBER HEAD_SHA
-#     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr), including a head that moved
-#       away from HEAD_SHA during the judgement (the run for the new head judges it);
+#     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr), and a head that moved during the
+#       judgement is named beside a policy reason;
 #     exit 2: the judgement could not be made (an API error, or a usage error). Nothing is approved on any exit but 0.
-#     exit 3: not judged (the back-merge workflow owns the PR); exit 5: stale target, the base moved before or during the
-#       judgement, so nothing was judged on it and nothing is refused (the caller dismisses clean, not as a refusal).
+#     exit 3: not judged (the back-merge workflow owns the PR); exit 5: stale target, the base, or the head with no policy
+#       reason against the judged commit, moved before or during the judgement, so nothing is refused (the caller
+#       dismisses clean, not as a refusal; the run for the new head judges it).
 #
 # Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
@@ -91,6 +92,10 @@ module ReleaseApproval
 
   def refusal_for(commit, branch:, release_app_slug:)
     return "the file list of this commit is incomplete (GitHub lists at most #{COMMIT_FILES_CAP} files); a person judges it" if commit.complete == false
+    # A bot notes commit qualifies on its own files, so it is accepted before any associated forward is read: a read that
+    # fails cannot turn a commit the notes rule accepts into a failed judgement (review on #1558, round 11). A bot commit
+    # that changes anything else still needs an approved PR below, and a failed read for it still fails closed.
+    return nil if bot?(commit.author, release_app_slug) && bot_refusal(commit, branch).nil?
     # An approved fix merged into the branch is judged as a fix, even when the release App made the merge commit (a
     # forward the approver accepted and the release App merged): the bot rule below is for commits with no approved PR.
     return nil if merged_fix?(commit, branch)
@@ -498,17 +503,20 @@ module ReleaseApproval
       @runner = runner || ->(args) { gh(args) }
     end
 
-    # Judges the PR on expected_sha. Refuses, without judging further, when the PR's head is not expected_sha, and
-    # again when the head moved while its commits and checks were read: only the head that was judged is approved.
-    # Returns true (approvable), false (refused, with the reasons on stderr), or :not_mine (the back-merge workflow owns it:
-    # nothing is judged, refused or dismissed).
+    # Judges the PR on expected_sha. Returns :stale, without judging, when the PR's head is not expected_sha, and again when
+    # the head moved while its commits and checks were read and nothing refused the judged commit: only the head that was
+    # judged is approved, and a head move alone is not a refusal of it.
+    # Returns true (approvable), false (refused, with the reasons on stderr), :stale (the head or the base is not the judged
+    # one: nothing is refused), or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
     # expected_base and expected_base_sha are what the CLI always passes (the base the listing read). The commit is what is
     # bound: a base branch keeps its name while its commit moves. A caller without them judges the head alone.
     def check(number, expected_sha, expected_base: nil, expected_base_sha: nil)
       pr = api("repos/#{@repo}/pulls/#{number}")
+      # A head that is not the listed one was never judged here: :stale, not a refusal, so the cleanup is clean and an
+      # approval on a head that comes back is kept (review on #1558, round 11). The run for the live head judges it.
       unless pr.dig("head", "sha") == expected_sha
-        warn "refused: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
-        return false
+        warn "stale target: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
+        return :stale
       end
       # The base is part of what is judged: a PR retargeted after the listing is a different PR (review on #1558). Nothing was
       # judged on that base, so it is :stale, not a refusal: a refusal cleans up the approval on the listed base, which this
@@ -543,6 +551,13 @@ module ReleaseApproval
         warn "stale target: the base branch changed to #{after.dig('base', 'ref')} during the judgement; the run for that base judges it"
         return :stale
       end
+      # A head that moved with no policy reason against the judged commit is :stale too: a refusal would dismiss the approval
+      # on that commit if the head came back to it before the cleanup (review on #1558, round 11). A policy refusal of the
+      # judged commit stays a refusal, with the move named beside it.
+      if moved != expected_sha && reasons.empty?
+        warn "stale target: the head moved to #{moved} during the judgement; the run for that head judges it"
+        return :stale
+      end
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       # The empty-forward notice is posted only now, after the final read: a head that moved during the judgement is not the
       # commit the notice would name, and that commit gets its own judgement.
@@ -565,13 +580,20 @@ module ReleaseApproval
     # caller: an approval is current only when its commit is the live head AND its recorded base is the live base commit.
     # A run refusing the judged target itself also dismisses the approval on that target. The reviews are listed first,
     # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
-    # kept. An unreadable target raises, and a dismissal that fails raises, so the caller fails.
+    # kept. A PR the back-merge workflow owns on that live read is left alone. An unreadable target raises, and a dismissal
+    # that fails raises, so the caller fails.
     def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
       approvals.each do |review|
-        live_head, live_base, live_ref = live_target(number)
+        live = api("repos/#{@repo}/pulls/#{number}")
+        live_head, live_base, live_ref = live_target_of(number, live)
+        # The back-merge workflow owns the live PR: nothing here dismisses its approvals. Ownership is read on this same live
+        # read, not taken from the run's earlier `owned` answer, which a retarget away and back can make stale (review on
+        # #1558, round 11).
+        next if owned_by_back_merge?(live, live_head)
+
         # A refusal dismisses the approval on the judged target only when that target is still the live one, branch name
         # included: a refusal for another branch at the same commit must not dismiss a review that stands for this one.
         own_refusal = refused && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
@@ -605,11 +627,7 @@ module ReleaseApproval
     end
 
     # The PR's head commit, base commit and base branch name as GitHub has them now. Never trusted from a caller or an
-    # earlier read.
-    def live_target(number)
-      live_target_of(number, api("repos/#{@repo}/pulls/#{number}"))
-    end
-
+    # earlier read: pr is a PR object read just now.
     def live_target_of(number, pr)
       head = pr.dig("head", "sha")
       base = pr.dig("base", "sha")
@@ -973,7 +991,8 @@ if __FILE__ == $PROGRAM_NAME
     exit 3
   end
   if ok == :stale
-    puts "stale target: the base moved; nothing was judged on it, and nothing is refused"
+    # The reason (a head or a base that moved) is on stderr.
+    puts "stale target: the head or the base moved; nothing was judged on the live target, and nothing is refused"
     exit 5
   end
   puts(ok ? "approvable" : "not approvable: a person judges the refused commits")

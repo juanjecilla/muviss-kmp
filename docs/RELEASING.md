@@ -624,7 +624,8 @@ one of two things:
   branch, and it has an approving review);
 - a **bot notes commit**: authored by `github-actions[bot]` or the release App,
   touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
-  or `CHANGELOG.md` for that branch's own version, and nothing else.
+  or `CHANGELOG.md` for that branch's own version, and nothing else. Such a commit
+  qualifies on its files alone, so a PR associated with it is not read for it.
 
 Anything else is refused, and the job summary names the commit. Approval is for
 the head SHA only, so a new push is judged again; GitHub still requires the
@@ -653,8 +654,10 @@ still requires the checks before any merge. The release App never approves its o
 Each fix PR's review standing is each reviewer's last decisive review: an approval
 that a later request for changes overturned does not count, and a later comment does
 not erase an approval. A refusal is a successful run with the reasons in the job
-summary, and a head that moved during the judgement is one of those refusals: the
-run succeeds, approves nothing, and the run for the new head judges it. A judgement
+summary. A head that moved during the judgement is a stale target (exit 5), not a
+refusal, unless the judged commit was refused on its own: the run succeeds, approves
+nothing, dismisses clean (an approval on a head that came back is kept), and the run
+for the new head judges it. A judgement
 that could not be made (an API error) fails the job and approves nothing.
 
 A back-merge is judged on what its merge would introduce, not on its history:
@@ -687,7 +690,9 @@ and an approval that names no base, or names a commit without a branch, is dismi
 target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
 approvals do not stand. A base commit or branch that differs from the listed one, before or during the judgement, is a stale
 target (exit 5), not a refusal: nothing is judged on that base, so the workflow dismisses clean (an
-approval the live target does not stand behind goes, one that does stays) and moves on to the next PR.
+approval the live target does not stand behind goes, one that does stays) and moves on to the next PR. Every
+dismissal reads the PR's ownership again on its own live read and leaves a back-merge the back-merge workflow owns alone,
+so a retarget away from `develop` and back between the `owned` read and the cleanup does not remove that workflow's approval.
 The approve step reads both again right before it submits (`release_approval.rb still`).
 
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
