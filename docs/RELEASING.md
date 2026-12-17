@@ -956,7 +956,9 @@ the command checks and prints what it would do in the job summary; it saves and 
 with `dry_run` unticked and approve the `production` environment deployment, as for a production promotion. Set
 `ios_never_built` only when TestFlight truly lists no build for the version's release candidates; the command refuses
 otherwise, and says why. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
-ramp change rather than editing production beside it. The dry run takes no group: it only reads, and a preview queued in
+ramp change rather than editing production beside it. It joins that group only after the approval, which is a job of
+its own outside the group (as in `play-promote.yml`), so a retirement waiting for approval never holds back a Play halt or
+resume. The dry run takes no group: it only reads, and a preview queued in
 `play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
 names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
 named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.

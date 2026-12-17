@@ -2,7 +2,8 @@ require "minitest/autorun"
 require "yaml"
 
 # The manual retire workflow (#1571, #1582): its trigger, inputs, permissions, the Play serialisation group, the production
-# gate on the apply job, the pinned actions, and the secrets it reads, which must be ones release-promote already reads.
+# approval job ahead of the apply job, the pinned actions, and the secrets it reads, which must be ones release-promote
+# already reads.
 class RetireReleaseWorkflowTest < Minitest::Test
   REPO = File.expand_path("../..", __dir__)
 
@@ -58,11 +59,37 @@ class RetireReleaseWorkflowTest < Minitest::Test
     refute job("retire-dry-run").key?("concurrency"), "a preview in play-promote could replace a pending Play halt"
   end
 
-  def test_the_apply_job_waits_for_the_production_environment_and_the_dry_run_does_not
-    assert_equal "production", job("retire")["environment"]
-    refute job("retire-dry-run").key?("environment"), "the dry run needs no approval: it changes nothing"
+  def test_no_job_but_apply_takes_a_concurrency_group
+    grouped = retire.fetch("jobs").select { |_, j| j.key?("concurrency") }.keys
+    assert_equal %w[retire], grouped
+    refute retire.key?("concurrency"), "a workflow-level group would hold play-promote during the approval too"
+  end
+
+  # The approval is a job of its own with no concurrency group, as in play-promote.yml (review on #1616): a run waiting for
+  # approval must hold nothing, or a Play halt queued on play-promote waits behind it until approval or GitHub's timeout.
+  def test_the_approval_job_waits_for_production_outside_the_group_and_only_on_apply
+    approve = job("approve-production")
+    assert_equal "production", approve["environment"]
+    refute approve.key?("concurrency"), "a pending approval in play-promote would hold back a Play halt"
+    assert_equal({ "contents" => "read" }, approve["permissions"], "the approval job writes nothing")
+    assert_equal "${{ !inputs.dry_run }}", approve["if"], "a dry run asks for no approval"
+  end
+
+  def test_the_apply_job_needs_the_approval_and_waits_for_no_second_one
+    assert_equal "approve-production", job("retire")["needs"]
+    refute job("retire").key?("environment"), "the apply job must not hold the group while waiting for an approval"
     assert_equal "${{ !inputs.dry_run }}", job("retire")["if"]
+  end
+
+  def test_the_dry_run_waits_for_no_approval
+    refute job("retire-dry-run").key?("environment"), "the dry run needs no approval: it changes nothing"
+    refute job("retire-dry-run").key?("needs"), "the dry run does not wait on the approval job"
     assert_equal "${{ inputs.dry_run }}", job("retire-dry-run")["if"]
+  end
+
+  def test_only_the_apply_job_writes_issues
+    writers = retire.fetch("jobs").select { |_, j| (j["permissions"] || {}).value?("write") }.keys
+    assert_equal %w[retire], writers, "the apply job is the only job with a write scope"
   end
 
   def test_every_action_is_pinned_to_a_full_commit_sha
