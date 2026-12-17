@@ -88,11 +88,12 @@ notes_version() {
 # (space separated) for the caller.
 SKIPPED_NOTES=""
 skip_other_version_notes() {
-  local target="$1" sha="$2" path version want
+  local target="$1" sha="$2" path version want re='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
   want="${target#release/}"
   [ "$target" = develop ] && return 0
-  while read -r path; do
+  while IFS= read -r -d '' path; do
     [ -n "$path" ] || continue
+    [[ "$path" =~ $re ]] || continue
     version="$(notes_version "$path")"
     [ -n "$version" ] || continue
     [ "$version" = "$want" ] && continue
@@ -108,9 +109,11 @@ skip_other_version_notes() {
     fi
   # The source commit's paths, plus what the pick changed against the target: git can carry
   # an edit onto a file the target renamed, which the source commit never names. No rename
-  # detection, so both sides of a rename are listed and put back.
-  done < <({ git diff --no-renames --name-only "$sha^1" "$sha"; git diff --no-renames --name-only "origin/$target"; } \
-    | grep -E '^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)' | sort -u || true)
+  # detection, so both sides of a rename are listed and put back. NUL-separated: a path with a
+  # quote or a non-ASCII byte is C-quoted in a line list, which the filter above would miss
+  # (review on #1558, round 17).
+  done < <({ git diff -z --no-renames --name-only "$sha^1" "$sha"; git diff -z --no-renames --name-only "origin/$target"; } \
+    | sort -zu)
   return 0
 }
 

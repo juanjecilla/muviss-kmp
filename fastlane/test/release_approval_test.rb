@@ -1802,6 +1802,34 @@ class BackMergeOwnershipTest < Minitest::Test
     assert_equal [1], unknown_slug_dismissal(matching: tag_at(HEAD), approval: approval, refused: false).first
   end
 
+  # Review on #1558, round 17: a back-merge retargeted from develop to main (head unchanged) is not judged, and the workflow
+  # runs this clean dismissal for it with the listing's base. Every approver approval judged against develop goes, the
+  # judge's marked one and back-merge-auto's unmarked one alike (the PR is not owned off develop); a person's is not touched.
+  def test_a_back_merge_retargeted_to_main_loses_the_approvals_judged_against_develop
+    marked = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD,
+               "body" => "<!-- release-approval: base=#{BASE_SHA} ref=develop -->" }
+    unmarked = { "id" => 2, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    person = { "id" => 3, "user" => { "login" => "ann" }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    gh = Gh.new(pr: pr(base: "main"), matching: tag_at(HEAD), reviews: [marked, unmarked, person])
+    dismissed = with_slug do
+      cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "main",
+                                   refused: false)
+    end
+    assert_equal [1, 2], dismissed
+  end
+
+  # The same call when the PR is back on develop and owned by the live read: back-merge-auto's approval stays.
+  def test_a_retargeted_back_merge_that_is_back_on_develop_and_owned_keeps_its_approval
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    gh = Gh.new(pr: pr, matching: tag_at(HEAD), reviews: [approval])
+    dismissed = with_slug do
+      cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "main",
+                                   refused: false)
+    end
+    assert_equal [], dismissed
+    assert_empty gh.writes
+  end
+
   # With the slug set the rule is the ownership one: a person's tagged back-merge is not owned, and its approval goes.
   def test_with_the_slug_a_persons_tagged_back_merge_loses_an_unmarked_approval
     approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
@@ -1873,11 +1901,32 @@ class ApproverOwnershipOrderTest < Minitest::Test
     runs.find { |run| run.include?("release_approval.rb check") } or flunk "no judge step"
   end
 
+  # The judged path: after the target filter, ownership is read before any dismissal. The filter's retarget arm (below)
+  # dismisses before that read, and relies on dismiss_approvals reading ownership on its own live read.
   def test_the_ownership_check_runs_before_the_first_dismissal
     text = judge_step
+    filter_end = text.index("esac") or flunk "no target filter"
     owned = text.index("release_approval.rb owned")
     assert owned, "the judge step must ask whether the back-merge workflow owns the PR"
-    assert owned < text.index('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean'), "ownership must be read before any clean dismissal"
+    assert filter_end < owned, "ownership is read on the judged path, after the target filter"
+    first = text.index('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean', filter_end)
+    assert owned < first, "ownership must be read before any clean dismissal on the judged path"
+  end
+
+  # Review on #1558, round 17: a release-shaped head on a base the rule does not judge (a back-merge retargeted from develop
+  # to main, head unchanged) is not skipped silently. Its arm comes after the judged targets and before the catch-all, runs
+  # a clean dismissal (never a refusal), and moves on.
+  def test_a_retargeted_release_head_is_dismissed_clean_before_the_catch_all_skip
+    text = judge_step
+    filter = text[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
+    judged = filter.index("develop:back-merge/*|") or flunk "no judged targets"
+    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*)") or flunk "no arm for a retargeted release head"
+    catch_all = filter.index("*) echo") or flunk "no catch-all"
+    assert judged < arm && arm < catch_all, "the retarget arm must sit between the judged targets and the catch-all"
+    body = filter[arm...catch_all]
+    assert_includes body, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
+    refute_includes body, "refused", "a target this rule does not judge is never refused"
+    assert_includes body, "continue"
   end
 
   def test_an_empty_slug_is_logged_not_silent
