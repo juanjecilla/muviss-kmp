@@ -70,11 +70,16 @@ targets() {
 }
 
 # The version a release-only file belongs to: fastlane/release-notes/vX.Y.Z/...
-# and docs/changelog/X.Y.Z.md. Empty for any other path.
+# and docs/changelog/X.Y.Z.md, set in NOTES_VERSION. Empty for any other path.
+# A variable, not printed: a command substitution strips trailing newlines, so a
+# stem of one LF would read as no version (review on #1558, round 20). Kept in
+# step with forward-approve.sh's copy and release_approval.rb's NOTES_VERSION.
+NOTES_VERSION=""
 notes_version() {
+  NOTES_VERSION=""
   case "$1" in
-    fastlane/release-notes/v*/*) local v="${1#fastlane/release-notes/v}"; echo "${v%%/*}" ;;
-    docs/changelog/*.md) local f="${1#docs/changelog/}"; echo "${f%.md}" ;;
+    fastlane/release-notes/v*/*) NOTES_VERSION="${1#fastlane/release-notes/v}"; NOTES_VERSION="${NOTES_VERSION%%/*}" ;;
+    docs/changelog/*.md) NOTES_VERSION="${1#docs/changelog/}"; NOTES_VERSION="${NOTES_VERSION%.md}" ;;
   esac
 }
 
@@ -94,7 +99,7 @@ skip_other_version_notes() {
   while IFS= read -r -d '' path; do
     [ -n "$path" ] || continue
     [[ "$path" =~ $re ]] || continue
-    version="$(notes_version "$path")"
+    notes_version "$path"; version="$NOTES_VERSION"
     [ -n "$version" ] || continue
     [ "$version" = "$want" ] && continue
     if git cat-file -e "origin/$target:$path" 2>/dev/null; then
@@ -217,7 +222,7 @@ fix_present() {
   fi
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
     if [[ "$path" =~ ^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$) ]]; then
-      [ "$target" = develop ] || [ "$(notes_version "$path")" = "${target#release/}" ] || continue
+      [ "$target" = develop ] || { notes_version "$path"; [ "$NOTES_VERSION" = "${target#release/}" ]; } || continue
     fi
     counted=$((counted + 1))
     # meta is ":<old mode> <new mode> <old blob> <new blob> <status>"

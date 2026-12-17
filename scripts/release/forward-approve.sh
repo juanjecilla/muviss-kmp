@@ -59,10 +59,14 @@ need_commit() {
 # (grep) and its conflict resolution (the case globs in resolve_release_notes).
 notes_re='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
 
+# forward-fix.sh's notes_version: sets NOTES_VERSION without a command
+# substitution, which would strip a trailing LF from the stem (review on #1558, round 20).
+NOTES_VERSION=""
 notes_version() {
+  NOTES_VERSION=""
   case "$1" in
-    fastlane/release-notes/v*/*) local v="${1#fastlane/release-notes/v}"; echo "${v%%/*}" ;;
-    docs/changelog/*.md) local f="${1#docs/changelog/}"; echo "${f%.md}" ;;
+    fastlane/release-notes/v*/*) NOTES_VERSION="${1#fastlane/release-notes/v}"; NOTES_VERSION="${NOTES_VERSION%%/*}" ;;
+    docs/changelog/*.md) NOTES_VERSION="${1#docs/changelog/}"; NOTES_VERSION="${NOTES_VERSION%.md}" ;;
   esac
 }
 
@@ -71,7 +75,8 @@ notes_version() {
 is_other_version_note() { # PATH WANT
   [ -n "$2" ] || return 1
   [[ "$1" =~ $notes_re ]] || return 1
-  [ "$(notes_version "$1")" != "$2" ]
+  notes_version "$1"
+  [ "$NOTES_VERSION" != "$2" ]
 }
 
 is_release_notes_glob() {
