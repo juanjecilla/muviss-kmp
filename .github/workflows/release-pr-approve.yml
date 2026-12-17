@@ -127,7 +127,7 @@ jobs:
               # but an approval judged against its old base must not stay standing: the clean dismissal reads the live
               # head, base and ref itself, and leaves an owned PR (and an approval the live target stands behind) alone
               # (review on #1558, round 17).
-              *:release/*|*:hotfix/*|*:back-merge/*)
+              *:release/*|*:hotfix/*|*:back-merge/*|*:sync/main-into-release-*)
                 dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
                 echo "- #$number (\`$ref\` into \`$base\`): not a target this rule judges; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY"
                 continue ;;
