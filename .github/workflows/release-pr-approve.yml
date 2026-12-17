@@ -249,7 +249,8 @@ jobs:
             if [ -n "$existing" ]; then
               # The saved review is read again after the gate: one dismissed during the final read is not reported as
               # current, and it is not approved again here, since that would overrule the dismissal on an older read (review
-              # on #1558, round 18). A later run judges the PR again. The interval after this read remains (#1599, #1613).
+              # on #1558, round 18). A dismissal starts no run: as with a base move, the operator reruns the PR's checks, or
+              # pushes to its head, to have it judged again. The interval after this read remains (#1599, #1613).
               standing=""
               for id in $existing; do
                 state="$(gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state)" || {
@@ -264,7 +265,10 @@ jobs:
               if [ -n "$standing" ]; then
                 echo "#$number is already approved on $HEAD_SHA"
               else
-                echo "- #$number: its approval on this head was dismissed during judging; not approved again." >> "$GITHUB_STEP_SUMMARY"
+                {
+                  echo "- #$number: its approval on this head was dismissed during judging; not approved again."
+                  echo "  A dismissal starts no run. Rerun its checks, or push to its head, to have it judged again."
+                } >> "$GITHUB_STEP_SUMMARY"
               fi
               continue
             fi
