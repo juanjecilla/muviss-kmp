@@ -538,7 +538,7 @@ class ReleaseApprovalTest < Minitest::Test
 
   def forward(overrides = {})
     { number: 1535, head_ref: "forward/pr-1534-to-develop", base_ref: "develop", author: "#{APP}[bot]",
-      files: ["fastlane/Fastfile"], draft: false, mergeable: true, merged: false }.merge(overrides)
+      files: ["fastlane/Fastfile"], commit_count: 1, draft: false, mergeable: true, merged: false }.merge(overrides)
   end
 
   def original(overrides = {})
@@ -813,6 +813,104 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"], reasons
   end
 
+  # The forward rule reads its commit count from the compare: exactly one commit beyond the base commit (the Bash rule holds
+  # the same). A second commit that is empty has the same files and diff, so only the count tells them apart (review on
+  # #1558, round 9).
+  def test_a_forward_with_a_second_empty_commit_is_refused_through_the_judgement
+    answers_hash = forward_answers(reviews: [{ "user" => { "login" => "owner" }, "state" => "APPROVED", "body" => "" }])
+    answers_hash["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 2 }
+    diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH,
+              "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+    gh = FakeGh.new(answers_hash, diffs)
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    reasons = cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+    assert_equal 1, reasons.size
+    assert_match(/2 commits ahead of develop, not one/, reasons.first)
+  end
+
+  def test_a_forward_with_one_commit_is_not_refused_for_its_count
+    assert_equal [], forward_reasons(forward(commit_count: 1))
+  end
+
+  def test_a_forward_whose_commit_count_is_unknown_is_refused_not_guessed
+    assert_match(/an unknown number of commits/, forward_reasons(forward(commit_count: nil)).first)
+  end
+
+  def test_a_forward_with_no_commits_is_the_empty_forward_not_an_approval
+    assert_equal [ReleaseApproval::EMPTY_FORWARD], forward_reasons(forward(files: [], commit_count: 0))
+  end
+
+  # The eligibility checks that need only the PR's own facts run before the original, the checks and the diff are read: a
+  # person's forward is refused without those reads, so a failed original lookup cannot turn the refusal into an exit 2
+  # (review on #1558, round 9).
+  def test_a_forward_by_a_person_is_refused_before_the_original_checks_or_diff_are_read
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/pulls/1534")
+    gh = FakeGh.new(answers_hash)
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    reasons = cli.send(:forward_judgement, 1535, forward_pr_json.merge("user" => { "login" => "a-person" }), APP, HEAD)
+    assert_equal ["not opened by the release App"], reasons
+    paths = gh.calls.map(&:last)
+    refute paths.any? { |path| path.include?("/pulls/1534") }, "the original is not looked up"
+    refute paths.any? { |path| path.include?("check-runs") }, "the checks are not read"
+    assert_equal 1, paths.count { |path| path.include?("/compare/") }, "only the listing's compare is read, not the diff"
+  end
+
+  def test_a_forward_that_is_a_draft_is_refused_before_the_original_is_read
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/pulls/1534")
+    gh = FakeGh.new(answers_hash)
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    reasons = cli.send(:forward_judgement, 1535, forward_pr_json.merge("draft" => true), APP, HEAD)
+    assert_equal ["the PR is a draft"], reasons
+    refute gh.calls.map(&:last).any? { |path| path.include?("/pulls/1534") }
+  end
+
+  # check returns :stale, not a refusal, when the base is not the one the run listed: nothing was judged on that base, so
+  # the caller must not clean up an approval for it as a refusal (review on #1558, round 9).
+  def test_a_base_that_differs_from_the_listed_one_before_the_judgement_is_stale_and_judges_nothing
+    gh = FakeGh.new(answers(pr: pr_json(head: HEAD, ref: BRANCH, base: "develop")))
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    result = nil
+    _out, err = capture_io { result = cli.check("7", HEAD, expected_base: "develop", expected_base_sha: OLD) }
+    assert_equal :stale, result
+    assert_includes err, "stale target"
+    refute_includes err, "refused"
+    paths = gh.calls.map(&:last)
+    refute paths.any? { |path| path.include?("/compare/") || path.include?("check-runs") }, "nothing is judged on the new base"
+  end
+
+  def test_a_base_branch_renamed_before_the_judgement_is_stale
+    gh = FakeGh.new(answers(pr: pr_json(head: HEAD, ref: BRANCH, base: "main")))
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    result = nil
+    capture_io { result = cli.check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA) }
+    assert_equal :stale, result
+  end
+
+  def test_a_base_that_moves_during_the_judgement_is_stale_whatever_the_verdict
+    reads = 0
+    moved = pr_json(head: HEAD, ref: BRANCH, base: "develop").merge("base" => { "ref" => "develop", "sha" => OLD })
+    gh = FakeGh.new(answers(pr: pr_json(head: HEAD, ref: BRANCH, base: "develop")))
+    runner = lambda do |args|
+      if args.last == "repos/#{REPO}/pulls/7"
+        reads += 1
+        return JSON.generate(moved) if reads > 1
+      end
+      gh.call(args)
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: runner)
+    result = nil
+    _out, err = capture_io { result = cli.check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA) }
+    assert_equal :stale, result
+    assert_includes err, "during the judgement"
+    refute_includes err, "refused: the base", "the base move is not reported as a refusal"
+    refute gh.calls.map(&:last).any? { |path| path.end_with?("/comments") }, "no notice is posted on a stale target"
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
   def cli_back_merge_reasons(gh)
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
     ENV["RELEASE_APP_SLUG"] = APP
@@ -845,7 +943,7 @@ class ReleaseApprovalTest < Minitest::Test
     parent = ORIG_PARENT
     {
       "repos/#{REPO}/pulls/1535" => forward_pr_json,
-      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }] },
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1 },
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" },
                                       "user" => { "login" => "someone" }, "merged_at" => "t", "merge_commit_sha" => merge },
@@ -1005,7 +1103,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/commits/#{FWD_HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
-      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }] },
+      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1 },
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => original_author,
                                       "merged_at" => "t", "merge_commit_sha" => ORIG_MERGE },
       "repos/#{REPO}/pulls/1534/reviews" => [original_reviews],
@@ -1214,11 +1312,13 @@ class ApprovalExitStatusTest < Minitest::Test
     assert_includes out, "not approvable"
   end
 
-  # A retarget between the listing and the judgement's end is a different PR: refused, not approved (review on #1558).
-  def test_a_retarget_during_the_judgement_exits_one_as_a_refusal
-    _out, err, status = run_check(retarget: true)
-    assert_equal 1, status.exitstatus, err
+  # A retarget between the listing and the judgement's end is a different PR: not approved, and not a refusal either: nothing
+  # was judged on the new base, so the workflow dismisses clean (exit 5; review on #1558, round 9).
+  def test_a_retarget_during_the_judgement_exits_five_as_a_stale_target
+    out, err, status = run_check(retarget: true)
+    assert_equal 5, status.exitstatus, err
     assert_includes err, "the base moved to develop"
+    assert_includes out, "stale target"
   end
 
   def test_an_api_error_exits_two_and_approves_nothing
@@ -1684,13 +1784,13 @@ class RetargetTest < Minitest::Test
     assert_equal [], gh.dismissed
   end
 
-  # The judge is given the base the listing read. A PR already on another base is refused before anything is judged.
-  def test_a_pr_on_another_base_than_the_listing_read_is_refused_before_judging
+  # The judge is given the base the listing read. A PR already on another base is stale before anything is judged.
+  def test_a_pr_on_another_base_than_the_listing_read_is_stale_before_judging
     gh = Gh.new(pulls: [pr(head: HEAD, base: "main")])
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
     result = nil
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE_SHA) }
-    refute result
+    assert_equal :stale, result
     assert_includes err, "the base is main at #{MAIN_SHA}"
   end
 
@@ -1706,12 +1806,12 @@ class RetargetTest < Minitest::Test
     assert_equal [1], gh.dismissed
   end
 
-  def test_check_refuses_a_base_commit_that_moved_under_the_same_name
+  def test_check_reports_a_base_commit_that_moved_under_the_same_name_as_stale
     gh = Gh.new(pulls: [pr(head: HEAD, base: "develop")])
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
     result = nil
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: MAIN_SHA) }
-    refute result
+    assert_equal :stale, result
     assert_includes err, "the base is develop at #{BASE_SHA}"
   end
 
@@ -1765,15 +1865,29 @@ class ApproverRetargetOrderTest < Minitest::Test
             .find { |run| run.include?("release_approval.rb check") } or flunk "no judge step"
   end
 
+  # The full argument lists: the base branch AND the base commit (a shortened call exits 2 before judging, and nothing says so).
   def test_the_judge_is_given_the_base_the_listing_read
-    assert_includes step_run, %(release_approval.rb check "$number" "$HEAD_SHA" "$base")
+    assert_includes step_run, %(release_approval.rb check "$number" "$HEAD_SHA" "$base" "$base_sha" 2> refusals.txt)
   end
 
   def test_the_still_gate_runs_before_the_approval_is_posted
     text = step_run
-    still = text.index("release_approval.rb still \"$number\" \"$HEAD_SHA\" \"$base\"")
-    assert still, "the approve step must re-read the head and base through the still gate"
+    still = text.index("release_approval.rb still \"$number\" \"$HEAD_SHA\" \"$base\" \"$base_sha\"")
+    assert still, "the approve step must re-read the head and base through the still gate, with the base commit too"
     assert still < text.index("-X POST"), "the gate must run before the approval is posted"
+  end
+
+  # Exit 5 (stale target) is a clean dismissal and the next PR, never the refusal branch: a refusal cleans up the approval on
+  # the listed base, which the run never judged (review on #1558, round 9).
+  def test_a_stale_target_is_a_clean_dismissal_before_the_refusal_branch
+    text = step_run
+    stale = text.index('"$status" -eq 5')
+    refusal = text.index('"$status" -gt 1')
+    assert stale && refusal && stale < refusal, "the stale branch must come before the refusal branch"
+    branch = text[stale...refusal]
+    assert_includes branch, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
+    refute_includes branch, "refused", "a stale target is never dismissed as a refusal"
+    assert_includes branch, "continue", "the next PR is judged"
   end
 end
 
@@ -1855,25 +1969,25 @@ class EmptyForwardReadTest < Minitest::Test
     assert_empty gh.comments
   end
 
-  # The base branch is part of the target: a rename to another branch during the judgement refuses it, and the notice
-  # (about a commit on the judged branch) is not posted.
-  def test_a_base_branch_renamed_during_the_judgement_is_refused_and_gets_no_notice
+  # The base branch is part of the target: a rename to another branch during the judgement is stale (nothing refused), and
+  # the notice (about a commit on the judged branch) is not posted.
+  def test_a_base_branch_renamed_during_the_judgement_is_stale_and_gets_no_notice
     gh = Gh.new(refs: ["develop", "release/1.8.0"])
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
     result = nil
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
-    refute result
+    assert_equal :stale, result
     assert_includes err, "the base branch changed to release/1.8.0 during the judgement"
     assert_empty gh.comments
   end
 
   # The initial read names another branch at the same commit: refused before anything is judged.
-  def test_a_base_branch_other_than_the_judged_one_is_refused_before_judging
+  def test_a_base_branch_other_than_the_judged_one_is_stale_before_judging
     gh = Gh.new(refs: ["release/1.8.0"])
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
     result = nil
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
-    refute result
+    assert_equal :stale, result
     assert_includes err, "the base branch is release/1.8.0, not develop"
     assert_empty gh.comments
   end

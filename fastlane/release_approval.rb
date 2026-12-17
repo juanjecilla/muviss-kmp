@@ -16,6 +16,8 @@
 #     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr), including a head that moved
 #       away from HEAD_SHA during the judgement (the run for the new head judges it);
 #     exit 2: the judgement could not be made (an API error, or a usage error). Nothing is approved on any exit but 0.
+#     exit 3: not judged (the back-merge workflow owns the PR); exit 5: stale target, the base moved before or during the
+#       judgement, so nothing was judged on it and nothing is refused (the caller dismisses clean, not as a refusal).
 #
 # Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
@@ -354,15 +356,33 @@ module ReleaseApproval
   # An empty forward is never approved: the caller comments on it instead (EMPTY_FORWARD).
   EMPTY_FORWARD = "empty forward: close"
 
-  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, release_app_slug: nil)
+  # The checks that need only the PR's own facts, in order. forward_judgement runs them before it reads the original, the
+  # checks or the diff, so an ineligible PR is refused without those reads (review on #1558, round 9). The same list leads
+  # forward_refusals, so the verdict does not depend on which caller asked.
+  def forward_eligibility(pr, release_app_slug: nil)
     match = FORWARD_HEAD.match(pr[:head_ref].to_s)
     return ["not a forward branch (#{pr[:head_ref]})"] unless match
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
     return ["the PR is a draft"] if pr[:draft]
     return [EMPTY_FORWARD] if pr[:files].empty?
+    # The Bash rule (forward-approve.sh) holds a forward that is not exactly one commit beyond its target, and so does this
+    # one: a second commit that changes nothing has the same files and diff as a one-commit forward. The tree match does not
+    # replace the count (review on #1558, round 9). An unknown count is refused, not guessed.
+    unless pr[:commit_count] == 1
+      count = pr[:commit_count] ? "#{pr[:commit_count]} commits" : "an unknown number of commits"
+      return ["the forward is #{count} ahead of #{pr[:base_ref]}, not one: a person judges it"]
+    end
     return [INCOMPLETE_LISTING] if pr[:incomplete]
     return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
     return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
+    []
+  end
+
+  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, release_app_slug: nil)
+    early = forward_eligibility(pr, release_app_slug: release_app_slug)
+    return early if early.any?
+
+    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
     shown = diff_paths(forward_patch)
     missing = pr[:files].reject { |path| shown.include?(path.b) }
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
@@ -465,15 +485,17 @@ module ReleaseApproval
         warn "refused: the head is #{pr.dig('head', 'sha')}, not #{expected_sha}; the run for that head judges it"
         return false
       end
-      # The base is part of what is judged: a PR retargeted after the listing is a different PR (review on #1558).
+      # The base is part of what is judged: a PR retargeted after the listing is a different PR (review on #1558). Nothing was
+      # judged on that base, so it is :stale, not a refusal: a refusal cleans up the approval on the listed base, which this
+      # run never judged (review on #1558, round 9).
       if expected_base_sha && pr.dig("base", "sha") != expected_base_sha
-        warn "refused: the base is #{pr.dig('base', 'ref')} at #{pr.dig('base', 'sha')}, not #{expected_base} at #{expected_base_sha}; the run for that base judges it"
-        return false
+        warn "stale target: the base is #{pr.dig('base', 'ref')} at #{pr.dig('base', 'sha')}, not #{expected_base} at #{expected_base_sha}; the run for that base judges it"
+        return :stale
       end
       # The branch NAME is part of the target too: the same commit on another branch is another PR for this rule (review on #1558).
       if expected_base && pr.dig("base", "ref") != expected_base
-        warn "refused: the base branch is #{pr.dig('base', 'ref')}, not #{expected_base}; the run for that branch judges it"
-        return false
+        warn "stale target: the base branch is #{pr.dig('base', 'ref')}, not #{expected_base}; the run for that branch judges it"
+        return :stale
       end
       return :not_mine if owned_by_back_merge?(pr, expected_sha)
 
@@ -486,16 +508,20 @@ module ReleaseApproval
                 end
       after = api("repos/#{@repo}/pulls/#{number}")
       moved = after.dig("head", "sha")
-      reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
-      reasons << "the base moved to #{after.dig('base', 'ref')} during the judgement" if expected_base_sha && after.dig("base", "sha") != expected_base_sha
-      reasons << "the base branch changed to #{after.dig('base', 'ref')} during the judgement" if expected_base && after.dig("base", "ref") != expected_base
-      # The empty-forward notice is posted only now, after the final read: a head or base that moved during the judgement
-      # is not the commit the notice would name, and that commit gets its own judgement.
-      if reasons.include?(ReleaseApproval::EMPTY_FORWARD) && moved == expected_sha &&
-         (expected_base_sha.nil? || after.dig("base", "sha") == expected_base_sha) &&
-         (expected_base.nil? || after.dig("base", "ref") == expected_base)
-        comment_empty_forward(number, expected_sha)
+      # A base that moved during the judgement is :stale whatever the verdict was: the judged target is no longer the live one,
+      # and a refusal of it would clean up an approval the live base may still stand behind (review on #1558, round 9).
+      if expected_base_sha && after.dig("base", "sha") != expected_base_sha
+        warn "stale target: the base moved to #{after.dig('base', 'ref')} during the judgement; the run for that base judges it"
+        return :stale
       end
+      if expected_base && after.dig("base", "ref") != expected_base
+        warn "stale target: the base branch changed to #{after.dig('base', 'ref')} during the judgement; the run for that base judges it"
+        return :stale
+      end
+      reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
+      # The empty-forward notice is posted only now, after the final read: a head that moved during the judgement is not the
+      # commit the notice would name, and that commit gets its own judgement.
+      comment_empty_forward(number, expected_sha) if reasons.include?(ReleaseApproval::EMPTY_FORWARD) && moved == expected_sha
       reasons.each { |reason| warn "refused: #{reason}" }
       reasons.empty?
     end
@@ -652,12 +678,12 @@ module ReleaseApproval
     # The forward rule on the head sha, with no side effect (check adds the empty-forward notice).
     def forward_judgement(number, pr, slug, sha)
       facts = pr_facts(number, pr, sha)
-      # A confirmed empty change is the producer's deliberate empty forward (a cherry-pick that needs a person's conflict
-      # resolution). Its verdict needs no original and no diff, so a failed read of either cannot stop the comment that
-      # says so. The same checks forward_refusals makes first, in the same order, decide whether this applies.
-      if facts[:files].empty? && ReleaseApproval::FORWARD_HEAD.match?(facts[:head_ref].to_s) && ReleaseApproval.app_author?(facts[:author], slug) && !facts[:draft]
-        return [ReleaseApproval::EMPTY_FORWARD]
-      end
+      # The checks that need only the PR's own facts decide first, before the original, the checks or the diff are read: an
+      # ineligible PR (a person's, a draft) is refused without those reads, and an empty forward (a cherry-pick that needs a
+      # person's conflict resolution) is named without them, so a failed read cannot stop the comment that says so (review on
+      # #1558, round 9).
+      early = ReleaseApproval.forward_eligibility(facts, release_app_slug: slug)
+      return early if early.any?
 
       original_number = ReleaseApproval.original_number(facts[:head_ref])
       original, original_patch = original_number ? original_judgement(original_number) : [nil, ""]
@@ -684,10 +710,15 @@ module ReleaseApproval
       base_sha = pr.dig("base", "sha").to_s
       raise "the base commit of ##{number} could not be read" unless base_sha.match?(/\A\h{40}\z/)
 
-      entries = Array(api(compare_path(base_sha, sha))["files"])
+      compare = api(compare_path(base_sha, sha))
+      entries = Array(compare["files"])
       files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      # The commits beyond the base commit: the count the forward rule needs (exactly one). The compare reports it whole, where
+      # its commit list is capped; a missing count is nil and is refused.
+      commit_count = compare["total_commits"]
       { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"), base_sha: base_sha,
         author: pr.dig("user", "login").to_s, files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
+        commit_count: commit_count.is_a?(Integer) ? commit_count : nil,
         draft: pr["draft"] == true, mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
     end
 
@@ -913,6 +944,10 @@ if __FILE__ == $PROGRAM_NAME
   if ok == :not_mine
     puts "not judged: the back-merge workflow owns this PR (scripts/release/back-merge.sh decide)"
     exit 3
+  end
+  if ok == :stale
+    puts "stale target: the base moved; nothing was judged on it, and nothing is refused"
+    exit 5
   end
   puts(ok ? "approvable" : "not approvable: a person judges the refused commits")
   exit(ok ? 0 : 1)
