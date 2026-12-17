@@ -1355,6 +1355,35 @@ expect_eq "a forward that drops a quoted other-version note merges" \
   "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQ" "$OQ")" "merge"
 expect_eq "a forward that keeps a quoted other-version note waits" \
   "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQKEEP" "$OQ" | cut -d: -f1)" "hold"
+
+# Review on #1558, round 19: an other-version notes directory the original replaced with a file is the target's
+# directory again, as forward-fix.sh's checkout leaves it. The expected tree used to get the directory's tree
+# entry in its index, which wrote a stray `one"diren-US.txt`, so the forward forward-fix.sh made was held.
+# The reverse (a note file the original replaced with a directory) used to stop the verifier outright.
+QD='fastlane/release-notes/v1.0.0/one"dir'
+nsw "$B0"; nput "$QD/en-US.txt" 'Dir note.\n'; git -C "$nw" commit -q -m "chore: a notes directory"; BD="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RD="$(nrev HEAD)"
+nsw "$BD"; git -C "$nw" rm -q -r -- "$QD"; nput "$QD" 'Now a file.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OD="$(nrev HEAD)"
+nstage "$RD" "$OD"; nctl checkout -q "$RD" -- "$QD"; nctl add -- "$QD"; nseal "$OD"; FD="$(nrev HEAD)"
+nstage "$RD" "$OD"; nseal "$OD"; FDKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$RD"
+expect_eq "a forward that keeps the target's notes directory the original made a file merges" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FD" "$OD")" "merge"
+expect_eq "a forward that takes the original's file over that directory waits" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FDKEEP" "$OD" | cut -d: -f1)" "hold"
+QF='fastlane/release-notes/v1.0.0/two"f'
+nsw "$B0"; nput "$QF" 'File note.\n'; git -C "$nw" commit -q -m "chore: a notes file"; BF="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RF="$(nrev HEAD)"
+nsw "$BF"; git -C "$nw" rm -q -- "$QF"; nput "$QF/en-US.txt" 'Now a directory.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OF="$(nrev HEAD)"
+nstage "$RF" "$OF"; nctl checkout -q "$RF" -- "$QF"; nctl add -- "$QF"; nseal "$OF"; FF="$(nrev HEAD)"
+nstage "$RF" "$OF"; nseal "$OF"; FFKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$RF"
+expect_eq "a forward that keeps the target's note file the original made a directory merges" \
+  "$(ndecide forward/pr-7-to-release-1.1.0 release/1.1.0 "$FF" "$OF")" "merge"
+expect_eq "a forward that takes the original's directory over that file waits" \
+  "$(ndecide forward/pr-7-to-release-1.1.0 release/1.1.0 "$FFKEEP" "$OF" | cut -d: -f1)" "hold"
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
