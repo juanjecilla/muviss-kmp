@@ -139,7 +139,9 @@ jobs:
               echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
-            # An approval for any other head is stale the moment this run starts (the head is the one judged here).
+            # An approval for any other head is stale the moment this run starts (the head is the one judged here). The
+            # dismissal reads ownership again on its own live read and leaves an owned PR alone: a retarget away and back
+            # since the read above makes that answer stale (review on #1558, round 11).
             dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
             set +e
             ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" "$base" "$base_sha" 2> refusals.txt
@@ -150,14 +152,21 @@ jobs:
               echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
-            # Exit 5 is a stale target: the base moved before or during the judgement, so this run judged nothing on the
-            # listed base. It is a clean dismissal (an approval the live target does not stand behind goes), never a refusal:
-            # a refusal would clean up an approval on the listed base that this run never judged (review on #1558, round 9).
+            # Exit 5 is a stale target: the base, or the head with no policy reason against the judged commit, moved before
+            # or during the judgement, so this run judged nothing on the live target. It is a clean dismissal (an approval the
+            # live target does not stand behind goes), never a refusal: a refusal would clean up an approval this run never
+            # judged against (review on #1558, rounds 9 and 11). The rule's stderr says which moved.
             if [ "$status" -eq 5 ]; then
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
-              # No run judges it on the new base by itself: a base move brings no CI run for this head. Rerunning its checks
-              # (or pushing to it) is what gets it judged, and the summary says so (review on #1558, round 10).
-              echo "- #$number: its base moved during judging, so it was not approved and nothing was judged on the new base. Rerun its checks, or push to it, to have it judged." >> "$GITHUB_STEP_SUMMARY"
+              {
+                echo "- #$number: its target moved during judging, so it was not approved:"
+                sed 's/^/  - /' refusals.txt
+                # A head move brings its own CI run, which judges it. A base move brings none: rerunning its checks (or
+                # pushing to it) is what gets it judged (review on #1558, round 10).
+                if grep -q '^stale target: the base' refusals.txt; then
+                  echo "  Nothing was judged on the new base. Rerun its checks, or push to it, to have it judged."
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             if [ "$status" -gt 1 ]; then
