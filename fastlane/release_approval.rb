@@ -92,9 +92,11 @@ module ReleaseApproval
 
   def refusal_for(commit, branch:, release_app_slug:)
     return "the file list of this commit is incomplete (GitHub lists at most #{COMMIT_FILES_CAP} files); a person judges it" if commit.complete == false
-    # A bot notes commit qualifies on its own files, so it is accepted before any associated forward is read: a read that
-    # fails cannot turn a commit the notes rule accepts into a failed judgement (review on #1558, round 11). A bot commit
-    # that changes anything else still needs an approved PR below, and a failed read for it still fails closed.
+    # A bot notes commit qualifies on its own files, so it is accepted before the App's forward exception is read: that read
+    # (the forward's original, compare and diff) cannot turn a commit the notes rule accepts into a failed judgement (review
+    # on #1558, round 11). The commit's associated PRs and their reviews are still read when its facts are gathered
+    # (commit_facts), so a failed read there fails the judgement closed (round 12). A bot commit that changes anything else
+    # still needs an approved PR below, and a failed read for it still fails closed.
     return nil if bot?(commit.author, release_app_slug) && bot_refusal(commit, branch).nil?
     # An approved fix merged into the branch is judged as a fix, even when the release App made the merge commit (a
     # forward the approver accepted and the release App merged): the bot rule below is for commits with no approved PR.
@@ -262,6 +264,18 @@ module ReleaseApproval
     type.to_s == "Bot" || login.end_with?(BOT_APP_SUFFIX) || BOT_AUTHORS.include?(login)
   end
 
+  # Whether name is a branch name git accepts (git check-ref-format --branch), so a CLI argument any git branch can be
+  # passes validation and the policy below names the wrong target, rather than the CLI stopping first (review on #1558,
+  # round 12: `qa+next`). Validation only: forward_target? is still what decides which targets a forward may have.
+  def git_branch_name?(name)
+    name = name.to_s
+    return false if name.empty? || name == "@" || name.start_with?("-", "/") || name.end_with?("/", ".")
+    return false if name.include?("..") || name.include?("//") || name.include?("@{")
+    return false if name.match?(/[\x00-\x20\x7f~^:?*\[\\]/)
+
+    name.split("/").none? { |part| part.start_with?(".") || part.end_with?(".lock") }
+  end
+
   # The base a forward may target: develop, or a release branch (X.Y.Z). A hotfix branch is never one.
   def forward_target?(base)
     base.to_s == "develop" || base.to_s.match?(%r{\Arelease/\d+\.\d+\.\d+\z})
@@ -329,6 +343,17 @@ module ReleaseApproval
 
   def app_author?(author, release_app_slug)
     !release_app_slug.nil? && !release_app_slug.empty? && author == "#{release_app_slug}#{BOT_APP_SUFFIX}"
+  end
+
+  # Whether the forward commit was committed by the release App. Its workflows commit as
+  # "<id>+<slug>[bot]@users.noreply.github.com" (release-forward.yml), the address forward-approve.sh compares with, and
+  # GitHub resolves it to the App's Bot account. Both must agree: the email names that account's id. committer is
+  # { login:, type:, id:, email: } as the compare listing reads it, or nil when the judged commit was not listed.
+  def app_committed?(committer, release_app_slug)
+    return false unless committer && app_author?(committer[:login], release_app_slug) && committer[:type] == "Bot"
+    return false unless committer[:id].is_a?(Integer)
+
+    committer[:email] == "#{committer[:id]}+#{release_app_slug}#{BOT_APP_SUFFIX}@users.noreply.github.com"
   end
 
   # A back-merge into develop (back-merge/vX.Y.Z), opened by the release App. Approvable when it touches only the
@@ -403,6 +428,10 @@ module ReleaseApproval
       count = pr[:commit_count] ? "#{pr[:commit_count]} commits" : "an unknown number of commits"
       return ["the forward is #{count} ahead of #{pr[:base_ref]}, not one: a person judges it"]
     end
+    # The Bash rule holds a forward commit the release App did not commit (forward-approve.sh compares its committer email
+    # with the App's), and so does this one: an App-opened forward that a person committed is the person's change, whatever
+    # it matches (review on #1558, round 12). An unknown committer is refused, not guessed.
+    return ["the forward commit was not committed by the release App: a person judges it"] unless app_committed?(pr[:committer], release_app_slug)
     return [INCOMPLETE_LISTING] if pr[:incomplete]
 
     []
@@ -759,9 +788,13 @@ module ReleaseApproval
       # The commits beyond the base commit: the count the forward rule needs (exactly one). The compare reports it whole, where
       # its commit list is capped; a missing count is nil and is refused.
       commit_count = compare["total_commits"]
+      # The committer of the judged commit itself (the forward rule needs the release App's): the listed commit with this sha.
+      listed = Array(compare["commits"]).find { |c| c["sha"] == sha }
+      committer = listed && { login: listed.dig("committer", "login"), type: listed.dig("committer", "type"),
+                              id: listed.dig("committer", "id"), email: listed.dig("commit", "committer", "email") }
       { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"), base_sha: base_sha,
         author: pr.dig("user", "login").to_s, files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
-        commit_count: commit_count.is_a?(Integer) ? commit_count : nil,
+        commit_count: commit_count.is_a?(Integer) ? commit_count : nil, committer: committer,
         draft: pr["draft"] == true, mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
     end
 
@@ -909,7 +942,6 @@ end
 
 if __FILE__ == $PROGRAM_NAME
   SHA_PATTERN = /\A\h{40}\z/
-  BRANCH_PATTERN = %r{\A[\w./-]+\z}
   command, number, expected = ARGV
   if command == "dismiss"
     # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean`: see Cli#dismiss_approvals.
@@ -917,7 +949,7 @@ if __FILE__ == $PROGRAM_NAME
     judged_ref = ARGV[4].to_s
     mode = ARGV[5]
     unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && judged_base.match?(SHA_PATTERN) &&
-           judged_ref.match?(BRANCH_PATTERN) && %w[refused clean].include?(mode)
+           ReleaseApproval.git_branch_name?(judged_ref) && %w[refused clean].include?(mode)
       warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean"
       exit 2
     end
@@ -958,7 +990,7 @@ if __FILE__ == $PROGRAM_NAME
     # say); 2 when it cannot be read or dismissed.
     base_ref = ARGV[3].to_s
     base_sha = ARGV[4].to_s
-    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && base_ref.match?(BRANCH_PATTERN) && base_sha.match?(SHA_PATTERN)
+    unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && ReleaseApproval.git_branch_name?(base_ref) && base_sha.match?(SHA_PATTERN)
       warn "usage: release_approval.rb still PR_NUMBER HEAD_SHA BASE_REF BASE_SHA"
       exit 2
     end
@@ -972,7 +1004,7 @@ if __FILE__ == $PROGRAM_NAME
     puts state
     exit({ current: 0, head_moved: 1, base_moved: 3, not_open: 4 }.fetch(state))
   end
-  unless command == "check" && number && expected&.match?(SHA_PATTERN) && ARGV[3].to_s.match?(BRANCH_PATTERN) && ARGV[4].to_s.match?(SHA_PATTERN)
+  unless command == "check" && number && expected&.match?(SHA_PATTERN) && ReleaseApproval.git_branch_name?(ARGV[3]) && ARGV[4].to_s.match?(SHA_PATTERN)
     warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF BASE_SHA | owned PR_NUMBER HEAD_SHA | still ... | dismiss ..."
     exit 2
   end

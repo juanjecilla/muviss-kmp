@@ -542,9 +542,22 @@ class ReleaseApprovalTest < Minitest::Test
      other context after
   PATCH
 
+  # The release App's committer, as GitHub resolves its noreply address (release-forward.yml commits with it).
+  APP_BOT_ID = 4242
+  APP_COMMITTER = { login: "#{APP}[bot]", type: "Bot", id: APP_BOT_ID,
+                    email: "#{APP_BOT_ID}+#{APP}[bot]@users.noreply.github.com" }.freeze
+
   def forward(overrides = {})
     { number: 1535, head_ref: "forward/pr-1534-to-develop", base_ref: "develop", author: "#{APP}[bot]",
-      files: ["fastlane/Fastfile"], commit_count: 1, draft: false, mergeable: true, merged: false }.merge(overrides)
+      files: ["fastlane/Fastfile"], commit_count: 1, committer: APP_COMMITTER, draft: false, mergeable: true,
+      merged: false }.merge(overrides)
+  end
+
+  # The compare listing's entry for a forward commit, committed by the release App unless overridden.
+  def listed_commit(sha, login: "#{APP}[bot]", type: "Bot", id: APP_BOT_ID,
+                    email: "#{APP_BOT_ID}+#{APP}[bot]@users.noreply.github.com")
+    { "sha" => sha, "committer" => { "login" => login, "type" => type, "id" => id },
+      "commit" => { "committer" => { "email" => email } } }
   end
 
   def original(overrides = {})
@@ -852,6 +865,60 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal [], forward_reasons(forward(commit_count: 1))
   end
 
+  # The Bash rule holds a forward commit the release App did not commit (forward-approve.sh), and so does this one: an
+  # App-opened forward that a person committed is held for a person, whatever its change (review on #1558, round 12).
+  NOT_APP_COMMITTED = "the forward commit was not committed by the release App: a person judges it".freeze
+
+  def test_a_forward_committed_by_a_person_is_refused
+    person = { login: "someone", type: "User", id: 77, email: "someone@example.com" }
+    assert_equal [NOT_APP_COMMITTED], forward_reasons(forward(committer: person))
+  end
+
+  def test_a_forward_whose_committer_is_unknown_is_refused_not_guessed
+    assert_equal [NOT_APP_COMMITTED], forward_reasons(forward(committer: nil))
+  end
+
+  def test_a_forward_committed_with_another_accounts_address_is_refused
+    other_id = APP_COMMITTER.merge(email: "1+#{APP}[bot]@users.noreply.github.com")
+    assert_equal [NOT_APP_COMMITTED], forward_reasons(forward(committer: other_id))
+    as_user = APP_COMMITTER.merge(type: "User")
+    assert_equal [NOT_APP_COMMITTED], forward_reasons(forward(committer: as_user))
+    other_bot = APP_COMMITTER.merge(login: "other-app[bot]")
+    assert_equal [NOT_APP_COMMITTED], forward_reasons(forward(committer: other_bot))
+    # No resolved account id: an address with no id in it is not the App's, even though it matches the empty one.
+    no_id = APP_COMMITTER.merge(id: nil, email: "+#{APP}[bot]@users.noreply.github.com")
+    assert_equal [NOT_APP_COMMITTED], forward_reasons(forward(committer: no_id))
+  end
+
+  def test_an_empty_forward_is_still_named_empty_whatever_its_committer
+    assert_equal [ReleaseApproval::EMPTY_FORWARD], forward_reasons(forward(files: [], commit_count: 0, committer: nil))
+  end
+
+  # Through the judgement: the committer is read from the compare listing of the judged commit.
+  def test_a_person_committed_forward_is_refused_through_the_judgement
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    answers_hash["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]["commits"] =
+      [listed_commit(HEAD, login: "someone", type: "User", id: 77, email: "someone@example.com")]
+    diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH,
+              "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: FakeGh.new(answers_hash, diffs).method(:call))
+    assert_equal [NOT_APP_COMMITTED], cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+  end
+
+  def test_an_app_committed_forward_passes_through_the_judgement
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH,
+              "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: FakeGh.new(answers_hash, diffs).method(:call))
+    assert_equal [], cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+  end
+
+  def test_git_branch_names_are_validated_as_git_does
+    %w[develop release/1.8.0 qa+next feature/a@b x.y].each { |name| assert ReleaseApproval.git_branch_name?(name), name }
+    ["", "@", "-x", "/x", "x/", "x.", "a..b", "a//b", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b",
+     "a\tb", ".x", "a/.x", "x.lock", "a/x.lock/b"].each { |name| refute ReleaseApproval.git_branch_name?(name), name.inspect }
+  end
+
   def test_a_forward_whose_commit_count_is_unknown_is_refused_not_guessed
     assert_match(/an unknown number of commits/, forward_reasons(forward(commit_count: nil)).first)
   end
@@ -963,7 +1030,8 @@ class ReleaseApprovalTest < Minitest::Test
     parent = ORIG_PARENT
     {
       "repos/#{REPO}/pulls/1535" => forward_pr_json,
-      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1 },
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1,
+                                                       "commits" => [listed_commit(HEAD)] },
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" },
                                       "user" => { "login" => "someone" }, "merged_at" => "t", "merge_commit_sha" => merge },
@@ -1177,7 +1245,8 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/commits/#{FWD_HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
-      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1 },
+      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1,
+                                                         "commits" => [listed_commit(FWD_HEAD)] },
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => original_author,
                                       "merged_at" => "t", "merge_commit_sha" => ORIG_MERGE },
       "repos/#{REPO}/pulls/1534/reviews" => [original_reviews],
@@ -1332,9 +1401,9 @@ class ApprovalExitStatusTest < Minitest::Test
       reads = File.exist?(count_file) ? File.read(count_file).to_i : 0
       File.write(count_file, (reads + 1).to_s)
       moved = ENV["STUB_MOVE"] == "1" && reads >= ENV.fetch("STUB_MOVE_FROM", "1").to_i
-      puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => "release/1.8.0" },
-                         "base" => { "ref" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? "develop" : "main"), "sha" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? other_base : base) }, "user" => { "login" => "someone" },
-                         "draft" => false, "mergeable" => true, "merged_at" => nil)
+      puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => ENV.fetch("STUB_HEAD_REF", "release/1.8.0") },
+                         "base" => { "ref" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? "develop" : ENV.fetch("STUB_BASE_REF", "main")), "sha" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? other_base : base) }, "user" => { "login" => ENV.fetch("STUB_USER", "someone") },
+                         "state" => "open", "draft" => false, "mergeable" => true, "merged_at" => nil)
     elsif path.include?("/compare/")
       puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1)
     elsif path.end_with?("/commits/c1/files?per_page=100")
@@ -1374,6 +1443,48 @@ class ApprovalExitStatusTest < Minitest::Test
             "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_OTHER_BASE" => OTHER_BASE, "STUB_STATE" => @state,
             "STUB_MOVE" => move ? "1" : "0", "STUB_FAIL" => fail_read ? "1" : "0", "STUB_RETARGET" => retarget ? "1" : "0" }
     Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA, "main", BASE)
+  end
+
+  # The CLI on a forward-shaped PR whose base is base_ref, which is also the argument the workflow passes.
+  def run_on_base(command, base_ref, *rest)
+    env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
+            "APPROVER_LOGIN" => "muviss-approver[bot]", "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE,
+            "STUB_OTHER_BASE" => OTHER_BASE, "STUB_STATE" => @state, "STUB_HEAD_REF" => "forward/pr-1534-to-develop",
+            "STUB_BASE_REF" => base_ref, "STUB_USER" => "#{APP}[bot]" }
+    args = command == "dismiss" ? [HEAD_SHA, BASE, base_ref, *rest] : [HEAD_SHA, base_ref, BASE]
+    Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), command, "7", *args)
+  end
+
+  # Git accepts `qa+next` as a branch name, so a forward retargeted there is judged and refused for its target, not stopped
+  # by the CLI's argument check (exit 2) before it can say so (review on #1558, round 12).
+  def test_a_forward_on_a_git_valid_branch_outside_the_policy_is_refused_for_its_target
+    out, err, status = run_on_base("check", "qa+next")
+    assert_equal 1, status.exitstatus, err
+    assert_includes err, "the forward targets qa+next, which is neither develop nor a release branch"
+    assert_includes out, "not approvable"
+  end
+
+  def test_the_final_read_accepts_a_git_valid_branch_name
+    out, err, status = run_on_base("still", "qa+next")
+    assert_equal 0, status.exitstatus, err
+    assert_includes out, "current"
+  end
+
+  def test_the_dismissal_accepts_a_git_valid_branch_name
+    _out, err, _status = run_on_base("dismiss", "qa+next", "clean")
+    refute_includes err, "usage:"
+  end
+
+  # A name git refuses is still refused by the argument check, before anything is read.
+  def test_a_branch_name_git_refuses_is_still_a_usage_error
+    %w[check still].each do |command|
+      _out, err, status = run_on_base(command, "qa..next")
+      assert_equal 2, status.exitstatus, "#{command}: #{err}"
+      assert_includes err, "usage:", command
+    end
+    _out, err, status = run_on_base("dismiss", "qa..next", "clean")
+    assert_equal 2, status.exitstatus, err
+    assert_includes err, "usage:"
   end
 
   def test_an_approvable_head_exits_zero
