@@ -141,6 +141,9 @@ end
 
 class ReleasePromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
+  # A production write the fresh marker read refused (#1606): status is :retired, or :held when the marker cannot be
+  # read. Nothing is written to the issue for either: a retired one is closed, and an unreadable one cannot take a hold.
+  Refusal = Struct.new(:status, :reason)
 
   # Commands whose stdout a workflow captures into a variable (`$(ruby ...)`) and writes to GITHUB_OUTPUT or a gate. Their
   # stdout is the answer alone: every diagnostic goes to stderr. A diagnostic on stdout (a warning about a malformed
@@ -205,6 +208,10 @@ class ReleasePromotion
         next Outcome.new(state["version"], step, :would_do, [])
       end
       problem, state = perform!(step, issue, state, facts)
+      if problem.is_a?(Refusal)
+        @out.puts "#{state['version']} not promoted: #{problem.reason}"
+        next Outcome.new(state["version"], step, problem.status, [problem.reason])
+      end
       if problem
         hold!(issue, state, [problem])
         next Outcome.new(state["version"], step, :held, [problem])
@@ -762,6 +769,9 @@ class ReleasePromotion
       persist(issue, state, already ? "#{rc} (versionCode #{facts[:rc_code]}) was already on open beta; the beta week starts now." : "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta.")
       [nil, state]
     else
+      refusal = retirement_refusal(issue, version)
+      return [refusal, state] if refusal
+
       pr = nil
       problem = act("open the PR into main") { pr = @github.release_pr(version) || @github.open_release_pr(version) }
       return [problem, state] if problem
@@ -835,12 +845,29 @@ class ReleasePromotion
   # took it, which is what keeps a failed promotion pending.
   def promote_to_production!(issue, state, facts)
     rc = facts[:rc_tag]
+    refusal = retirement_refusal(issue, state["version"])
+    return [refusal, state] if refusal
+
     problem = act("promote #{rc} from beta to production") { @play.promote_to_production(facts[:rc_code]) }
     return [problem, state] if problem
 
     state = state.merge("stage" => ReleaseStages::PRODUCTION, "production_started_on" => @today.iso8601, "holds" => [])
     persist(issue, state, "Promoted #{rc} (versionCode #{facts[:rc_code]}) from beta to production at 20%. The daily ramp takes it to 100%.")
     [nil, state]
+  end
+
+  # The retirement check at the point of each production write (#1606): before the merge into main and again just before
+  # Play is asked. The run chose this version from a marker read at its start, and a retirement may have landed since, so
+  # the marker is read again from the issue. Fails CLOSED, like `retired?` in release.yml: a marker that cannot be read
+  # refuses the write as surely as a retired one does.
+  def retirement_refusal(issue, version)
+    state = ReleaseStages.parse(@github.issue_body(issue["number"]))
+    return Refusal.new(:held, "the release marker of #{version} cannot be read again; nothing was merged or promoted") unless state
+    return Refusal.new(:retired, "#{version} was retired in #{state['retired_in']}; nothing was merged or promoted") if retired_marker?(state)
+
+    nil
+  rescue StandardError => e
+    Refusal.new(:held, "#{failure("re-read the release marker of #{version}", e)}; nothing was merged or promoted")
   end
 
   # Runs one side effect. A failure becomes the hold's reason, without the

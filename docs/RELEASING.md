@@ -948,6 +948,9 @@ Two checks read the retirement afterwards, and they answer differently when the 
   a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
   marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
   again. A version with no release issue is not retired. No permission is added for either check.
+- **The other two production paths** fail closed the same way (#1600, #1606): `play-promote.yml`'s production job asks
+  `retired` before a promote (about beta's newest build) or an upload (about its tag), and the Sunday step re-reads the
+  marker before its merge into main and again before Play, refusing a version retired since the run chose it.
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).

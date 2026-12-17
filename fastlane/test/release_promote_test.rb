@@ -1057,6 +1057,76 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal 41, state["release_pr"]
   end
 
+  # #1606: a retirement that lands after the run chose the version. The marker is read again before the merge, so a
+  # retired version is neither merged into main nor promoted, and nothing is written to its (closed) issue.
+  def retire_on_next_read(version, by)
+    @github.foreign_write = lambda do |_github|
+      issue = issue_for(version)
+      issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("stage" => "done", "retired_in" => by))
+    end
+  end
+
+  def test_a_retirement_landing_after_selection_stops_the_sunday_merge_and_promotion
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    retire_on_next_read("1.1.0", "1.1.1")
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :retired, outcome.status
+    assert_equal :production, outcome.step
+    refute_includes @github.calls.map(&:first), :open_release_pr
+    refute_includes @github.calls.map(&:first), :merge
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
+    assert_equal [], @play.calls
+    state = state_of("1.1.0")
+    assert_equal "done", state["stage"]
+    assert_nil state["production_started_on"]
+  end
+
+  # The retry of a promotion after an unrecorded merge asks again right before Play: a retirement that landed meanwhile
+  # (here during the merge's record) stops it, and production_started_on is never written.
+  def test_a_retirement_landing_before_a_promotion_retry_stops_play
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @git.heads.delete("1.1.0")
+    @github.merged_prs["1.1.0"] = 41
+    retire_on_next_read("1.1.0", "1.1.1")
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :retired, outcome.status
+    assert_equal :play_retry, outcome.step
+    assert_equal [], @play.calls
+    state = state_of("1.1.0")
+    assert_equal "done", state["stage"]
+    assert_equal "1.1.1", state["retired_in"]
+    assert_nil state["production_started_on"]
+  end
+
+  # Fails closed: a marker that cannot be read again refuses the merge and the promotion, and holds without a write.
+  def test_an_unreadable_marker_at_the_production_write_refuses_it
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @github.foreign_write = ->(_github) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_match(/cannot be read again|could not re-read/, outcome.reasons.first)
+    refute_includes @github.calls.map(&:first), :open_release_pr
+    refute_includes @github.calls.map(&:first), :merge
+    refute_includes @github.calls.map(&:first), :update_issue
+    assert_equal [], @play.calls
+  end
+
+  # A live version still merges and promotes: the re-read refuses only a retirement.
+  def test_the_production_write_rereads_the_marker_and_goes_ahead_for_a_live_version
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    assert_equal :done, outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0").status
+    assert_equal [[:production, 1_010_003]], @play.calls
+  end
+
   def test_an_unreadable_version_code_holds_before_play_is_asked
     @git.codes.delete("v1.1.0-rc3")
     outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
@@ -2241,5 +2311,111 @@ class ProductionRetirementPinTest < Minitest::Test
     run = steps[check]["run"]
     assert_includes run, "release_promote.rb retired"
     assert_includes run, "set -euo pipefail"
+  end
+end
+
+# The manual production path refuses a retired version (#1600), the check release.yml's production job makes (#1572).
+# The step runs in promote-production before the lane, for promote and upload, and fails CLOSED: only an answer of
+# `false` goes on. No permission is added: the job's issues: write already covers the marker read.
+class ManualProductionRetirementPinTest < Minitest::Test
+  ROOT = File.expand_path("../..", __dir__)
+  STEP = "Refuse to promote a retired version".freeze
+
+  def workflow(name)
+    YAML.load_file(File.join(ROOT, ".github/workflows/#{name}"))
+  end
+
+  def jobs
+    workflow("play-promote.yml").fetch("jobs")
+  end
+
+  def check_step
+    jobs.fetch("promote-production").fetch("steps").find { |s| s["name"] == STEP } || flunk("promote-production has no retirement check")
+  end
+
+  def test_the_check_runs_before_the_lane_for_promote_and_upload
+    names = jobs.fetch("promote-production").fetch("steps").map { |s| s["name"].to_s }
+    assert names.index(STEP) < names.index("Run fastlane"), "the check must come before any Play change"
+    assert_equal "inputs.action == 'promote' || inputs.action == 'upload'", check_step["if"]
+    run = check_step["run"]
+    assert_includes run, "set -euo pipefail"
+    assert_includes run, 'ruby fastlane/release_promote.rb retired "$VERSION"'
+    # Positive match: empty or unexpected output fails too, not only `true`.
+    assert_includes run, '[ "$RETIRED" = false ] ||'
+    refute_includes run, '[ "$RETIRED" = true ]'
+  end
+
+  # A halt must never wait on a marker read; only the production job checks.
+  def test_the_ungated_job_has_no_retirement_check
+    refute(jobs.fetch("promote-ungated").fetch("steps").any? { |s| s["name"] == STEP })
+  end
+
+  def test_no_permission_is_added
+    assert_equal({ "contents" => "read" }, workflow("play-promote.yml").fetch("permissions"))
+    assert_equal({ "contents" => "read" }, jobs.fetch("approve-production").fetch("permissions"))
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" }, jobs.fetch("promote-production").fetch("permissions"))
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" }, jobs.fetch("promote-ungated").fetch("permissions"))
+    sunday = workflow("release-promote.yml")
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" }, sunday.fetch("permissions"))
+    refute sunday.fetch("jobs").fetch("promote").key?("permissions")
+  end
+
+  # The step's script, run with ruby's answer and fastlane's beta read faked.
+  def run_check(action:, tag: "", answer: "false", status: 0, beta: "1080002")
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      log = File.join(dir, "asked")
+      File.write(File.join(bin, "ruby"), <<~SH)
+        #!/usr/bin/env bash
+        if [ "$1" = fastlane/release_promote.rb ]; then
+          echo "$2 $3" >> "#{log}"
+          printf '%s' "$FAKE_ANSWER"
+          exit "$FAKE_STATUS"
+        fi
+        exec "#{RbConfig.ruby}" "$@"
+      SH
+      File.write(File.join(bin, "bundle"), <<~SH)
+        #!/usr/bin/env bash
+        printf '%s' "$FAKE_BETA" > "$TRACK_RESULT_FILE"
+      SH
+      File.chmod(0o755, File.join(bin, "ruby"), File.join(bin, "bundle"))
+      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "ACTION" => action, "TAG" => tag, "RUNNER_TEMP" => dir,
+              "FAKE_ANSWER" => answer, "FAKE_STATUS" => status.to_s, "FAKE_BETA" => beta }
+      _out, err, st = Open3.capture3(env, "bash", "-c", check_step["run"], chdir: ROOT)
+      [st.success?, File.exist?(log) ? File.read(log).strip : nil, err]
+    end
+  end
+
+  def test_upload_asks_about_its_tags_version_and_goes_on_only_on_false
+    ok, asked, = run_check(action: "upload", tag: "v1.8.0-rc2")
+    assert ok
+    assert_equal "retired 1.8.0", asked
+  end
+
+  def test_promote_asks_about_betas_newest_build
+    ok, asked, = run_check(action: "promote", beta: "1080002")
+    assert ok
+    assert_equal "retired 1.8.0", asked
+  end
+
+  def test_a_retired_version_fails
+    refute run_check(action: "upload", tag: "v1.8.0-rc2", answer: "true").first
+    refute run_check(action: "promote", answer: "true").first
+  end
+
+  def test_an_unreadable_marker_or_an_unexpected_answer_fails_closed
+    refute run_check(action: "upload", tag: "v1.8.0-rc2", answer: "", status: 1).first
+    refute run_check(action: "upload", tag: "v1.8.0-rc2", answer: "").first
+    refute run_check(action: "upload", tag: "v1.8.0-rc2", answer: "maybe").first
+  end
+
+  def test_an_empty_beta_or_a_bad_tag_fails_before_asking
+    ok, asked, = run_check(action: "promote", beta: "0")
+    refute ok
+    assert_nil asked
+    ok, asked, = run_check(action: "upload", tag: "1.8.0")
+    refute ok
+    assert_nil asked
   end
 end
