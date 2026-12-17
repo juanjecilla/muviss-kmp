@@ -150,6 +150,14 @@ jobs:
               echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
+            # Exit 5 is a stale target: the base moved before or during the judgement, so this run judged nothing on the
+            # listed base. It is a clean dismissal (an approval the live target does not stand behind goes), never a refusal:
+            # a refusal would clean up an approval on the listed base that this run never judged (review on #1558, round 9).
+            if [ "$status" -eq 5 ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+              echo "- #$number: its base moved during judging; the run for the new base judges it." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             if [ "$status" -gt 1 ]; then
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
