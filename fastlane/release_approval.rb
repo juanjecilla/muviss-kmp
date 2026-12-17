@@ -463,6 +463,18 @@ module ReleaseApproval
     FORWARD_HEAD.match(head_ref.to_s)&.[](1)&.to_i
   end
 
+  # Whether a merged PR the release rule reads is the release App's forward, as release-forward.yml tells one: a
+  # forward/pr-N-to-* head in this repository, opened by the App. The name alone is not enough: a person may merge an
+  # ordinary fix from a branch with that name, and that fix keeps the ordinary approval rule (review on #1558, round 16).
+  # A fork's head is never the App's forward. With no slug configured the App cannot be told apart, so a same-repository
+  # forward-named PR keeps the strict rule: that is the closed side.
+  def app_forward_pr?(head_ref:, head_repo:, author:, repo:, release_app_slug:)
+    return false unless original_number(head_ref) && head_repo.to_s == repo.to_s
+    return true if release_app_slug.to_s.empty?
+
+    app_author?(author, release_app_slug)
+  end
+
   # The change a unified diff makes, per file, as an ORDERED list of its significant lines: an added or removed
   # line, a "\ No newline" marker, a file's mode, rename or copy header, or a binary marker. Context, hunk headers and
   # index lines (blob hashes, which differ on another base) are not part of the change. A file with no text hunk
@@ -872,8 +884,10 @@ module ReleaseApproval
       # A fix (an ordinary PR) counts any standing approval, bots included: the rule the base branch has always applied,
       # restored at the owner's decision (the narrowing to people was reverted). A forward keeps the strict rule (owner or
       # CodeRabbit, and no other approver). A forward's original is judged on its own, in original_judgement and
-      # forward_refusals.
-      forward = !ReleaseApproval.original_number(pr.dig("head", "ref").to_s).nil?
+      # forward_refusals. A forward is the App's own (app_forward_pr?), not any PR whose branch has a forward's name.
+      forward = ReleaseApproval.app_forward_pr?(head_ref: pr.dig("head", "ref"), head_repo: pr.dig("head", "repo", "full_name"),
+                                                author: pr.dig("user", "login"), repo: @repo,
+                                                release_app_slug: ENV["RELEASE_APP_SLUG"])
       approved = forward ? (trusted.positive? && other.zero?) : ReleaseApproval.approval_standing?(reviews)
       # The App's exception is read lazily (merged_fix?): an associated PR that never needs it is never read for it.
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
@@ -895,8 +909,9 @@ module ReleaseApproval
       approver = ENV["APPROVER_LOGIN"].to_s
       slug = ENV["RELEASE_APP_SLUG"]
       return false if approver.empty? || slug.to_s.empty?
-      return false unless ReleaseApproval.original_number(pr.dig("head", "ref").to_s) && pr.dig("base", "ref").to_s.start_with?("release/")
-      return false unless ReleaseApproval.app_author?(pr.dig("user", "login"), slug)
+      return false unless pr.dig("base", "ref").to_s.start_with?("release/")
+      return false unless ReleaseApproval.app_forward_pr?(head_ref: pr.dig("head", "ref"), head_repo: pr.dig("head", "repo", "full_name"),
+                                                          author: pr.dig("user", "login"), repo: @repo, release_app_slug: slug)
 
       head = pr.dig("head", "sha").to_s
       last = reviews.select { |r| r.dig("user", "login") == approver && ReleaseApproval::DECISIVE_REVIEWS.include?(r["state"]) }.last
