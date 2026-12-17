@@ -229,13 +229,15 @@ class ReleaseApprovalTest < Minitest::Test
     assert ok
   end
 
-  def test_a_head_other_than_the_one_expected_is_refused_without_judging_its_commits
+  # Not approved and not judged: a head that is not the expected one is stale, not a refusal (review on #1558, round 11).
+  def test_a_head_other_than_the_one_expected_is_stale_without_judging_its_commits
     ok, gh = judge(answers(pr: pr_json(head: OLD)))
-    refute ok
+    assert_equal :stale, ok
     refute(gh.calls.any? { |c| c.last.end_with?("/commits") }, "the commits of a moved head are not read")
   end
 
-  def test_a_head_that_moves_during_the_judgement_is_refused
+  # Not approved: an approvable head that moves during the judgement is stale, not a refusal (review on #1558, round 11).
+  def test_a_head_that_moves_during_the_judgement_is_not_approved
     gh_answers = answers
     moving = gh_answers.dup
     reads = 0
@@ -248,7 +250,9 @@ class ReleaseApprovalTest < Minitest::Test
       JSON.generate(value)
     end
     ENV["RELEASE_APP_SLUG"] = APP
-    refute ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD)
+    result = nil
+    capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    assert_equal :stale, result
   ensure
     ENV.delete("RELEASE_APP_SLUG")
   end
@@ -270,7 +274,9 @@ class ReleaseApprovalTest < Minitest::Test
       JSON.generate(value)
     end
     ENV["RELEASE_APP_SLUG"] = APP
-    refute ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD)
+    result = nil
+    capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    refute_equal true, result, "a head that moved is never approved"
     refute(gh.calls.any? { |c| c.last.end_with?("/pulls/7/commits") }, "the live listing, which H2 can move, is never read")
   ensure
     ENV.delete("RELEASE_APP_SLUG")
@@ -1015,6 +1021,18 @@ class ReleaseApprovalTest < Minitest::Test
     assert_raises(RuntimeError) { refusals(c) }
   end
 
+  # Review on #1558, round 11: a release-App commit that changes only notes qualifies under the bot notes rule, so a failed
+  # read of an associated forward does not turn it into a failed judgement. A code-changing bot commit still raises.
+  def test_a_bot_notes_commit_qualifies_although_its_forward_cannot_be_read
+    c = commit("r6", author: "#{APP}[bot]", files: ["CHANGELOG.md"], prs: [failing_forward(1601)])
+    assert_equal [], refusals(c).map { |r| r[:reason] }
+  end
+
+  def test_a_bot_commit_that_changes_code_still_raises_when_its_forward_cannot_be_read
+    c = commit("r7", author: "#{APP}[bot]", files: ["CHANGELOG.md", "app/Feature.kt"], prs: [failing_forward(1601)])
+    assert_raises(RuntimeError) { refusals(c) }
+  end
+
   def test_an_app_forward_is_not_read_when_an_approved_fix_already_qualifies
     read = false
     probe = ReleaseApproval::PullRequest.new(number: 1604, base_ref: BRANCH, merged: true, approved: false,
@@ -1168,7 +1186,8 @@ class ReleaseApprovalTest < Minitest::Test
 end
 
 # The entrypoint's exit codes, pinned end to end: the real script, with a stub `gh` first on the PATH that serves
-# canned JSON. A head that moves during the judgement is a refusal (exit 1, the run succeeds); an API error is exit 2.
+# canned JSON. A head that moves during the judgement is a stale target (exit 5) unless the judged commit is refused on its
+# own (exit 1, the move named beside it); an API error is exit 2.
 class ApprovalExitStatusTest < Minitest::Test
   GH_STUB = <<~RUBY
     #!/usr/bin/env ruby
@@ -1186,14 +1205,16 @@ class ApprovalExitStatusTest < Minitest::Test
       count_file = ENV.fetch("STUB_STATE")
       reads = File.exist?(count_file) ? File.read(count_file).to_i : 0
       File.write(count_file, (reads + 1).to_s)
-      moved = ENV["STUB_MOVE"] == "1" && reads >= 1
+      moved = ENV["STUB_MOVE"] == "1" && reads >= ENV.fetch("STUB_MOVE_FROM", "1").to_i
       puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => "release/1.8.0" },
                          "base" => { "ref" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? "develop" : "main"), "sha" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? other_base : base) }, "user" => { "login" => "someone" },
                          "draft" => false, "mergeable" => true, "merged_at" => nil)
     elsif path.include?("/compare/")
       puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1)
     elsif path.end_with?("/commits/c1/files?per_page=100")
-      puts JSON.generate([[{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]])
+      files = [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]
+      files << { "filename" => "app/Main.kt" } if ENV["STUB_CODE"] == "1"
+      puts JSON.generate([files])
     elsif path.end_with?("/commits/c1/pulls")
       puts JSON.generate([[]])
     elsif path.include?("/check-runs")
@@ -1222,8 +1243,8 @@ class ApprovalExitStatusTest < Minitest::Test
     FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
   end
 
-  def run_check(move: false, fail_read: false, retarget: false)
-    env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
+  def run_check(move: false, fail_read: false, retarget: false, move_from: 1, code: false)
+    env = { "STUB_MOVE_FROM" => move_from.to_s, "STUB_CODE" => code ? "1" : "0", "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
             "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_OTHER_BASE" => OTHER_BASE, "STUB_STATE" => @state,
             "STUB_MOVE" => move ? "1" : "0", "STUB_FAIL" => fail_read ? "1" : "0", "STUB_RETARGET" => retarget ? "1" : "0" }
     Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA, "main", BASE)
@@ -1234,11 +1255,30 @@ class ApprovalExitStatusTest < Minitest::Test
     assert_equal 0, status.exitstatus, err
   end
 
-  # The head moved to OTHER_SHA between the reads: refused, a successful refusal, not a failed judgement.
-  def test_a_head_that_moves_during_the_judgement_exits_one_as_a_refusal
+  # The head moved to OTHER_SHA between the reads, and nothing refused the judged commit: a stale target (exit 5), not a
+  # refusal, so the workflow dismisses clean and an approval on a head that comes back is kept (review on #1558, round 11).
+  def test_a_head_that_moves_during_an_approvable_judgement_exits_five_as_a_stale_target
     out, err, status = run_check(move: true)
+    assert_equal 5, status.exitstatus, err
+    assert_includes err, "stale target: the head moved to #{OTHER_SHA}"
+    refute_includes err, "refused"
+    assert_includes out, "stale target"
+  end
+
+  # The head is not the listed one at the first read: nothing is judged, and it is stale, not a refusal.
+  def test_a_head_that_is_not_the_listed_one_exits_five_before_judging
+    _out, err, status = run_check(move: true, move_from: 0)
+    assert_equal 5, status.exitstatus, err
+    assert_includes err, "stale target: the head is #{OTHER_SHA}"
+    refute_includes err, "refused"
+  end
+
+  # A policy refusal of the judged commit stays a refusal when the head also moved: the move is named beside it.
+  def test_a_refused_commit_whose_head_moved_stays_a_refusal
+    out, err, status = run_check(move: true, code: true)
     assert_equal 1, status.exitstatus, err
-    assert_includes err, "the head moved to #{OTHER_SHA}"
+    assert_includes err, "app/Main.kt"
+    assert_includes err, "refused: the head moved to #{OTHER_SHA}"
     assert_includes out, "not approvable"
   end
 
@@ -1502,8 +1542,10 @@ class BackMergeOwnershipTest < Minitest::Test
 
   def pr(head: HEAD, ref: "back-merge/v1.2.3", base: "develop", author: "#{SLUG}[bot]")
     { "number" => 7, "head" => { "sha" => head, "ref" => ref, "repo" => { "full_name" => REPO } },
-      "base" => { "ref" => base }, "user" => { "login" => author } }
+      "base" => { "ref" => base, "sha" => BASE_SHA }, "user" => { "login" => author } }
   end
+
+  BASE_SHA = ("d" * 40).freeze
 
   def tag_at(sha, ref: "refs/tags/v1.2.3", type: "commit")
     [{ "ref" => ref, "object" => { "type" => type, "sha" => sha } }]
@@ -1529,6 +1571,33 @@ class BackMergeOwnershipTest < Minitest::Test
       assert_equal :not_mine, cli(gh).check(7, HEAD)
     end
     assert_empty gh.writes, "an owned PR must not be refused, dismissed or commented on"
+  end
+
+  # Review on #1558, round 11: the run read `owned` while the PR was retargeted away from develop (not owned), and it is
+  # back on develop, owned, when the cleanup runs. back-merge-auto's approval (no base marker) must stay: the cleanup reads
+  # ownership on its own live read. Clean and refused alike.
+  def test_the_cleanup_leaves_the_approval_on_a_pr_that_is_owned_at_the_cleanup
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    [false, true].each do |refused|
+      gh = Gh.new(pr: pr, matching: tag_at(HEAD), reviews: [approval])
+      dismissed = with_slug do
+        cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "develop",
+                                     refused: refused)
+      end
+      assert_equal [], dismissed
+      assert_empty gh.writes, "an owned PR's approval is never dismissed (refused: #{refused})"
+    end
+  end
+
+  # The same approval on a PR that is not owned at the cleanup (its tag names another commit) is dismissed as before.
+  def test_the_cleanup_still_dismisses_an_unmarked_approval_on_a_pr_that_is_not_owned
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    gh = Gh.new(pr: pr, matching: tag_at(OTHER), reviews: [approval])
+    dismissed = with_slug do
+      cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "develop",
+                                   refused: false)
+    end
+    assert_equal [1], dismissed
   end
 
   def test_an_annotated_tag_is_followed_to_the_commit_it_names
@@ -1826,6 +1895,9 @@ class ApproverRetargetOrderTest < Minitest::Test
     branch = step_run[/"\$status" -eq 5.*?continue/m] or flunk "no stale branch"
     refute_includes branch, "the run for the new base judges it"
     assert_includes branch, "Rerun its checks, or push to it, to have it judged."
+    # Round 11: a head move is stale too, so the summary carries the rule's reason (which moved), not a fixed "base moved".
+    assert_includes branch, "refusals.txt"
+    refute_includes branch, "its base moved during judging"
   end
 end
 
