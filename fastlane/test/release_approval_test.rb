@@ -1277,7 +1277,7 @@ class ReleaseApprovalTest < Minitest::Test
 
   def release_judgement_answers(approver_reviews:, original_reviews: [review("muviss", "APPROVED")],
                                 original_author: { "login" => "someone", "type" => "User" })
-    forward_pr = { "number" => 1535, "head" => { "ref" => "forward/pr-1534-to-release-1.8.0", "sha" => FWD_HEAD },
+    forward_pr = { "number" => 1535, "head" => { "ref" => "forward/pr-1534-to-release-1.8.0", "sha" => FWD_HEAD, "repo" => { "full_name" => REPO } },
                    "base" => { "ref" => "release/1.8.0", "sha" => FWD_BASE }, "user" => { "login" => "#{APP}[bot]" },
                    "draft" => false, "merged_at" => "t" }
     {
@@ -2485,5 +2485,48 @@ class ApprovedRuleTest < Minitest::Test
 
   def test_a_fix_nobody_approved_is_not_approved
     refute approved?([review("ann", "COMMENTED")])
+  end
+
+  # Review on #1558, round 16: the strict forward rule is for the release App's own forwards (release-forward.yml's test:
+  # a forward/* head in this repository, opened by the App), not for any PR whose branch has a forward's name.
+  APP = "release-app".freeze
+
+  def merged_pr(head_ref:, author:, head_repo: REPO)
+    { "number" => 1541, "base" => { "ref" => "release/1.8.0" },
+      "head" => { "ref" => head_ref, "sha" => "f" * 40, "repo" => head_repo && { "full_name" => head_repo } },
+      "user" => { "login" => author, "type" => author.end_with?("[bot]") ? "Bot" : "User" }, "merged_at" => "2026-12-01T00:00:00Z" }
+  end
+
+  def approved_with_slug?(pr, reviews, slug: APP)
+    saved = ENV["RELEASE_APP_SLUG"]
+    ENV["RELEASE_APP_SLUG"] = slug
+    ReleaseApproval::Cli.new(repo: REPO, runner: Gh.new(reviews)).send(:pull_request_facts, pr).approved
+  ensure
+    ENV["RELEASE_APP_SLUG"] = saved
+  end
+
+  def test_a_persons_fix_from_a_forward_named_branch_keeps_the_ordinary_rule
+    pr = merged_pr(head_ref: "forward/pr-42-to-release-1.8.0", author: "dev")
+    assert approved_with_slug?(pr, [review("ann")])
+  end
+
+  def test_the_release_apps_forward_keeps_the_strict_rule
+    pr = merged_pr(head_ref: "forward/pr-42-to-release-1.8.0", author: "#{APP}[bot]")
+    refute approved_with_slug?(pr, [review("ann")])
+    assert approved_with_slug?(pr, [review("muviss")])
+    refute approved_with_slug?(pr, [review("muviss"), review("ann")])
+  end
+
+  def test_a_forward_named_head_in_a_fork_is_not_a_forward
+    pr = merged_pr(head_ref: "forward/pr-42-to-release-1.8.0", author: "#{APP}[bot]", head_repo: "someone/app")
+    assert approved_with_slug?(pr, [review("ann")])
+    deleted_fork = merged_pr(head_ref: "forward/pr-42-to-release-1.8.0", author: "dev", head_repo: nil)
+    assert approved_with_slug?(deleted_fork, [review("ann")])
+  end
+
+  # With no slug the App cannot be told apart: a same-repository forward-named PR keeps the strict rule (the closed side).
+  def test_without_a_slug_a_forward_named_head_keeps_the_strict_rule
+    pr = merged_pr(head_ref: "forward/pr-42-to-release-1.8.0", author: "dev")
+    refute approved_with_slug?(pr, [review("ann")], slug: "")
   end
 end
