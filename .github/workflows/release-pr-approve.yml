@@ -203,7 +203,9 @@ jobs:
                 echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
                 continue ;;
               4)
-                echo "- #$number: it is closed or a draft now; not approved."
+                # Like the moved-head and moved-base branches, the skip goes to the summary: the check above already wrote
+                # "Approvable" there (review on #1558, round 13).
+                echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY"
                 continue ;;
               3)
                 # As with exit 5's base move: the new base brings no run for this head, so the operator starts one (review on
