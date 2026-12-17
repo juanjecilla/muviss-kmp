@@ -1332,6 +1332,9 @@ class ApprovalExitStatusTest < Minitest::Test
       puts JSON.generate([files])
     elsif path.end_with?("/commits/c1/pulls")
       puts JSON.generate([[]])
+    elsif path.end_with?("/pulls/7/reviews")
+      # No review yet: one empty page (--paginate --slurp).
+      puts JSON.generate([[]])
     elsif path.include?("/check-runs")
       puts JSON.generate([{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => "success" }] }])
     else
@@ -1390,9 +1393,12 @@ class ApprovalExitStatusTest < Minitest::Test
     assert_includes out, "current"
   end
 
+  # Not just "no usage error": the dismissal runs to its end on the empty review list (review on #1558, round 15).
   def test_the_dismissal_accepts_a_git_valid_branch_name
-    _out, err, _status = run_on_base("dismiss", "qa+next", "clean")
+    out, err, status = run_on_base("dismiss", "qa+next", "clean")
+    assert_equal 0, status.exitstatus, err
     refute_includes err, "usage:"
+    assert_includes out, "dismissed 0 approval(s) on #7"
   end
 
   # A name git refuses is still refused by the argument check, before anything is read.
@@ -2081,6 +2087,19 @@ class ApproverRetargetOrderTest < Minitest::Test
     still = text.index("release_approval.rb still \"$number\" \"$HEAD_SHA\" \"$base\" \"$base_sha\"")
     assert still, "the approve step must re-read the head and base through the still gate, with the base commit too"
     assert still < text.index("-X POST"), "the gate must run before the approval is posted"
+    # And after the paginated review read, so a move during that read is caught (review on #1558, round 15).
+    reviews = text.index('gh api --paginate "repos/$GH_REPO/pulls/$number/reviews"') or flunk "no review read"
+    assert reviews < still, "the gate must run after the existing-approval read"
+    assert still < text.index('if [ -n "$existing" ]'), "the gate must run before an existing approval is reused"
+  end
+
+  # Exit 2 from the judge (a failed empty-forward notice, an API error) prints the rule's reason before the cleanup, so a
+  # dismissal that fails cannot hide it, and the job still fails (review on #1558, round 15).
+  def test_a_judgement_that_could_not_be_made_reports_its_reason_before_the_cleanup
+    branch = step_run[/"\$status" -gt 1.*?exit 1/m] or flunk "no error branch"
+    reason = branch.index("refusals.txt") or flunk "the error branch must print the rule's reason"
+    cleanup = branch.index('dismiss "$number"') or flunk "the error branch must still dismiss"
+    assert reason < cleanup, "the reason must be printed before the dismissal"
   end
 
   # Exit 5 (stale target) is a clean dismissal and the next PR, never the refusal branch: a refusal cleans up the approval on
