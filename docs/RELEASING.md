@@ -651,8 +651,8 @@ still requires the checks before any merge. The release App never approves its o
 | PR | Opened by | Approved when | Refused |
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
-| `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit is committed by the release App, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
+| `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. The file list is the head's change since the merge base, so a rename made on `develop` after it is not seen (#1625) |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -1322,7 +1322,10 @@ the PR's title, body or commit messages):
   CodeRabbit (matched by exact login and bot type). A later changes-request or a
   dismissal by that reviewer voids it. An approval from anyone else holds the PR
   for a person;
-- the head is one commit on top of the base, committed by the release App;
+- the head is one commit on top of the base, whose recorded committer is the
+  release App (an identity anyone with push access can record, not a verified
+  signature; the cherry-pick match below and the original's approval bound it,
+  #1624);
 - git's cherry-pick of the original's change onto that commit's parent gives
   exactly that commit's tree. A conflict, a person's edit or extra commit, and a
   release-notes file the forward left out (a fix into a newer line, whose notes
