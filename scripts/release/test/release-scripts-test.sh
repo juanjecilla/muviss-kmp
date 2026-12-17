@@ -610,6 +610,20 @@ expect_eq "the quoted note is not on the forward branch" "$(git -C "$fo" cat-fil
 expect_eq "and the code is" "$(git -C "$fo" show forward/pr-27-to-release-2.6.0:quoted.txt)" "quoted"
 git -C "$f" switch -q develop
 
+# Review on #1558, round 20: a changelog stem that ends in a newline is read whole (a command substitution used to
+# strip it). A stem of one LF is another version's changelog, and so is `2.6.0<LF>` on release/2.6.0 (its name is not
+# 2.6.0.md): both are dropped, as forward-approve.sh and release_approval.rb expect.
+LFN="docs/changelog/"$'\n'".md"; LFV="docs/changelog/2.6.0"$'\n'".md"
+git -C "$f" switch -q -c lfstem develop; mkdir -p "$f/docs/changelog"
+echo "Stem LF." >"$f/$LFN"; echo "Stem 2.6.0 LF." >"$f/$LFV"; echo lf >"$f/lfstem.txt"
+git -C "$f" add -A; commit "$f" "fix: code and two changelogs whose stems end in a newline"; LSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 28 release/2.5.0 "$LSHA" release/2.6.0 2>&1)"
+expect_eq "a code fix with newline-stem changelogs forwards" "$(tail -n 1 <<<"$out")" "forward #28 to release/2.6.0: opened (clean)"
+expect_eq "the changelog whose stem is one LF is not on the forward branch" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFN" 2>/dev/null && echo kept)" ""
+expect_eq "nor the one whose stem is the line's version and an LF" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFV" 2>/dev/null && echo kept)" ""
+expect_eq "and the code is" "$(git -C "$fo" show forward/pr-28-to-release-2.6.0:lfstem.txt)" "lf"
+
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
 cat >"$mbin/gh" <<'FAKEGH'
@@ -1385,6 +1399,20 @@ expect_eq "a forward that keeps the target's note file the original made a direc
 expect_eq "a forward that takes the original's directory over that file waits" \
   "$(ndecide forward/pr-7-to-release-1.1.0 release/1.1.0 "$FFKEEP" "$OF" | cut -d: -f1)" "hold"
 nref release/1.1.0 "$R1"
+# Review on #1558, round 20: a changelog stem that ends in a newline is read whole, as forward-fix.sh now reads it. One
+# LF, and `1.1.0<LF>` on release/1.1.0, are both another version's changelog, so a forward drops both.
+LN="docs/changelog/"$'\n'".md"; LV="docs/changelog/1.1.0"$'\n'".md"
+nsw "$B0"; nput f.txt 'a\nb\nc fixed\nd\ne\n'; nput "$LN" 'Stem LF.\n'; nput "$LV" 'Stem 1.1.0 LF.\n'
+git -C "$nw" commit -q -m "fix: c"; OL="$(nrev HEAD)"
+nstage "$R1" "$OL"; nctl rm -q -f -- "$LN" "$LV"; nseal "$OL"; FL="$(nrev HEAD)"
+nstage "$R1" "$OL"; nctl rm -q -f -- "$LN"; nseal "$OL"; FLKEEPV="$(nrev HEAD)"
+nstage "$R1" "$OL"; nctl rm -q -f -- "$LV"; nseal "$OL"; FLKEEPN="$(nrev HEAD)"
+expect_eq "a forward that drops both newline-stem changelogs merges" \
+  "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FL" "$OL")" "merge"
+expect_eq "a forward that keeps the line's version-and-LF changelog waits" \
+  "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FLKEEPV" "$OL" | cut -d: -f1)" "hold"
+expect_eq "a forward that keeps the one-LF changelog waits" \
+  "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FLKEEPN" "$OL" | cut -d: -f1)" "hold"
 rm -rf "$fdbin" "$nw"
 
 echo "release-forward.yml runs the script from the base revision (ci hardening)"
