@@ -269,7 +269,7 @@ module ReleaseApproval
   # round 12: `qa+next`). Validation only: forward_target? is still what decides which targets a forward may have.
   def git_branch_name?(name)
     name = name.to_s
-    return false if name.empty? || name == "@" || name.start_with?("-", "/") || name.end_with?("/", ".")
+    return false if name.empty? || name.start_with?("-", "/") || name.end_with?("/", ".")
     return false if name.include?("..") || name.include?("//") || name.include?("@{")
     return false if name.match?(/[\x00-\x20\x7f~^:?*\[\\]/)
 
