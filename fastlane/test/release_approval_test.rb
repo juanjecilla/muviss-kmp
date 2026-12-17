@@ -2142,6 +2142,24 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert still < text.index('if [ -n "$existing" ]'), "the gate must run before an existing approval is reused"
   end
 
+  # A reused approval is read again after the gate: one dismissed during the final read is reported as dismissed, never
+  # as current, and is not approved again in the same run (review on #1558, round 18).
+  def test_a_reused_approval_is_confirmed_standing_after_the_gate
+    text = step_run
+    still = text.index("release_approval.rb still") or flunk "no still gate"
+    reuse = text[/^ *if \[ -n "\$existing" \]; then\n.*?^ *continue\n *fi\n/m] or flunk "no reuse branch"
+    assert still < text.index(reuse), "the reuse branch runs after the gate"
+    read = reuse.index('gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state') or flunk "the saved review is not read again"
+    assert_includes reuse, "exit 1", "a failed re-read fails the job"
+    approved = reuse.index('if [ "$state" = "APPROVED" ]') or flunk "the reuse does not check the review is still APPROVED"
+    assert read < approved
+    current = reuse.index("is already approved") or flunk "no current-approval report"
+    dismissed = reuse.index("was dismissed during judging; not approved again") or flunk "a dismissal is not reported"
+    assert reuse.index('if [ -n "$standing" ]') < current, "already approved is reported only for a standing review"
+    assert current < dismissed
+    refute_includes reuse, "-X POST", "a dismissed approval is not approved again in this run"
+  end
+
   # Exit 2 from the judge (a failed empty-forward notice, an API error) prints the rule's reason before the cleanup, so a
   # dismissal that fails cannot hide it, and the job still fails (review on #1558, round 15).
   def test_a_judgement_that_could_not_be_made_reports_its_reason_before_the_cleanup
