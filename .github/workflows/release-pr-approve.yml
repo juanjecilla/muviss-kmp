@@ -155,7 +155,9 @@ jobs:
             # a refusal would clean up an approval on the listed base that this run never judged (review on #1558, round 9).
             if [ "$status" -eq 5 ]; then
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
-              echo "- #$number: its base moved during judging; the run for the new base judges it." >> "$GITHUB_STEP_SUMMARY"
+              # No run judges it on the new base by itself: a base move brings no CI run for this head. Rerunning its checks
+              # (or pushing to it) is what gets it judged, and the summary says so (review on #1558, round 10).
+              echo "- #$number: its base moved during judging, so it was not approved and nothing was judged on the new base. Rerun its checks, or push to it, to have it judged." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             if [ "$status" -gt 1 ]; then
