@@ -50,7 +50,9 @@ module ReleaseApproval
   # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
   Commit = Struct.new(:sha, :author, :files, :prs, :complete, keyword_init: true)
   COMMIT_FILES_CAP = 3000
-  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, keyword_init: true)
+  # app_forward is a lambda that answers the App's forward exception for this PR, or nil. It is called only when the PR is
+  # merged into the branch being judged and is not approved on its own, and its read may fail (see merged_fix?).
+  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, :app_forward, keyword_init: true)
 
   # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
   OWN_CHECKS = ["approve"].freeze
@@ -120,8 +122,28 @@ module ReleaseApproval
     "bot commit changes #{other.first}, which is not release notes"
   end
 
+  # Whether an associated PR is an approved fix into the branch. Each associated PR is answered on its own: an App forward
+  # reads its original, compare and diff, and such a read can fail. A failed read never decides the commit by itself. Every
+  # merged PR into the branch is tried, in order, and the first that qualifies ends it, so the verdict does not depend on
+  # which association the API listed first (review on #1558, round 10). The read's error is raised only when nothing
+  # qualifies, so the judgement fails closed rather than refusing on a read it could not make.
   def merged_fix?(commit, branch)
-    commit.prs.any? { |pr| pr.base_ref == branch && pr.merged && pr.approved }
+    unreadable = nil
+    commit.prs.each do |pr|
+      next unless pr.base_ref == branch && pr.merged
+      return true if pr.approved
+
+      next unless pr.app_forward
+
+      begin
+        return true if pr.app_forward.call
+      rescue StandardError => e
+        unreadable ||= e
+      end
+    end
+    raise unreadable if unreadable
+
+    false
   end
 
   # Whether a PR has an approval standing: the last decisive review of each reviewer decides for that reviewer.
@@ -340,6 +362,10 @@ module ReleaseApproval
     return ["not a forward branch (#{pr[:head_ref]})"] unless match
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
     return ["the PR is a draft"] if pr[:draft]
+    # The target checks come before the empty return: a PR on the wrong base is refused as such, empty or not (review on
+    # #1558, round 10). The empty return stays before the original and diff reads (forward_judgement).
+    return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
+    return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
     return [EMPTY_FORWARD] if pr[:files].empty?
     # The Bash rule (forward-approve.sh) holds a forward that is not exactly one commit beyond its target, and so does this
     # one: a second commit that changes nothing has the same files and diff as a one-commit forward. The tree match does not
@@ -349,8 +375,7 @@ module ReleaseApproval
       return ["the forward is #{count} ahead of #{pr[:base_ref]}, not one: a person judges it"]
     end
     return [INCOMPLETE_LISTING] if pr[:incomplete]
-    return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
-    return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
+
     []
   end
 
@@ -769,9 +794,11 @@ module ReleaseApproval
       # forward_refusals.
       forward = !ReleaseApproval.original_number(pr.dig("head", "ref").to_s).nil?
       approved = forward ? (trusted.positive? && other.zero?) : ReleaseApproval.approval_standing?(reviews)
+      # The App's exception is read lazily (merged_fix?): an associated PR that never needs it is never read for it.
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
                       merged: !pr["merged_at"].nil?,
-                      approved: approved || app_forward_approved?(pr, reviews))
+                      approved: approved,
+                      app_forward: -> { app_forward_approved?(pr, reviews) })
     end
 
     # The narrow exception for a forward's own approval (#1558 round 3). A forward into release/* is approved by the

@@ -1342,8 +1342,10 @@ cannot stand in for a manual resolution. The release judge reads the forward PR'
 reviews and counts only an approval from the owner or CodeRabbit, with no other
 approver on that PR (the strict rule, unchanged). In practice:
 
-- **Ask the owner to review and approve the forward PR before it merges**, or have the
-  owner merge it. CodeRabbit skips App-opened PRs, so it does not review a forward.
+- **Ask the owner to approve the forward PR before it merges.** A merge adds no approval:
+  the release judge reads the forward's reviews, not who merged it. CodeRabbit skips
+  App-opened PRs, so it does not review a forward, and the owner's approval is the one
+  that counts.
 - **An approval from another maintainer does not count, and it blocks the forward while
   it stands.** The rule requires that no other approver is on the PR, so a maintainer's
   approval must be dismissed for the owner's to count.
