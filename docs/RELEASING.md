@@ -622,7 +622,11 @@ one of two things:
 - a **bot notes commit**: authored by `github-actions[bot]` or the release App,
   touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
   or `CHANGELOG.md` for that branch's own version, and nothing else. Such a commit
-  qualifies on its files alone, so a PR associated with it is not read for it.
+  qualifies on its files alone: the forward comparison for a PR associated with it
+  (the App's forward exception) is not run. The associated PRs and their reviews
+  are still read when the commit's facts are gathered, before the files are
+  checked, so a failed read there still fails the judgement (closed, nothing
+  approved).
 
 Anything else is refused, and the job summary names the commit. Approval is for
 the head SHA only, so a new push is judged again; GitHub still requires the
@@ -645,7 +649,7 @@ still requires the checks before any merge. The release App never approves its o
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit is committed by the release App, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval

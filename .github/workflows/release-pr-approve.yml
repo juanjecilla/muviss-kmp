@@ -206,7 +206,12 @@ jobs:
                 echo "- #$number: it is closed or a draft now; not approved."
                 continue ;;
               3)
-                echo "- #$number: its base changed during judging; not approved, and the approvals judged against the old base are dismissed." >> "$GITHUB_STEP_SUMMARY"
+                # As with exit 5's base move: the new base brings no run for this head, so the operator starts one (review on
+                # #1558, round 12).
+                {
+                  echo "- #$number: its base changed during judging; not approved, and the approvals judged against the old base are dismissed."
+                  echo "  Nothing was judged on the new base. Rerun its checks, or push to it, to have it judged."
+                } >> "$GITHUB_STEP_SUMMARY"
                 continue ;;
               *)
                 echo "::error::Could not re-read #$number before approving (exit $still); nothing was approved for it."
