@@ -597,6 +597,19 @@ git -C "$f" switch -q -c release/3.2.0 develop; git -C "$f" push -q origin relea
 expect_eq "another version's changelog forwards nothing to a newer line" "$out" "forward #26 to release/3.2.0: nothing left once the other version's release notes are skipped"
 expect_eq "and no branch is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-26-to-release-3.2.0 >/dev/null && echo pushed)" ""
 
+# Review on #1558, round 17: a notes path git C-quotes in a line list (a double quote in the name) is still another
+# version's note. The fix changes code too, so the forward opens, without that note.
+git -C "$f" switch -q -c quoted25 develop; mkdir -p "$f/fastlane/release-notes/v2.5.0"
+echo "Quoted locale." >"$f/fastlane/release-notes/v2.5.0/a\"b.txt"; echo quoted >"$f/quoted.txt"
+git -C "$f" add -A; commit "$f" "fix: code and a 2.5.0 note with a quote in its name"; QSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 27 release/2.5.0 "$QSHA" release/2.6.0 2>&1)"
+expect_eq "a quoted other-version note does not stop the code forward" "$(tail -n 1 <<<"$out")" "forward #27 to release/2.6.0: opened (clean)"
+expect_eq "the quoted note is reported as skipped" "$(grep -c 'skipped v2.5.0 notes for release/2.6.0' <<<"$out")" "1"
+expect_eq "the quoted note is not on the forward branch" "$(git -C "$fo" cat-file -e 'forward/pr-27-to-release-2.6.0:fastlane/release-notes/v2.5.0/a"b.txt' 2>/dev/null && echo kept)" ""
+expect_eq "and the code is" "$(git -C "$fo" show forward/pr-27-to-release-2.6.0:quoted.txt)" "quoted"
+git -C "$f" switch -q develop
+
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
 cat >"$mbin/gh" <<'FAKEGH'
@@ -1330,6 +1343,18 @@ expect_eq "a code file the target deleted (delete/modify) waits" \
   "$(nref release/1.1.0 "$R1E"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FDU_CODE" "$O1" | cut -d: -f1)" "hold"
 expect_eq "a develop note the forward dropped instead of taking the picked side waits" \
   "$(nref develop "$D1"; ndecide forward/pr-1-to-develop develop "$FDU_DEV_DROP" "$O1" | cut -d: -f1)" "hold"
+
+# Review on #1558, round 17: another version's note whose name git C-quotes (a double quote) is dropped from the
+# expected tree too, as forward-fix.sh now drops it. A forward that keeps it still waits.
+QN='fastlane/release-notes/v1.0.0/a"b.txt'
+nsw "$B0"; nput f.txt 'a\nb\nc fixed\nd\ne\n'; nput "$QN" 'Quoted one.\n'; git -C "$nw" commit -q -m "fix: c"; OQ="$(nrev HEAD)"
+nstage "$R1" "$OQ"; nctl rm -q -f -- "$QN"; nseal "$OQ"; FQ="$(nrev HEAD)"
+nstage "$R1" "$OQ"; nseal "$OQ"; FQKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$R1"
+expect_eq "a forward that drops a quoted other-version note merges" \
+  "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQ" "$OQ")" "merge"
+expect_eq "a forward that keeps a quoted other-version note waits" \
+  "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQKEEP" "$OQ" | cut -d: -f1)" "hold"
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
