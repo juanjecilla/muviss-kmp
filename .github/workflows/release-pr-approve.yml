@@ -219,7 +219,8 @@ jobs:
             # judgement leaves it unapproved. A base change dismisses the approvals judged against a base other than the live
             # one (each names its base in its body); a head change dismisses the approvals the new head does not stand behind.
             # The gate runs after the paginated review read, so a move during that read is caught too (review on #1558,
-            # round 15). The interval between this last read and the POST below remains (#1599, #1613).
+            # round 15). The interval between this last read and the POST below remains (#1599, #1613). A reused approval
+            # is read again after it (below).
             still=0
             ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?
             case "$still" in
@@ -246,7 +247,25 @@ jobs:
                 exit 1 ;;
             esac
             if [ -n "$existing" ]; then
-              echo "#$number is already approved on $HEAD_SHA"
+              # The saved review is read again after the gate: one dismissed during the final read is not reported as
+              # current, and it is not approved again here, since that would overrule the dismissal on an older read (review
+              # on #1558, round 18). A later run judges the PR again. The interval after this read remains (#1599, #1613).
+              standing=""
+              for id in $existing; do
+                state="$(gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state)" || {
+                  echo "::error::Could not re-read the approval on #$number (review $id); nothing was approved for it."
+                  exit 1
+                }
+                if [ "$state" = "APPROVED" ]; then
+                  standing="$id"
+                  break
+                fi
+              done
+              if [ -n "$standing" ]; then
+                echo "#$number is already approved on $HEAD_SHA"
+              else
+                echo "- #$number: its approval on this head was dismissed during judging; not approved again." >> "$GITHUB_STEP_SUMMARY"
+              fi
               continue
             fi
             gh api -X POST "repos/$GH_REPO/pulls/$number/reviews" \
