@@ -903,8 +903,10 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   def test_git_branch_names_are_validated_as_git_does
-    %w[develop release/1.8.0 qa+next feature/a@b x.y].each { |name| assert ReleaseApproval.git_branch_name?(name), name }
-    ["", "@", "-x", "/x", "x/", "x.", "a..b", "a//b", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b",
+    # `@` alone is a branch git creates (`git branch @`; review on #1558, round 20): only forward_target? refuses it.
+    %w[develop release/1.8.0 qa+next feature/a@b x.y @].each { |name| assert ReleaseApproval.git_branch_name?(name), name }
+    refute ReleaseApproval.forward_target?("@")
+    ["", "-x", "/x", "x/", "x.", "a..b", "a//b", "a@{1}", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b",
      "a\tb", ".x", "a/.x", "x.lock", "a/x.lock/b"].each { |name| refute ReleaseApproval.git_branch_name?(name), name.inspect }
   end
 
