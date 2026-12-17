@@ -644,7 +644,7 @@ still requires the checks before any merge. The release App never approves its o
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is not empty, it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow comments "empty forward: close" once; it is not closed automatically |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -682,8 +682,10 @@ the live head and its named base commit and branch name are the live ones. A ref
 head and any approval judged against another base; a base change dismisses every approval that does not match the live target,
 and an approval that names no base, or names a commit without a branch, is dismissed too, so the run that judged the live
 target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
-approvals do not stand. The judge refuses a PR whose base commit or branch changed before or during the judgement, and the
-approve step reads both again right before it submits (`release_approval.rb still`).
+approvals do not stand. A base commit or branch that differs from the listed one, before or during the judgement, is a stale
+target (exit 5), not a refusal: nothing is judged on that base, so the workflow dismisses clean (an
+approval the live target does not stand behind goes, one that does stays) and moves on to the next PR.
+The approve step reads both again right before it submits (`release_approval.rb still`).
 
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
 and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
@@ -1326,6 +1328,22 @@ The approval rests on the original's review by the owner or CodeRabbit only. A
 `release/*` fix needs no approval to merge (that ruleset asks for checks only),
 so an original that merged without either review holds here. Until a live
 forward PR has run, nothing here is verified end to end (#573).
+
+**A manually resolved forward.** When the automatic cherry-pick does not give the
+original's tree (a conflict, a person's edit, or a second commit), the PR stays open
+for a person. A person who resolves it and merges it is not covered by the App's
+approval: the App's rule judges the automatic comparison only, so the App's approval
+cannot stand in for a manual resolution. The release judge reads the forward PR's own
+reviews and counts only an approval from the owner or CodeRabbit, with no other
+approver on that PR (the strict rule, unchanged). In practice:
+
+- **Ask the owner to review and approve the forward PR before it merges**, or have the
+  owner merge it. CodeRabbit skips App-opened PRs, so it does not review a forward.
+- **An approval from another maintainer does not count, and it blocks the forward while
+  it stands.** The rule requires that no other approver is on the PR, so a maintainer's
+  approval must be dismissed for the owner's to count.
+- Until the forward meets this rule, the release PR's judge refuses the commit it
+  brought in, and a person judges that commit there.
 
 ### The release App
 
