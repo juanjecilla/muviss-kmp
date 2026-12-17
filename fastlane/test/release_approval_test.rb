@@ -2046,13 +2046,22 @@ class ApproverOwnershipOrderTest < Minitest::Test
     text = judge_step
     filter = text[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
     judged = filter.index("develop:back-merge/*|") or flunk "no judged targets"
-    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*)") or flunk "no arm for a retargeted release head"
+    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*|*:sync/main-into-release-*)") or flunk "no arm for a retargeted release head"
     catch_all = filter.index("*) echo") or flunk "no catch-all"
     assert judged < arm && arm < catch_all, "the retarget arm must sit between the judged targets and the catch-all"
     body = filter[arm...catch_all]
     assert_includes body, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
     refute_includes body, "refused", "a target this rule does not judge is never refused"
     assert_includes body, "continue"
+  end
+
+  # The same for a main-into-release sync: judged only into release/*, and dismissed clean when it is retargeted elsewhere.
+  def test_a_retargeted_sync_head_is_dismissed_clean_after_its_judged_arm
+    filter = judge_step[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
+    judged = filter.index("release/*:sync/main-into-release-*) ;;") or flunk "no judged sync target"
+    arm = filter.index("|*:sync/main-into-release-*)") or flunk "no dismissal arm for a retargeted sync head"
+    catch_all = filter.index("*) echo") or flunk "no catch-all"
+    assert judged < arm && arm < catch_all, "a sync into release/* is judged first; a retargeted one is dismissed, not skipped"
   end
 
   def test_an_empty_slug_is_logged_not_silent
@@ -2219,6 +2228,17 @@ class RetargetTest < Minitest::Test
   end
 
   # A PR retargeted to another branch that points at the same commit is another target: the branch name is part of it.
+  # The workflow's clean dismissal for a sync head retargeted from release/1.8.0 to main (head unchanged): the approval
+  # judged against the release branch goes, a person's stays.
+  def test_a_sync_retargeted_off_its_release_branch_loses_the_approval_judged_there
+    reviews = [review(1, APPROVER, "APPROVED", HEAD, ref: "release/1.8.0"), review(2, "ann", "APPROVED", HEAD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")], reviews: reviews)
+    dismissed = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+                                    .dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: MAIN_SHA,
+                                                          judged_ref: "main", refused: false)
+    assert_equal [1], dismissed
+  end
+
   def test_a_retarget_to_another_branch_at_the_same_commit_is_a_base_change
     gh = Gh.new(pulls: [pr(head: HEAD, base: "release/1.8.0")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
     assert_equal :base_moved, state_of(gh)
