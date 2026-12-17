@@ -688,8 +688,13 @@ differ from this rule's:
 
 All three approve as the approver App. Tell them apart by the review body: this
 rule's approval ends with a `release-approval: base=… ref=…` marker, and each bash
-workflow's names its own workflow and has no marker. A refusal here can dismiss
-`forward-auto.yml`'s approval on a forward this rule refuses (#1626).
+workflow's names its own workflow and has no marker. Before judging a PR,
+`release-pr-approve.yml` runs a clean dismissal: it dismisses the approver App's
+approvals that are not on the live head with a marker for the live base commit and
+branch (a PR the back-merge workflow owns is left alone). On a forward that includes
+`forward-auto.yml`'s approval. So a forward's approval can disappear before any
+verdict, even when this rule then approves the same forward with its own review. A refusal here dismisses it too. The two forward
+workflows share the approver identity but do not make the same decisions (#1626).
 
 **What the approval rule reads (#1521).** A back-merge or a forward is judged on the
 comparison of its base commit with the head being judged, both read by SHA, so a head
