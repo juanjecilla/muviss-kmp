@@ -661,6 +661,48 @@ expect_eq "the changelog whose stem is one LF is not on the forward branch" "$(g
 expect_eq "nor the one whose stem is the line's version and an LF" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFV" 2>/dev/null && echo kept)" ""
 expect_eq "and the code is" "$(git -C "$fo" show forward/pr-28-to-release-2.6.0:lfstem.txt)" "lf"
 
+# Review on #1558, round 22: putting another version's changelog back must not drop a file the fix keeps. The target has
+# docs/changelog/2.4.0.md as a file; the fix makes that path a directory whose nested.md is not a note, and changes code.
+# Restoring the target's file would remove nested.md, so the forward goes to a person instead of opening clean.
+git -C "$f" switch -q release/2.6.0; mkdir -p "$f/docs/changelog" "$f/fastlane/release-notes/v2.4.0"
+echo "Old changelog." >"$f/docs/changelog/2.4.0.md"; echo "Old note." >"$f/fastlane/release-notes/v2.4.0/x"
+git -C "$f" add -A; commit "$f" "chore(release): a 2.4.0 changelog and note on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c nestfix release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo nest >"$f/nest.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a changelog path made a directory"; NSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 29 release/2.5.0 "$NSHA" release/2.6.0 2>&1)"
+expect_eq "a note that would drop a kept file sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #29 to release/2.6.0: opened (conflict)"
+expect_eq "it says which file the note would drop" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
+expect_eq "the forward commit is the one a person resolves" "$(git -C "$fo" log -1 --format=%s forward/pr-29-to-release-2.6.0)" "chore(release): forward #29 to release/2.6.0 needs a person"
+# Never an empty commit (#1575): the pick stays as it applied, the changelog not put back, so nested.md is kept.
+expect_eq "and carries the pick as it applied, nested file kept" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-29-to-release-2.6.0 | tr "\n" " ")" "docs/changelog/2.4.0.md docs/changelog/2.4.0.md/nested.md nest.txt "
+expect_eq "the nested file has its content" "$(git -C "$fo" show forward/pr-29-to-release-2.6.0:docs/changelog/2.4.0.md/nested.md)" "nested"
+expect_eq "and the forward is the pick on the target, one commit" "$(git -C "$fo" rev-list --count release/2.6.0..forward/pr-29-to-release-2.6.0)" "1"
+expect_eq "its PR names the file in the way" "$(grep -c 'Release notes in the way' "$FAKE_GH_LOG")" "1"
+expect_eq "and does not call the clean pick a conflict" "$(grep -c 'does not apply cleanly' "$FAKE_GH_LOG")" "0"
+# The reverse: the target has the note fastlane/release-notes/v2.3.0/en-US.txt and the fix puts a plain file at its
+# directory, which is not a note. Putting the note back would drop that file, so this one goes to a person too.
+git -C "$f" switch -q release/2.6.0; mkdir -p "$f/fastlane/release-notes/v2.3.0"; echo "Old 2.3.0." >"$f/fastlane/release-notes/v2.3.0/en-US.txt"
+git -C "$f" add -A; commit "$f" "chore(release): a 2.3.0 note on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c dirfix release/2.6.0; git -C "$f" rm -q -r fastlane/release-notes/v2.3.0
+echo "Now a file." >"$f/fastlane/release-notes/v2.3.0"; echo dirfix >"$f/dirfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a notes directory made a file"; ASHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 31 release/2.5.0 "$ASHA" release/2.6.0 2>&1)"
+expect_eq "a note that would drop a file at its directory sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #31 to release/2.6.0: opened (conflict)"
+expect_eq "it names that file" "$(grep -c 'would drop fastlane/release-notes/v2.3.0$' <<<"$out")" "1"
+# When every path the restoration touches is another version's note, it stays automatic: the fix made the note x a
+# directory of notes, and the forward keeps the target's file and drops the directory.
+git -C "$f" switch -q -c notesdir release/2.6.0; git -C "$f" rm -q fastlane/release-notes/v2.4.0/x
+mkdir -p "$f/fastlane/release-notes/v2.4.0/x"; echo "New note." >"$f/fastlane/release-notes/v2.4.0/x/en-US.txt"; echo nd >"$f/notesdir.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a note made a directory of notes"; DSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 30 release/2.5.0 "$DSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a note made a directory of notes still forwards clean" "$out" "forward #30 to release/2.6.0: opened (clean)"
+expect_eq "with the target's note file" "$(git -C "$fo" show forward/pr-30-to-release-2.6.0:fastlane/release-notes/v2.4.0/x)" "Old note."
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-30-to-release-2.6.0:notesdir.txt)" "nd"
+
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
 cat >"$mbin/gh" <<'FAKEGH'
@@ -1450,6 +1492,29 @@ expect_eq "a forward that keeps the line's version-and-LF changelog waits" \
   "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FLKEEPV" "$OL" | cut -d: -f1)" "hold"
 expect_eq "a forward that keeps the one-LF changelog waits" \
   "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FLKEEPN" "$OL" | cut -d: -f1)" "hold"
+# Review on #1558, round 22: a note put back must not drop a file the original changes. In the first case the target
+# has docs/changelog/1.0.0.md as a file and the original made it a directory with nested.md, which is not a note; in
+# the second the original made the notes directory v1.0.0 a plain file, which is not a note either. A forward that
+# puts the note back (and so drops that file) is what forward-fix.sh used to open clean: it now waits.
+CN=docs/changelog/1.0.0.md
+nsw "$B0"; nput "$CN" 'Old changelog.\n'; git -C "$nw" commit -q -m "chore: a changelog"; BC="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RC="$(nrev HEAD)"
+nsw "$BC"; git -C "$nw" rm -q -- "$CN"; nput "$CN/nested.md" 'Nested.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OC="$(nrev HEAD)"
+nstage "$RC" "$OC"; nctl checkout -q "$RC" -- "$CN"; nctl add -- "$CN"; nseal "$OC"; FCDROP="$(nrev HEAD)"
+nref release/1.1.0 "$RC"
+expect_eq "a forward whose restored changelog dropped a nested file waits" \
+  "$(ndecide forward/pr-9-to-release-1.1.0 release/1.1.0 "$FCDROP" "$OC")" \
+  "hold: putting back another version's note $CN would drop $CN/nested.md, which the original changes"
+nsw "$B0"; git -C "$nw" rm -q -- "$N1"; nput fastlane/release-notes/v1.0.0 'Now a file.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OA="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RA="$(nrev HEAD)"
+nstage "$RA" "$OA"; nctl checkout -q "$RA" -- "$N1"; nctl add -- "$N1"; nseal "$OA"; FADROP="$(nrev HEAD)"
+nref release/1.1.0 "$RA"
+expect_eq "a forward whose restored note dropped a file at its parent directory waits" \
+  "$(ndecide forward/pr-10-to-release-1.1.0 release/1.1.0 "$FADROP" "$OA")" \
+  "hold: putting back another version's note $N1 would drop fastlane/release-notes/v1.0.0, which the original changes"
+nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
 echo "release-forward.yml runs the script from the base revision (ci hardening)"

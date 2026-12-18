@@ -573,14 +573,15 @@ module ReleaseApproval
       end
       # The base is part of what is judged: a PR retargeted after the listing is a different PR (review on #1558). Nothing was
       # judged on that base, so it is :stale, not a refusal: a refusal cleans up the approval on the listed base, which this
-      # run never judged (review on #1558, round 9).
+      # run never judged (review on #1558, round 9). A base move brings no run for the PR's head, so no base diagnostic
+      # promises one: the workflow summary says how to have it judged (review on #1558, round 22).
       if expected_base_sha && pr.dig("base", "sha") != expected_base_sha
-        warn "stale target: the base is #{pr.dig('base', 'ref')} at #{pr.dig('base', 'sha')}, not #{expected_base} at #{expected_base_sha}; the run for that base judges it"
+        warn "stale target: the base is #{pr.dig('base', 'ref')} at #{pr.dig('base', 'sha')}, not #{expected_base} at #{expected_base_sha}; nothing was judged on it"
         return :stale
       end
       # The branch NAME is part of the target too: the same commit on another branch is another PR for this rule (review on #1558).
       if expected_base && pr.dig("base", "ref") != expected_base
-        warn "stale target: the base branch is #{pr.dig('base', 'ref')}, not #{expected_base}; the run for that branch judges it"
+        warn "stale target: the base branch is #{pr.dig('base', 'ref')}, not #{expected_base}; nothing was judged on it"
         return :stale
       end
       return :not_mine if owned_by_back_merge?(pr, expected_sha)
@@ -597,11 +598,11 @@ module ReleaseApproval
       # A base that moved during the judgement is :stale whatever the verdict was: the judged target is no longer the live one,
       # and a refusal of it would clean up an approval the live base may still stand behind (review on #1558, round 9).
       if expected_base_sha && after.dig("base", "sha") != expected_base_sha
-        warn "stale target: the base moved to #{after.dig('base', 'ref')} during the judgement; the run for that base judges it"
+        warn "stale target: the base moved to #{after.dig('base', 'ref')} during the judgement; nothing was judged on it"
         return :stale
       end
       if expected_base && after.dig("base", "ref") != expected_base
-        warn "stale target: the base branch changed to #{after.dig('base', 'ref')} during the judgement; the run for that base judges it"
+        warn "stale target: the base branch changed to #{after.dig('base', 'ref')} during the judgement; nothing was judged on it"
         return :stale
       end
       # A head that moved with no policy reason against the judged commit is :stale too: a refusal would dismiss the approval
