@@ -1116,6 +1116,11 @@ with no `--write` to preview). One file per listing locale,
   `vX.Y.Z/` directory lands there (#575). When that line already has its own copy
   of those notes, it keeps it. A forward that conflicts on code says in its PR
   which notes were left out, so the person resolving it leaves them out too.
+  When putting a note back would drop another file the fix changes (the fix made
+  the note's path a directory, or put a file where the note's directory is), the
+  note is not put back: the forward carries the pick as it applied and waits for
+  a person, as a conflict does, and its PR names that file; `forward-approve.sh`
+  holds such a forward too.
 
 ### Cutting a release
 
