@@ -257,15 +257,24 @@ class ReleaseApprovalTest < Minitest::Test
     ENV.delete("RELEASE_APP_SLUG")
   end
 
-  # H1 -> H2 -> H1: the branch goes to an eligible H2 and back to H1 between the reads. The commits judged are H1's,
-  # read by the range that ends at H1's sha; H2's commit listing is never read, so H2 cannot authorise H1.
-  def test_a_head_cycle_back_to_the_judged_head_is_judged_on_that_heads_commits
+  # H1 -> H2 -> H1: the head moves to an eligible H2 while H1's evidence is read and is back on H1 at the final read.
+  # H1's bot commit changes code and its PR has no approval, so H1 is refused on its own commits, read by the range that
+  # ends at H1's sha. H2's commit listing is never read, so H2 cannot authorise H1 (review on #1558, round 21).
+  def test_a_head_cycle_back_to_a_refused_head_refuses_it_on_that_heads_commits
     bad_h1 = [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]]
     h2_listing = [[{ "sha" => "e2", "author" => { "login" => APP + "[bot]" } }]]
-    a = answers(commits: bad_h1, details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } })
+    a = answers(commits: bad_h1, details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } },
+                reviews: { 90 => [[]] })
     a["repos/#{REPO}/pulls/7/commits"] = h2_listing
-    reads = 0
-    a["repos/#{REPO}/pulls/7"] = -> { reads += 1; reads == 2 ? pr_json(head: OLD) : pr_json }
+    live = HEAD
+    heads = []
+    a["repos/#{REPO}/pulls/7"] = -> { pr_json(head: live) }
+    # The head leaves for H2 once H1's range is read, and comes back to H1 once H1's checks are read: both before the
+    # final read of the PR.
+    range = a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]
+    a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = -> { live = OLD; heads << live; range }
+    checks = a["repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"]
+    a["repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"] = -> { live = HEAD; heads << live; checks }
     gh = FakeGh.new(a)
     gh.define_singleton_method(:call) do |args|
       value = @answers.fetch(args.last)
@@ -275,8 +284,11 @@ class ReleaseApprovalTest < Minitest::Test
     end
     ENV["RELEASE_APP_SLUG"] = APP
     result = nil
-    capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
-    assert_equal :stale, result, "a head that moved during the judgement is stale, not approved or refused"
+    _, err = capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    assert_equal [OLD, HEAD], heads, "the head went to H2 and back to H1 during the evidence reads"
+    assert_equal false, result, "H1, live again at the final read, is refused on its own commits"
+    assert_match(/^refused: c1: /, err, "the refusal names H1's unapproved commit")
+    refute_match(/head moved/, err, "the head is back on H1 at the final read")
     refute(gh.calls.any? { |c| c.last.end_with?("/pulls/7/commits") }, "the live listing, which H2 can move, is never read")
   ensure
     ENV.delete("RELEASE_APP_SLUG")
