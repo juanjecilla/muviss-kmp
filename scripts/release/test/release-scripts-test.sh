@@ -730,6 +730,30 @@ git -C "$f" switch -q develop
 expect_eq "a note file over a notes directory forwards clean" "$out" "forward #33 to release/2.6.0: opened (clean)"
 expect_eq "with the target's notes put back" "$(git -C "$fo" show "forward/pr-33-to-release-2.6.0:$ND/en-US.txt")" "Target 2.2.0."
 expect_eq "and the code" "$(git -C "$fo" show forward/pr-33-to-release-2.6.0:ndfix.txt)" "ndf"
+# Review on #1558, round 25: a gitlink (mode 160000) at another version's changelog path is an entry like a file. Its
+# commit is not in the repository, so `cat-file` read it as no entry: the collision check was skipped, and a gitlink the
+# fix changed was dropped where forward-approve.sh's take_from puts it back. First, the fix makes the gitlink a
+# directory whose nested.md is not a note: the forward goes to a person, as for a file.
+GLA='docs/changelog/2.4.2.md'; GLB='docs/changelog/2.4.3.md'; GLSHA="$(printf '%040d' 1)"; GLSHA2="$(printf '%040d' 2)"
+git -C "$f" switch -q release/2.6.0
+git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLA"; git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLB"
+commit "$f" "chore: gitlinks at two changelog paths on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c glfix release/2.6.0; git -C "$f" rm -q --cached "$GLA"; rm -rf "${f:?}/$GLA"; mkdir -p "$f/$GLA"
+echo nested >"$f/$GLA/nested.md"; echo gl >"$f/glfix.txt"
+git -C "$f" add -- "$GLA/nested.md" glfix.txt; commit "$f" "fix: code, and a gitlink changelog path made a directory"; GLFSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 47 release/2.5.0 "$GLFSHA" release/2.6.0 2>&1)"
+expect_eq "a gitlink note that would drop a kept file sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #47 to release/2.6.0: opened (conflict)"
+expect_eq "it names the file the gitlink would drop" "$(grep -c "would drop $GLA/nested.md" <<<"$out")" "1"
+# Second, the fix points the other gitlink at another commit and changes code: the gitlink is put back as the target
+# has it, and the forward opens clean.
+git -C "$f" switch -q -c glmove release/2.6.0; git -C "$f" update-index --cacheinfo "160000,$GLSHA2,$GLB"; echo glm >"$f/glmove.txt"
+git -C "$f" add -- glmove.txt; commit "$f" "fix: code, and a gitlink changelog moved"; GLMSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 48 release/2.5.0 "$GLMSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a code fix that moved another version's gitlink forwards clean" "$out" "forward #48 to release/2.6.0: opened (clean)"
+expect_eq "with the target's gitlink kept" "$(git -C "$fo" ls-tree forward/pr-48-to-release-2.6.0 -- "$GLB")" "160000 commit $GLSHA	$GLB"
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-48-to-release-2.6.0:glmove.txt)" "glm"
 # Review on #1558, round 23: a git command that fails while the notes are left out is no collision. The forward stops
 # before any push, and opens no PR that says the notes are in the way.
 git -C "$f" switch -q -c gitfail release/2.6.0; echo "Changed 2.2.0." >"$f/$ND/en-US.txt"; echo gf >"$f/gitfail.txt"
@@ -1588,6 +1612,19 @@ nref release/1.1.0 "$RC"
 expect_eq "a forward whose restored changelog dropped a nested file waits" \
   "$(ndecide forward/pr-9-to-release-1.1.0 release/1.1.0 "$FCDROP" "$OC")" \
   "hold: putting back another version's note $CN would drop $CN/nested.md, which the original changes"
+# Review on #1558, round 25: the same over a gitlink at the changelog path. `cat-file` could not read the gitlink's
+# commit, so the check was skipped and take_from put the gitlink back over nested.md: the forward matched and merged.
+GN=docs/changelog/1.0.2.md
+nsw "$B0"; git -C "$nw" update-index --add --cacheinfo "160000,$(printf '%040d' 3),$GN"; git -C "$nw" commit -q -m "chore: a gitlink changelog"; BG="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RG="$(nrev HEAD)"
+nsw "$BG"; git -C "$nw" rm -q --cached -- "$GN"; rm -rf "${nw:?}/$GN"; nput "$GN/nested.md" 'Nested.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OG="$(nrev HEAD)"
+nstage "$RG" "$OG"; nctl rm -q -r --cached -- "$GN"; nctl update-index --add --cacheinfo "160000,$(printf '%040d' 3),$GN"; nseal "$OG"; FGDROP="$(nrev HEAD)"
+nref release/1.1.0 "$RG"
+expect_eq "the dropping forward carries the target's gitlink" "$(git -C "$nw" ls-tree "$FGDROP" -- "$GN" | cut -c1-6)" "160000"
+expect_eq "a forward whose restored gitlink changelog dropped a nested file waits" \
+  "$(ndecide forward/pr-12-to-release-1.1.0 release/1.1.0 "$FGDROP" "$OG")" \
+  "hold: putting back another version's note $GN would drop $GN/nested.md, which the original changes"
 nsw "$B0"; git -C "$nw" rm -q -- "$N1"; nput fastlane/release-notes/v1.0.0 'Now a file.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
 git -C "$nw" commit -q -m "fix: d"; OA="$(nrev HEAD)"
 nsw "$B0"; nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RA="$(nrev HEAD)"
