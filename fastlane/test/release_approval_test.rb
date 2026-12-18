@@ -5,6 +5,17 @@ require "open3"
 require "yaml"
 require_relative "../release_approval"
 
+# Review on #1558, round 22: a base move brings no run for the PR's head, so a stale-base diagnostic must not promise one.
+# It keeps the `stale target: the base` prefix the workflow keys its "Rerun its checks" line on.
+module NoRerunPromise
+  def assert_no_rerun_promise(err)
+    assert_match(/^stale target: the base/, err)
+    refute_match(/the run for that (base|branch) judges it/, err)
+    assert_includes err, "nothing was judged on it"
+  end
+end
+Minitest::Test.include(NoRerunPromise)
+
 class ReleaseApprovalTest < Minitest::Test
   BRANCH = "release/1.8.0".freeze
   APP = "release-app".freeze
@@ -226,7 +237,7 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_an_approvable_release_pr_is_approved_on_the_head_judged
     ok, = judge(answers)
-    assert ok
+    assert_equal true, ok
   end
 
   # Not approved and not judged: a head that is not the expected one is stale, not a refusal (review on #1558, round 11).
@@ -296,7 +307,7 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_the_commit_set_is_read_from_the_judged_head_range_only
     ok, gh = judge(answers)
-    assert ok
+    assert_equal true, ok
     assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" }, "the range is keyed on SHAs")
   end
 
@@ -331,7 +342,7 @@ class ReleaseApprovalTest < Minitest::Test
   def test_a_bot_commit_whose_every_page_is_notes_is_approved_after_the_first_page_is_full
     page1 = Array.new(300) { |i| notes_file(i) }
     ok, gh = judge_with_file_pages([page1, [notes_file(300)]])
-    assert ok
+    assert_equal true, ok
     assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1/files?per_page=100" }, "the file listing is paginated")
   end
 
@@ -367,7 +378,7 @@ class ReleaseApprovalTest < Minitest::Test
     details = { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/de-DE.txt",
                                         "previous_filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } }
     ok, = judge(answers(details: details))
-    assert ok
+    assert_equal true, ok
   end
 
   def test_an_approval_overturned_on_the_fix_pr_is_not_counted
@@ -1023,6 +1034,7 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal :stale, result
     assert_includes err, "stale target"
     refute_includes err, "refused"
+    assert_no_rerun_promise(err)
     paths = gh.calls.map(&:last)
     refute paths.any? { |path| path.include?("/compare/") || path.include?("check-runs") }, "nothing is judged on the new base"
   end
@@ -1053,6 +1065,7 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal :stale, result
     assert_includes err, "during the judgement"
     refute_includes err, "refused: the base", "the base move is not reported as a refusal"
+    assert_no_rerun_promise(err)
     refute gh.calls.map(&:last).any? { |path| path.end_with?("/comments") }, "no notice is posted on a stale target"
   ensure
     ENV.delete("RELEASE_APP_SLUG")
@@ -1330,7 +1343,7 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   def test_the_approver_apps_approval_on_a_clean_forward_head_counts_for_the_release_rule
-    assert release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)]))
+    assert_equal true, release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)]))
   end
 
   def test_an_approval_on_an_older_forward_head_does_not_count
@@ -2202,6 +2215,7 @@ class RetargetTest < Minitest::Test
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE_SHA) }
     assert_equal :stale, result
     assert_includes err, "the base is main at #{MAIN_SHA}"
+    assert_no_rerun_promise(err)
   end
 
   # A dismissal that fails raises: the approval is not made on top of a stale one.
@@ -2443,6 +2457,7 @@ class EmptyForwardReadTest < Minitest::Test
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
     assert_equal :stale, result
     assert_includes err, "the base branch changed to release/1.8.0 during the judgement"
+    assert_no_rerun_promise(err)
     assert_empty gh.comments
   end
 
@@ -2454,6 +2469,7 @@ class EmptyForwardReadTest < Minitest::Test
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
     assert_equal :stale, result
     assert_includes err, "the base branch is release/1.8.0, not develop"
+    assert_no_rerun_promise(err)
     assert_empty gh.comments
   end
 end
