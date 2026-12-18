@@ -2145,6 +2145,25 @@ class BackMergeOwnershipTest < Minitest::Test
     assert_includes error.message, "nested more than"
   end
 
+  # Review on #1558, round 25: the bound counts lookups, and the answer of the last allowed one is read. A chain of
+  # TAG_PEEL_LIMIT tag objects reaches its commit on the last lookup and is owned; one more tag object fails the read.
+  def tag_chain(depth)
+    shas = (1..depth).map { |i| format("%040x", i + 0xabc) }
+    objects = shas.each_with_index.to_h do |sha, i|
+      [sha, { "object" => i + 1 < depth ? { "type" => "tag", "sha" => shas[i + 1] } : { "type" => "commit", "sha" => HEAD } }]
+    end
+    Gh.new(pr: pr, matching: tag_at(shas.first, type: "tag"), tag_objects: objects)
+  end
+
+  def test_a_commit_reached_on_the_last_allowed_tag_lookup_is_the_tags_commit
+    with_slug { assert cli(tag_chain(ReleaseApproval::Cli::TAG_PEEL_LIMIT)).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_tag_chain_one_lookup_past_the_bound_fails_the_read
+    error = assert_raises(RuntimeError) { with_slug { cli(tag_chain(ReleaseApproval::Cli::TAG_PEEL_LIMIT + 1)).owned_pr?(7, HEAD) } }
+    assert_includes error.message, "nested more than"
+  end
+
   def test_a_tag_on_another_commit_leaves_the_pr_to_the_judge
     gh = Gh.new(pr: pr, matching: tag_at(OTHER))
     with_slug { refute cli(gh).owned_pr?(7, HEAD) }
@@ -2529,6 +2548,17 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert reason < cleanup, "the reason must be printed before the dismissal"
   end
 
+  # Review on #1558, round 25: a judgement that could not run reached no verdict, so its cleanup is the clean one and an
+  # approval that still stands behind the live target is kept. Only exit 1 (a policy refusal) dismisses as refused.
+  def test_a_judgement_that_could_not_be_made_dismisses_clean_and_still_fails
+    branch = step_run[/"\$status" -gt 1.*?exit 1/m] or flunk "no error branch"
+    assert_includes branch, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
+    refute_includes branch, %("$base" refused), "an outage is no refusal"
+    assert_match(/clean\s+exit 1\z/, branch, "the job still fails after the cleanup")
+    refusal = step_run[/if \[ "\$status" -ne 0 \]; then.*?continue/m] or flunk "no refusal branch"
+    assert_includes refusal, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused)
+  end
+
   # Exit 5 (stale target) is a clean dismissal and the next PR, never the refusal branch: a refusal cleans up the approval on
   # the listed base, which the run never judged (review on #1558, round 9).
   def test_a_stale_target_is_a_clean_dismissal_before_the_refusal_branch
@@ -2831,5 +2861,15 @@ class ApprovedRuleTest < Minitest::Test
   def test_without_a_slug_a_forward_named_head_keeps_the_strict_rule
     pr = merged_pr(head_ref: "forward/pr-42-to-release-1.8.0", author: "dev")
     refute approved_with_slug?(pr, [review("ann")], slug: "")
+  end
+
+  # Review on #1558, round 25: a bot-opened ordinary fix is a fix, read through pull_request_facts from its author's type,
+  # with or without the slug. A forward's bot-opened original is refused elsewhere (forward_refusals), not here.
+  def test_a_bot_opened_ordinary_fix_counts_its_standing_approval
+    pr = merged_pr(head_ref: "renovate/kotlin-2.4.1", author: "renovate[bot]")
+    assert_equal "Bot", pr.dig("user", "type")
+    assert approved_with_slug?(pr, [review("ann")])
+    assert approved_with_slug?(pr, [review("ann")], slug: "")
+    refute approved_with_slug?(pr, [review("ann", "COMMENTED")])
   end
 end
