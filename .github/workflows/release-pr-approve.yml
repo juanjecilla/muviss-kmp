@@ -168,10 +168,12 @@ jobs:
             fi
             # Exit 6 is a pending mergeability: GitHub had still not computed it on the final read of the same target, and
             # nothing else held the PR. It is no policy verdict, so nothing is withdrawn for it. Nothing starts a run when
-            # GitHub finishes, so the summary says how to have it judged (review on #1558, round 23).
+            # GitHub finishes, so the summary says how to have it judged (review on #1558, round 23). The clean sweep above ran
+            # before the judgement and may already have removed an approval the live target does not stand behind (an
+            # unmarked one, say): the summary says only the pending verdict withdrew nothing (review on #1558, round 24).
             if [ "$status" -eq 6 ]; then
               {
-                echo "- #$number: GitHub had not computed whether it merges cleanly yet, so it was not approved, and no approval was withdrawn for it."
+                echo "- #$number: GitHub had not computed whether it merges cleanly yet, so it was not approved. The pending verdict withdrew no approval; the cleanup before judging still removed any approval the live target does not stand behind, as on every judged PR."
                 echo "  Rerun its checks to have it judged again."
               } >> "$GITHUB_STEP_SUMMARY"
               continue

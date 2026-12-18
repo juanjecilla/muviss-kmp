@@ -721,7 +721,9 @@ ND='fastlane/release-notes/v2.2.0/d'
 PRE_ND="$(git -C "$f" rev-parse release/2.6.0)"
 git -C "$f" switch -q release/2.6.0; mkdir -p "$f/$ND"; echo "Target 2.2.0." >"$f/$ND/en-US.txt"
 git -C "$f" add -A; commit "$f" "chore: a 2.2.0 notes directory on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
-git -C "$f" switch -q -c ndfix release/2.6.0; git -C "$f" rm -q -r "$ND"; echo "Now a file." >"$f/$ND"; echo ndf >"$f/ndfix.txt"
+# `git rm -r` removes the emptied v2.2.0/ too, so it is made again before the file goes in (without it the fix only
+# deleted the directory, and the restore over a file was never exercised; found in round 24).
+git -C "$f" switch -q -c ndfix release/2.6.0; git -C "$f" rm -q -r "$ND"; mkdir -p "$f/${ND%/*}"; echo "Now a file." >"$f/$ND"; echo ndf >"$f/ndfix.txt"
 git -C "$f" add -A; commit "$f" "fix: code, and a notes directory made a note file"; NDSHA="$(git -C "$f" rev-parse HEAD)"
 git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; out="$(ff forward 33 release/2.5.0 "$NDSHA" release/2.6.0 2>/dev/null)"
@@ -755,6 +757,33 @@ expect_eq "and says so" "$(grep -c 'a git command failed while leaving out' <<<"
 expect_eq "nothing is pushed for the conflicted pick" "$(git -C "$fo" rev-parse --verify -q forward/pr-35-to-release-2.6.0 >/dev/null && echo pushed)" ""
 expect_eq "and no conflict PR is opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
 rm -rf "$gfshim"; git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" reset -q --hard; git -C "$f" switch -q develop
+# Review on #1558, round 24: a lookup that fails with no records is a git error, never "nothing there". Each shim fails
+# one NUL-separated read and prints nothing; before the fix each of these forwards opened clean with a change missing.
+# ff_failing SHIM_BODY PR SHA: forward-fix.sh with a git that runs SHIM_BODY first. Sets out and rc.
+ff_failing() {
+  local shim
+  shim="$(mktemp -d)"
+  printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$1" "$(command -v git)" >"$shim/git"; chmod +x "$shim/git"
+  : >"$FAKE_GH_LOG"; out="$(cd "$f" && PATH="$shim:$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" forward "$2" release/2.5.0 "$3" release/2.6.0 2>&1)"; rc=$?
+  rm -rf "$shim"; git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" reset -q --hard; git -C "$f" switch -q develop
+}
+FAIL_LS_FILES='[[ " $* " == *" ls-files -z "* ]] && exit 1'
+FAIL_EXACT_LS_FILES='[[ " $* " == *" ls-files -z "* && "${*: -1}" != */ ]] && exit 1'
+FAIL_NOTES_LS_TREE='[[ " $* " == *" ls-tree -r -z --name-only origin/"* ]] && exit 1'
+ff_failing "$FAIL_LS_FILES" 36 "$NSHA"
+expect_eq "a failed read of what lies under a note fails the forward" "$rc" "1"
+expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-36-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no collision PR is opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+ff_failing "$FAIL_EXACT_LS_FILES" 37 "$ASHA"
+expect_eq "a failed read of a note's parent directory fails the forward" "$rc" "1"
+expect_eq "nothing is pushed for that one" "$(git -C "$fo" rev-parse --verify -q forward/pr-37-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+ff_failing "$FAIL_NOTES_LS_TREE" 38 "$NDSHA"
+expect_eq "a failed listing of the target's notes directory fails the forward" "$rc" "1"
+expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed without the target's notes" "$(git -C "$fo" rev-parse --verify -q forward/pr-38-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened without them" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
 
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
@@ -1582,6 +1611,29 @@ expect_eq "a forward that drops a changelog over a target directory and keeps th
   "$(ndecide forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
 expect_eq "a forward that brought the directory's file back waits" \
   "$(ndecide forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCDBACK" "$OCD" | cut -d: -f1)" "hold"
+# Review on #1558, round 24: an index lookup that fails with no records holds the forward. Read as "no entry", it let
+# the two forwards above that drop a file the original changes match the expected tree and merge.
+# ndecide_failing SHIM_BODY ARGS...: ndecide with a git that runs SHIM_BODY first.
+ndecide_failing() {
+  local shim body="$1" res
+  shift
+  shim="$(mktemp -d)"
+  printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$body" "$(command -v git)" >"$shim/git"; chmod +x "$shim/git"
+  res="$(fdbin="$shim:$fdbin" ndecide "$@")"
+  rm -rf "$shim"
+  printf '%s' "$res"
+}
+nref release/1.1.0 "$RC"
+expect_eq "a failed read of what lies under a note holds the forward" \
+  "$(ndecide_failing '[[ " $* " == *" ls-files -z "* ]] && exit 1' forward/pr-9-to-release-1.1.0 release/1.1.0 "$FCDROP" "$OC")" \
+  "hold: could not read the index under $CN"
+nref release/1.1.0 "$RA"
+expect_eq "a failed read of a note's parent directory holds the forward" \
+  "$(ndecide_failing '[[ " $* " == *" ls-files -z "* && "${*: -1}" != */ ]] && exit 1' forward/pr-10-to-release-1.1.0 release/1.1.0 "$FADROP" "$OA")" \
+  "hold: could not read the index at fastlane/release-notes/v1.0.0"
+nref release/1.1.0 "$RCD"
+expect_eq "a successful read with no retained entry still restores and merges" \
+  "$(ndecide_failing ':' forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
