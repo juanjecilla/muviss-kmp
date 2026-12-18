@@ -90,21 +90,76 @@ notes_version() {
 # on it. Logs to stderr, and records the skipped versions in SKIPPED_NOTES
 # (space separated) for the caller.
 SKIPPED_NOTES=""
+NOTES_RE='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
+
+# True when PATH is a release note or changelog of another version than WANT.
+is_other_version_note() { # PATH WANT
+  [[ "$1" =~ $NOTES_RE ]] || return 1
+  notes_version "$1"
+  [ -n "$NOTES_VERSION" ] && [ "$NOTES_VERSION" != "$2" ]
+}
+
+# True when the index has an entry (at any stage) named exactly PATH, not only
+# files under a directory PATH.
+index_has() { # PATH
+  local rec
+  while IFS= read -r -d '' rec; do
+    [ "$rec" = "$1" ] && return 0
+  done < <(git --literal-pathspecs ls-files -z -- "$1")
+  return 1
+}
+
+# Set by notes_collision: the index entry that putting a note back would drop.
+NOTES_COLLISION=""
+# True when putting PATH back to origin/TARGET's state would drop an index entry
+# that is not itself another version's note: a file the target has at PATH
+# replaces whatever the pick put under PATH/, and a file or directory the target
+# has at PATH replaces a file the pick put at one of its parent directories.
+# Such a forward needs a person (review on #1558, round 22). A path the target
+# lacks is only removed itself.
+notes_collision() { # TARGET PATH WANT
+  local target="$1" path="$2" want="$3" kind rec dir="$2"
+  kind="$(git cat-file -t "origin/$target:$path" 2>/dev/null || true)"
+  [ -n "$kind" ] || return 1
+  if [ "$kind" = blob ]; then
+    while IFS= read -r -d '' rec; do
+      is_other_version_note "$rec" "$want" && continue
+      NOTES_COLLISION="$rec"; return 0
+    done < <(git --literal-pathspecs ls-files -z -- "$path/")
+  fi
+  while [[ "$dir" == */* ]]; do
+    dir="${dir%/*}"
+    if index_has "$dir" && ! is_other_version_note "$dir" "$want"; then
+      NOTES_COLLISION="$dir"; return 0
+    fi
+  done
+  return 1
+}
+
+# Returns 2, with NOTES_COLLISION set, when a note cannot be put back without
+# dropping a change of the fix (notes_collision); 1 when a git command fails.
 skip_other_version_notes() {
-  local target="$1" sha="$2" path version want re='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
+  local target="$1" sha="$2" path version want
   want="${target#release/}"
+  NOTES_COLLISION=""
   [ "$target" = develop ] && return 0
   while IFS= read -r -d '' path; do
     [ -n "$path" ] || continue
-    [[ "$path" =~ $re ]] || continue
-    notes_version "$path"; version="$NOTES_VERSION"
-    [ -n "$version" ] || continue
-    [ "$version" = "$want" ] && continue
+    is_other_version_note "$path" "$want" || continue
+    version="$NOTES_VERSION"
+    if notes_collision "$target" "$path" "$want"; then
+      echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
+      return 2
+    fi
     if git cat-file -e "origin/$target:$path" 2>/dev/null; then
       git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
       git --literal-pathspecs add -- "$path" || return 1
     else
-      git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
+      # Only an entry at PATH itself: where the pick made PATH a directory, its
+      # files are not notes (or are listed on their own) and stay.
+      if index_has "$path"; then
+        git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
+      fi
     fi
     if [[ " $SKIPPED_NOTES " != *" $version "* ]]; then
       echo "skipped v$version notes for $target" >&2
@@ -209,7 +264,7 @@ fix_present() {
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
-  local existing body title status="clean" flags notes="" skipped_line=""
+  local existing body title status="clean" flags notes="" skipped_line="" skip_rc=0 collision="" picked_clean=""
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=""
 
@@ -246,18 +301,27 @@ forward() {
   # shellcheck disable=SC2086
   if git cherry-pick $flags "$sha" >/dev/null 2>&1; then
     # A notes file added by a clean pick (a new locale, say) must not reach a
-    # line of another version either: amend it away.
-    skip_other_version_notes "$target" "$sha"
-    if [ -n "$SKIPPED_NOTES" ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
-      git commit -q --amend --no-edit --allow-empty
+    # line of another version either: amend it away. A note that cannot be put
+    # back without dropping a change of the fix leaves the forward to a person.
+    skip_other_version_notes "$target" "$sha" || skip_rc=$?
+    if [ "$skip_rc" = 0 ]; then
+      if [ -n "$SKIPPED_NOTES" ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
+        git commit -q --amend --no-edit --allow-empty
+      fi
+    else
+      collision="$NOTES_COLLISION" picked_clean=yes
+      git reset -q --hard "origin/$target"
+      git commit -q --allow-empty -m "chore(release): forward #$pr to $target needs a person" \
+        -m "The release notes of another version cannot be left out of $target without dropping a change of $sha. Resolve it on this branch."
+      status="conflict"
     fi
-  elif skip_other_version_notes "$target" "$sha" && [ -z "$(git ls-files -u)" ] \
+  elif { skip_other_version_notes "$target" "$sha" || skip_rc=$?; [ "$skip_rc" = 0 ]; } && [ -z "$(git ls-files -u)" ] \
     && ! git diff --cached --quiet && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
     # The only conflicts were release notes, now settled above: the pick went on.
     :
-  elif resolve_release_notes && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
+  elif [ "$skip_rc" != 2 ] && resolve_release_notes && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
     notes="yes"
-  elif [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
+  elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
     # Nothing conflicts and nothing changed: the target already has the fix
     # (it also landed there some other way), or the only change was another
     # version's release notes. A PR would be empty, and on a release branch it
@@ -270,6 +334,7 @@ forward() {
     fi
     return 0
   else
+    [ "$skip_rc" != 2 ] || collision="$NOTES_COLLISION"
     git cherry-pick --abort >/dev/null 2>&1 || true
     git commit -q --allow-empty -m "chore(release): forward #$pr to $target needs a person" \
       -m "The cherry-pick of $sha does not apply cleanly to $target. Resolve it on this branch."
@@ -305,11 +370,20 @@ forward() {
     body="$body
 
 **Release notes.** Left out: the notes of ${skipped_line%, }, which belong to their own release line, not to \`$target\`."
-    if [ "$status" = "conflict" ]; then
+    if [ "$status" = "conflict" ] && [ -z "$collision" ]; then
       body="$body When you resolve the conflict below, leave them out too: after the cherry-pick, restore those notes to \`$target\`'s state (or remove them where \`$target\` has none) before pushing."
     fi
   fi
-  if [ "$status" = "conflict" ]; then
+  if [ -n "$collision" ]; then
+    body="$body
+
+**Release notes in the way.** Putting another version's notes back to \`$target\`'s state would drop \`$collision\`, which the fix changes, so nothing was forwarded automatically. Decide by hand which of the two \`$target\` keeps."
+  fi
+  if [ "$status" = "conflict" ] && [ "$picked_clean" = yes ]; then
+    body="$body
+
+**Needs a person.** The cherry-pick of \`$sha\` applies to \`$target\`, but the notes above are in the way, so this PR is empty on purpose. Resolve it on \`$branch\` (cherry-pick \`$sha\`, settle those paths, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+  elif [ "$status" = "conflict" ]; then
     body="$body
 
 **Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`, so this PR is empty on purpose. Resolve it on \`$branch\` (cherry-pick \`$sha\`, fix the conflicts, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."

@@ -29,7 +29,9 @@
 #     merge (the cherry-pick) and forward-fix.sh's release-notes rules, gives
 #     exactly the commit's tree. Those rules (#1209): a release note of another
 #     version than the target line's is the parent's, and so is a conflict on it;
-#     a note the target deleted takes the picked side. Anything else that
+#     a note the target deleted takes the picked side. A note that cannot be put
+#     back without dropping a path the original changes (a file at a path the
+#     original made a directory, or the reverse) waits. Anything else that
 #     conflicts, a person's edit, an extra commit, and a note kept or dropped
 #     against those rules all fail that: the PR is then new code and waits for a
 #     person.
@@ -103,6 +105,43 @@ take_from() { # REV PATH
   fi
 }
 
+# True when the temporary index has an entry named exactly PATH, not only files
+# under a directory PATH.
+index_has() { # PATH
+  local rec
+  while IFS= read -r -d '' rec; do
+    [ "$rec" = "$1" ] && return 0
+  done < <(index_git --literal-pathspecs ls-files -z -- "$1")
+  return 1
+}
+
+# forward-fix.sh's notes_collision, on the temporary index: true (WHY set) when
+# putting PATH back as REV has it would drop an entry that is not another
+# version's note. A file REV has at PATH replaces what the merge put under PATH/,
+# and a file or directory there replaces a file the merge put at a parent
+# directory. forward-fix.sh leaves such a forward to a person, so it is held
+# (review on #1558, round 22).
+notes_collision() { # REV PATH WANT
+  local kind rec dir="$2"
+  kind="$(git cat-file -t "$1:$2" 2>/dev/null || true)"
+  [ -n "$kind" ] || return 1
+  if [ "$kind" = blob ]; then
+    while IFS= read -r -d '' rec; do
+      is_other_version_note "$rec" "$3" && continue
+      WHY="putting back another version's note $2 would drop $rec, which the original changes"
+      return 0
+    done < <(index_git --literal-pathspecs ls-files -z -- "$2/")
+  fi
+  while [[ "$dir" == */* ]]; do
+    dir="${dir%/*}"
+    if index_has "$dir" && ! is_other_version_note "$dir" "$3"; then
+      WHY="putting back another version's note $2 would drop $dir, which the original changes"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Builds, in a temporary index, the tree forward-fix.sh commits for PICK onto
 # PARENT (the forward commit's parent, the target as it was when forwarded).
 build_expected() { # PARENT BASE PICK WANT
@@ -120,6 +159,7 @@ build_expected() { # PARENT BASE PICK WANT
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     if is_other_version_note "$path" "$want"; then
+      ! notes_collision "$parent" "$path" "$want" || return 1
       take_from "$parent" "$path" || { WHY="could not restore $path"; return 1; }
     elif is_release_notes_glob "$path" && ! git cat-file -e "$parent:$path" 2>/dev/null \
       && git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$pick:$path" 2>/dev/null; then
@@ -135,6 +175,7 @@ build_expected() { # PARENT BASE PICK WANT
   # as forward-fix.sh reads them: a quoted name is C-quoted in a line list (review on #1558, round 17).
   while IFS= read -r -d '' p; do
     is_other_version_note "$p" "$want" || continue
+    ! notes_collision "$parent" "$p" "$want" || return 1
     take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
   done < <({ git ls-tree -r -z --name-only "$tree"; git ls-tree -r -z --name-only "$parent"; } | sort -zu)
 
