@@ -627,6 +627,13 @@ module ReleaseApproval
       # The final read is of the same head and base: its mergeability decides a pending one. A confirmed conflict is a
       # refusal; one still pending withholds the approval without refusing, so nothing is dismissed for it (review on
       # #1558, round 23).
+      # The mergeability read last is of the base on the final read. A caller that passed no expected base has no guard
+      # above, so the final base is compared with the one judged on the first read: a pending result is resolved only
+      # on the judged head, base commit and base branch (review on #1558, round 24).
+      if pending && (after.dig("base", "sha") != pr.dig("base", "sha") || after.dig("base", "ref") != pr.dig("base", "ref"))
+        warn "stale target: the base moved to #{after.dig('base', 'ref')} at #{after.dig('base', 'sha')} during the judgement; its mergeability was not read on the judged base"
+        return :stale
+      end
       if pending
         case after["mergeable"]
         when true then reasons = []
@@ -760,15 +767,27 @@ module ReleaseApproval
       tag_commit(head.delete_prefix("back-merge/")) == sha
     end
 
-    # The commit a tag names, or nil when the tag does not exist. matching-refs is a prefix match, so the exact ref is picked.
+    # How many tag objects tag_commit follows before it gives up: git objects cannot form a cycle, so only a broken answer
+    # reaches it, and that fails the judgement rather than read as "no tag".
+    TAG_PEEL_LIMIT = 10
+
+    # The commit a tag names, or nil when the tag does not exist or names no commit. matching-refs is a prefix match, so
+    # the exact ref is picked. An annotated tag is followed through every tag object it points at until a commit, as
+    # back-merge.sh's `^{commit}` does: one level only would give the inner tag's SHA, so the two workflows would disagree
+    # on who owns the PR (review on #1558, round 24). A tag on a tree or blob names no commit, as `^{commit}` fails.
     def tag_commit(tag)
       ref = api("repos/#{@repo}/git/matching-refs/tags/#{tag}").find { |candidate| candidate["ref"] == "refs/tags/#{tag}" }
       return nil unless ref
 
       object = ref.fetch("object")
-      return object.fetch("sha") if object["type"] == "commit"
-
-      api("repos/#{@repo}/git/tags/#{object.fetch('sha')}").dig("object", "sha")
+      TAG_PEEL_LIMIT.times do
+        case object["type"]
+        when "commit" then return object.fetch("sha")
+        when "tag" then object = api("repos/#{@repo}/git/tags/#{object.fetch('sha')}").fetch("object")
+        else return nil
+        end
+      end
+      raise "the tag #{tag} is nested more than #{TAG_PEEL_LIMIT} levels deep"
     end
 
     private

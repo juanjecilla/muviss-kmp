@@ -512,8 +512,9 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal ["the forward is not the same change as #1534"], forward_reasons(forward(mergeable: nil), fwd: different)
   end
 
-  # check on a back-merge whose first read has mergeable FIRST and whose final read has FINAL (and HEAD_AFTER as its head).
-  def check_with_mergeability(first, final, head_after: HEAD)
+  # check on a back-merge whose first read has mergeable FIRST and whose final read has FINAL (and HEAD_AFTER as its head,
+  # BASE_AFTER as its base commit and REF_AFTER as its base branch). WITH_BASE false calls check without the expected base.
+  def check_with_mergeability(first, final, head_after: HEAD, base_after: BASE_SHA, ref_after: "develop", with_base: true)
     answers = back_merge_answers(live_files: [], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"])
     answers["repos/#{REPO}/git/matching-refs/tags/v1.8.0"] = []
     gh = FakeGh.new(answers)
@@ -522,7 +523,10 @@ class ReleaseApprovalTest < Minitest::Test
       if args.last == "repos/#{REPO}/pulls/7"
         reads += 1
         pr = back_merge_pr_json.merge("mergeable" => reads > 1 ? final : first)
-        pr = pr.merge("head" => pr["head"].merge("sha" => head_after)) if reads > 1
+        if reads > 1
+          pr = pr.merge("head" => pr["head"].merge("sha" => head_after),
+                        "base" => pr["base"].merge("sha" => base_after, "ref" => ref_after))
+        end
         return JSON.generate(pr)
       end
       gh.call(args)
@@ -530,7 +534,8 @@ class ReleaseApprovalTest < Minitest::Test
     ENV["RELEASE_APP_SLUG"] = APP
     result = nil
     _out, err = capture_io do
-      result = ReleaseApproval::Cli.new(repo: REPO, runner: runner).check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA)
+      cli = ReleaseApproval::Cli.new(repo: REPO, runner: runner)
+      result = with_base ? cli.check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA) : cli.check("7", HEAD)
     end
     [result, err]
   ensure
@@ -557,6 +562,20 @@ class ReleaseApprovalTest < Minitest::Test
   def test_a_pending_mergeability_with_a_head_that_moved_is_stale
     result, _err = check_with_mergeability(nil, true, head_after: OLD)
     assert_equal :stale, result
+  end
+
+  # Review on #1558, round 24: without the expected base, a pending mergeability is still resolved only on the base the
+  # first read judged. A clean answer for another base commit or branch is :stale, never an approval of the judged one.
+  def test_a_pending_mergeability_without_the_expected_base_is_stale_when_the_base_moved
+    result, err = check_with_mergeability(nil, true, base_after: "e" * 40, with_base: false)
+    assert_equal :stale, result, err
+    result, err = check_with_mergeability(nil, true, ref_after: "release/9.9.9", with_base: false)
+    assert_equal :stale, result, err
+  end
+
+  def test_a_pending_mergeability_without_the_expected_base_resolves_on_the_same_base
+    result, err = check_with_mergeability(nil, true, with_base: false)
+    assert_equal true, result, err
   end
 
   def test_a_draft_back_merge_is_refused
@@ -1924,10 +1943,12 @@ class BackMergeOwnershipTest < Minitest::Test
   class Gh
     attr_reader :writes
 
-    def initialize(pr:, matching: [], tag_object: nil, reviews: [])
+    # tag_object answers every tag read; tag_objects answers by the tag object's SHA (a nested tag, review on #1558, round 24).
+    def initialize(pr:, matching: [], tag_object: nil, tag_objects: {}, reviews: [])
       @pr = pr
       @matching = matching
       @tag_object = tag_object
+      @tag_objects = tag_objects
       @reviews = reviews
       @writes = []
     end
@@ -1937,7 +1958,7 @@ class BackMergeOwnershipTest < Minitest::Test
       return (@writes << args) && "{}" if args.include?("-X") || args.include?("--method")
       return JSON.generate(@pr) if path.match?(%r{/pulls/\d+\z})
       return JSON.generate(@matching) if path.include?("/git/matching-refs/")
-      return JSON.generate(@tag_object) if path.include?("/git/tags/")
+      return JSON.generate(@tag_objects.fetch(path.split("/").last) { @tag_object }) if path.include?("/git/tags/")
       return JSON.generate([@reviews]) if path.end_with?("/reviews")
 
       raise "no answer for #{path}"
@@ -2083,8 +2104,45 @@ class BackMergeOwnershipTest < Minitest::Test
   end
 
   def test_an_annotated_tag_is_followed_to_the_commit_it_names
-    gh = Gh.new(pr: pr, matching: tag_at(("t" * 40), type: "tag"), tag_object: { "object" => { "sha" => HEAD } })
+    gh = Gh.new(pr: pr, matching: tag_at(("t" * 40), type: "tag"), tag_object: { "object" => { "type" => "commit", "sha" => HEAD } })
     with_slug { assert cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  # Review on #1558, round 24: a tag of a tag is peeled to its commit, as back-merge.sh's `^{commit}` peels it, by the
+  # ownership check and by the missing-slug cleanup alike. One level only gave the inner tag's SHA, so the PR looked
+  # unowned here and owned to the back-merge workflow.
+  OUTER = ("1" * 40).freeze
+  INNER = ("2" * 40).freeze
+  NESTED = { OUTER => { "object" => { "type" => "tag", "sha" => INNER } },
+             INNER => { "object" => { "type" => "commit", "sha" => HEAD } } }.freeze
+
+  def test_a_tag_of_a_tag_is_peeled_to_its_commit
+    gh = Gh.new(pr: pr, matching: tag_at(OUTER, type: "tag"), tag_objects: NESTED)
+    with_slug { assert cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_without_the_slug_the_cleanup_peels_a_tag_of_a_tag_too
+    approval = { "id" => 1, "user" => { "login" => APPROVER }, "state" => "APPROVED", "commit_id" => HEAD, "body" => "" }
+    gh = Gh.new(pr: pr, matching: tag_at(OUTER, type: "tag"), tag_objects: NESTED, reviews: [approval])
+    dismissed = with_slug(nil) do
+      cli(gh).dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: BASE_SHA, judged_ref: "develop",
+                                   refused: true)
+    end
+    assert_equal [], dismissed
+    assert_empty gh.writes
+  end
+
+  def test_a_tag_that_names_no_commit_leaves_the_pr_to_the_judge
+    tree = { OUTER => { "object" => { "type" => "tree", "sha" => HEAD } } }
+    gh = Gh.new(pr: pr, matching: tag_at(OUTER, type: "tag"), tag_objects: tree)
+    with_slug { refute cli(gh).owned_pr?(7, HEAD) }
+  end
+
+  def test_a_tag_chain_that_never_reaches_a_commit_fails_the_read
+    loop_tag = { OUTER => { "object" => { "type" => "tag", "sha" => OUTER } } }
+    gh = Gh.new(pr: pr, matching: tag_at(OUTER, type: "tag"), tag_objects: loop_tag)
+    error = assert_raises(RuntimeError) { with_slug { cli(gh).owned_pr?(7, HEAD) } }
+    assert_includes error.message, "nested more than"
   end
 
   def test_a_tag_on_another_commit_leaves_the_pr_to_the_judge
@@ -2454,6 +2512,12 @@ class ApproverRetargetOrderTest < Minitest::Test
     branch = text[pending..][/\A.*?continue/m]
     refute_includes branch, "dismiss", "a pending mergeability dismisses nothing"
     assert_includes branch, "Rerun its checks to have it judged again."
+    # Review on #1558, round 24: the clean sweep before the judgement may already have removed an approval, so the summary
+    # says only the pending verdict withdrew nothing, and names that earlier cleanup.
+    refute_includes branch, "no approval was withdrawn for it"
+    assert_includes branch, "The pending verdict withdrew no approval; the cleanup before judging"
+    sweep = text.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean', pending) or flunk "no clean sweep before the judgement"
+    assert sweep < text.index("release_approval.rb check"), "the clean sweep runs before the judgement"
   end
 
   # Exit 2 from the judge (a failed empty-forward notice, an API error) prints the rule's reason before the cleanup, so a
