@@ -660,6 +660,10 @@ refusal, unless the judged commit was refused on its own: the run succeeds, appr
 nothing, dismisses clean (an approval on a head that came back is kept), and the run
 for the new head judges it. A judgement
 that could not be made (an API error) fails the job and approves nothing.
+GitHub computes whether a PR merges cleanly in the background. When a back-merge or a forward
+passes everything else, its mergeability is taken from the judge's final read of the same head and base: a clean answer
+approves, a conflict refuses. One still not computed then (exit 6) is not a refusal: nothing is approved and nothing is
+dismissed for it, and the job summary says to rerun the PR's checks to have it judged again.
 
 A back-merge is judged on what its merge would introduce, not on its history:
 a back-merge that a person resolved by merging `develop` in is approvable when
@@ -723,7 +727,10 @@ dismissal reads the PR's ownership again on its own live read and leaves a back-
 so a retarget away from `develop` and back between the `owned` read and the cleanup does not remove that workflow's approval.
 A release, hotfix or back-merge head on a base this rule does not judge (a back-merge retargeted from `develop` to `main`, say)
 is not judged, but it gets the same clean dismissal first, so an approval judged against its old base does not stay standing.
-The approve step reads both again right before it submits (`release_approval.rb still`).
+The approve step reads both again right before it submits (`release_approval.rb still`). When this head already has a
+standing approval for that target, the step reads the target again after it reads the saved review, before it reports the
+approval as current: a base that moved meanwhile goes through the same cleanup and summary as above, and nothing is approved
+in place of a dismissed approval in that run.
 
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
 and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
