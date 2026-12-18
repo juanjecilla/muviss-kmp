@@ -99,14 +99,26 @@ is_other_version_note() { # PATH WANT
   [ -n "$NOTES_VERSION" ] && [ "$NOTES_VERSION" != "$2" ]
 }
 
-# True when the index has an entry (at any stage) named exactly PATH, not only
-# files under a directory PATH.
+# Writes git's NUL-separated output for ARGS into the file LIST, and fails when
+# git does: a failed read must not look like an empty one (review on #1558,
+# round 24). A command substitution would drop the NULs, so it goes to a file.
+git_list() { # LIST ARGS...
+  local list="$1"
+  shift
+  git "$@" >"$list"
+}
+
+# 0 when the index has an entry (at any stage) named exactly PATH, not only
+# files under a directory PATH; 1 when it has none; 2 when it cannot be read.
 index_has() { # PATH
-  local rec
+  local rec list rc=1
+  list="$(mktemp)" || return 2
+  if ! git_list "$list" --literal-pathspecs ls-files -z -- "$1"; then rm -f "$list"; return 2; fi
   while IFS= read -r -d '' rec; do
-    [ "$rec" = "$1" ] && return 0
-  done < <(git --literal-pathspecs ls-files -z -- "$1")
-  return 1
+    [ "$rec" = "$1" ] && { rc=0; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
 }
 
 # Set by notes_collision: the index entry that putting a note back would drop.
@@ -116,20 +128,30 @@ NOTES_COLLISION=""
 # replaces whatever the pick put under PATH/, and a file or directory the target
 # has at PATH replaces a file the pick put at one of its parent directories.
 # Such a forward needs a person (review on #1558, round 22). A path the target
-# lacks is only removed itself.
+# lacks is only removed itself. Returns 2 when the index cannot be read: that is
+# a git error, not a collision, and no PR is opened for it (review on #1558,
+# round 24).
 notes_collision() { # TARGET PATH WANT
-  local target="$1" path="$2" want="$3" kind rec dir="$2"
+  local target="$1" path="$2" want="$3" kind rec dir="$2" list has
+  NOTES_COLLISION=""
   kind="$(git cat-file -t "origin/$target:$path" 2>/dev/null || true)"
   [ -n "$kind" ] || return 1
   if [ "$kind" = blob ]; then
+    list="$(mktemp)" || return 2
+    if ! git_list "$list" --literal-pathspecs ls-files -z -- "$path/"; then rm -f "$list"; return 2; fi
     while IFS= read -r -d '' rec; do
       is_other_version_note "$rec" "$want" && continue
-      NOTES_COLLISION="$rec"; return 0
-    done < <(git --literal-pathspecs ls-files -z -- "$path/")
+      NOTES_COLLISION="$rec"; break
+    done <"$list"
+    rm -f "$list"
+    [ -z "$NOTES_COLLISION" ] || return 0
   fi
   while [[ "$dir" == */* ]]; do
     dir="${dir%/*}"
-    if index_has "$dir" && ! is_other_version_note "$dir" "$want"; then
+    has=0
+    index_has "$dir" || has=$?
+    [ "$has" != 2 ] || return 2
+    if [ "$has" = 0 ] && ! is_other_version_note "$dir" "$want"; then
       NOTES_COLLISION="$dir"; return 0
     fi
   done
@@ -141,23 +163,33 @@ notes_collision() { # TARGET PATH WANT
 # one at a time. A clean pick cannot keep a file under PATH/ beside a file at PATH,
 # so every other file the target has there is one the fix deletes: a recursive
 # checkout would undo that deletion (review on #1558, round 23). forward-approve.sh's
-# take_from builds the same tree.
+# take_from builds the same tree. The target's listing is read, and its status
+# checked, before anything is removed: a listing that failed must not read as a
+# directory with no notes (review on #1558, round 24).
 restore_note_dir() { # TARGET PATH WANT
-  local target="$1" path="$2" want="$3" rec
-  if index_has "$path"; then
-    git --literal-pathspecs rm -q -f -- "$path" || return 1
+  local target="$1" path="$2" want="$3" rec list has=0 rc=0
+  list="$(mktemp)" || return 1
+  if ! git_list "$list" --literal-pathspecs ls-tree -r -z --name-only "origin/$target" -- "$path/"; then
+    rm -f "$list"; return 1
+  fi
+  index_has "$path" || has=$?
+  if [ "$has" = 2 ]; then rm -f "$list"; return 1; fi
+  if [ "$has" = 0 ]; then
+    git --literal-pathspecs rm -q -f -- "$path" || { rm -f "$list"; return 1; }
   fi
   while IFS= read -r -d '' rec; do
     is_other_version_note "$rec" "$want" || continue
-    git --literal-pathspecs checkout -q "origin/$target" -- "$rec" || return 1
-    git --literal-pathspecs add -- "$rec" || return 1
-  done < <(git --literal-pathspecs ls-tree -r -z --name-only "origin/$target" -- "$path/")
+    git --literal-pathspecs checkout -q "origin/$target" -- "$rec" || { rc=1; break; }
+    git --literal-pathspecs add -- "$rec" || { rc=1; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
 }
 
 # Returns 2, with NOTES_COLLISION set, when a note cannot be put back without
 # dropping a change of the fix (notes_collision); 1 when a git command fails.
 skip_other_version_notes() {
-  local target="$1" sha="$2" path version want
+  local target="$1" sha="$2" path version want collided has
   want="${target#release/}"
   NOTES_COLLISION=""
   [ "$target" = develop ] && return 0
@@ -165,10 +197,15 @@ skip_other_version_notes() {
     [ -n "$path" ] || continue
     is_other_version_note "$path" "$want" || continue
     version="$NOTES_VERSION"
-    if notes_collision "$target" "$path" "$want"; then
-      echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
-      return 2
-    fi
+    collided=0
+    notes_collision "$target" "$path" "$want" || collided=$?
+    case "$collided" in
+      0)
+        echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
+        return 2 ;;
+      1) ;;
+      *) return 1 ;;
+    esac
     if [ "$(git cat-file -t "origin/$target:$path" 2>/dev/null || true)" = tree ]; then
       restore_note_dir "$target" "$path" "$want" || return 1
     elif git cat-file -e "origin/$target:$path" 2>/dev/null; then
@@ -177,7 +214,10 @@ skip_other_version_notes() {
     else
       # Only an entry at PATH itself: where the pick made PATH a directory, its
       # files are not notes (or are listed on their own) and stay.
-      if index_has "$path"; then
+      has=0
+      index_has "$path" || has=$?
+      [ "$has" != 2 ] || return 1
+      if [ "$has" = 0 ]; then
         git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
       fi
     fi

@@ -663,7 +663,9 @@ that could not be made (an API error) fails the job and approves nothing.
 GitHub computes whether a PR merges cleanly in the background. When a back-merge or a forward
 passes everything else, its mergeability is taken from the judge's final read of the same head and base: a clean answer
 approves, a conflict refuses. One still not computed then (exit 6) is not a refusal: nothing is approved and nothing is
-dismissed for it, and the job summary says to rerun the PR's checks to have it judged again.
+dismissed because of it, and the job summary says to rerun the PR's checks to have it judged again. The clean dismissal
+every judged PR gets before the judgement still runs, so an approval the live target does not stand behind (one for
+another head or base, or one with no base marker) may already be gone by then.
 
 A back-merge is judged on what its merge would introduce, not on its history:
 a back-merge that a person resolved by merging `develop` in is approvable when
