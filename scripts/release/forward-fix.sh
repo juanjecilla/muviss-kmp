@@ -121,6 +121,19 @@ index_has() { # PATH
   return "$rc"
 }
 
+# Prints the type of origin/TARGET's entry at PATH as its tree lists it (blob,
+# tree, or commit for a gitlink), nothing when it has none, and fails when the
+# tree cannot be read. Read from the tree, not from the object: a gitlink's commit
+# is not in this repository, and `cat-file` read it as no entry, so the collision
+# check was skipped and the gitlink dropped (review on #1558, round 25).
+note_entry_type() { # TARGET PATH
+  local entry kind
+  entry="$(git ls-tree "origin/$1" -- "$2")" || return 1
+  [ -n "$entry" ] || return 0
+  read -r _ kind _ <<<"$entry"
+  printf '%s\n' "$kind"
+}
+
 # Set by notes_collision: the index entry that putting a note back would drop.
 NOTES_COLLISION=""
 # True when putting PATH back to origin/TARGET's state would drop an index entry
@@ -134,9 +147,11 @@ NOTES_COLLISION=""
 notes_collision() { # TARGET PATH WANT
   local target="$1" path="$2" want="$3" kind rec dir="$2" list has
   NOTES_COLLISION=""
-  kind="$(git cat-file -t "origin/$target:$path" 2>/dev/null || true)"
+  # A gitlink at PATH replaces what the pick put under PATH/ as a file does
+  # (note_entry_type, review on #1558, round 25).
+  kind="$(note_entry_type "$target" "$path")" || return 2
   [ -n "$kind" ] || return 1
-  if [ "$kind" = blob ]; then
+  if [ "$kind" != tree ]; then
     list="$(mktemp)" || return 2
     if ! git_list "$list" --literal-pathspecs ls-files -z -- "$path/"; then rm -f "$list"; return 2; fi
     while IFS= read -r -d '' rec; do
@@ -189,7 +204,7 @@ restore_note_dir() { # TARGET PATH WANT
 # Returns 2, with NOTES_COLLISION set, when a note cannot be put back without
 # dropping a change of the fix (notes_collision); 1 when a git command fails.
 skip_other_version_notes() {
-  local target="$1" sha="$2" path version want collided has
+  local target="$1" sha="$2" path version want collided has kind
   want="${target#release/}"
   NOTES_COLLISION=""
   [ "$target" = develop ] && return 0
@@ -206,9 +221,10 @@ skip_other_version_notes() {
       1) ;;
       *) return 1 ;;
     esac
-    if [ "$(git cat-file -t "origin/$target:$path" 2>/dev/null || true)" = tree ]; then
+    kind="$(note_entry_type "$target" "$path")" || return 1
+    if [ "$kind" = tree ]; then
       restore_note_dir "$target" "$path" "$want" || return 1
-    elif git cat-file -e "origin/$target:$path" 2>/dev/null; then
+    elif [ -n "$kind" ]; then
       git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
       git --literal-pathspecs add -- "$path" || return 1
     else

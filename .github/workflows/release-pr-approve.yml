@@ -194,13 +194,16 @@ jobs:
             if [ "$status" -gt 1 ]; then
               # The reason goes out before the cleanup, so a dismissal that fails cannot hide it. The rule's stderr names a
               # failed empty-forward notice or the error class only, never a URL or a response body (review on #1558, round 15).
+              # The cleanup is clean, not a refusal: no verdict was reached, so an approval that still stands behind the live
+              # target is kept and only one for another head or base goes. The job still fails. Only a policy refusal
+              # (status 1) withdraws the approval on the judged target (review on #1558, round 25).
               echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
               sed 's/^/  /' refusals.txt
               {
                 echo "- #$number: could not be judged (exit $status); nothing was approved:"
                 sed 's/^/  - /' refusals.txt
               } >> "$GITHUB_STEP_SUMMARY"
-              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
               exit 1
             fi
             {

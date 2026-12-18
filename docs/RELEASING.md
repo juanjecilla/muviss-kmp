@@ -659,10 +659,16 @@ summary. A head that moved during the judgement is a stale target (exit 5), not 
 refusal, unless the judged commit was refused on its own: the run succeeds, approves
 nothing, dismisses clean (an approval on a head that came back is kept), and the run
 for the new head judges it. A judgement
-that could not be made (an API error) fails the job and approves nothing.
-GitHub computes whether a PR merges cleanly in the background. When a back-merge or a forward
-passes everything else, its mergeability is taken from the judge's final read of the same head and base: a clean answer
-approves, a conflict refuses. One still not computed then (exit 6) is not a refusal: nothing is approved and nothing is
+that could not be made (an API error) fails the job and approves nothing. It is not a
+refusal either: its cleanup is the clean one, so an approval that still stands behind the
+live head and base is kept, and only an approval for another head or base is dismissed.
+Only a refusal (exit 1) withdraws the approval on the judged head.
+GitHub computes whether a PR merges cleanly in the background. The judge's first read of a back-merge or a forward
+usually has the answer, and then that answer stands: a clean answer can approve, a conflict refuses, and the final read's
+mergeability is not consulted, so a final read that reports it unknown does not give exit 6. The final read decides only
+when the first read reported mergeability as not computed yet and no other rule refused the PR: then a clean answer on
+the final read of the same head and base approves, and a conflict refuses. One still not computed then (exit 6) is not a
+refusal: nothing is approved and nothing is
 dismissed because of it, and the job summary says to rerun the PR's checks to have it judged again. The clean dismissal
 every judged PR gets before the judgement still runs, so an approval the live target does not stand behind (one for
 another head or base, or one with no base marker) may already be gone by then.
@@ -1425,6 +1431,14 @@ approver on that PR (the strict rule, unchanged). In practice:
 - **An approval from another maintainer does not count, and it blocks the forward while
   it stands.** The rule requires that no other approver is on the PR, so a maintainer's
   approval must be dismissed for the owner's to count.
+- **Before merging, confirm that no approval other than the owner's still stands on the
+  forward, including one from either automation workflow** (the forward auto-approval or
+  the release PR approval). An approval the approver App gave the forward's earlier,
+  automatic head is not always dismissed by the push of the resolution: if the forward
+  merges before the cleanup for its new head runs, that approval stays and counts as
+  another approver, so the release PR's judge refuses the commit even though the owner is
+  the only person who approved the resolution. If one stands, have a maintainer who may
+  dismiss reviews dismiss it, then merge.
 - Until the forward meets this rule, the release PR's judge refuses the commit it
   brought in, and a person judges that commit there.
 

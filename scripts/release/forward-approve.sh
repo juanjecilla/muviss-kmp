@@ -128,17 +128,23 @@ index_has() { # PATH
 
 # forward-fix.sh's notes_collision, on the temporary index: true (WHY set) when
 # putting PATH back as REV has it would drop an entry that is not another
-# version's note. A file REV has at PATH replaces what the merge put under PATH/,
+# version's note. A file (or gitlink) REV has at PATH replaces what the merge put under PATH/,
 # and a file or directory there replaces a file the merge put at a parent
 # directory. forward-fix.sh leaves such a forward to a person, so it is held
 # (review on #1558, round 22). An index that cannot be read holds the forward
 # too (WHY says so): nothing is known about what putting PATH back would drop
 # (review on #1558, round 24).
 notes_collision() { # REV PATH WANT
-  local kind rec dir="$2" list has dropped=""
-  kind="$(git cat-file -t "$1:$2" 2>/dev/null || true)"
-  [ -n "$kind" ] || return 1
-  if [ "$kind" = blob ]; then
+  local entry kind rec dir="$2" list has dropped=""
+  # The entry's type is read from the tree, not from the object it names: a
+  # gitlink (mode 160000) names a commit this repository does not have, so
+  # `cat-file -t` fails on it and the check used to be skipped. Every entry that
+  # is not a directory replaces what the merge put under PATH/, a gitlink as a
+  # file does (review on #1558, round 25). A failed read holds the forward.
+  entry="$(git ls-tree "$1" -- "$2")" || { WHY="could not read $2 in $1"; return 0; }
+  [ -n "$entry" ] || return 1
+  read -r _ kind _ <<<"$entry"
+  if [ "$kind" != tree ]; then
     list="$(mktemp)" || { WHY="could not read the index under $2"; return 0; }
     if ! index_list "$list" "$2/"; then
       rm -f "$list"
