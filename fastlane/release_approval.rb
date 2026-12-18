@@ -19,6 +19,9 @@
 #     exit 3: not judged (the back-merge workflow owns the PR); exit 5: stale target, the base, or the head with no policy
 #       reason against the judged commit, moved before or during the judgement, so nothing is refused (the caller
 #       dismisses clean, not as a refusal; the run for the new head judges it).
+#     exit 6: pending, GitHub had still not computed whether the PR merges cleanly on the final read of the same target,
+#       and nothing else refused it: nothing is approved or refused (the caller dismisses nothing for it; a rerun of the
+#       PR's checks judges it again).
 #
 # Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
@@ -63,6 +66,10 @@ module ReleaseApproval
   # refused rather than judged on its first 300 files.
   COMPARE_FILE_CAP = 300
   INCOMPLETE_LISTING = "the change lists #{COMPARE_FILE_CAP} files or more, so it cannot be judged whole".freeze
+  # GitHub has not computed whether the PR merges cleanly. Never a policy refusal on its own: the back-merge and forward
+  # rules return it only when nothing else refuses the PR, and the CLI resolves it with its final read of the same
+  # target, or withholds the approval without refusing (Cli#check, review on #1558, round 23).
+  PENDING_MERGEABILITY = "mergeability is not known yet".freeze
   # The notes paths of each version, as forward-fix.sh's notes_version reads them (the capture is the version).
   NOTES_VERSION = [
     %r{\Afastlane/release-notes/v([^/]+)/},
@@ -369,7 +376,6 @@ module ReleaseApproval
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
     return ["the PR is a draft"] if pr[:draft]
     return ["the PR conflicts with develop"] if pr[:mergeable] == false
-    return ["mergeability is not known yet"] if pr[:mergeable].nil?
     return ["the back-merge changes no files"] if pr[:files].empty?
     return [INCOMPLETE_LISTING] if pr[:incomplete]
 
@@ -379,7 +385,8 @@ module ReleaseApproval
     reasons << "the back-merge changes #{other.first}, which is not release notes for #{version}" unless other.empty?
     reason = checks_green?(checks)
     reasons << reason if reason
-    reasons
+    # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
+    reasons.empty? && pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : reasons
   end
 
   # Forward PRs: head forward/pr-N-to-TARGET, into develop or release/X.Y.Z, opened by the release App. Approvable when
@@ -434,7 +441,6 @@ module ReleaseApproval
     missing = pr[:files].reject { |path| shown.include?(path.b) }
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
     return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
-    return ["mergeability is not known yet"] if pr[:mergeable].nil?
     return ["original ##{match[1]} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
     return ["original ##{match[1]} was opened by a bot, not a person"] if original[:bot]
     # A fix that merged without an owner or CodeRabbit approval is held for a person by forward-approve.sh; the App's
@@ -448,7 +454,10 @@ module ReleaseApproval
     return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_change)
 
     reason = checks_green?(checks)
-    reason ? [reason] : []
+    return [reason] if reason
+
+    # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
+    pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
   end
 
   def original_merged_fix?(original)
@@ -536,7 +545,8 @@ module ReleaseApproval
     # the head moved while its commits and checks were read and nothing refused the judged commit: only the head that was
     # judged is approved, and a head move alone is not a refusal of it.
     # Returns true (approvable), false (refused, with the reasons on stderr), :stale (the head or the base is not the judged
-    # one: nothing is refused), or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
+    # one: nothing is refused), :pending (GitHub has still not computed its mergeability on the final read: nothing is
+    # approved or refused), or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
     # expected_base and expected_base_sha are what the CLI always passes (the base the listing read). The commit is what is
     # bound: a base branch keeps its name while its commit moves. A caller without them judges the head alone.
     def check(number, expected_sha, expected_base: nil, expected_base_sha: nil)
@@ -580,12 +590,26 @@ module ReleaseApproval
         warn "stale target: the base branch changed to #{after.dig('base', 'ref')} during the judgement; nothing was judged on it"
         return :stale
       end
+      # A pending mergeability is no policy reason (PENDING_MERGEABILITY): nothing else refused the judged commit.
+      pending = reasons == [ReleaseApproval::PENDING_MERGEABILITY]
       # A head that moved with no policy reason against the judged commit is :stale too: a refusal would dismiss the approval
       # on that commit if the head came back to it before the cleanup (review on #1558, round 11). A policy refusal of the
       # judged commit stays a refusal, with the move named beside it.
-      if moved != expected_sha && reasons.empty?
+      if moved != expected_sha && (reasons.empty? || pending)
         warn "stale target: the head moved to #{moved} during the judgement; the run for that head judges it"
         return :stale
+      end
+      # The final read is of the same head and base: its mergeability decides a pending one. A confirmed conflict is a
+      # refusal; one still pending withholds the approval without refusing, so nothing is dismissed for it (review on
+      # #1558, round 23).
+      if pending
+        case after["mergeable"]
+        when true then reasons = []
+        when false then reasons = ["the PR conflicts with #{after.dig('base', 'ref')}"]
+        else
+          warn "pending: GitHub has not computed whether the PR merges cleanly into #{after.dig('base', 'ref')}; nothing was approved or refused"
+          return :pending
+        end
       end
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       # The empty-forward notice is posted only now, after the final read: a head that moved during the judgement is not the
@@ -1029,6 +1053,11 @@ if __FILE__ == $PROGRAM_NAME
     # The reason (a head or a base that moved) is on stderr.
     puts "stale target: the head or the base moved; nothing was judged on the live target, and nothing is refused"
     exit 5
+  end
+  if ok == :pending
+    # Not a refusal: the caller dismisses nothing for it, and the judgement is made again on a rerun of the PR's checks.
+    puts "pending: GitHub has not computed whether the PR merges cleanly; nothing was approved or refused"
+    exit 6
   end
   puts(ok ? "approvable" : "not approvable: a person judges the refused commits")
   exit(ok ? 0 : 1)
