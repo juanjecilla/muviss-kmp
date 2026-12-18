@@ -1,0 +1,168 @@
+name: Retire release
+
+# Retires a version that never reached production, because a newer release carries its changes (ADR 0030, #1571): the
+# `retire` command in fastlane/release_promote.rb, run where the Play and App Store Connect credentials are. The command
+# writes the release issue only (the marker, and the close). It reads Play and TestFlight; it never changes either.
+#
+# Dispatch it with dry_run ticked (the default first): every check runs, and the summary says what the retirement
+# would do. Nothing is saved or closed. Then dispatch with dry_run unticked: the apply job waits for the `production`
+# environment's approval (the approve-production job), as play-promote.yml does, before it saves and closes.
+#
+# Dispatch it from the default branch (develop). GitHub runs a workflow_dispatch only from the copy of this file on the
+# default branch, so it cannot be dispatched from a branch before it is merged.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The version to retire (X.Y.Z): still in internal or beta, never reached production'
+        type: string
+        required: true
+      by:
+        description: 'The newer release whose changes ship instead (X.Y.Z): live now, and not itself retired'
+        type: string
+        required: true
+      ios_never_built:
+        description: 'Only acknowledge when TestFlight truly lists no build for this version''s release candidates (iOS never built them)'
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Run every check and print what would happen; save and close nothing'
+        type: boolean
+        default: true
+
+# Only the apply job takes the play-promote group, as the other Play writers do, and never cancels a run queued behind
+# it. The dry run takes no group: it only reads, and in that group it could replace a queued Play halt, because
+# cancel-in-progress: false protects only the running job, not a pending one (review on #1616).
+permissions:
+  contents: read
+
+jobs:
+  retire-dry-run:
+    if: ${{ inputs.dry_run }}
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Fetch the release branches and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git fetch --prune --tags --force origin '+refs/heads/*:refs/remotes/origin/*'
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          bundler-cache: true
+
+      - name: Print what the retirement would do
+        # bash, not the Linux default, for pipefail: the command's exit must survive the tee.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          DRY_RUN: "true"
+          VERSION: ${{ inputs.version }}
+          BY: ${{ inputs.by }}
+          IOS_NEVER_BUILT: ${{ inputs.ios_never_built }}
+        run: |
+          set -o pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::version and by must each be X.Y.Z"; exit 1; }
+          ARGS=(retire "$VERSION" "$BY")
+          [ "$IOS_NEVER_BUILT" = "true" ] && ARGS+=(--ios-never-built)
+          status=0
+          ruby fastlane/release_promote.rb "${ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/retire.log" || status=$?
+          {
+            echo "### Dry run: retire $VERSION in favour of $BY"
+            echo
+            echo "Nothing is saved or closed by a dry run."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/retire.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  # The approval is a job of its own, with no concurrency group, as in play-promote.yml: a run waiting for it holds
+  # nothing, so a Play halt or resume queued on play-promote is not held behind a pending approval (review on #1616).
+  # The Play and App Store Connect secrets are repository secrets (the dry run reads them with no environment), so the
+  # apply job needs no environment of its own and waits for no second approval.
+  approve-production:
+    if: ${{ !inputs.dry_run }}
+    environment: production
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Production approved
+        run: echo "The production environment approved this run."
+
+  # Takes the play-promote group only once approved.
+  retire:
+    needs: approve-production
+    if: ${{ !inputs.dry_run }}
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Fetch the release branches and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git fetch --prune --tags --force origin '+refs/heads/*:refs/remotes/origin/*'
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          bundler-cache: true
+
+      - name: Retire the version
+        # bash, not the Linux default, for pipefail: the command's exit must survive the tee.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          DRY_RUN: "false"
+          VERSION: ${{ inputs.version }}
+          BY: ${{ inputs.by }}
+          IOS_NEVER_BUILT: ${{ inputs.ios_never_built }}
+        run: |
+          set -o pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::version and by must each be X.Y.Z"; exit 1; }
+          ARGS=(retire "$VERSION" "$BY")
+          [ "$IOS_NEVER_BUILT" = "true" ] && ARGS+=(--ios-never-built)
+          status=0
+          ruby fastlane/release_promote.rb "${ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/retire.log" || status=$?
+          {
+            echo "### Retire $VERSION in favour of $BY"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/retire.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
