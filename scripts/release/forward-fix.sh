@@ -138,6 +138,24 @@ notes_collision() { # TARGET PATH WANT
   return 1
 }
 
+# Puts back a note PATH where origin/TARGET has a directory: the file the pick put
+# at PATH goes, and of the directory's files only other versions' notes come back,
+# one at a time. A clean pick cannot keep a file under PATH/ beside a file at PATH,
+# so every other file the target has there is one the fix deletes: a recursive
+# checkout would undo that deletion (review on #1558, round 23). forward-approve.sh's
+# take_from builds the same tree.
+restore_note_dir() { # TARGET PATH WANT
+  local target="$1" path="$2" want="$3" rec
+  if index_has "$path"; then
+    git --literal-pathspecs rm -q -f -- "$path" || return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    is_other_version_note "$rec" "$want" || continue
+    git --literal-pathspecs checkout -q "origin/$target" -- "$rec" || return 1
+    git --literal-pathspecs add -- "$rec" || return 1
+  done < <(git --literal-pathspecs ls-tree -r -z --name-only "origin/$target" -- "$path/")
+}
+
 # Returns 2, with NOTES_COLLISION set, when a note cannot be put back without
 # dropping a change of the fix (notes_collision); 1 when a git command fails.
 skip_other_version_notes() {
@@ -153,7 +171,9 @@ skip_other_version_notes() {
       echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
       return 2
     fi
-    if git cat-file -e "origin/$target:$path" 2>/dev/null; then
+    if [ "$(git cat-file -t "origin/$target:$path" 2>/dev/null || true)" = tree ]; then
+      restore_note_dir "$target" "$path" "$want" || return 1
+    elif git cat-file -e "origin/$target:$path" 2>/dev/null; then
       git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
       git --literal-pathspecs add -- "$path" || return 1
     else
@@ -294,6 +314,16 @@ fix_present() {
   [ "$counted" -gt 0 ] && [ "$present" -eq 1 ]
 }
 
+# A git command failed while the other versions' notes were left out (status 1 of
+# skip_other_version_notes). That is no note collision: nothing is pushed and no PR
+# is opened, and the run fails so the error is seen (review on #1558, round 23). Only
+# status 2 opens the PR a person resolves.
+notes_failed() { # PR TARGET
+  git cherry-pick --abort >/dev/null 2>&1 || true
+  echo "forward #$1 to $2: a git command failed while leaving out other versions' notes; nothing was pushed" >&2
+  exit 1
+}
+
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
@@ -338,6 +368,7 @@ forward() {
     # line of another version either: amend it away. A note that cannot be put
     # back without dropping a change of the fix leaves the forward to a person.
     skip_other_version_notes "$target" "$sha" || skip_rc=$?
+    [ "$skip_rc" != 1 ] || notes_failed "$pr" "$target"
     if [ "$skip_rc" = 0 ]; then
       if [ -n "$SKIPPED_NOTES" ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
         git commit -q --amend --no-edit --allow-empty
@@ -351,7 +382,8 @@ forward() {
         -m "The release notes of another version cannot be left out of $target without dropping a change of $sha. The pick is committed as it applied, with those notes not put back. Resolve it on this branch."
       status="conflict"
     fi
-  elif { skip_other_version_notes "$target" "$sha" || skip_rc=$?; [ "$skip_rc" = 0 ]; } && [ -z "$(git ls-files -u)" ] \
+  elif { skip_other_version_notes "$target" "$sha" || skip_rc=$?; [ "$skip_rc" != 1 ] || notes_failed "$pr" "$target"
+         [ "$skip_rc" = 0 ]; } && [ -z "$(git ls-files -u)" ] \
     && ! git diff --cached --quiet && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
     # The only conflicts were release notes, now settled above: the pick went on.
     :

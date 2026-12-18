@@ -166,6 +166,16 @@ jobs:
               echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
+            # Exit 6 is a pending mergeability: GitHub had still not computed it on the final read of the same target, and
+            # nothing else held the PR. It is no policy verdict, so nothing is withdrawn for it. Nothing starts a run when
+            # GitHub finishes, so the summary says how to have it judged (review on #1558, round 23).
+            if [ "$status" -eq 6 ]; then
+              {
+                echo "- #$number: GitHub had not computed whether it merges cleanly yet, so it was not approved, and no approval was withdrawn for it."
+                echo "  Rerun its checks to have it judged again."
+              } >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             # Exit 5 is a stale target: the base, or the head with no policy reason against the judged commit, moved before
             # or during the judgement, so this run judged nothing on the live target. It is a clean dismissal (an approval the
             # live target does not stand behind goes), never a refusal: a refusal would clean up an approval this run never
@@ -263,7 +273,27 @@ jobs:
                 fi
               done
               if [ -n "$standing" ]; then
-                echo "#$number is already approved on $HEAD_SHA"
+                # The review's state is not its target: the base can move while the saved reviews are read, and the gate
+                # above saw the old one. The target is read again before the reuse is reported, through the same gate and
+                # cleanup; a base move dismisses the approvals judged against the old base, and nothing is approved in
+                # their place in this run (review on #1558, round 23).
+                still=0
+                ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?
+                case "$still" in
+                  0) echo "#$number is already approved on $HEAD_SHA" ;;
+                  1)
+                    dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                    echo "- #$number: its head moved while its approval was read; not approved." >> "$GITHUB_STEP_SUMMARY" ;;
+                  4) echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY" ;;
+                  3)
+                    {
+                      echo "- #$number: its base changed while its approval was read; the approvals judged against the old base are dismissed, and none is made in their place."
+                      echo "  Nothing was judged on the new base. Rerun its checks, or push to it, to have it judged."
+                    } >> "$GITHUB_STEP_SUMMARY" ;;
+                  *)
+                    echo "::error::Could not re-read #$number after reading its approval (exit $still); nothing was approved for it."
+                    exit 1 ;;
+                esac
               else
                 {
                   echo "- #$number: its approval on this head was dismissed during judging; not approved again."

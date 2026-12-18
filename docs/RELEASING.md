@@ -663,6 +663,10 @@ refusal, unless the judged commit was refused on its own: the run succeeds, appr
 nothing, dismisses clean (an approval on a head that came back is kept), and the run
 for the new head judges it. A judgement
 that could not be made (an API error) fails the job and approves nothing.
+GitHub computes whether a PR merges cleanly in the background. When a back-merge or a forward
+passes everything else, its mergeability is taken from the judge's final read of the same head and base: a clean answer
+approves, a conflict refuses. One still not computed then (exit 6) is not a refusal: nothing is approved and nothing is
+dismissed for it, and the job summary says to rerun the PR's checks to have it judged again.
 
 A back-merge is judged on what its merge would introduce, not on its history:
 a back-merge that a person resolved by merging `develop` in is approvable when
@@ -726,7 +730,10 @@ dismissal reads the PR's ownership again on its own live read and leaves a back-
 so a retarget away from `develop` and back between the `owned` read and the cleanup does not remove that workflow's approval.
 A release, hotfix, back-merge or main-into-release sync head on a base this rule does not judge (a back-merge retargeted from `develop` to `main`, say)
 is not judged, but it gets the same clean dismissal first, so an approval judged against its old base does not stay standing.
-The approve step reads both again right before it submits (`release_approval.rb still`).
+The approve step reads both again right before it submits (`release_approval.rb still`). When this head already has a
+standing approval for that target, the step reads the target again after it reads the saved review, before it reports the
+approval as current: a base that moved meanwhile goes through the same cleanup and summary as above, and nothing is approved
+in place of a dismissed approval in that run.
 
 Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
 and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
@@ -1067,6 +1074,24 @@ Two checks read the retirement afterwards, and they answer differently when the 
   a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
   marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
   again. A version with no release issue is not retired. No permission is added for either check.
+
+**Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
+repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
+from the default branch with `version` and `by` (both X.Y.Z). `dry_run` is ticked by default: that run checks everything
+the command checks and prints what it would do in the job summary; it saves and closes nothing. To retire, dispatch again
+with `dry_run` unticked and approve the `production` environment deployment, as for a production promotion. Set
+`ios_never_built` only when TestFlight truly lists no build for the version's release candidates; the command refuses
+otherwise, and says why. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
+ramp change rather than editing production beside it. It joins that group only after the approval, which is a job of
+its own outside the group (as in `play-promote.yml`), so a retirement waiting for approval never holds back a Play halt or
+resume. The dry run takes no group: it only reads, and a preview queued in
+`play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
+names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
+named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.
+The workflow's only write is the release issue (`issues: write`). Two races remain between the retirement and the other
+writers, and neither is closed by that re-read: a Release RC upload decided on an earlier marker read (#1617), and a
+whole-body marker write from Release RC after the close (#1618). Until they are fixed, do not retire a version while a
+release candidate for it is being built.
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
