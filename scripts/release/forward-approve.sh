@@ -122,14 +122,25 @@ union_into_index() { # PARENT BASE PICK PATH
   return "$rc"
 }
 
-# True when the temporary index has an entry named exactly PATH, not only files
-# under a directory PATH.
+# Lists the temporary index's entries under PATHSPEC, NUL-separated, into the
+# file LIST. Fails when the index cannot be read: a failed read must not look
+# like no entry (review on #1558, round 24). A command substitution would drop
+# the NULs, so the list goes to a file.
+index_list() { # LIST PATHSPEC
+  index_git --literal-pathspecs ls-files -z -- "$2" >"$1"
+}
+
+# 0 when the temporary index has an entry named exactly PATH, not only files
+# under a directory PATH; 1 when it has none; 2 when the index cannot be read.
 index_has() { # PATH
-  local rec
+  local rec list rc=1
+  list="$(mktemp)" || return 2
+  if ! index_list "$list" "$1"; then rm -f "$list"; return 2; fi
   while IFS= read -r -d '' rec; do
-    [ "$rec" = "$1" ] && return 0
-  done < <(index_git --literal-pathspecs ls-files -z -- "$1")
-  return 1
+    [ "$rec" = "$1" ] && { rc=0; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
 }
 
 # forward-fix.sh's notes_collision, on the temporary index: true (WHY set) when
@@ -137,21 +148,39 @@ index_has() { # PATH
 # version's note. A file REV has at PATH replaces what the merge put under PATH/,
 # and a file or directory there replaces a file the merge put at a parent
 # directory. forward-fix.sh leaves such a forward to a person, so it is held
-# (review on #1558, round 22).
+# (review on #1558, round 22). An index that cannot be read holds the forward
+# too (WHY says so): nothing is known about what putting PATH back would drop
+# (review on #1558, round 24).
 notes_collision() { # REV PATH WANT
-  local kind rec dir="$2"
+  local kind rec dir="$2" list has dropped=""
   kind="$(git cat-file -t "$1:$2" 2>/dev/null || true)"
   [ -n "$kind" ] || return 1
   if [ "$kind" = blob ]; then
+    list="$(mktemp)" || { WHY="could not read the index under $2"; return 0; }
+    if ! index_list "$list" "$2/"; then
+      rm -f "$list"
+      WHY="could not read the index under $2"
+      return 0
+    fi
     while IFS= read -r -d '' rec; do
       is_other_version_note "$rec" "$3" && continue
-      WHY="putting back another version's note $2 would drop $rec, which the original changes"
+      dropped="$rec"; break
+    done <"$list"
+    rm -f "$list"
+    if [ -n "$dropped" ]; then
+      WHY="putting back another version's note $2 would drop $dropped, which the original changes"
       return 0
-    done < <(index_git --literal-pathspecs ls-files -z -- "$2/")
+    fi
   fi
   while [[ "$dir" == */* ]]; do
     dir="${dir%/*}"
-    if index_has "$dir" && ! is_other_version_note "$dir" "$3"; then
+    has=0
+    index_has "$dir" || has=$?
+    if [ "$has" = 2 ]; then
+      WHY="could not read the index at $dir"
+      return 0
+    fi
+    if [ "$has" = 0 ] && ! is_other_version_note "$dir" "$3"; then
       WHY="putting back another version's note $2 would drop $dir, which the original changes"
       return 0
     fi
