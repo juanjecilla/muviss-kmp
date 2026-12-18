@@ -498,6 +498,67 @@ class ReleaseApprovalTest < Minitest::Test
     assert_includes back_merge_reasons(back_merge(mergeable: nil)), "mergeability is not known yet"
   end
 
+  # Review on #1558, round 23: a pending mergeability is the verdict only when nothing else refuses the PR, so a confirmed
+  # reason is never hidden behind it, and the CLI can resolve it on its final read.
+  def test_a_pending_mergeability_does_not_hide_a_confirmed_back_merge_refusal
+    reasons = back_merge_reasons(back_merge(mergeable: nil, files: ["fastlane/Fastfile"]))
+    assert_equal 1, reasons.size
+    assert_includes reasons.first, "fastlane/Fastfile"
+  end
+
+  def test_a_pending_mergeability_is_the_only_reason_of_an_otherwise_approvable_forward
+    assert_equal [ReleaseApproval::PENDING_MERGEABILITY], forward_reasons(forward(mergeable: nil))
+    different = FORWARD_PATCH.sub("+another line", "+something else")
+    assert_equal ["the forward is not the same change as #1534"], forward_reasons(forward(mergeable: nil), fwd: different)
+  end
+
+  # check on a back-merge whose first read has mergeable FIRST and whose final read has FINAL (and HEAD_AFTER as its head).
+  def check_with_mergeability(first, final, head_after: HEAD)
+    answers = back_merge_answers(live_files: [], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"])
+    answers["repos/#{REPO}/git/matching-refs/tags/v1.8.0"] = []
+    gh = FakeGh.new(answers)
+    reads = 0
+    runner = lambda do |args|
+      if args.last == "repos/#{REPO}/pulls/7"
+        reads += 1
+        pr = back_merge_pr_json.merge("mergeable" => reads > 1 ? final : first)
+        pr = pr.merge("head" => pr["head"].merge("sha" => head_after)) if reads > 1
+        return JSON.generate(pr)
+      end
+      gh.call(args)
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    result = nil
+    _out, err = capture_io do
+      result = ReleaseApproval::Cli.new(repo: REPO, runner: runner).check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA)
+    end
+    [result, err]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def test_a_pending_mergeability_resolved_on_the_final_read_of_the_same_target_is_approvable
+    result, err = check_with_mergeability(nil, true)
+    assert_equal true, result, err
+  end
+
+  def test_a_mergeability_still_pending_on_the_final_read_is_pending_not_a_refusal
+    result, err = check_with_mergeability(nil, nil)
+    assert_equal :pending, result
+    refute_includes err, "refused:"
+  end
+
+  def test_a_conflict_confirmed_on_the_final_read_is_a_refusal
+    result, err = check_with_mergeability(nil, false)
+    assert_equal false, result
+    assert_includes err, "refused: the PR conflicts with develop"
+  end
+
+  def test_a_pending_mergeability_with_a_head_that_moved_is_stale
+    result, _err = check_with_mergeability(nil, true, head_after: OLD)
+    assert_equal :stale, result
+  end
+
   def test_a_draft_back_merge_is_refused
     assert_includes back_merge_reasons(back_merge(draft: true)), "the PR is a draft"
   end
@@ -1476,9 +1537,12 @@ class ApprovalExitStatusTest < Minitest::Test
       moved = ENV["STUB_MOVE"] == "1" && reads >= ENV.fetch("STUB_MOVE_FROM", "1").to_i
       puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => ENV.fetch("STUB_HEAD_REF", "release/1.8.0") },
                          "base" => { "ref" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? "develop" : ENV.fetch("STUB_BASE_REF", "main")), "sha" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? other_base : base) }, "user" => { "login" => ENV.fetch("STUB_USER", "someone") },
-                         "state" => "open", "draft" => false, "mergeable" => true, "merged_at" => nil)
+                         "state" => "open", "draft" => false, "mergeable" => (ENV["STUB_MERGEABLE"] == "null" ? nil : true), "merged_at" => nil)
+    elsif path.include?("/git/matching-refs/tags/")
+      puts JSON.generate([])
     elsif path.include?("/compare/")
-      puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1)
+      puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1,
+                         "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }])
     elsif path.end_with?("/commits/c1/files?per_page=100")
       files = [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]
       files << { "filename" => "app/Main.kt" } if ENV["STUB_CODE"] == "1"
@@ -1529,6 +1593,19 @@ class ApprovalExitStatusTest < Minitest::Test
             "STUB_BASE_REF" => base_ref, "STUB_USER" => "#{APP}[bot]" }
     args = command == "dismiss" ? [HEAD_SHA, BASE, base_ref, *rest] : [HEAD_SHA, base_ref, BASE]
     Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), command, "7", *args)
+  end
+
+  # Review on #1558, round 23: a back-merge whose mergeability GitHub has still not computed on the final read is neither
+  # approved nor refused (exit 6), so the workflow dismisses nothing for it.
+  def test_a_mergeability_still_pending_on_the_final_read_exits_six_without_a_refusal
+    env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
+            "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_OTHER_BASE" => OTHER_BASE,
+            "STUB_STATE" => @state, "STUB_HEAD_REF" => "back-merge/v1.8.0", "STUB_BASE_REF" => "develop",
+            "STUB_USER" => "#{APP}[bot]", "STUB_MERGEABLE" => "null" }
+    out, err, status = Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA, "develop", BASE)
+    assert_equal 6, status.exitstatus, err
+    assert_includes out, "pending"
+    refute_includes err, "refused:"
   end
 
   # Git accepts `qa+next` as a branch name, so a forward retargeted there is judged and refused for its target, not stopped
@@ -1762,7 +1839,8 @@ class ApprovalDismissalTest < Minitest::Test
     #!/usr/bin/env ruby
     require "json"
     path = ARGV.last
-    if path.end_with?("/dismissals") || ENV["STUB_FAIL_READ"] == "1"
+    File.open(ENV.fetch("STUB_LOG"), "a") { |log| log.puts(path) } if path.end_with?("/dismissals")
+    if path.end_with?("/dismissals") || (ENV["STUB_FAIL_READ"] == "1" && path.match?(%r{/pulls/7\\z}))
       puts JSON.generate("message" => "refused by the stub")
       exit 1
     end
@@ -1774,27 +1852,37 @@ class ApprovalDismissalTest < Minitest::Test
     end
   RUBY
 
+  # Returns stdout, stderr, the status, and the dismissal paths the stub was asked for.
   def run_dismiss(fail_read: false)
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, "gh"), STUB)
       File.chmod(0o755, File.join(dir, "gh"))
+      log = File.join(dir, "dismissals")
+      File.write(log, "")
       env = { "PATH" => "#{dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "STUB_LIVE" => "a" * 40,
-              "APPROVER_LOGIN" => APPROVER, "STUB_FAIL_READ" => fail_read ? "1" : "0" }
-      Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", "a" * 40, BASE, "develop", "refused")
+              "APPROVER_LOGIN" => APPROVER, "STUB_FAIL_READ" => fail_read ? "1" : "0", "STUB_LOG" => log }
+      out, err, status = Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", "a" * 40,
+                                        BASE, "develop", "refused")
+      [out, err, status, File.read(log).lines.map(&:strip)]
     end
   end
 
   # The CLI: a dismissal whose gh call exits nonzero is a failed job (exit 2), never a silent success.
   def test_the_cli_exits_two_when_the_dismissal_gh_call_exits_nonzero
-    out, err, status = run_dismiss
+    out, err, status, asked = run_dismiss
     assert_equal 2, status.exitstatus, err
     refute_includes out, "dismissed"
     assert_includes err, "could not dismiss the approvals on #7"
+    assert_equal 1, asked.size, "the stub saw the dismissal it refused"
   end
 
+  # Review on #1558, round 23: the review listing answers (one stale approval), and only the live read of /pulls/7 fails.
+  # Nothing is dismissed on an unread target, and the job fails.
   def test_the_cli_exits_two_when_the_live_read_exits_nonzero
-    _out, err, status = run_dismiss(fail_read: true)
+    out, err, status, asked = run_dismiss(fail_read: true)
     assert_equal 2, status.exitstatus, err
+    refute_includes out, "dismissed"
+    assert_equal [], asked, "no dismissal is sent when the live target cannot be read"
   end
   # An approval names the base it was judged against. A refusal of an older head removes the approval on the live head
   # that was judged against another base: the head matches, the base does not.
@@ -2334,6 +2422,38 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert reuse.index('if [ -n "$standing" ]') < current, "already approved is reported only for a standing review"
     assert current < dismissed
     refute_includes reuse, "-X POST", "a dismissed approval is not approved again in this run"
+  end
+
+  # Review on #1558, round 23: the saved review's state is read apart from the target. After the saved-review reads the
+  # target gate runs again, before "already approved" is reported; a base move goes through the gate's own cleanup (exit 3)
+  # with the recovery message, and nothing is approved in its place.
+  def test_a_reused_approval_is_reported_only_after_the_target_is_read_again
+    text = step_run
+    reuse = text[/^ *if \[ -n "\$existing" \]; then\n.*?^ *continue\n *fi\n/m] or flunk "no reuse branch"
+    read = reuse.index('gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state') or flunk "the saved review is not read"
+    gate = reuse.index('release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha"') or flunk "no target gate after the reads"
+    current = reuse.index("is already approved") or flunk "no current-approval report"
+    assert read < gate && gate < current, "the gate runs after the saved-review reads and before the reuse is reported"
+    arms = reuse[gate..]
+    assert_match(/^ *0\) echo "#\$number is already approved/, arms, "only a current target reports the reuse")
+    base_arm = arms[/^ *3\)\n.*?;;/m] or flunk "no base-moved arm"
+    assert_includes base_arm, "Rerun its checks, or push to it, to have it judged."
+    head_arm = arms[/^ *1\)\n.*?;;/m] or flunk "no head-moved arm"
+    assert_includes head_arm, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
+    assert_match(/^ *\*\)\n.*?exit 1/m, arms, "an unreadable target fails the job")
+    refute_includes reuse, "-X POST", "nothing is approved in place of a dismissed approval in this run"
+  end
+
+  # Review on #1558, round 23: exit 6 (mergeability still pending) is not a refusal. It is handled before the refusal and
+  # error branches, dismisses nothing, and tells the operator how to have the PR judged again.
+  def test_a_pending_mergeability_dismisses_nothing_and_says_how_to_retry
+    text = step_run
+    pending = text.index('"$status" -eq 6') or flunk "exit 6 is not handled"
+    assert pending < text.index('"$status" -gt 1'), "exit 6 must not reach the error branch"
+    assert pending < text.index('"$status" -ne 0'), "exit 6 must not reach the refusal cleanup"
+    branch = text[pending..][/\A.*?continue/m]
+    refute_includes branch, "dismiss", "a pending mergeability dismisses nothing"
+    assert_includes branch, "Rerun its checks to have it judged again."
   end
 
   # Exit 2 from the judge (a failed empty-forward notice, an API error) prints the rule's reason before the cleanup, so a
