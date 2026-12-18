@@ -336,15 +336,19 @@ the schedule, the gates and where a fix goes.
 | `ci.yml` | PRs into `develop`/`main`; pushes to `develop`, `main`, `release/**`, `hotfix/**` | build, tests, desktop, iOS, build-logic tests (versionCode) |
 | `pr-guards.yml` | PRs into `develop`/`main`, incl. retitle/relabel | `main-source-guard`, `release-notes-guard`, `landing-guard`, release tooling tests |
 | `release-train.yml` | nightly 23:00 UTC; the cut acts on `RELEASE_TRAIN_DAY` (default `1`, Monday), judged from the scheduled time, not the start (#714); dispatch | cut `release/<next>` if `develop` has new commits and no version is still in internal; create its milestone and "Release X.Y.Z" issue. The `mergeability` job runs every night, after the cut: each live release branch is merged onto main in memory, and a conflict git cannot resolve raises `release-blocker` (#713) |
-| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, build (`android-release-build.yml`), Play internal, pre-release |
+| `release-rc.yml` | push to `release/**`, `hotfix/**` | tag `vX.Y.Z-rcN`, choose its Play track (`release_promote.rb rc-track`), build (`android-release-build.yml`), upload to that track (none for a hotfix), record the track on the release issue, pre-release |
 | `release-promote.yml` | Sunday 10:00 UTC; dispatch (`dry_run` defaults on) | every gate, then internal → beta, or merge beta's release PR into `main` as the App and promote beta → production (20%). A merge GitHub refuses over `CHANGELOG.md` alone is resolved by the union of both sides and pushed as the App (#712) |
-| `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%), desktop installers, GitHub Release, back-merge PR |
+| `release.yml` | release/hotfix PR merged into `main`; dispatch | tag `vX.Y.Z`, delete the branch, on a manual merge promote → production (20%; a hotfix goes to production at the staged fraction or 100%, from its pre-release), desktop installers, GitHub Release, back-merge PR |
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
-| `release-forward.yml` | a PR merged into `release/*` or `hotfix/*` | open the fix again into every newer `release/*` and `develop` |
+| `release-forward.yml` | a PR merged into `release/*`, `hotfix/*` or `main` | open the fix again into every newer `release/*` and `develop`; a PR into `main` is always a release or hotfix branch (`main-source-guard`), so it is skipped, its own merge having forwarded it, unless it comes from a fork |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
-| `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand) |
+| `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand); `upload` puts a candidate on a track (`tag`, optional `run_id`, `track`, `fraction`, `branch`), a no-op when the track already holds it (#1520) |
+
+A manual dispatch that changes production (`promote`, `rollout`, and `upload` with `track=production`) waits for the `production` environment's approval; `halt`, `resume`, and uploads to internal or beta do not (#1545). The routine release paths are not gated.
+
+The approval is its own job (`approve-production`) with no concurrency group, and the production change (`promote-production`) takes the `play-promote` group only after that approval passes. A run waiting for approval therefore holds nothing: a `halt` dispatched meanwhile runs at once, and the daily ramp is not blocked by it. Halt, resume, rollout and promote all edit the same staged production release, so they share `play-promote` and never overlap. GitHub keeps one pending run per group (see "A production run replaced before it started" above), so a `halt` queued behind a production change that is itself queued can cancel a `halt` that is waiting: dispatch it again when a halt shows as cancelled.
 
 ### Staged releases (ADR 0030)
 
@@ -481,6 +485,209 @@ the schedule, the gates and where a fix goes.
   `release.yml` promotes the RC built from the branch head, which does not contain
   them. That gap is tracked in a follow-up issue; nothing here gates it.
 
+### The track a candidate goes to (#1519)
+
+Each candidate is uploaded to the track its version's stage calls for, and the
+release issue records where it reached (`rc_track`), once the upload succeeded:
+
+- a `release/*` candidate in the internal stage goes to **internal**;
+- a fix to a version already in the beta stage goes to **beta**, and the beta
+  week is not reset by it;
+- a hotfix is **not uploaded when pushed**: its merge sends the AAB to
+  production (see below);
+- a version with no release issue goes to internal (as before).
+
+The Sunday beta step reads the record: a candidate recorded on beta is already
+where that step puts it, so the step is a no-op and the beta week starts then.
+Production still checks that beta carries the candidate before it merges (#349).
+
+### Hotfixes go straight to production (ADR 0030)
+
+A `hotfix/X.Y.Z` candidate never visits Play's internal track or open beta.
+Play refuses an upload whose versionCode is below the newest one already on
+the track it goes to ("does not allow any existing users to upgrade"). Internal
+held 1.9.0-rc1 (1090001) when the 1.7.1 and 1.8.0 candidates were refused there,
+so a hotfix cut now could never reach users through internal.
+
+- **Candidates.** `release-rc.yml` tags, builds and publishes the pre-release for
+  a `hotfix/*` push, but skips the internal upload. iOS is unchanged.
+- **Merging.** Merging `hotfix/X.Y.Z` into `main` runs `release.yml`'s promote
+  job. It downloads the candidate's AAB from its pre-release (never rebuilt) and
+  runs `fastlane android upload track:production branch:hotfix`.
+  `PlayTarget.decide` (`fastlane/play_target.rb`) refuses before the upload if
+  production holds a higher code, and does nothing if production already holds
+  this one (a re-run). The release notes ride with the upload; listing and
+  screenshots stay on the internal lane.
+- **Other tracks.** `fastlane android upload track:<internal|beta|production>`
+  places a candidate on any track, with the same check. Play allows one
+  versionCode per app across every track, so a code already on another track is
+  not uploaded again: the lane promotes it from the track that holds it
+  (`PlayTarget`'s `:promote`). Overriding to a track that a newer code shadows
+  fails with the named track and code, not Play's error. (That the rule holds
+  across tracks as Google documents it is still to be confirmed live, #1522.)
+- **The fraction** (owner decision, 2026-12-12). If production has a release
+  staged (in progress or halted), the hotfix replaces it and goes out at that
+  release's fraction, so 1.8.1 arriving during 1.8.0 at 50% goes out at 50%.
+  With nothing staged, it ships at 100%. A hotfix whose code is below the
+  newest on production is refused whatever is staged. The fraction argument
+  of `upload` applies to release promotions only.
+- **A fix on beta does not reset the beta week.** The Sunday step still counts
+  beta from the original beta step. The release issue does not yet record a fix
+  RC's beta placement: that lands with per-track recording (#1530).
+- **The ramp** is unchanged: `play-rollout-ramp.yml` times the release from its
+  `vX.Y.Z` tag. The Sunday step never reads a hotfix (no release issue), so
+  `release_promote.rb` records nothing for it.
+- **A hotfix replaces a staged release.** When production has a release staged,
+  the hotfix takes it over at that release's fraction. The supersede is a small
+  state machine, below; the lane runs it around every production change.
+- **A candidate at 20% is replaced** when the next version's Sunday step promotes
+  beta to production. The fix must be forward-merged into every newer
+  `release/*` branch before then (`release-forward.yml`, #573); an open forward
+  PR holds that version's promotion.
+
+#### The supersede state machine (CodeRabbit round 3, #1518)
+
+A production change (a hotfix upload, a promotion to production) can take over
+a staged release. Each displaced release's issue marker moves through these
+states. Every trigger is re-runnable, and each one observes only what it names.
+
+Both lanes write these marks: `upload` (a hotfix or a track change) and
+`promote` (the Sunday step, or `release.yml`, moving beta to production while
+an older release is still staged). A promotion displaces a staged release only
+when the caller names its code, since Supply otherwise picks the source by
+status; a promotion without a code therefore writes no mark. That gap is #1540.
+
+| State | Marker on the displaced release's issue | Reached by | Holds until |
+|---|---|---|---|
+| S0 staged | stage `production`, no `superseding` | the Sunday step or a hotfix | a production change is about to run |
+| S1 marked | `superseding: {by, code}`, stage unchanged | `mark-superseding`, **before** the change | Play lists `code` on production (S2), or it never does |
+| S2 confirmed | as S1; Play lists `code` on production | the change happened | `finalize-superseded` runs |
+| S3 done | stage `done`, `superseded_by`; issue closed (or open while iOS is still ramping) | `finalize-superseded` → `record_superseded` | nothing: a rerun closes an open issue and does nothing else |
+
+The triggers:
+
+- **`mark-superseding X BY CODE`** (the lane, before the change; not for a
+  no-op or a refusal). It observes the marker: an issue with no readable marker
+  fails the command, so the change never goes ahead with no recoverable identity.
+  Writing the same mark again changes nothing. Not written under `SUPPLY_VALIDATE_ONLY`.
+- **`finalize-superseded CODES`** (the lane, before a production change, to
+  reconcile what is already confirmed, and after it, with the codes Play lists on
+  production when it re-reads them). A run under `SUPPLY_VALIDATE_ONLY` writes no
+  mark and finalizes nothing, since it publishes nothing. It observes Play, not the marker's history: a
+  mark is finalized only when its own `code` is listed on production. So a
+  change that failed before it reached Play stays at S1, and a later change never
+  finishes a mark for a change that did not happen.
+- **`record_superseded`** (from finalize). It observes the issue's end state, not
+  just the stage: DONE with the issue still open, and not held for iOS, is a close
+  that did not land, so the next finalize closes it.
+
+Known limit: a mark whose post-change read failed stays pending while its code is
+still listed on production. Nothing reads production between releases, so it is
+finished by the next production change (an upload or a promotion, which both
+reconcile before they change anything), not by the clock. Until then the
+displaced release's issue stays open (#1544).
+
+Kill points, and what a rerun does from each:
+
+1. Killed before the mark: nothing changed. The next run plans the change again.
+2. Killed after the mark, before the change: S1. A rerun marks the same code
+   again (no-op), then makes the change.
+3. Killed after the change, before finalize: S2. The next run's first finalize
+   (or the noop path) reaches S3.
+4. Killed after the save to DONE, before the close: S3 with the issue open. The
+   next finalize closes it.
+5. Killed between the mark of an earlier change and a later one: each mark is
+   finalized by its own code, so a later change cannot finish or lose an earlier
+   one.
+
+Limits (documented, with issues): a mark whose change never reached Play stays
+S1 until someone removes it by hand (#1528); a comment lost after the save to DONE
+is not reposted (#1529); the track a candidate uploads to is read at tag time, so
+a stage that moves between tag and upload can misplace it (#1527); whether Play
+still lists a long-superseded release on the production track is not confirmed
+live (#1522).
+
+The branch needs this change before its next candidate: a branch cut earlier
+keeps the old `release-rc.yml`, which still uploads to internal. Merge the change
+into `hotfix/X.Y.Z` (a PR into that branch) so the next candidate is built with it.
+
+### Release PR approval (#1521)
+
+A release or hotfix PR into `main` is approved by the approver App, not by the
+release App (which authored it and cannot approve it), when every commit on it is
+one of two things:
+
+- a fix merged into the branch through an **approved** PR (its base is the
+  branch, and it has an approving review);
+- a **bot notes commit**: authored by `github-actions[bot]` or the release App,
+  touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
+  or `CHANGELOG.md` for that branch's own version, and nothing else.
+
+Anything else is refused, and the job summary names the commit. Approval is for
+the head SHA only, so a new push is judged again; GitHub still requires the
+checks before a merge. `release-pr-approve.yml` runs the judgement
+(`fastlane/release_approval.rb check`) once a CI or PR guards run completes, for
+the open release PRs whose head is that commit, and approves a PR only when the
+judgement passes on that head. It runs through `workflow_run`, so GitHub takes
+its definition, and the script it checks out, from the default branch (`develop`),
+never from a pull request. The `release-approval` environment's key is released
+only to that branch (owner step 1). A head that moves during the judgement is not
+approved, and a head that is still running its checks is judged again when the
+last of those checks completes. Until the workflow and the script are on
+`develop`, nothing is approved and the PR stays with a person.
+
+**Who approves what.** The approver App approves each PR below when its rule
+passes, on the head SHA, and a new push (a `synchronize`) is judged again. GitHub
+still requires the checks before any merge. The release App never approves its own PR.
+
+| PR | Opened by | Approved when | Refused |
+|---|---|---|---|
+| `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
+| a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
+
+Each fix PR's review standing is each reviewer's last decisive review: an approval
+that a later request for changes overturned does not count, and a later comment does
+not erase an approval. A refusal is a successful run with the reasons in the job
+summary, and a head that moved during the judgement is one of those refusals: the
+run succeeds, approves nothing, and the run for the new head judges it. A judgement
+that could not be made (an API error) fails the job and approves nothing.
+
+Back-merge and forward PRs are not judged by this rule yet (see the follow-up PR for
+the approval rules). Until it lands, the bash rules below decide them as before.
+A forward into `release/*` that a forward bot approved and merged is a merged, approved
+fix, so a release PR that carries it passes this rule (the merge commit names that PR).
+
+The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto.yml`
+(a clean cherry-pick) decide back-merge and forward PRs. They are to be consolidated
+into this rule in the follow-up PR.
+
+**Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
+head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
+`scripts/release/owner-setup.sh` creates it that way. `require_last_push_approval` stays
+off. Develop and the release/hotfix ruleset are unchanged (develop's stale dismissal stays
+off, #986). The owner set the flag on the existing main ruleset by hand; the script only
+creates a missing ruleset, so a fresh setup gets it from the script. The approver App
+then re-approves each safe head on the run for it, so a push to a release PR costs one
+approval round, not a person's review.
+
+This workflow adds a second, in-repository invalidation for the same PR, which covers
+the gap GitHub cannot: a run that refuses, holds or moves on a head dismisses every
+approval the approver holds on the PR, and before judging, every approval for an earlier
+head is dismissed. A dismissal that fails fails the job, so a stale approval is never left
+standing silently. The approver's token already has the pull-request write it needs to
+approve, so no permission is added. Until the run for the new head completes (CI first,
+then this workflow), the ruleset's dismissal is what removes the old approval.
+
+**Owner steps** (not done by this change):
+1. Create the `release-approval` environment, and give it the existing approver
+   App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same
+   secrets `back-merge` uses, restricted to this environment. Its deployment
+   branch rule must allow only `develop` (the default branch): a pull request's
+   branch then cannot reach the key.
+2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
+   its notes commits are recognised as bot commits.
+3. Let the change reach `develop` (the default branch): the workflow and the script run from there.
+
 ### A release branch conflicts with main
 
 **Ship resolves a `CHANGELOG.md`-only conflict itself (#717, #854).** With
@@ -569,7 +776,8 @@ checks the beta track before it waits, so the missed promotion fails early.
   without running a job, and nothing else says so. Both schedules stay: the ramp runs
   daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
   `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
-  that were cancelled before any job began, and posts one comment per run on every open
+  that were cancelled before their production step began (for release.yml, its promote
+  job: a merge's promotion can be replaced after its tag job ran), and posts one comment per run on every open
   "Release X.Y.Z" issue, with a marker so it is posted once. The comment names the run
   and its link. **Nothing re-dispatches it:** a person decides whether the step is still
   due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
@@ -621,6 +829,34 @@ checks the beta track before it waits, so the missed promotion fails early.
   provably the fix already merged (see **Forward PRs** below). Every other forward
   PR, a conflicting one included, stays open for a person: approve it, or resolve
   it on its branch and merge it, as #528 did for #527. Its job summary says why.
+- **Merges into main.** `main` takes only `release/*` and `hotfix/*` heads
+  (`main-source-guard` in `pr-guards.yml`, ADR 0025), so a PR into `main` from any
+  other head cannot merge and nothing is forwarded from one. A release or hotfix merged
+  into `main` from this repository is skipped: its own merge already forwarded its fix.
+  One from a fork is forwarded like any other fix.
+- **Present or not (the one rule).** `forward-fix.sh` decides per target, before
+  it cherry-picks anything. A fix is **present** on a target when every path the
+  fix changes, outside the release-only notes and the changelog, holds the same
+  file mode and blob on the target as in the fix commit (so a mode-only change, such
+  as an executable bit, counts); a path the fix deletes must be absent there too.
+  The paths are read NUL-separated from `git diff --raw -z`, so a non-ASCII or quoted
+  path is compared as the bytes it is. The comparison is on the resulting state, so a
+  fix that landed by another route (a squash, a copy) counts, and a target that differs
+  on any one path does not, so a line lacking the fix is never skipped. A lookup that
+  fails is not present either (the check fails closed). The release notes and changelog
+  count only where they are forwarded: a line compares its own version's notes, and
+  develop compares every version's; another version's notes are dropped on a line and
+  never count. A fix whose only changes are other versions' notes is never present.
+  The target is read again just before the forward is published, so a fix that reached
+  it meanwhile opens no PR; this narrows the window in which two forwards of one fix can
+  both open, it does not close it (#1561).
+  - Present: no PR, no branch, **no new RC**. The line's existing RC is the
+    carrier. An open forward PR for that line is closed with a comment.
+  - Not present: the forward opens (a conflict still opens it, empty, for a
+    person), and the merged forward is a push to the release branch, so it is a
+    new RC on that line's own track.
+  - Scope: this is checked on the fix commit's paths only. A line can differ on
+    other files for unrelated reasons and still be present for this fix.
 - **The marker is written by several workflows.** The release RC job's TestFlight
   record (`release_promote.rb record-testflight`), the Sunday step, the ramp, the
   brake and the manual merge (`record-production`) all rewrite the issue body. Each
@@ -693,6 +929,46 @@ same fix; it is not a sign that the release is wrong.
 
 iOS walks the same three stages as Play, one week apart, on the same RC binary (ADR 0033).
 Its table, rules, lanes and the owner runbook are in section 9 ("9.4 The staged train for iOS").
+
+### Retiring a version (#1572)
+
+`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`.
+It refuses while the TestFlight lists a build for one of the version's release candidates and the iOS track has no record
+of it, and a version cut before the iOS track is checked the same way (a build with no marker is an upload, not an empty
+track). It refuses a version whose production has begun, and it closes the release issue only with the replacement the
+marker records. A retirement the marker already records is finished by a rerun naming that replacement or the live
+release its chain resolves to (a replacement that retired after the first close failed); the marker keeps the replacement
+it recorded. A new retirement naming a replacement that is already retired is refused.
+
+Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
+
+- **The RC workflow's iOS upload** asks `ios-retired` before it uploads. A retired version is not uploaded again. A marker
+  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
+- **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
+  a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
+  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
+  again. A version with no release issue is not retired. No permission is added for either check.
+
+**Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
+repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
+from the default branch with `version` and `by` (both X.Y.Z). `dry_run` is ticked by default: that run checks everything
+the command checks and prints what it would do in the job summary; it saves and closes nothing. To retire, dispatch again
+with `dry_run` unticked and approve the `production` environment deployment, as for a production promotion. Set
+`ios_never_built` only when TestFlight truly lists no build for the version's release candidates; the command refuses
+otherwise, and says why. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
+ramp change rather than editing production beside it. It joins that group only after the approval, which is a job of
+its own outside the group (as in `play-promote.yml`), so a retirement waiting for approval never holds back a Play halt or
+resume. The dry run takes no group: it only reads, and a preview queued in
+`play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
+names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
+named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.
+The workflow's only write is the release issue (`issues: write`). Two races remain between the retirement and the other
+writers, and neither is closed by that re-read: a Release RC upload decided on an earlier marker read (#1617), and a
+whole-body marker write from Release RC after the close (#1618). Until they are fixed, do not retire a version while a
+release candidate for it is being built.
+
+Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
+(`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
 
 ### Release notes
 
@@ -813,8 +1089,9 @@ Rulesets (applied by `scripts/release/owner-setup.sh`), admins may bypass:
 - **release-tags** (`refs/tags/v*`): only admins and the `muviss-release` App
   create, move or delete them.
 
-The approval is **CodeRabbit**'s (`.coderabbit.yaml`, request-changes workflow):
-it approves once every comment it made is resolved. If it is unavailable, an
+The approval is any one approving review. On ordinary PRs it is **CodeRabbit**'s
+(`.coderabbit.yaml`, request-changes workflow): it approves once every comment it
+made is resolved. If it is unavailable, an
 admin merges with `gh pr merge --admin` and says so in the PR. Skipped jobs (for
 example `ios` on a docs-only PR) count as passing.
 
@@ -1413,6 +1690,25 @@ Not covered by licensee, so not in the list (#825): the npm packages the web
 bundle ships (`sql.js` and the SQLDelight worker), and any iOS framework pulled
 in through SPM or CocoaPods (Sentry's Cocoa SDK, for one).
 
+**Not Maven (#825).** licensee reads Maven artifacts only, so the runtime
+dependencies it cannot see are checked by the same task, against what the build
+declares. The npm packages each web target ships are the `dependencies` of the
+package.json Kotlin/JS generates for `:app:webApp` (`build/js` and
+`build/wasm`), closed over the checked-in `kotlin-js-store/yarn.lock` and
+`kotlin-js-store/wasm/yarn.lock`; a lock entry's own version is what counts, not
+the range that names it. Sentry's browser SDK is the version in
+`SENTRY_BROWSER_SDK_VERSION` (the CDN bundle `WebCrashBackend` loads), and the
+iOS native SDK is `sentryCocoa` in `gradle/libs.versions.toml`. The app has no
+Swift Package Manager or CocoaPods dependencies. Their entries are hand-written
+in the tail of `OssLicenses.kt`, with the version in the artifact id
+(`npm:sql.js@1.17.0`). A new or bumped package fails `verifyOssLicenses` until
+an entry says it, and an entry whose package no longer ships is stale. The
+check cannot fetch a licence, so read it from the package itself (its
+package.json and LICENSE, or the tag in the repository) when writing the entry.
+A licence outside Apache-2.0, MIT and BSD-3-Clause fails the check, and a
+package that needs one is a decision for the owner, not a silent entry. The
+decisions live in build-logic's `OssNonMavenLicenses` (unit-tested there).
+
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth
 for attribution text; both are now surfaced on the Settings "About" screen.
@@ -1682,7 +1978,7 @@ Who is in brackets: **Owner** does it by hand, **CI** does it on a tag or a sche
 7. Sentry token, org and project (O8). **Owner**, then the wizard stores three secrets.
 8. TestFlight internal and external groups, the public link, Beta App Review information (O10). **Owner**, then the wizard stores two variables.
 9. App Privacy, age rating, price and availability, EU DSA trader answer, export compliance (O12 to O16). **Owner**
-10. Replace the four review-contact placeholders, decide the support URL (O11, O17). **Owner**
+10. Fill the three review-contact placeholders still open (O11), confirm the support URL (O17). **Owner**
 11. Run `scripts/release/apple-setup.sh --verify` (9.3). **Owner**, read-only.
 12. Cut the first release candidate (O18). **Owner** cuts it, **CI** builds and uploads it.
 13. Work through the first-live-run checklist (9.6) and record each answer on the release issue. **Owner**
@@ -1766,9 +2062,9 @@ Not stored: the Developer ID `.p12` (`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEV
 - Yields: two group names and a public link.
 - Verify: open the public link in Safari on a phone that is not signed in to Apple's TestFlight. It should offer to join the group.
 
-**O11. Replace the review-contact placeholders.** Owner. Decision needed (below).
-- `fastlane/metadata/ios/review_information/{first_name,last_name,email_address,phone_number}.txt` each say `REPLACE_BEFORE_SUBMIT`. `ios release` refuses to run while any file under `fastlane/metadata/ios` still contains that string.
-- **Owner decision:** these files live in git. The repo goes public at the public flip (#81), so a personal phone number or email there would be public too. Either (a) fill them with a contact address you are happy to publish, or (b) enter the contact in App Store Connect's App Review Information box and change `IosRelease.placeholder_files` (and the Fastfile check) to skip the review-contact files. (b) is a small code change: ask the agent before the first `ios release`.
+**O11. Fill the review-contact placeholders.** Owner. Decision needed (below).
+- `fastlane/metadata/ios/review_information/email_address.txt` is `support@muvissapp.com`. `first_name.txt`, `last_name.txt` and `phone_number.txt` still say `REPLACE_BEFORE_SUBMIT`. `ios release` refuses to run while any file under `fastlane/metadata/ios` still contains that string.
+- **Owner decision:** these files live in git, and the repo is public, so a personal name or phone number there is public too. Either (a) fill them with a contact you are happy to publish, or (b) enter the contact in App Store Connect's App Review Information box and change `IosRelease.placeholder_files` (and the Fastfile check) to skip those files. (b) is a small code change: ask the agent before the first `ios release`.
 - Verify: `grep -rn REPLACE_BEFORE_SUBMIT fastlane/metadata/ios` prints nothing.
 
 **O12. App Privacy questionnaire.** Owner. verify in UI for the labels.
