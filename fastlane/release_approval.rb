@@ -779,15 +779,21 @@ module ReleaseApproval
       ref = api("repos/#{@repo}/git/matching-refs/tags/#{tag}").find { |candidate| candidate["ref"] == "refs/tags/#{tag}" }
       return nil unless ref
 
+      # The answer of the last allowed lookup is read too: a commit reached on the tenth lookup is the tag's commit, and
+      # only a tag that would need an eleventh fails (review on #1558, round 25).
       object = ref.fetch("object")
-      TAG_PEEL_LIMIT.times do
+      lookups = 0
+      loop do
         case object["type"]
         when "commit" then return object.fetch("sha")
-        when "tag" then object = api("repos/#{@repo}/git/tags/#{object.fetch('sha')}").fetch("object")
+        when "tag"
+          raise "the tag #{tag} is nested more than #{TAG_PEEL_LIMIT} levels deep" if lookups == TAG_PEEL_LIMIT
+
+          lookups += 1
+          object = api("repos/#{@repo}/git/tags/#{object.fetch('sha')}").fetch("object")
         else return nil
         end
       end
-      raise "the tag #{tag} is nested more than #{TAG_PEEL_LIMIT} levels deep"
     end
 
     private
