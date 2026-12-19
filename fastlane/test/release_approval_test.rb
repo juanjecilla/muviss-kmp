@@ -742,7 +742,8 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_changed_lines_reads_plus_and_minus_inside_hunks_only
     lines = ReleaseApproval.changed_lines(ORIGINAL_PATCH)
-    assert_equal({ "fastlane/Fastfile" => ["-old line", "+new line", "+another line"] }, lines)
+    # The index line adds its mode only (round 27), never its blob ids.
+    assert_equal({ "fastlane/Fastfile" => ["mode 100644", "-old line", "+new line", "+another line"] }, lines)
   end
 
   def test_a_content_line_that_starts_with_triple_dash_is_a_change
@@ -790,6 +791,19 @@ class ReleaseApprovalTest < Minitest::Test
     a = "diff --git a/f b/f\nindex 1111111..2222222 100644\n@@ -1 +1 @@\n-x\n+y\n"
     b = "diff --git a/f b/f\nindex 3333333..4444444 100644\n@@ -1 +1 @@\n-x\n+y\n"
     assert ReleaseApproval.same_change?(a, b)
+  end
+
+  # Review on #1558, round 27: git writes the same hunk for an edit to a regular file and to a symlink at one path (a
+  # symlink's blob is its target); only the index line's mode tells them apart, so the mode is kept and the blob ids are not.
+  def test_the_same_edit_to_a_file_of_another_kind_is_not_the_same_change
+    regular = "diff --git a/f b/f\nindex 43dd47e..64c5e58 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-one\n\\ No newline at end of file\n+two\n\\ No newline at end of file\n"
+    symlink = regular.sub(" 100644\n", " 120000\n")
+    executable = regular.sub(" 100644\n", " 100755\n")
+    refute ReleaseApproval.same_change?(regular, symlink)
+    refute ReleaseApproval.same_change?(regular, executable)
+    assert ReleaseApproval.same_change?(symlink, symlink.sub("43dd47e..64c5e58", "1111111..2222222"))
+    assert_equal ["mode 120000", "-one", "\\ No newline at end of file", "+two", "\\ No newline at end of file"],
+                 ReleaseApproval.changed_lines(symlink)["f"]
   end
 
   # The empty-forward comment: a failed post is a named failure, never a silent refusal.
@@ -947,6 +961,37 @@ class ReleaseApprovalTest < Minitest::Test
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
     reasons = cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
     assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"], reasons
+  end
+
+  # Review on #1558, round 27: the original's approval is judged before its diff is read. A refused original is refused
+  # even when its merge and diff cannot be read (a failed read used to exit 2, which keeps the forward's approval), and
+  # neither read is made for it.
+  def test_an_unapproved_original_is_refused_without_reading_its_diff
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/commits/#{ORIG_MERGE}")
+    gh = FakeGh.new(answers_hash, { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH })
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    reasons = cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+    assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"], reasons
+    refute(gh.calls.any? { |args| args.last.include?(ORIG_MERGE) }, "the original's merge or diff was read")
+  end
+
+  def test_an_original_approved_by_someone_else_is_refused_without_reading_its_diff
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED"), review("stranger", "APPROVED")])
+    answers_hash.delete("repos/#{REPO}/commits/#{ORIG_MERGE}")
+    gh = FakeGh.new(answers_hash, { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH })
+    reasons = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+    assert_equal ["original #1534 has a standing approval from someone other than the owner or CodeRabbit"], reasons
+    refute(gh.calls.any? { |args| args.last.include?(ORIG_MERGE) }, "the original's merge or diff was read")
+  end
+
+  # The other order: a qualifying original whose diff cannot be read still fails the judgement, never passes on an empty diff.
+  def test_a_qualifying_original_whose_diff_cannot_be_read_fails_the_judgement
+    gh = FakeGh.new(forward_answers(reviews: [review("muviss", "APPROVED")]),
+                    { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH })
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    error = assert_raises(RuntimeError) { cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD) }
+    assert_match(/no diff for .*#{ORIG_PARENT}\.\.\.#{ORIG_MERGE}/, error.message)
   end
 
   # The forward rule reads its commit count from the compare: exactly one commit beyond the base commit (the Bash rule holds
