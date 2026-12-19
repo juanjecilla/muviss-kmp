@@ -464,7 +464,9 @@ module ReleaseApproval
     shown = diff_paths(forward_patch)
     missing = pr[:files].reject { |path| shown.include?(path.b) }
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
-    return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
+    conflict = forward_conflict(pr)
+    return conflict if conflict.any?
+
     refused = original_refusals(original, match[1])
     return refused if refused.any?
 
@@ -479,6 +481,12 @@ module ReleaseApproval
 
     # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
     pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
+  end
+
+  # A confirmed conflict with the target, from the PR's own facts. forward_judgement returns it before the original and
+  # the diff are read (review on #1558, round 28); the same list decides here.
+  def forward_conflict(pr)
+    pr[:mergeable] == false ? ["the forward conflicts with #{pr[:base_ref]}"] : []
   end
 
   # The original's own checks, from its metadata and reviews alone. original_judgement runs them before it reads the
@@ -520,7 +528,7 @@ module ReleaseApproval
   end
 
   # The change a unified diff makes, per file, as an ORDERED list of its significant lines: an added or removed
-  # line, a "\ No newline" marker, a file's mode (its mode lines, or the mode an index line names), rename or copy header,
+  # line, a "\ No newline" marker that follows one, a file's mode (its mode lines, or the mode an index line names), rename or copy header,
   # or a binary marker. Context, hunk headers and the blob hashes of index lines (which differ on another base) are not
   # part of the change. A file with no text hunk
   # still appears under its path (a mode change of a binary file, say), so such a change is compared too.
@@ -541,12 +549,22 @@ module ReleaseApproval
       path = block_paths(block).last || block.lines.first.to_s.chomp
       changes[path] ||= []
       in_hunk = false
+      edited = false
       block.lines.drop(1).each do |raw|
         line = raw.delete_suffix("\n")
         if line.start_with?("@@")
           in_hunk = true
+          edited = false
         elsif in_hunk
-          changes[path] << line if line.start_with?("+", "-", "\\")
+          # A "\ No newline" marker belongs to the line before it. After an added or removed line it is part of that edit;
+          # after a context line it only says the unchanged end of the file lacks a newline on that base, which a clean
+          # cherry-pick onto a base that has one does not carry (review on #1558, round 28).
+          if line.start_with?("\\")
+            changes[path] << line if edited
+          else
+            edited = line.start_with?("+", "-")
+            changes[path] << line if edited
+          end
         elsif FILE_OPERATION.match?(line)
           changes[path] << line
         elsif (mode = INDEX_MODE.match(line))
@@ -718,10 +736,21 @@ module ReleaseApproval
     # the live target, and the caller withholds its own approval. The judged run did not refuse anything here, so the
     # dismissal is not a refusal: an approval that matches a base the PR has returned to is kept. :head_moved changes
     # nothing here; the caller dismisses what the new head does not stand behind.
-    # A PR that is closed or a draft now is :not_open: nothing is approved, whatever its SHAs say (the caller skips it).
+    # A PR that is closed or a draft now is :not_open: nothing is approved, whatever its SHAs say (the caller skips it). A
+    # draft whose base moved too gets the base-moved cleanup first: a draft is never listed for judging, so no later run
+    # would withdraw the approval judged against its old base (review on #1558, round 28). A closed PR is left alone.
     def target_state(number, judged_head:, judged_base:, judged_ref:, approver:)
       pr = api("repos/#{@repo}/pulls/#{number}")
-      return :not_open unless pr["state"] == "open" && pr["draft"] != true
+      unless pr["state"] == "open" && pr["draft"] != true
+        if pr["state"] == "open"
+          _, live_base, live_ref = live_target_of(number, pr)
+          if live_base != judged_base || live_ref != judged_ref
+            dismiss_approvals(number, approver: approver, judged_head: judged_head, judged_base: judged_base, judged_ref: judged_ref,
+                              refused: false)
+          end
+        end
+        return :not_open
+      end
 
       live_head, live_base, live_ref = live_target_of(number, pr)
       if live_base != judged_base || live_ref != judged_ref
@@ -865,8 +894,18 @@ module ReleaseApproval
       early = ReleaseApproval.forward_eligibility(facts, release_app_slug: slug)
       return early if early.any?
 
+      # A refusal already confirmed is returned before the next read: a conflict on the PR read above before the original
+      # is read, and a refused original before the forward's checks and diff. A failed read after a confirmed refusal used
+      # to exit 2, whose clean cleanup keeps an approval on the live target, where the refusal withdraws it. With no refusal
+      # established every read stays mandatory (review on #1558, round 28).
+      conflict = ReleaseApproval.forward_conflict(facts)
+      return conflict if conflict.any?
+
       original_number = ReleaseApproval.original_number(facts[:head_ref])
       original, original_patch = original_number ? original_judgement(original_number) : [nil, ""]
+      refused = original_number ? ReleaseApproval.original_refusals(original, original_number) : []
+      return refused if refused.any?
+
       ReleaseApproval.forward_refusals(
         pr: facts, original: original, checks: head_checks(sha), release_app_slug: slug,
         forward_patch: raw(compare_path(facts[:base_sha], sha)), original_patch: original_patch
@@ -1106,7 +1145,8 @@ if __FILE__ == $PROGRAM_NAME
     # has that head and that base commit; 1 when only the head moved (the caller dismisses what the new head does not stand
     # behind); 3 when the base commit moved (the approvals that do not match the live target were dismissed first, and the
     # caller withholds its own approval); 4 when the PR is closed or a draft now (nothing is approved, whatever its SHAs
-    # say); 2 when it cannot be read or dismissed.
+    # say; a draft whose base commit moved has the approvals that do not match the live target dismissed first); 2 when it
+    # cannot be read or dismissed.
     base_ref = ARGV[3].to_s
     base_sha = ARGV[4].to_s
     unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && ReleaseApproval.git_branch_name?(base_ref) && base_sha.match?(SHA_PATTERN)

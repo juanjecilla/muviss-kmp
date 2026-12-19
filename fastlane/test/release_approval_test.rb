@@ -806,6 +806,26 @@ class ReleaseApprovalTest < Minitest::Test
                  ReleaseApproval.changed_lines(symlink)["f"]
   end
 
+  # Review on #1558, round 28 (reproduced with git 2.50.1): a fix edits line 4 of a six-line file with no final newline, and
+  # the target only added that newline. The cherry-pick is clean, but only the original's diff prints the marker, after
+  # the unchanged last line. A marker after context is not part of the edit; one after an edited line still is.
+  NO_EOL_HUNK = "diff --git a/f b/f\nindex ebf0218..f055472 100644\n--- a/f\n+++ b/f\n@@ -1,6 +1,6 @@\n 1\n 2\n 3\n-old\n+new\n 5\n 6\n".freeze
+
+  def test_a_no_newline_marker_after_unchanged_context_is_not_part_of_the_change
+    original = "#{NO_EOL_HUNK}\\ No newline at end of file\n"
+    forward = NO_EOL_HUNK.sub("ebf0218..f055472", "55f6eb1..382d718")
+    assert ReleaseApproval.same_change?(original, forward)
+    assert_equal ["mode 100644", "-old", "+new"], ReleaseApproval.changed_lines(original)["f"]
+  end
+
+  def test_a_no_newline_marker_after_an_edited_line_is_still_part_of_the_change
+    edited = "diff --git a/f b/f\nindex 1111111..2222222 100644\n@@ -1,2 +1,2 @@\n a\n-old\n+new\n"
+    no_eol = "#{edited}\\ No newline at end of file\n"
+    refute ReleaseApproval.same_change?(edited, no_eol)
+    removed = "diff --git a/f b/f\nindex 1111111..2222222 100644\n@@ -1,2 +1,2 @@\n a\n-old\n\\ No newline at end of file\n+new\n"
+    refute ReleaseApproval.same_change?(edited, removed)
+  end
+
   # The empty-forward comment: a failed post is a named failure, never a silent refusal.
 
   def test_a_failed_empty_forward_comment_is_raised_not_swallowed
@@ -992,6 +1012,48 @@ class ReleaseApprovalTest < Minitest::Test
     cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
     error = assert_raises(RuntimeError) { cli.send(:forward_judgement, 1535, forward_pr_json, APP, HEAD) }
     assert_match(/no diff for .*#{ORIG_PARENT}\.\.\.#{ORIG_MERGE}/, error.message)
+  end
+
+  # Review on #1558, round 28: a refused original is refused before the forward's checks and diff are read, so a failed
+  # read of either cannot turn the refusal (which withdraws the approval) into an unjudged run (which keeps it).
+  def test_an_unapproved_original_is_refused_without_reading_the_forwards_checks_or_diff
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    gh = FakeGh.new(answers_hash, {})
+    reasons = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+    assert_equal ["original #1534 has no standing approval from the owner or CodeRabbit"], reasons
+    refute(gh.calls.any? { |args| args.last.include?("/check-runs") }, "the forward's checks were read")
+    refute(gh.calls.any? { |args| args.any? { |a| a.to_s.include?("application/vnd.github.diff") } }, "a diff was read")
+  end
+
+  # The other order: when the original qualifies, a forward whose checks or diff cannot be read still fails the judgement.
+  def test_a_qualifying_original_with_an_unreadable_forward_diff_or_checks_fails_the_judgement
+    diffs = { "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+    gh = FakeGh.new(forward_answers(reviews: [review("muviss", "APPROVED")]), diffs)
+    error = assert_raises(RuntimeError) do
+      ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+    end
+    assert_match(/no diff for .*#{BASE_SHA}\.\.\.#{HEAD}/, error.message)
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    answers_hash.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    gh = FakeGh.new(answers_hash, diffs.merge("repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH))
+    error = assert_raises(RuntimeError) do
+      ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).send(:forward_judgement, 1535, forward_pr_json, APP, HEAD)
+    end
+    assert_match(/no answer for .*check-runs/, error.message)
+  end
+
+  # A conflict on the PR read is a confirmed refusal too: it is returned before the original, the checks or a diff is read.
+  def test_a_conflicting_forward_is_refused_without_reading_the_original
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    answers_hash.delete("repos/#{REPO}/pulls/1534")
+    answers_hash.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    gh = FakeGh.new(answers_hash, {})
+    pr = forward_pr_json.merge("mergeable" => false)
+    reasons = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).send(:forward_judgement, 1535, pr, APP, HEAD)
+    assert_equal ["the forward conflicts with develop"], reasons
+    refute(gh.calls.any? { |args| args.last.include?("/pulls/1534") }, "the original was read")
+    refute(gh.calls.any? { |args| args.any? { |a| a.to_s.include?("application/vnd.github.diff") } }, "a diff was read")
   end
 
   # The forward rule reads its commit count from the compare: exactly one commit beyond the base commit (the Bash rule holds
@@ -2493,6 +2555,29 @@ class RetargetTest < Minitest::Test
   def test_a_closed_pr_with_the_judged_target_is_not_open
     gh = Gh.new(pulls: [pr(head: HEAD, base: "develop").merge("state" => "closed")], reviews: [])
     assert_equal :not_open, state_of(gh)
+  end
+
+  # Review on #1558, round 28: a PR made a draft after its base moved is never listed for judging again, so the gate's
+  # base-moved cleanup runs before it reports :not_open. The approval judged against the old base goes; one that matches
+  # the live target stays.
+  def test_a_draft_on_a_moved_base_commit_dismisses_the_approval_judged_against_the_old_base
+    reviews = [review(1, APPROVER, "APPROVED", HEAD, base: MAIN_SHA), review(2, APPROVER, "APPROVED", HEAD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop").merge("draft" => true)], reviews: reviews)
+    assert_equal :not_open, state_of(gh, base: MAIN_SHA)
+    assert_equal [1], gh.dismissed
+  end
+
+  def test_a_draft_retargeted_to_another_branch_dismisses_the_approval_judged_against_the_old_one
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main").merge("draft" => true)], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal :not_open, state_of(gh)
+    assert_equal [1], gh.dismissed
+  end
+
+  # A closed PR is left alone: nothing is approved, and nothing is dismissed on it.
+  def test_a_closed_pr_on_a_moved_base_dismisses_nothing
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main").merge("state" => "closed")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal :not_open, state_of(gh)
+    assert_equal [], gh.dismissed
   end
 
   # An open, non-draft PR with the judged target is still current.
