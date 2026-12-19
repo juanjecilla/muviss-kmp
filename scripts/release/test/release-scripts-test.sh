@@ -854,6 +854,30 @@ expect_eq "a failed listing of the target's notes directory fails the forward" "
 expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
 expect_eq "nothing is pushed without the target's notes" "$(git -C "$fo" rev-parse --verify -q forward/pr-38-to-release-2.6.0 >/dev/null && echo pushed)" ""
 expect_eq "and no PR is opened without them" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+# Review on #1558, round 28 (#1558 aborts this pick and requires the abort to succeed; here the conflict forward keeps
+# the pick instead, so there is no abort): a pick that conflicts only on another version's changelog (both sides add
+# 2.3.9.md) is settled by leaving that note out, and the next note (2.4.0.md, made a directory holding nested.md) is in
+# the way. The forward carries the pick, the kept file included, for a person.
+git -C "$f" switch -q -f -c abortfix release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo "Fix 2.3.9." >"$f/docs/changelog/2.3.9.md"; echo abort >"$f/abortfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, a 2.3.9 changelog, and a changelog path made a directory"; ABSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q release/2.6.0; echo "Target 2.3.9." >"$f/docs/changelog/2.3.9.md"; git -C "$f" add -A
+commit "$f" "chore: a 2.3.9 changelog on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 53 release/2.5.0 "$ABSHA" release/2.6.0 2>&1)"
+expect_eq "a conflicted pick with a note in the way opens for a person" "$(tail -n 1 <<<"$out")" "forward #53 to release/2.6.0: opened (conflict)"
+expect_eq "it names the note in the way" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
+expect_eq "and its forward carries the pick's code" "$(git -C "$fo" show forward/pr-53-to-release-2.6.0:abortfix.txt)" "abort"
+git -C "$f" switch -q -f develop
+# Review on #1558, round 28: a merge-commit original needs its mainline (the bare cherry-pick of a two-parent commit
+# fails). A conflict forward of one still opens for a person, carrying the pick as one single-parent commit.
+git -C "$f" switch -q -c mconf release/1.1.0; echo mfix >"$f/fix.txt"; git -C "$f" add -A; commit "$f" "fix: the line again"
+git -C "$f" switch -q -c mconfmerge release/1.1.0; git -C "$f" merge -q --no-ff mconf -m "Merge mconf"; MCSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q --detach release/1.3.0; git -C "$f" cherry-pick "$MCSHA" >/dev/null 2>&1; bare_rc=$?
+git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" switch -q -f develop
+expect_eq "the bare cherry-pick of a merge original fails" "$bare_rc" "128"
+: >"$FAKE_GH_LOG"; expect_eq "a merge original that conflicts opens for a person" "$(ff forward 54 release/1.1.0 "$MCSHA" release/1.3.0)" "forward #54 to release/1.3.0: opened (conflict)"
+expect_eq "as one single-parent commit" "$(git -C "$fo" rev-list --parents -n 1 forward/pr-54-to-release-1.3.0 | wc -w | tr -d ' ')" "2"
+git -C "$f" switch -q -f develop
 
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
