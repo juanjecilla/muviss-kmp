@@ -413,7 +413,7 @@ notes_failed() { # PR TARGET
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
-  local existing body title status="clean" flags notes="" skipped_line="" skip_rc=0 collision="" picked_clean="" labels
+  local existing body title status="clean" flags manual_pick="" notes="" skipped_line="" skip_rc=0 collision="" picked_clean="" labels
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=()
 
@@ -485,8 +485,18 @@ forward() {
     fi
     return 0
   else
-    [ "$skip_rc" != 2 ] || collision="$NOTES_COLLISION"
-    git cherry-pick --abort >/dev/null 2>&1 || true
+    if [ "$skip_rc" = 2 ]; then
+      # Leaving out the notes may have settled every conflict, so a failed abort can leave the pick staged with nothing
+      # unmerged, and the commit below would carry it into a PR that says it is empty. Stop before any commit or push
+      # (review on #1558, round 28).
+      collision="$NOTES_COLLISION"
+      if ! git cherry-pick --abort >/dev/null 2>&1; then
+        echo "forward #$pr to $target: the conflicted cherry-pick could not be aborted; nothing was pushed" >&2
+        exit 1
+      fi
+    else
+      git cherry-pick --abort >/dev/null 2>&1 || true
+    fi
     git commit -q --allow-empty -m "chore(release): forward #$pr to $target needs a person" \
       -m "The cherry-pick of $sha does not apply cleanly to $target. Resolve it on this branch."
     status="conflict"
@@ -538,14 +548,17 @@ forward() {
 
 **Release notes in the way.** Putting another version's notes back to \`$target\`'s state would drop \`$collision\`, which the fix changes, so nothing was forwarded automatically. Decide by hand which of the two \`$target\` keeps."
   fi
+  # The command a person runs: a merge-commit original needs its mainline, as the pick above used (review on #1558,
+  # round 28).
+  manual_pick="git cherry-pick ${flags:+$flags }$sha"
   if [ "$status" = "conflict" ] && [ "$picked_clean" = yes ]; then
     body="$body
 
-**Needs a person.** The cherry-pick of \`$sha\` applies to \`$target\`, but the notes above are in the way, so this PR is empty on purpose. Resolve it on \`$branch\` (cherry-pick \`$sha\`, settle those paths, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+**Needs a person.** The cherry-pick of \`$sha\` applies to \`$target\`, but the notes above are in the way, so this PR is empty on purpose. Resolve it on \`$branch\` (\`$manual_pick\`, settle those paths, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
   elif [ "$status" = "conflict" ]; then
     body="$body
 
-**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`, so this PR is empty on purpose. Resolve it on \`$branch\` (cherry-pick \`$sha\`, fix the conflicts, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`, so this PR is empty on purpose. Resolve it on \`$branch\` (\`$manual_pick\`, fix the conflicts, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
   fi
   # A conflict forward waits for a person, so it takes needs-owner (AGENTS.md). The
   # release App's token adds it, and a label from an App token raises `labeled`, so

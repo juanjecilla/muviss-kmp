@@ -401,6 +401,7 @@ expect_eq "and carries no-landing" "$(grep -c -- '--label no-landing' "$FAKE_GH_
 expect_eq "a clean forward does not wait on the owner" "$(grep -c -- '--label needs-owner' "$FAKE_GH_LOG")" "0"
 : >"$FAKE_GH_LOG"; expect_eq "a conflict still opens the PR, empty, for a person" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.3.0)" "forward #7 to release/1.3.0: opened (conflict)"
 expect_eq "its body names the conflict" "$(grep -c 'Conflicts' "$FAKE_GH_LOG")" "1"
+expect_eq "and a single-parent original's manual pick has no mainline" "$(grep -cF "(\`git cherry-pick $FIXSHA\`, fix the conflicts, push)" "$FAKE_GH_LOG")" "1"
 # Review on #1558, round 26: a forward that waits for a person carries needs-owner beside no-landing.
 expect_eq "a conflict forward takes needs-owner" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
 expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo" log --format=%s -n 1 forward/pr-7-to-release-1.3.0)" "chore(release): forward #7 to release/1.3.0 needs a person"
@@ -648,6 +649,7 @@ expect_eq "the forward commit is the empty one a person resolves" "$(git -C "$fo
 expect_eq "and carries nothing of the fix" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-29-to-release-2.6.0)" ""
 expect_eq "its PR names the file in the way" "$(grep -c 'Release notes in the way' "$FAKE_GH_LOG")" "1"
 expect_eq "and does not call the clean pick a conflict" "$(grep -c 'does not apply cleanly' "$FAKE_GH_LOG")" "0"
+expect_eq "its manual pick is the command the script ran" "$(grep -cF "(\`git cherry-pick $NSHA\`, settle those paths, push)" "$FAKE_GH_LOG")" "1"
 # Review on #1558, round 27: a note left out before the one in the way (2.3.5.md sorts before 2.4.0.md) does not stay
 # left out on the branch a person resolves, so the PR names it and says to leave every other version's notes out again.
 git -C "$f" switch -q -c nestfix2 release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
@@ -814,6 +816,34 @@ expect_eq "a failed listing of the target's notes directory fails the forward" "
 expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
 expect_eq "nothing is pushed without the target's notes" "$(git -C "$fo" rev-parse --verify -q forward/pr-38-to-release-2.6.0 >/dev/null && echo pushed)" ""
 expect_eq "and no PR is opened without them" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+# Review on #1558, round 28: a pick that conflicts only on another version's changelog (both sides add 2.3.9.md) is
+# settled by leaving that note out, and the next note (2.4.0.md, made a directory holding nested.md) is in the way. The
+# collision forward is the empty commit only once the pick is aborted: an abort that fails stops before any commit or push.
+git -C "$f" switch -q -f -c abortfix release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo "Fix 2.3.9." >"$f/docs/changelog/2.3.9.md"; echo abort >"$f/abortfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, a 2.3.9 changelog, and a changelog path made a directory"; ABSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q release/2.6.0; echo "Target 2.3.9." >"$f/docs/changelog/2.3.9.md"; git -C "$f" add -A
+commit "$f" "chore: a 2.3.9 changelog on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0; git -C "$f" switch -q develop
+ff_failing '[[ " $* " == *" cherry-pick --abort "* ]] && exit 128' 52 "$ABSHA"
+expect_eq "a collision whose abort fails stops the forward" "$rc" "1"
+expect_eq "and says the pick could not be aborted" "$(grep -c 'could not be aborted; nothing was pushed' <<<"$out")" "1"
+expect_eq "nothing is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-52-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+: >"$FAKE_GH_LOG"; out="$(ff forward 53 release/2.5.0 "$ABSHA" release/2.6.0 2>&1)"
+expect_eq "with the abort, the same collision opens for a person" "$(tail -n 1 <<<"$out")" "forward #53 to release/2.6.0: opened (conflict)"
+expect_eq "it names the note in the way" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
+expect_eq "and its forward is the empty commit" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-53-to-release-2.6.0)" ""
+git -C "$f" switch -q -f develop
+# Review on #1558, round 28: the manual instructions name the pick the script ran. A merge-commit original needs its
+# mainline: the bare cherry-pick of a two-parent commit fails, so a conflict forward of one says `-m 1`.
+git -C "$f" switch -q -c mconf release/1.1.0; echo mfix >"$f/fix.txt"; git -C "$f" add -A; commit "$f" "fix: the line again"
+git -C "$f" switch -q -c mconfmerge release/1.1.0; git -C "$f" merge -q --no-ff mconf -m "Merge mconf"; MCSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q --detach release/1.3.0; git -C "$f" cherry-pick "$MCSHA" >/dev/null 2>&1; bare_rc=$?
+git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" switch -q -f develop
+expect_eq "the bare cherry-pick of a merge original fails" "$bare_rc" "128"
+: >"$FAKE_GH_LOG"; expect_eq "a merge original that conflicts opens for a person" "$(ff forward 54 release/1.1.0 "$MCSHA" release/1.3.0)" "forward #54 to release/1.3.0: opened (conflict)"
+expect_eq "its manual pick carries the mainline" "$(grep -cF "(\`git cherry-pick -m 1 $MCSHA\`, fix the conflicts, push)" "$FAKE_GH_LOG")" "1"
+git -C "$f" switch -q -f develop
 
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
