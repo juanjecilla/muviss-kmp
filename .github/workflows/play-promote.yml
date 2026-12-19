@@ -144,9 +144,10 @@ jobs:
         with:
           bundler-cache: true
 
-      # The approval was given against the snapshot of its own attempt. A rerun of failed jobs retries the snapshot without
-      # the approval, so a snapshot from a later attempt is a different baseline: the change is refused, and a fresh run
-      # needs a fresh approval (#1563).
+      # The approval names the snapshot attempt it was given against. A rerun, of failed jobs or of one job, reruns the
+      # jobs that depend on the rerun ones: rerunning the snapshot reruns the approval with the new attempt, and rerunning
+      # only this job keeps both outputs of the same attempt. So the two always match; this check is a guard in case an
+      # approval ever reaches this job with a snapshot from another attempt (#1563).
       - name: Check the approval and the snapshot are from the same attempt
         env:
           APPROVED_ATTEMPT: ${{ needs.approve-production.outputs.snapshot_attempt }}

@@ -400,9 +400,11 @@ neither produces an attempt mismatch:
   `approve-production` with it, so the approver is asked afresh and the new approval names
   the new attempt.
 
-The work job's refusal of an approval from another attempt happens only when a job that
-already succeeded is run again on its own, after the approval was given. Then start a new
-run and approve it.
+Rerunning one job that already succeeded gives no mismatch either: GitHub reruns the jobs
+that depend on it too. Rerunning `snapshot-production` reruns `approve-production` with it,
+so the approver is asked again and the approval names the new attempt. The work job's
+attempt check is a guard that these rules keep from firing; it refuses the change only if
+an approval and a snapshot from different attempts ever reach it.
 
 ### Staged releases (ADR 0030)
 
