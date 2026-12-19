@@ -254,6 +254,48 @@ class ReleaseMergeabilityTest < Minitest::Test
     git("ls-remote", "origin", "refs/heads/#{branch}").split.first
   end
 
+  # Stuck-train cases (P3). (ii): a branch that cannot merge main has no automatic way out, so it stays blocked on every
+  # night until a person brings main in; the nightly never pushes a code resolution. (iii): a hotfix on main that the
+  # release line lacks blocks it only when the two collide, and the branch clears once it carries the fix.
+  def test_a_code_conflict_stays_blocked_until_a_person_merges_main_in
+    main_moves("app.txt" => "main\n")
+    release("1.3.0", "app.txt" => "branch\n")
+    checker.run
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    assert_equal 1, @issues.blockers.size
+    assert_equal [], @issues.calls.select { |c| c.first == :open_sync_pr }, "nothing is pushed for a code conflict"
+
+    # The person's recovery: main merged into the branch, with main's text kept for the conflicting line.
+    git("switch", "-q", "--detach", "origin/release/1.3.0")
+    write("app.txt", "main\n")
+    git("commit", "-qam", "person merges main in and keeps its line")
+    point("origin/release/1.3.0", git("rev-parse", "HEAD"))
+    git("switch", "-q", "develop")
+    assert_equal({ "1.3.0" => :clean }, verdicts)
+    assert_nil @issues.open_blocker("1.3.0"), "the blocker closes once the branch merges again"
+  end
+
+  def test_a_hotfix_on_main_the_release_lacks_does_not_block_when_they_do_not_collide
+    main_moves("app.txt" => "hotfix\n")
+    release("1.3.0", "F.txt" => "x\nlocal\n")
+    assert_equal({ "1.3.0" => :clean }, verdicts)
+    assert_equal [], @issues.calls
+  end
+
+  def test_a_hotfix_colliding_with_the_release_blocks_until_the_fix_is_on_the_branch
+    main_moves("app.txt" => "hotfix\n")
+    release("1.3.0", "app.txt" => "branch\n")
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    # The forward of the hotfix: the release line takes main's line for the colliding file.
+    git("switch", "-q", "--detach", "origin/release/1.3.0")
+    write("app.txt", "hotfix\n")
+    git("commit", "-qam", "forward the hotfix from main")
+    point("origin/release/1.3.0", git("rev-parse", "HEAD"))
+    git("switch", "-q", "develop")
+    assert_equal({ "1.3.0" => :clean }, verdicts, "the branch now carries main's hotfix and merges")
+    assert_nil @issues.open_blocker("1.3.0")
+  end
+
   def test_a_fix_clears_the_blocker_and_closes_it
     main_moves("app.txt" => "main\n")
     release("1.3.0", "app.txt" => "branch\n")
