@@ -1187,6 +1187,9 @@ with no `--write` to preview). One file per listing locale,
   note is not put back: the forward carries the pick as it applied and waits for
   a person, as a conflict does, and its PR names that file; `forward-approve.sh`
   holds such a forward too.
+  Leaving notes out stops at that note, so the branch may still carry other
+  versions' notes, and its PR asks the person to put every other version's
+  notes back to the line's state by hand, except the one in the way.
 
 ### Cutting a release
 
