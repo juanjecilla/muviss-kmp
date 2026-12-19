@@ -68,11 +68,16 @@ targets() {
 }
 
 # The version a release-only file belongs to: fastlane/release-notes/vX.Y.Z/...
-# and docs/changelog/X.Y.Z.md. Empty for any other path.
+# and docs/changelog/X.Y.Z.md, set in NOTES_VERSION. Empty for any other path.
+# A variable, not printed: a command substitution strips trailing newlines, so a
+# stem of one LF would read as no version (review on #1558, round 20). Kept in
+# step with forward-approve.sh's copy and release_approval.rb's NOTES_VERSION.
+NOTES_VERSION=""
 notes_version() {
+  NOTES_VERSION=""
   case "$1" in
-    fastlane/release-notes/v*/*) local v="${1#fastlane/release-notes/v}"; echo "${v%%/*}" ;;
-    docs/changelog/*.md) local f="${1#docs/changelog/}"; echo "${f%.md}" ;;
+    fastlane/release-notes/v*/*) NOTES_VERSION="${1#fastlane/release-notes/v}"; NOTES_VERSION="${NOTES_VERSION%%/*}" ;;
+    docs/changelog/*.md) NOTES_VERSION="${1#docs/changelog/}"; NOTES_VERSION="${NOTES_VERSION%.md}" ;;
   esac
 }
 
@@ -82,33 +87,230 @@ notes_version() {
 # drops them. The changelog of a version is dropped the same way. develop takes
 # every version. Each such path is put back to the target's state (removed when
 # the target does not have it), whether the pick applied cleanly or conflicted
-# on it. Logs to stderr, and records the skipped versions in SKIPPED_NOTES
-# (space separated) for the caller.
-SKIPPED_NOTES=""
+# on it. Logs to stderr, and records the skipped versions in SKIPPED_NOTES for
+# the caller: an array, one version per element, so a name with a space or a
+# newline in it stays one name (review on #1558, round 27).
+SKIPPED_NOTES=()
+NOTES_RE='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
+
+# Whether VERSION is already in SKIPPED_NOTES (an exact match, whatever its bytes).
+skipped_already() { # VERSION
+  local v
+  for v in ${SKIPPED_NOTES[@]+"${SKIPPED_NOTES[@]}"}; do
+    [ "$v" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# One left-out version as the PR body shows it: an ordinary version as vX.Y.Z, as
+# before; any other name in backticks, with a control character, a backslash or a
+# backtick escaped, so a newline in a changelog stem stays visible and one name stays
+# one name (review on #1558, round 27). The same output on bash 3.2 and 5.
+note_name() { # VERSION
+  local v="$1" out="" c i
+  if [[ "$v" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+    printf 'v%s' "$v"
+    return 0
+  fi
+  for ((i = 0; i < ${#v}; i++)); do
+    c="${v:i:1}"
+    case "$c" in
+      $'\n') out+='\n' ;;
+      $'\t') out+='\t' ;;
+      $'\r') out+='\r' ;;
+      \\) out+="\\\\" ;;
+      \`) out+='\x60' ;;
+      *)
+        if [[ "$c" == [[:cntrl:]] ]]; then
+          out+="$(printf '\\x%02X' "'$c")"
+        else
+          out+="$c"
+        fi ;;
+    esac
+  done
+  printf "\`v%s\`" "$out"
+}
+
+# True when PATH is a release note or changelog of another version than WANT.
+is_other_version_note() { # PATH WANT
+  [[ "$1" =~ $NOTES_RE ]] || return 1
+  notes_version "$1"
+  [ -n "$NOTES_VERSION" ] && [ "$NOTES_VERSION" != "$2" ]
+}
+
+# Writes git's NUL-separated output for ARGS into the file LIST, and fails when
+# git does: a failed read must not look like an empty one (review on #1558,
+# round 24). A command substitution would drop the NULs, so it goes to a file.
+git_list() { # LIST ARGS...
+  local list="$1"
+  shift
+  git "$@" >"$list"
+}
+
+# 0 when the index has an entry (at any stage) named exactly PATH, not only
+# files under a directory PATH; 1 when it has none; 2 when it cannot be read.
+index_has() { # PATH
+  local rec list rc=1
+  list="$(mktemp)" || return 2
+  if ! git_list "$list" --literal-pathspecs ls-files -z -- "$1"; then rm -f "$list"; return 2; fi
+  while IFS= read -r -d '' rec; do
+    [ "$rec" = "$1" ] && { rc=0; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
+}
+
+# Prints the type of origin/TARGET's entry at PATH as its tree lists it (blob,
+# tree, or commit for a gitlink), nothing when it has none, and fails when the
+# tree cannot be read. Read from the tree, not from the object: a gitlink's commit
+# is not in this repository, and `cat-file` read it as no entry, so the collision
+# check was skipped and the gitlink dropped (review on #1558, round 25).
+note_entry_type() { # TARGET PATH
+  local entry kind
+  entry="$(git ls-tree "origin/$1" -- "$2")" || return 1
+  [ -n "$entry" ] || return 0
+  read -r _ kind _ <<<"$entry"
+  printf '%s\n' "$kind"
+}
+
+# Set by notes_collision: the index entry that putting a note back would drop.
+NOTES_COLLISION=""
+# True when putting PATH back to origin/TARGET's state would drop an index entry
+# that is not itself another version's note: a file the target has at PATH
+# replaces whatever the pick put under PATH/, and a file or directory the target
+# has at PATH replaces a file the pick put at one of its parent directories.
+# Such a forward needs a person (review on #1558, round 22). A path the target
+# lacks is only removed itself. Returns 2 when the index cannot be read: that is
+# a git error, not a collision, and no PR is opened for it (review on #1558,
+# round 24).
+notes_collision() { # TARGET PATH WANT
+  local target="$1" path="$2" want="$3" kind rec dir="$2" list has
+  NOTES_COLLISION=""
+  # A gitlink at PATH replaces what the pick put under PATH/ as a file does
+  # (note_entry_type, review on #1558, round 25).
+  kind="$(note_entry_type "$target" "$path")" || return 2
+  [ -n "$kind" ] || return 1
+  if [ "$kind" != tree ]; then
+    list="$(mktemp)" || return 2
+    if ! git_list "$list" --literal-pathspecs ls-files -z -- "$path/"; then rm -f "$list"; return 2; fi
+    while IFS= read -r -d '' rec; do
+      is_other_version_note "$rec" "$want" && continue
+      NOTES_COLLISION="$rec"; break
+    done <"$list"
+    rm -f "$list"
+    [ -z "$NOTES_COLLISION" ] || return 0
+  fi
+  while [[ "$dir" == */* ]]; do
+    dir="${dir%/*}"
+    has=0
+    index_has "$dir" || has=$?
+    [ "$has" != 2 ] || return 2
+    if [ "$has" = 0 ] && ! is_other_version_note "$dir" "$want"; then
+      NOTES_COLLISION="$dir"; return 0
+    fi
+  done
+  return 1
+}
+
+# Removes the entry at PATH (every stage) from the index and the work tree, as
+# `git rm -f` does, but leaves .gitmodules alone: `git rm` of a gitlink also drops
+# its .gitmodules section, which the fix may add and the forward keeps.
+# forward-approve.sh's take_from removes with update-index too, so both build the
+# same tree (review on #1558, round 26). Nothing is removed recursively: a gitlink
+# leaves an empty directory, which goes if it is empty, and a file entry over a
+# directory in the work tree fails, as `git rm` without -r does.
+drop_entry() { # PATH
+  local list rec mode=""
+  list="$(mktemp)" || return 1
+  if ! git_list "$list" --literal-pathspecs ls-files -s -z -- "$1"; then rm -f "$list"; return 1; fi
+  while IFS= read -r -d '' rec; do
+    [ "${rec#*$'\t'}" = "$1" ] && { mode="${rec%% *}"; break; }
+  done <"$list"
+  rm -f "$list"
+  if [ "$mode" != 160000 ] && [ -d "$1" ] && [ ! -L "$1" ]; then return 1; fi
+  git update-index --force-remove -- "$1" || return 1
+  if [ "$mode" = 160000 ]; then
+    [ ! -d "$1" ] || [ -L "$1" ] || rmdir -- "$1" 2>/dev/null || true
+  else
+    rm -f -- "$1"
+  fi
+}
+
+# Puts back a note PATH where origin/TARGET has a directory: the file the pick put
+# at PATH goes, and of the directory's files only other versions' notes come back,
+# one at a time. A clean pick cannot keep a file under PATH/ beside a file at PATH,
+# so every other file the target has there is one the fix deletes: a recursive
+# checkout would undo that deletion (review on #1558, round 23). forward-approve.sh's
+# take_from builds the same tree. The target's listing is read, and its status
+# checked, before anything is removed: a listing that failed must not read as a
+# directory with no notes (review on #1558, round 24).
+restore_note_dir() { # TARGET PATH WANT
+  local target="$1" path="$2" want="$3" rec list has=0 rc=0
+  list="$(mktemp)" || return 1
+  if ! git_list "$list" --literal-pathspecs ls-tree -r -z --name-only "origin/$target" -- "$path/"; then
+    rm -f "$list"; return 1
+  fi
+  index_has "$path" || has=$?
+  if [ "$has" = 2 ]; then rm -f "$list"; return 1; fi
+  if [ "$has" = 0 ]; then
+    drop_entry "$path" || { rm -f "$list"; return 1; }
+  fi
+  while IFS= read -r -d '' rec; do
+    is_other_version_note "$rec" "$want" || continue
+    git --literal-pathspecs checkout -q "origin/$target" -- "$rec" || { rc=1; break; }
+    git --literal-pathspecs add -- "$rec" || { rc=1; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
+}
+
+# Returns 2, with NOTES_COLLISION set, when a note cannot be put back without
+# dropping a change of the fix (notes_collision); 1 when a git command fails.
 skip_other_version_notes() {
-  local target="$1" sha="$2" path version want
+  local target="$1" sha="$2" path version want collided has kind
   want="${target#release/}"
+  NOTES_COLLISION=""
   [ "$target" = develop ] && return 0
-  while read -r path; do
+  while IFS= read -r -d '' path; do
     [ -n "$path" ] || continue
-    version="$(notes_version "$path")"
-    [ -n "$version" ] || continue
-    [ "$version" = "$want" ] && continue
-    if git cat-file -e "origin/$target:$path" 2>/dev/null; then
+    is_other_version_note "$path" "$want" || continue
+    version="$NOTES_VERSION"
+    collided=0
+    notes_collision "$target" "$path" "$want" || collided=$?
+    case "$collided" in
+      0)
+        echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
+        return 2 ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+    kind="$(note_entry_type "$target" "$path")" || return 1
+    if [ "$kind" = tree ]; then
+      restore_note_dir "$target" "$path" "$want" || return 1
+    elif [ -n "$kind" ]; then
       git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
       git --literal-pathspecs add -- "$path" || return 1
     else
-      git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
+      # Only an entry at PATH itself: where the pick made PATH a directory, its
+      # files are not notes (or are listed on their own) and stay.
+      has=0
+      index_has "$path" || has=$?
+      [ "$has" != 2 ] || return 1
+      if [ "$has" = 0 ]; then
+        drop_entry "$path" || return 1
+      fi
     fi
-    if [[ " $SKIPPED_NOTES " != *" $version "* ]]; then
+    if ! skipped_already "$version"; then
       echo "skipped v$version notes for $target" >&2
-      SKIPPED_NOTES="$SKIPPED_NOTES $version"
+      SKIPPED_NOTES+=("$version")
     fi
   # The source commit's paths, plus what the pick changed against the target: git can carry
   # an edit onto a file the target renamed, which the source commit never names. No rename
-  # detection, so both sides of a rename are listed and put back.
-  done < <({ git diff --no-renames --name-only "$sha^1" "$sha"; git diff --no-renames --name-only "origin/$target"; } \
-    | grep -E '^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)' | sort -u || true)
+  # detection, so both sides of a rename are listed and put back. NUL-separated: a path with a
+  # quote or a non-ASCII byte is C-quoted in a line list, which the filter above would miss
+  # (review on #1558, round 17).
+  done < <({ git diff -z --no-renames --name-only "$sha^1" "$sha"; git diff -z --no-renames --name-only "origin/$target"; } \
+    | sort -zu)
   return 0
 }
 
@@ -181,7 +383,7 @@ fix_present() {
   fi
   while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
     if [[ "$path" =~ ^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$) ]]; then
-      [ "$target" = develop ] || [ "$(notes_version "$path")" = "${target#release/}" ] || continue
+      [ "$target" = develop ] || { notes_version "$path"; [ "$NOTES_VERSION" = "${target#release/}" ]; } || continue
     fi
     counted=$((counted + 1))
     # meta is ":<old mode> <new mode> <old blob> <new blob> <status>"
@@ -198,12 +400,22 @@ fix_present() {
   [ "$counted" -gt 0 ] && [ "$present" -eq 1 ]
 }
 
+# A git command failed while the other versions' notes were left out (status 1 of
+# skip_other_version_notes). That is no note collision: nothing is pushed and no PR
+# is opened, and the run fails so the error is seen (review on #1558, round 23). Only
+# status 2 opens the PR a person resolves.
+notes_failed() { # PR TARGET
+  git cherry-pick --abort >/dev/null 2>&1 || true
+  echo "forward #$1 to $2: a git command failed while leaving out other versions' notes; nothing was pushed" >&2
+  exit 1
+}
+
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
-  local existing body title status="clean" flags notes="" skipped_line=""
+  local existing body title status="clean" flags manual_pick="" notes="" skipped_line="" skip_rc=0 collision="" picked_clean="" labels
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
-  SKIPPED_NOTES=""
+  SKIPPED_NOTES=()
 
   existing="$(gh pr list --repo "$GH_REPO" --head "$branch" --state open --json number --jq '.[0].number // ""')"
 
@@ -238,37 +450,59 @@ forward() {
   # shellcheck disable=SC2086
   if git cherry-pick $flags "$sha" >/dev/null 2>&1; then
     # A notes file added by a clean pick (a new locale, say) must not reach a
-    # line of another version either: amend it away.
-    skip_other_version_notes "$target" "$sha"
-    if [ -n "$SKIPPED_NOTES" ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
-      git commit -q --amend --no-edit --allow-empty
+    # line of another version either: amend it away. A note that cannot be put
+    # back without dropping a change of the fix leaves the forward to a person.
+    skip_other_version_notes "$target" "$sha" || skip_rc=$?
+    [ "$skip_rc" != 1 ] || notes_failed "$pr" "$target"
+    if [ "$skip_rc" = 0 ]; then
+      if [ "${#SKIPPED_NOTES[@]}" -gt 0 ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
+        git commit -q --amend --no-edit --allow-empty
+      fi
+    else
+      collision="$NOTES_COLLISION" picked_clean=yes
+      git reset -q --hard "origin/$target"
+      git commit -q --allow-empty -m "chore(release): forward #$pr to $target needs a person" \
+        -m "The release notes of another version cannot be left out of $target without dropping a change of $sha. Resolve it on this branch."
+      status="conflict"
     fi
-  elif skip_other_version_notes "$target" "$sha" && [ -z "$(git ls-files -u)" ] \
+  elif { skip_other_version_notes "$target" "$sha" || skip_rc=$?; [ "$skip_rc" != 1 ] || notes_failed "$pr" "$target"
+         [ "$skip_rc" = 0 ]; } && [ -z "$(git ls-files -u)" ] \
     && ! git diff --cached --quiet && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
     # The only conflicts were release notes, now settled above: the pick went on.
     :
-  elif resolve_release_notes && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
+  elif [ "$skip_rc" != 2 ] && resolve_release_notes && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
     notes="yes"
-  elif [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
+  elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
     # Nothing conflicts and nothing changed: the target already has the fix
     # (it also landed there some other way), or the only change was another
     # version's release notes. A PR would be empty, and on a release branch it
     # would hold the promotion for nothing.
     git cherry-pick --abort >/dev/null 2>&1 || git cherry-pick --skip >/dev/null 2>&1 || true
-    if [ -n "$SKIPPED_NOTES" ]; then
+    if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
       echo "forward #$pr to $target: nothing left once the other version's release notes are skipped"
     else
       echo "forward #$pr to $target: already there, skipped"
     fi
     return 0
   else
-    git cherry-pick --abort >/dev/null 2>&1 || true
+    if [ "$skip_rc" = 2 ]; then
+      # Leaving out the notes may have settled every conflict, so a failed abort can leave the pick staged with nothing
+      # unmerged, and the commit below would carry it into a PR that says it is empty. Stop before any commit or push
+      # (review on #1558, round 28).
+      collision="$NOTES_COLLISION"
+      if ! git cherry-pick --abort >/dev/null 2>&1; then
+        echo "forward #$pr to $target: the conflicted cherry-pick could not be aborted; nothing was pushed" >&2
+        exit 1
+      fi
+    else
+      git cherry-pick --abort >/dev/null 2>&1 || true
+    fi
     git commit -q --allow-empty -m "chore(release): forward #$pr to $target needs a person" \
       -m "The cherry-pick of $sha does not apply cleanly to $target. Resolve it on this branch."
     status="conflict"
   fi
   if [ "$status" = clean ] && git diff --quiet "origin/$target" HEAD; then
-    if [ -n "$SKIPPED_NOTES" ]; then
+    if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
       echo "forward #$pr to $target: nothing left once the other version's release notes are skipped"
     else
       echo "forward #$pr to $target: already there, skipped"
@@ -292,21 +526,46 @@ forward() {
 
 **Release notes.** \`$source\` changed its release notes, which exist only on the release branch. They came with the fix as written there (#529)."
   fi
-  if [ -n "$SKIPPED_NOTES" ]; then
-    skipped_line="$(for v in $SKIPPED_NOTES; do printf 'v%s, ' "$v"; done)"
+  if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
+    skipped_line="$(for v in "${SKIPPED_NOTES[@]}"; do note_name "$v"; printf ', '; done)"
     body="$body
 
 **Release notes.** Left out: the notes of ${skipped_line%, }, which belong to their own release line, not to \`$target\`."
-    if [ "$status" = "conflict" ]; then
+    if [ "$status" = "conflict" ] && [ -z "$collision" ]; then
       body="$body When you resolve the conflict below, leave them out too: after the cherry-pick, restore those notes to \`$target\`'s state (or remove them where \`$target\` has none) before pushing."
     fi
   fi
-  if [ "$status" = "conflict" ]; then
+  # A note in the way stops the leaving out: what was left out before it is undone with the pick, and the notes after
+  # it in path order were never checked, so the person leaves every other version's notes out by hand (review on #1558,
+  # round 27).
+  if [ -n "$collision" ]; then
     body="$body
 
-**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`, so this PR is empty on purpose. Resolve it on \`$branch\` (cherry-pick \`$sha\`, fix the conflicts, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+**Other versions' notes.** Leaving them out stopped at the note in the way below, and nothing left out before it carried over to this branch (the notes named above, if any, are those). When you settle it, put every release note and changelog of a version other than \`${target#release/}\` back to \`$target\`'s state (or remove it where \`$target\` has none), except the one in the way, which you decide by hand."
   fi
-  gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" --label no-landing --body "$body" >/dev/null
+  if [ -n "$collision" ]; then
+    body="$body
+
+**Release notes in the way.** Putting another version's notes back to \`$target\`'s state would drop \`$collision\`, which the fix changes, so nothing was forwarded automatically. Decide by hand which of the two \`$target\` keeps."
+  fi
+  # The command a person runs: a merge-commit original needs its mainline, as the pick above used (review on #1558,
+  # round 28).
+  manual_pick="git cherry-pick ${flags:+$flags }$sha"
+  if [ "$status" = "conflict" ] && [ "$picked_clean" = yes ]; then
+    body="$body
+
+**Needs a person.** The cherry-pick of \`$sha\` applies to \`$target\`, but the notes above are in the way, so this PR is empty on purpose. Resolve it on \`$branch\` (\`$manual_pick\`, settle those paths, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+  elif [ "$status" = "conflict" ]; then
+    body="$body
+
+**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`, so this PR is empty on purpose. Resolve it on \`$branch\` (\`$manual_pick\`, fix the conflicts, push) and merge it. Until it merges, a forward PR into a release branch holds that version's promotion."
+  fi
+  # A conflict forward waits for a person, so it takes needs-owner (AGENTS.md). The
+  # release App's token adds it, and a label from an App token raises `labeled`, so
+  # needs-owner-notice.yml posts the notice: no call from here (review on #1558, round 26).
+  labels=(--label no-landing)
+  [ "$status" != conflict ] || labels+=(--label needs-owner)
+  gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" "${labels[@]}" --body "$body" >/dev/null
   echo "forward #$pr to $target: opened ($status)"
 }
 

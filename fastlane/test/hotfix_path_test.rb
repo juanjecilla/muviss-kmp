@@ -242,7 +242,7 @@ class HotfixPathTest < Minitest::Test
     job = workflow("release-pr-approve.yml").dig("jobs", "approve")
     run = step_named(steps(job), "Judge and approve the release PRs on this head")["run"]
     assert_includes run, "ruby fastlane/release_approval.rb check"
-    assert_includes run, 'main:release/*|main:hotfix/*)'
+    assert_includes run, 'main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*)'
     assert_includes run, 'check "$number" "$HEAD_SHA"'
     assert_includes run, 'commit_id="$HEAD_SHA" -f event=APPROVE'
     env = step_named(steps(job), "Judge and approve the release PRs on this head")["env"]
@@ -250,16 +250,25 @@ class HotfixPathTest < Minitest::Test
     assert_equal "${{ steps.approver.outputs.token }}", env["GH_TOKEN"]
     # The head is re-read before the judgement and again before the approval: a push in between is not approved.
     assert_operator run.index('"$live" != "$HEAD_SHA"'), :<, run.index("ruby fastlane/release_approval.rb check")
-    assert_operator run.rindex('"$live" != "$HEAD_SHA"'), :>, run.index("ruby fastlane/release_approval.rb check")
-    assert_operator run.rindex('"$live" != "$HEAD_SHA"'), :<, run.index('commit_id="$HEAD_SHA"')
+    assert_operator run.index("release_approval.rb still"), :>, run.index("ruby fastlane/release_approval.rb check")
+    assert_operator run.index("release_approval.rb still"), :<, run.index('commit_id="$HEAD_SHA"')
     # #1521 invalidation: stale approvals go before judging, every approval goes on a refusal, a hold or a moved head,
     # and a failed dismissal fails the job (the dismiss helper exits 1).
-    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3"'
-    assert_operator run.index('dismiss "$number" "$HEAD_SHA" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
-    assert_includes run, 'dismiss "$number" "$HEAD_SHA" refused'
-    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" "$5"'
+    assert_operator run.index('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean'), :<, run.index("ruby fastlane/release_approval.rb check")
+    assert_includes run, 'dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused'
+    assert_operator run.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused'), :>, run.index("ruby fastlane/release_approval.rb check")
+    # A PR that is closed or a draft at the final read (still exit 4) is skipped: no approval, and no review POST after it.
+    # The skip is written to the job summary, which already says "Approvable" (review on #1558, round 13).
+    assert_includes run, %q{
+      echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY"
+      continue ;;}
+    # The 4) arm must belong to the dispatch on the final read's exit, not to any other case (review on #1558, round 18).
+    assert_includes run, 'ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?'
+    still_case = run[/^ *case "\$still" in\n.*?^ *esac/m] or flunk "no dispatch on the final read's exit"
+    assert_match(/^ *4\)\n(?: *#.*\n)* *echo "- #\$number: it is closed or a draft now; not approved\." >> "\$GITHUB_STEP_SUMMARY"\n *continue ;;/, still_case)
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
-    assert_includes run, 'existing="$(gh api --paginate'
+    assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate'
   end
 
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for

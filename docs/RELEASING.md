@@ -621,7 +621,12 @@ one of two things:
   branch, and it has an approving review);
 - a **bot notes commit**: authored by `github-actions[bot]` or the release App,
   touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
-  or `CHANGELOG.md` for that branch's own version, and nothing else.
+  or `CHANGELOG.md` for that branch's own version, and nothing else. Such a commit
+  qualifies on its files alone: the forward comparison for a PR associated with it
+  (the App's forward exception) is not run. The associated PRs and their reviews
+  are still read when the commit's facts are gathered, before the files are
+  checked, so a failed read there still fails the judgement (closed, nothing
+  approved).
 
 Anything else is refused, and the job summary names the commit. Approval is for
 the head SHA only, so a new push is judged again; GitHub still requires the
@@ -643,23 +648,135 @@ still requires the checks before any merge. The release App never approves its o
 | PR | Opened by | Approved when | Refused |
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
+| `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. The file list is the head's change since the merge base, so a rename made on `develop` after it is not seen (#1625) |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; it is not closed automatically |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
 that a later request for changes overturned does not count, and a later comment does
 not erase an approval. A refusal is a successful run with the reasons in the job
-summary, and a head that moved during the judgement is one of those refusals: the
-run succeeds, approves nothing, and the run for the new head judges it. A judgement
-that could not be made (an API error) fails the job and approves nothing.
+summary. A head that moved during the judgement is a stale target (exit 5), not a
+refusal, unless the judged commit was refused on its own: the run succeeds, approves
+nothing, dismisses clean (an approval on a head that came back is kept), and the run
+for the new head judges it. A judgement
+that could not be made (an API error) fails the job and approves nothing. It is not a
+refusal either: its cleanup is the clean one, so an approval that still stands behind the
+live head and base is kept, and only an approval for another head or base is dismissed.
+Only a refusal (exit 1) withdraws the approval on the judged head.
+GitHub computes whether a PR merges cleanly in the background. The judge's first read of a back-merge or a forward
+usually has the answer, and then that answer stands: a clean answer can approve, a conflict refuses, and the final read's
+mergeability is not consulted, so a final read that reports it unknown does not give exit 6. The final read decides only
+when the first read reported mergeability as not computed yet and no other rule refused the PR: then a clean answer on
+the final read of the same head and base approves, and a conflict refuses. One still not computed then (exit 6) is not a
+refusal: nothing is approved and nothing is
+dismissed because of it, and the job summary says to rerun the PR's checks to have it judged again. The clean dismissal
+every judged PR gets before the judgement still runs, so an approval the live target does not stand behind (one for
+another head or base, or one with no base marker) may already be gone by then.
 
-Back-merge and forward PRs are not judged by this rule yet (see the follow-up PR for
-the approval rules). Until it lands, the bash rules below decide them as before.
-A forward into `release/*` that a forward bot approved and merged is a merged, approved
-fix, so a release PR that carries it passes this rule (the merge commit names that PR).
+A back-merge is judged on what its merge would introduce, not on its history:
+a back-merge that a person resolved by merging `develop` in is approvable when
+the only files left are its notes, because `develop`'s tree wins everywhere else.
+A forward into `release/*` is approved too, so a fix forwarded into a release
+branch passes the release rule once it is merged there (the merge commit then
+names that approved PR). A merged forward counts in one of two ways. A forward whose
+standing approval is the owner's or CodeRabbit's, with no other approver, counts as
+it is, with no automatic comparison: that is how a manually resolved forward
+qualifies (see "A manually resolved forward" below). A forward approved by the
+approver App counts only when it passes this rule's forward check, which the release
+rule runs again on the merged forward. A forward that `forward-auto.yml` alone
+approved and that this rule refuses (a clean forward that changes a binary file, see
+below) does not count, so the release PR it lands in still needs a person's approval.
 
-The bash rules `back-merge-auto.yml` (an untouched back-merge) and `forward-auto.yml`
-(a clean cherry-pick) decide back-merge and forward PRs. They are to be consolidated
-into this rule in the follow-up PR.
+Two bash workflows still decide some of these PRs on their own, and their results can
+differ from this rule's:
+
+- `back-merge-auto.yml` owns an untouched tagged back-merge (its head is the release
+  tag's commit): it approves and merges it, and this approver skips it (see "Which
+  workflow owns which PR" below).
+- `forward-auto.yml` (`scripts/release/forward-approve.sh`) judges forwards by
+  rebuilding the cherry-pick and comparing git trees. It can approve a clean forward
+  that changes a binary file, which this rule refuses because a binary diff does not
+  show its content.
+
+All three approve as the approver App. Tell them apart by the review body: this
+rule's approval ends with a `release-approval: base=… ref=…` marker, and each bash
+workflow's names its own workflow and has no marker. Before judging a PR,
+`release-pr-approve.yml` runs a clean dismissal: it dismisses the approver App's
+approvals that are not on the live head with a marker for the live base commit and
+branch (a PR the back-merge workflow owns is left alone). On a forward that includes
+`forward-auto.yml`'s approval. So a forward's approval can disappear before any
+verdict, even when this rule then approves the same forward with its own review. A refusal here dismisses it too. The two forward
+workflows share the approver identity but do not make the same decisions (#1626).
+
+**What the approval rule reads (#1521).** A back-merge or a forward is judged on the
+comparison of its base commit with the head being judged, both read by SHA, so a head
+that moves during the judgement cannot change what was read. That comparison lists at
+most 300 files: a change that reaches the limit is refused, and a person judges it. A
+forward must be one commit ahead of its target, and that commit must have exactly one
+parent and the release App as its committer, as `forward-approve.sh` requires: a merge
+commit, or a commit the comparison does not list, is held for a person. A
+forward's original is judged from its merge commit against that commit's first parent.
+When the target is a release branch, the other versions' release notes are dropped from
+the original first, as `forward-fix.sh` drops them, and a forward whose change includes a
+binary file is refused, because a binary diff does not show its content. A header's
+path is read the way git writes it: a non-ASCII or special name arrives C-quoted with
+octal escapes, and both forms name the same bytes.
+
+The approval is bound to the PR's head **and** base as the listing read them: the base commit and the base branch name. Each
+approval names both in its body (a marker the approve step writes), and an approval counts as current only when its commit is
+the live head and its named base commit and branch name are the live ones. A refusal dismisses the approval on the refused
+head and any approval judged against another base; a base change dismisses every approval that does not match the live target,
+and an approval that names no base, or names a commit without a branch, is dismissed too, so the run that judged the live
+target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
+approvals do not stand. A base commit or branch that differs from the listed one, before or during the judgement, is a stale
+target (exit 5), not a refusal: nothing is judged on that base, so the workflow dismisses clean (an
+approval the live target does not stand behind goes, one that does stays) and moves on to the next PR. Every
+dismissal reads the PR's ownership again on its own live read and leaves a back-merge the back-merge workflow owns alone,
+so a retarget away from `develop` and back between the `owned` read and the cleanup does not remove that workflow's approval.
+A release, hotfix or back-merge head on a base this rule does not judge (a back-merge retargeted from `develop` to `main`, say)
+is not judged, but it gets the same clean dismissal first, so an approval judged against its old base does not stay standing.
+The approve step reads both again right before it submits (`release_approval.rb still`). When this head already has a
+standing approval for that target, the step reads the target again after it reads the saved review, before it reports the
+approval as current: a base that moved meanwhile goes through the same cleanup and summary as above, and nothing is approved
+in place of a dismissed approval in that run.
+
+Compatibility: an approval posted before the branch name was recorded has no name in its marker, so it is treated as stale
+and the approve step approves the live target again. That is a one-time re-approval, not a loss of protection.
+
+A fix (an ordinary PR merged into a release or hotfix branch) counts any standing approval, bots included, and a PR a bot
+opened counts too when it is approved. That is the base behaviour, restored at the owner's decision: an earlier change had
+narrowed it to approvals from people and refused bot-opened fixes, and both narrowings are reverted. A forward's original
+keeps the strict rule: the owner or CodeRabbit, with no other approver.
+
+The judge also reads the PR's state at the final read: a PR that is closed or a draft by then is not approved, whatever its
+SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). A draft whose base moved is never listed for
+judging again, so that read first dismisses the approvals judged against the old base, as the base-moved cleanup does. The judged branch name is passed to the dismissal,
+so a refusal for one branch never dismisses an approval that stands for another branch at the same commit.
+
+The judge compares a diff by what it changes: the paths (read from the rename and copy lines or the ---/+++ lines, so a path
+containing " b/" is read whole), the file operations and modes, and the ordered edits. A rename's similarity score is not part
+of that comparison, and neither is a `\ No newline at end of file` marker after an unchanged line (one after an added or
+removed line is part of the edit).
+
+The re-read is the last gate: a retarget between it and the submission is the window that remains (#1599).
+
+**Which workflow owns which PR (#1558).** Two workflows act on a back-merge into develop,
+and they must not both act on the same PR. `back-merge-auto.yml` merges a back-merge
+the release App opened when its head is exactly the release tag's commit, once that
+commit's required checks have passed (`scripts/release/back-merge.sh decide` decides the
+first part; the workflow waits for the second). `release-pr-approve.yml`
+(the approver App) judges the other release PRs and back-merges. For an untouched,
+tagged back-merge it first asks `release_approval.rb owned`, which runs the same
+`decide` predicate: when it says yes, the approver neither judges, refuses nor
+dismisses that PR, so a refusal can never remove the approval the merge needs. A
+back-merge that moved past its tag, or carries anything the tag does not, is not owned
+by `back-merge-auto`, and the approver judges it as before. The ownership check needs
+the `RELEASE_APP_SLUG` repository variable: when it is missing, `owned` returns false and
+the old behaviour returns (every back-merge is judged), and the approver job logs a
+notice saying so. Without the variable the approver still never dismisses what may be
+`back-merge-auto`'s approval: on a back-merge into develop whose head is its release
+tag's commit, an approval on that head with no base marker is kept (the approver's own
+approvals carry the marker, so a stale one of those is still dismissed).
 
 **Invalidation on a push (#1521).** Main's ruleset dismisses a stale approval when its
 head moves (`dismiss_stale_reviews_on_push`, an owner decision of 2026-12-15), and
@@ -679,11 +796,27 @@ approve, so no permission is added. Until the run for the new head completes (CI
 then this workflow), the ruleset's dismissal is what removes the old approval.
 
 **Owner steps** (not done by this change):
-1. Create the `release-approval` environment, and give it the existing approver
-   App's id and key as `APPROVER_APP_ID` and `APPROVER_APP_PRIVATE_KEY`, the same
-   secrets `back-merge` uses, restricted to this environment. Its deployment
-   branch rule must allow only `develop` (the default branch): a pull request's
-   branch then cannot reach the key.
+1. The `release-approval` environment exists, with a deployment branch rule that
+   allows only `develop` (the default branch), so a pull request's branch cannot
+   reach the key. It holds the approver App's `APPROVER_APP_ID` and
+   `APPROVER_APP_PRIVATE_KEY`, the same credentials `back-merge` holds.
+   `scripts/release/owner-setup.sh` writes only the `back-merge` environment until
+   the change that adds `release-approval` to it lands, so until then create
+   `release-approval` by hand, with the same two secrets and the `develop` branch
+   rule as `back-merge`. Once that change has landed, the script checks and writes
+   both environments.
+   To rotate the approver App's private key, generate a new key on the App's settings
+   page, store it as `APPROVER_APP_PRIVATE_KEY` in both environments
+   (`gh secret set APPROVER_APP_PRIVATE_KEY --env back-merge < '/path/to/new-approver-key.pem'`
+   and `gh secret set APPROVER_APP_PRIVATE_KEY --env release-approval < '/path/to/new-approver-key.pem'`,
+   with the example path replaced by the downloaded key's path: the key arrives on
+   stdin, not in the command line). GitHub reads an environment's secrets when a job
+   starts, so a job that started before the change still holds the old key: one in
+   `forward-auto.yml` can still be checking the PR before it mints its token. Let the
+   jobs that were already running finish, then delete the old key on the App's page.
+   A job that still fails when it mints its token only needs a re-run, which reads the
+   new key. Only secret names appear here; the key itself never goes in
+   a command line or a file in the repository.
 2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
    its notes commits are recognised as bot commits.
 3. Let the change reach `develop` (the default branch): the workflow and the script run from there.
@@ -815,7 +948,9 @@ checks the beta track before it waits, so the missed promotion fails early.
   automatically. When it merges, `release-forward.yml` opens it again, as the
   release App, into every newer open `release/*` branch and into `develop`, each
   linking the original. A forward PR that conflicts is still opened, empty, and
-  stays open for a person; a forward PR into a release branch holds that
+  stays open for a person. It is opened with `needs-owner` beside `no-landing`,
+  so `needs-owner-notice.yml` posts the notice; remove the label once it is
+  resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
@@ -1015,6 +1150,13 @@ with no `--write` to preview). One file per listing locale,
   `vX.Y.Z/` directory lands there (#575). When that line already has its own copy
   of those notes, it keeps it. A forward that conflicts on code says in its PR
   which notes were left out, so the person resolving it leaves them out too.
+  When putting a note back would drop another file the fix changes (the fix made
+  the note's path a directory, or put a file where the note's directory is), the
+  forward opens empty for a person, as a conflict does, and its PR names that
+  file; `forward-approve.sh` holds such a forward too.
+  Leaving notes out stops at that note, and nothing left out before it carries
+  over to the branch, so its PR asks the person to put every other version's
+  notes back to the line's state by hand, except the one in the way.
 
 ### Cutting a release
 
@@ -1201,11 +1343,16 @@ until 1.4.0 that PR waited for a person every week.
 it with a merge commit as the release App. It bypasses nothing: `develop`'s ruleset still
 requires the approval and the checks, and GitHub refuses the merge without them.
 
-- **Untouched only.** The approval says "this is the release that already
-  shipped", not "this code was reviewed". It is given only while the PR head is
-  the commit the `vX.Y.Z` tag is on (`scripts/release/back-merge.sh decide`). A
-  branch someone pushed to, to resolve a conflict, is new code: it waits for a
-  person, and the "Release X.Y.Z" issue says so once.
+- **Untouched only, for this workflow.** `back-merge-auto.yml`'s approval says
+  "this is the release that already shipped", not "this code was reviewed". It
+  gives it only while the PR head is the commit the `vX.Y.Z` tag is on
+  (`scripts/release/back-merge.sh decide`). A branch someone pushed to, to
+  resolve a conflict, is new code and this workflow leaves it alone, and the
+  "Release X.Y.Z" issue says so once. The approval rule then judges it (see
+  **Release PR approval** above): a resolution whose only change against
+  `develop` is the release notes of `vX.Y.Z` can be approved there. A
+  resolution the rule refuses waits for a person, and the job summary names
+  the file or check that refused it.
 - **A conflicting back-merge never reaches the workflow.** GitHub runs no CI on
   a PR it cannot merge, so nothing triggers it. The nightly train run comments
   on the release issue when a back-merge PR has been open for more than a day
@@ -1254,7 +1401,10 @@ the PR's title, body or commit messages):
   CodeRabbit (matched by exact login and bot type). A later changes-request or a
   dismissal by that reviewer voids it. An approval from anyone else holds the PR
   for a person;
-- the head is one commit on top of the base, committed by the release App;
+- the head is one commit on top of the base, whose recorded committer is the
+  release App (an identity anyone with push access can record, not a verified
+  signature; the cherry-pick match below and the original's approval bound it,
+  #1624);
 - git's cherry-pick of the original's change onto that commit's parent gives
   exactly that commit's tree. A conflict, a person's edit or extra commit, and a
   release-notes file the forward left out (a fix into a newer line, whose notes
@@ -1277,6 +1427,32 @@ The approval rests on the original's review by the owner or CodeRabbit only. A
 `release/*` fix needs no approval to merge (that ruleset asks for checks only),
 so an original that merged without either review holds here. Until a live
 forward PR has run, nothing here is verified end to end (#573).
+
+**A manually resolved forward.** When the automatic cherry-pick does not give the
+original's tree (a conflict, a person's edit, or a second commit), the PR stays open
+for a person. A person who resolves it and merges it is not covered by the App's
+approval: the App's rule judges the automatic comparison only, so the App's approval
+cannot stand in for a manual resolution. The release judge reads the forward PR's own
+reviews and counts only an approval from the owner or CodeRabbit, with no other
+approver on that PR (the strict rule, unchanged). In practice:
+
+- **Ask the owner to approve the forward PR before it merges.** A merge adds no approval:
+  the release judge reads the forward's reviews, not who merged it. CodeRabbit skips
+  App-opened PRs, so it does not review a forward, and the owner's approval is the one
+  that counts.
+- **An approval from another maintainer does not count, and it blocks the forward while
+  it stands.** The rule requires that no other approver is on the PR, so a maintainer's
+  approval must be dismissed for the owner's to count.
+- **Before merging, confirm that no approval other than the owner's still stands on the
+  forward, including one from either automation workflow** (the forward auto-approval or
+  the release PR approval). An approval the approver App gave the forward's earlier,
+  automatic head is not always dismissed by the push of the resolution: if the forward
+  merges before the cleanup for its new head runs, that approval stays and counts as
+  another approver, so the release PR's judge refuses the commit even though the owner is
+  the only person who approved the resolution. If one stands, have a maintainer who may
+  dismiss reviews dismiss it, then merge.
+- Until the forward meets this rule, the release PR's judge refuses the commit it
+  brought in, and a person judges that commit there.
 
 ### The release App
 
