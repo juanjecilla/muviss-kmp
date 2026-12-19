@@ -63,6 +63,11 @@ jobs:
           if [[ "$HEAD_REF" == forward/* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "A forward PR from ${SLUG}[bot]; its original was already forwarded." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$HEAD_REF" == sync/main-into-release-* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
+            # The nightly sync (#c) carries main into a release line: a merge of main, not a fix, so forwarding it
+            # would copy main's changes into the other lines again (#1570).
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A sync of main into release from ${SLUG}[bot]; it is not a fix and is not forwarded." >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$BASE_REF" == main && "$HEAD_REPO" == "$REPO" && ( "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ) ]]; then
             # A release or hotfix merged into main: its own merge already forwarded
             # the fix, so a second forward would duplicate it.

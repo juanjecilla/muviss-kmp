@@ -1325,6 +1325,35 @@ class SyncMergeTest < Minitest::Test
     assert_match(/tree/, repo.verify_sync(forged, release: release, main: main))
   end
 
+  def test_push_sync_writes_only_a_sync_branch
+    release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+    sync = repo.sync_merge(release, main, message: "sync")[:commit]
+    assert_raises(ArgumentError) { repo.push_sync(sync, "release/1.9.0") }
+    assert_raises(ArgumentError) { repo.push_sync(sync, "main") }
+  end
+
+  def test_push_sync_refuses_a_sync_branch_that_moved_since_it_was_read
+    origin = Dir.mktmpdir
+    begin
+      Open3.capture3("git", "init", "-q", "--bare", origin)
+      git("remote", "add", "origin", origin)
+      release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
+      first = repo.sync_merge(release, main, message: "first")[:commit]
+      repo.push_sync(first, "sync/main-into-release-1.9.0")
+      git("switch", "-q", "--detach", first)
+      write("person.txt", "a person pushed here\n")
+      git("add", "-A")
+      git("commit", "-q", "-m", "person")
+      person = git("rev-parse", "HEAD")
+      git("push", "-q", "origin", "#{person}:refs/heads/sync/main-into-release-1.9.0")
+      newer = repo.sync_merge(release, main, message: "newer")[:commit]
+      assert_raises(RuntimeError) { repo.push_sync(newer, "sync/main-into-release-1.9.0", expected: first) }
+      assert_equal person, Open3.capture3("git", "rev-parse", "refs/heads/sync/main-into-release-1.9.0", chdir: origin)[0].strip
+    ensure
+      FileUtils.remove_entry(origin)
+    end
+  end
+
   def test_verify_sync_refuses_reversed_parents
     release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
     reversed = repo.sync_merge(main, release, message: "sync")[:commit]

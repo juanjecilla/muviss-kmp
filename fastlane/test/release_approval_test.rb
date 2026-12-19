@@ -397,6 +397,63 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
 
+  # --- sync PRs into release/X (#c) ----------------------------------------------------------------
+
+  SYNC_SHA = "1111111111111111111111111111111111111111".freeze
+  SYNC_BASE = "2222222222222222222222222222222222222222".freeze
+
+  def sync(overrides = {})
+    { number: 1600, head_ref: "sync/main-into-release-1.9.0", base_ref: "release/1.9.0", author: "#{APP}[bot]",
+      files: ["docs/adr/0030-staged-releases-internal-beta-production.md"], draft: false, mergeable: true,
+      merged: false }.merge(overrides)
+  end
+
+  def sync_reasons(pr = sync, checks: GREEN, verify: ->(_sha, _base) { nil })
+    ReleaseApproval.sync_refusals(pr: pr, sha: SYNC_SHA, base_sha: SYNC_BASE, checks: checks,
+                                  release_app_slug: APP, verify: verify)
+  end
+
+  def test_a_sync_the_recomputation_accepts_is_approvable
+    assert_equal [], sync_reasons
+  end
+
+  def test_the_recomputation_is_given_the_sync_commit_and_the_release_head_it_is_based_on
+    seen = []
+    sync_reasons(verify: ->(sha, base) { seen << [sha, base]; nil })
+    assert_equal [[SYNC_SHA, SYNC_BASE]], seen
+  end
+
+  def test_a_sync_the_recomputation_refuses_is_refused_with_its_reason
+    reasons = sync_reasons(verify: ->(_sha, _base) { "the merge's tree is not the sync merge of these heads" })
+    assert_equal ["the merge's tree is not the sync merge of these heads"], reasons
+  end
+
+  def test_a_sync_with_a_red_check_is_refused
+    red = GREEN.map { |c| c.merge(conclusion: "failure") }
+    assert_equal 1, sync_reasons(checks: red).size
+  end
+
+  def test_a_sync_opened_by_someone_else_is_refused
+    assert_match(/release App/, sync_reasons(sync(author: "someone")).first)
+  end
+
+  def test_a_draft_sync_is_refused
+    assert_equal ["the PR is a draft"], sync_reasons(sync(draft: true))
+  end
+
+  def test_a_sync_into_the_wrong_release_line_is_refused
+    assert_match(/not into release\/1\.9\.0/, sync_reasons(sync(base_ref: "release/1.8.0")).first)
+  end
+
+  def test_a_branch_that_is_not_a_sync_branch_is_not_judged_as_one
+    assert_match(/not a sync branch/, sync_reasons(sync(head_ref: "feature/x")).first)
+  end
+
+  def test_a_sync_whose_mergeability_is_unknown_or_conflicting_is_refused
+    assert_equal ["mergeability is not known yet"], sync_reasons(sync(mergeable: nil))
+    assert_equal ["the PR conflicts with its base"], sync_reasons(sync(mergeable: false))
+  end
+
   # --- back-merges into develop -------------------------------------------------------------------
 
 
@@ -1514,6 +1571,75 @@ class ReleaseApprovalTest < Minitest::Test
   end
 end
 
+# The approver's own recomputation (Cli#sync_verdict) against a real repository with an origin: a genuine sync
+# merge passes, and a merge whose parents are not the PR's base and main is refused whatever its tree says.
+class ApprovalSyncVerdictTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir
+    @origin = Dir.mktmpdir
+    Open3.capture3("git", "init", "-q", "--bare", @origin)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    write("docs/adr/0030.md", "# ADR\n\nThe decision.\n")
+    write("app.txt", "base\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+    git("switch", "-q", "--detach", @base)
+    write("docs/adr/0030.md", "# ADR\n\nThe decision.\n\nmain\n")
+    git("commit", "-qam", "main amendment")
+    @main = git("rev-parse", "HEAD")
+    git("switch", "-q", "--detach", @base)
+    write("docs/adr/0030.md", "# ADR\n\nThe decision.\n\nrelease\n")
+    git("commit", "-qam", "release amendment")
+    @release = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", @origin)
+    git("push", "-q", "origin", "#{@main}:refs/heads/main")
+    @sync = Dir.chdir(@dir) { ReleaseMerge::Repo.new.sync_merge(@release, @main, message: "sync")[:commit] }
+    refute_nil @sync
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+    FileUtils.remove_entry(@origin) if @origin && File.directory?(@origin)
+  end
+
+  def verdict(commit, base)
+    Dir.chdir(@dir) { ReleaseApproval::Cli.new(repo: "unused/unused").send(:sync_verdict, commit, base) }
+  end
+
+  def test_a_genuine_sync_is_recomputed_and_accepted
+    assert_nil verdict(@sync, @release)
+  end
+
+  def test_a_sync_whose_first_parent_is_not_the_pr_base_is_refused
+    assert_match(/first parent/, verdict(@sync, @main))
+  end
+
+  def test_a_merge_with_its_parents_reversed_is_refused
+    reversed = Dir.chdir(@dir) { ReleaseMerge::Repo.new.sync_merge(@main, @release, message: "sync")[:commit] }
+    refute_nil reversed
+    assert_match(/first parent/, verdict(reversed, @release))
+  end
+
+  private
+
+  def write(path, text)
+    full = File.join(@dir, path)
+    FileUtils.mkdir_p(File.dirname(full))
+    File.write(full, text)
+  end
+
+  def git(*args)
+    out, err, status = Open3.capture3("git", *args, chdir: @dir)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.force_encoding(Encoding::UTF_8).strip
+  end
+end
+
 # The entrypoint's exit codes, pinned end to end: the real script, with a stub `gh` first on the PATH that serves
 # canned JSON. A head that moves during the judgement is a stale target (exit 5) unless the judged commit is refused on its
 # own (exit 1, the move named beside it); an API error is exit 2.
@@ -2219,13 +2345,22 @@ class ApproverOwnershipOrderTest < Minitest::Test
     text = judge_step
     filter = text[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
     judged = filter.index("develop:back-merge/*|") or flunk "no judged targets"
-    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*)") or flunk "no arm for a retargeted release head"
+    arm = filter.index("*:release/*|*:hotfix/*|*:back-merge/*|*:sync/main-into-release-*)") or flunk "no arm for a retargeted release head"
     catch_all = filter.index("*) echo") or flunk "no catch-all"
     assert judged < arm && arm < catch_all, "the retarget arm must sit between the judged targets and the catch-all"
     body = filter[arm...catch_all]
     assert_includes body, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
     refute_includes body, "refused", "a target this rule does not judge is never refused"
     assert_includes body, "continue"
+  end
+
+  # The same for a main-into-release sync: judged only into release/*, and dismissed clean when it is retargeted elsewhere.
+  def test_a_retargeted_sync_head_is_dismissed_clean_after_its_judged_arm
+    filter = judge_step[/case "\$base:\$ref" in.*?esac/m] or flunk "no target filter"
+    judged = filter.index("release/*:sync/main-into-release-*) ;;") or flunk "no judged sync target"
+    arm = filter.index("|*:sync/main-into-release-*)") or flunk "no dismissal arm for a retargeted sync head"
+    catch_all = filter.index("*) echo") or flunk "no catch-all"
+    assert judged < arm && arm < catch_all, "a sync into release/* is judged first; a retargeted one is dismissed, not skipped"
   end
 
   def test_an_empty_slug_is_logged_not_silent
@@ -2393,6 +2528,17 @@ class RetargetTest < Minitest::Test
   end
 
   # A PR retargeted to another branch that points at the same commit is another target: the branch name is part of it.
+  # The workflow's clean dismissal for a sync head retargeted from release/1.8.0 to main (head unchanged): the approval
+  # judged against the release branch goes, a person's stays.
+  def test_a_sync_retargeted_off_its_release_branch_loses_the_approval_judged_there
+    reviews = [review(1, APPROVER, "APPROVED", HEAD, ref: "release/1.8.0"), review(2, "ann", "APPROVED", HEAD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "main")], reviews: reviews)
+    dismissed = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+                                    .dismiss_approvals(7, approver: APPROVER, judged_head: HEAD, judged_base: MAIN_SHA,
+                                                          judged_ref: "main", refused: false)
+    assert_equal [1], dismissed
+  end
+
   def test_a_retarget_to_another_branch_at_the_same_commit_is_a_base_change
     gh = Gh.new(pulls: [pr(head: HEAD, base: "release/1.8.0")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
     assert_equal :base_moved, state_of(gh)

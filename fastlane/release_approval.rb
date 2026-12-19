@@ -30,6 +30,7 @@
 require "json"
 # Set is autoloaded only from Ruby 3.2; the Gemfile allows 3.1, where to_set is a NoMethodError (a crash, not a verdict).
 require "set"
+require_relative "release_merge"
 
 module ReleaseApproval
   # Commit authors the train makes. The release App's bot login is <slug>[bot].
@@ -260,6 +261,7 @@ module ReleaseApproval
   # neither reads the PR's live file listing, which a push can move between two reads.
 
   BACK_MERGE_HEAD = %r{\Aback-merge/v(\d+\.\d+\.\d+)\z}
+  SYNC_HEAD = %r{\Async/main-into-release-(\d+\.\d+\.\d+)\z}
   FORWARD_HEAD = %r{\Aforward/pr-(\d+)-to-(.+)\z}
 
   # The release App's bot login, or nil when the repository has no slug configured (then nothing is the App's).
@@ -387,6 +389,28 @@ module ReleaseApproval
     reasons << reason if reason
     # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
     reasons.empty? && pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : reasons
+  end
+
+  # Sync PRs (#c): head sync/main-into-release-X, into release/X, opened by the nightly check through the release App.
+  # Approvable only when it is not a draft, its checks are green, and the merge recomputes exactly from its two
+  # parents: the first is the release head the PR is based on (a release that has moved since is refused, and the
+  # nightly opens a new PR), the second is an ancestor of main. `verify` is the recomputation (ReleaseMerge's
+  # verify_sync, through the Cli); it returns nil when the merge is the one the parents give, else the reason.
+  def sync_refusals(pr:, sha:, base_sha:, checks:, release_app_slug: nil, verify:)
+    match = SYNC_HEAD.match(pr[:head_ref].to_s)
+    return ["not a sync branch (#{pr[:head_ref]})"] unless match
+    return ["not into release/#{match[1]} (#{pr[:base_ref]})"] unless pr[:base_ref] == "release/#{match[1]}"
+    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
+    return ["the PR is a draft"] if pr[:draft]
+    return ["the PR conflicts with its base"] if pr[:mergeable] == false
+    return ["mergeability is not known yet"] if pr[:mergeable].nil?
+
+    reasons = []
+    reason = verify.call(sha, base_sha)
+    reasons << reason if reason
+    reason = checks_green?(checks)
+    reasons << reason if reason
+    reasons
   end
 
   # Forward PRs: head forward/pr-N-to-TARGET, into develop or release/X.Y.Z, opened by the release App. Approvable when
@@ -611,6 +635,7 @@ module ReleaseApproval
       slug = ENV["RELEASE_APP_SLUG"]
       reasons = case pr.dig("head", "ref")
                 when ReleaseApproval::BACK_MERGE_HEAD then back_merge_reasons(number, pr, slug, expected_sha)
+                when ReleaseApproval::SYNC_HEAD then sync_reasons(number, pr, slug, expected_sha)
                 when ReleaseApproval::FORWARD_HEAD then forward_judgement(number, pr, slug, expected_sha)
                 else release_reasons(number, pr, slug, expected_sha)
                 end
@@ -840,8 +865,26 @@ module ReleaseApproval
       ReleaseApproval.back_merge_refusals(pr: pr_facts(number, pr, sha), checks: head_checks(sha), release_app_slug: slug)
     end
 
+    def sync_reasons(number, pr, slug, sha)
+      ReleaseApproval.sync_refusals(pr: pr_facts(number, pr), sha: sha, base_sha: pr.dig("base", "sha"),
+                                    checks: head_checks(sha), release_app_slug: slug, verify: method(:sync_verdict))
+    end
 
-    # The forward rule on the head sha, with no side effect (forward_reasons adds the empty-forward comment).
+    # The recomputation, read from origin: the merge's parents must be the PR's base and a commit on main, and the
+    # merge must be the one verify_sync builds from them. Nothing in the merge commit itself is trusted.
+    def sync_verdict(commit, base)
+      git = ReleaseMerge::Repo.new
+      git.fetch_objects(commit, base, "+refs/heads/main:refs/remotes/origin/main")
+      parents = git.parents_of(commit)
+      return "the merge has #{parents.size} parents, not two" unless parents.size == 2
+      return "the first parent is not the release head this PR is based on" unless parents[0] == base
+      return "the second parent is not on main" unless git.ancestor?(parents[1], "origin/main")
+
+      git.verify_sync(commit, release: base, main: parents[1])
+    end
+
+
+    # The forward rule on the head sha, with no side effect (check adds the empty-forward notice).
     def forward_judgement(number, pr, slug, sha)
       facts = pr_facts(number, pr, sha)
       # The checks that need only the PR's own facts decide first, before the original, the checks or the diff are read: an
