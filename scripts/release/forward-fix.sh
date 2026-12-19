@@ -175,6 +175,30 @@ notes_collision() { # TARGET PATH WANT
   return 1
 }
 
+# Removes the entry at PATH (every stage) from the index and the work tree, as
+# `git rm -f` does, but leaves .gitmodules alone: `git rm` of a gitlink also drops
+# its .gitmodules section, which the fix may add and the forward keeps.
+# forward-approve.sh's take_from removes with update-index too, so both build the
+# same tree (review on #1558, round 26). Nothing is removed recursively: a gitlink
+# leaves an empty directory, which goes if it is empty, and a file entry over a
+# directory in the work tree fails, as `git rm` without -r does.
+drop_entry() { # PATH
+  local list rec mode=""
+  list="$(mktemp)" || return 1
+  if ! git_list "$list" --literal-pathspecs ls-files -s -z -- "$1"; then rm -f "$list"; return 1; fi
+  while IFS= read -r -d '' rec; do
+    [ "${rec#*$'\t'}" = "$1" ] && { mode="${rec%% *}"; break; }
+  done <"$list"
+  rm -f "$list"
+  if [ "$mode" != 160000 ] && [ -d "$1" ] && [ ! -L "$1" ]; then return 1; fi
+  git update-index --force-remove -- "$1" || return 1
+  if [ "$mode" = 160000 ]; then
+    [ ! -d "$1" ] || [ -L "$1" ] || rmdir -- "$1" 2>/dev/null || true
+  else
+    rm -f -- "$1"
+  fi
+}
+
 # Puts back a note PATH where origin/TARGET has a directory: the file the pick put
 # at PATH goes, and of the directory's files only other versions' notes come back,
 # one at a time. A clean pick cannot keep a file under PATH/ beside a file at PATH,
@@ -192,7 +216,7 @@ restore_note_dir() { # TARGET PATH WANT
   index_has "$path" || has=$?
   if [ "$has" = 2 ]; then rm -f "$list"; return 1; fi
   if [ "$has" = 0 ]; then
-    git --literal-pathspecs rm -q -f -- "$path" || { rm -f "$list"; return 1; }
+    drop_entry "$path" || { rm -f "$list"; return 1; }
   fi
   while IFS= read -r -d '' rec; do
     is_other_version_note "$rec" "$want" || continue
@@ -236,7 +260,7 @@ skip_other_version_notes() {
       index_has "$path" || has=$?
       [ "$has" != 2 ] || return 1
       if [ "$has" = 0 ]; then
-        git --literal-pathspecs rm -q -f --ignore-unmatch -- "$path" || return 1
+        drop_entry "$path" || return 1
       fi
     fi
     if [[ " $SKIPPED_NOTES " != *" $version "* ]]; then
@@ -384,7 +408,7 @@ forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
   local existing body title status="clean" flags notes="" skipped_line="" docs_union="" conflict_paths=""
-  local skip_rc=0 collision="" picked_clean=""
+  local skip_rc=0 collision="" picked_clean="" labels
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=""
 
@@ -523,7 +547,12 @@ forward() {
 
 **Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`. This PR carries the pick with its conflict markers in: ${conflict_paths:-(none named)}. A person resolves them on \`$branch\` and merges it. Until it merges, a forward PR into a release branch holds that version's promotion."
   fi
-  gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" --label no-landing --body "$body" >/dev/null
+  # A conflict forward waits for a person, so it takes needs-owner (AGENTS.md). The
+  # release App's token adds it, and a label from an App token raises `labeled`, so
+  # needs-owner-notice.yml posts the notice: no call from here (review on #1558, round 26).
+  labels=(--label no-landing)
+  [ "$status" != conflict ] || labels+=(--label needs-owner)
+  gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" "${labels[@]}" --body "$body" >/dev/null
   echo "forward #$pr to $target: opened ($status)"
 }
 
