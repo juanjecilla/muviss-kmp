@@ -12,7 +12,7 @@
 # Pure: the facts come from GitHub (see the CLI below), so the rule is table-tested
 # without credentials (fastlane/test/release_approval_test.rb).
 #
-#   ruby fastlane/release_approval.rb check PR_NUMBER HEAD_SHA
+#   ruby fastlane/release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF BASE_SHA
 #     exit 0: approvable on HEAD_SHA; exit 1: refused (the reasons are on stderr), and a head that moved during the
 #       judgement is named beside a policy reason;
 #     exit 2: the judgement could not be made (an API error, or a usage error). Nothing is approved on any exit but 0.
@@ -441,12 +441,9 @@ module ReleaseApproval
     missing = pr[:files].reject { |path| shown.include?(path.b) }
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
     return ["the forward conflicts with #{pr[:base_ref]}"] if pr[:mergeable] == false
-    return ["original ##{match[1]} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
-    return ["original ##{match[1]} was opened by a bot, not a person"] if original[:bot]
-    # A fix that merged without an owner or CodeRabbit approval is held for a person by forward-approve.sh; the App's
-    # approval of its forward is no better than that hold.
-    return ["original ##{match[1]} has no standing approval from the owner or CodeRabbit"] if original[:trusted].to_i.zero?
-    return ["original ##{match[1]} has a standing approval from someone other than the owner or CodeRabbit"] if original[:other].to_i.positive?
+    refused = original_refusals(original, match[1])
+    return refused if refused.any?
+
     # The original is compared as it lands on this target: the other versions' notes are not part of the forward.
     return ["the original renames release notes across versions, which the forward's patch cannot be compared with: a person judges it"] \
       if cross_version_rename?(original_patch, pr[:base_ref])
@@ -458,6 +455,20 @@ module ReleaseApproval
 
     # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
     pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
+  end
+
+  # The original's own checks, from its metadata and reviews alone. original_judgement runs them before it reads the
+  # original's diff, so a failed diff read cannot turn a refusal into an unjudged run (review on #1558, round 27); the
+  # same list decides here, so the two cannot drift.
+  def original_refusals(original, number)
+    return ["original ##{number} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
+    return ["original ##{number} was opened by a bot, not a person"] if original[:bot]
+    # A fix that merged without an owner or CodeRabbit approval is held for a person by forward-approve.sh; the App's
+    # approval of its forward is no better than that hold.
+    return ["original ##{number} has no standing approval from the owner or CodeRabbit"] if original[:trusted].to_i.zero?
+    return ["original ##{number} has a standing approval from someone other than the owner or CodeRabbit"] if original[:other].to_i.positive?
+
+    []
   end
 
   def original_merged_fix?(original)
@@ -485,12 +496,17 @@ module ReleaseApproval
   end
 
   # The change a unified diff makes, per file, as an ORDERED list of its significant lines: an added or removed
-  # line, a "\ No newline" marker, a file's mode, rename or copy header, or a binary marker. Context, hunk headers and
-  # index lines (blob hashes, which differ on another base) are not part of the change. A file with no text hunk
+  # line, a "\ No newline" marker, a file's mode (its mode lines, or the mode an index line names), rename or copy header,
+  # or a binary marker. Context, hunk headers and the blob hashes of index lines (which differ on another base) are not
+  # part of the change. A file with no text hunk
   # still appears under its path (a mode change of a binary file, say), so such a change is compared too.
   # The similarity score of a rename or copy is not a file operation: a clean cherry-pick moves it (93% on one base, 94%
   # on another) without changing what the commit does. The rename and copy paths themselves are still compared.
   FILE_OPERATION = /\A(old mode|new mode|new file mode|deleted file mode|rename from|rename to|copy from|copy to|Binary files |GIT binary patch)/
+  # The mode an index line names when the file keeps it: the same hunk edits a regular file (100644), an executable
+  # (100755) or a symlink (120000) alike, so the file's kind is part of the change. Only the blob ids are dropped (review on
+  # #1558, round 27). A new, deleted or mode-changed file names no mode here; its mode lines above already carry it.
+  INDEX_MODE = /\Aindex \h+\.\.\h+ (\d{6})\z/
 
   def changed_lines(patch)
     changes = {}
@@ -509,6 +525,8 @@ module ReleaseApproval
           changes[path] << line if line.start_with?("+", "-", "\\")
         elsif FILE_OPERATION.match?(line)
           changes[path] << line
+        elsif (mode = INDEX_MODE.match(line))
+          changes[path] << "mode #{mode[1]}"
         end
       end
     end
@@ -849,22 +867,28 @@ module ReleaseApproval
 
     # The original fix, judged from its merge commit: the change is its merge against the merge's first parent, both
     # pinned by SHA (the merge commit of a merged PR does not move). Its reviews give the standing approval the forward
-    # rule needs. An unmerged original has no change, so it is refused by the rule, not here.
+    # rule needs. An unmerged original has no change, so it is refused by the rule, not here. Its metadata and reviews are
+    # judged first (original_refusals): the merge's parent and diff are read only for an original that qualifies, so a
+    # refused original is refused even when its diff cannot be read, and a failed read of a qualifying one still fails the
+    # run (review on #1558, round 27).
     def original_judgement(number)
       pr = api("repos/#{@repo}/pulls/#{number}")
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       merge = pr["merge_commit_sha"].to_s
       merged = !pr["merged_at"].nil?
+      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
+      bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type"))
+      original = { number: number, base_ref: pr.dig("base", "ref"), merged: merged, trusted: trusted, other: other, bot: bot }
+      return [original, ""] if ReleaseApproval.original_refusals(original, number).any?
+
       patch = ""
-      if merged && merge.match?(/\A\h{40}\z/)
+      if merge.match?(/\A\h{40}\z/)
         parent = api("repos/#{@repo}/commits/#{merge}").dig("parents", 0, "sha").to_s
         raise "the parent of the merge of ##{number} could not be read" unless parent.match?(/\A\h{40}\z/)
 
         patch = raw(compare_path(parent, merge))
       end
-      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
-      bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type"))
-      [{ number: number, base_ref: pr.dig("base", "ref"), merged: merged, trusted: trusted, other: other, bot: bot }, patch]
+      [original, patch]
     end
 
     # Every page of the check runs on the head: the endpoint returns 30 by default.

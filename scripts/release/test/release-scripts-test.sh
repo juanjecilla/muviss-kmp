@@ -663,6 +663,10 @@ expect_eq "a code fix with newline-stem changelogs forwards" "$(tail -n 1 <<<"$o
 expect_eq "the changelog whose stem is one LF is not on the forward branch" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFN" 2>/dev/null && echo kept)" ""
 expect_eq "nor the one whose stem is the line's version and an LF" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFV" 2>/dev/null && echo kept)" ""
 expect_eq "and the code is" "$(git -C "$fo" show forward/pr-28-to-release-2.6.0:lfstem.txt)" "lf"
+# Review on #1558, round 27: the PR names each left-out stem exactly, its newline shown, never word-split into `v2.6.0`
+# (the target's own version, which is kept) or dropped.
+expect_eq "its PR names both newline stems, escaped" "$(grep -cF 'Left out: the notes of `v\n`, `v2.6.0\n`, which' "$FAKE_GH_LOG")" "1"
+expect_eq "and never calls one of them v2.6.0" "$(grep -cF 'notes of v2.6.0' "$FAKE_GH_LOG")" "0"
 
 # Review on #1558, round 22: putting another version's changelog back must not drop a file the fix keeps. The target has
 # docs/changelog/2.4.0.md as a file; the fix makes that path a directory whose nested.md is not a note, and changes code.
@@ -684,6 +688,17 @@ expect_eq "the nested file has its content" "$(git -C "$fo" show forward/pr-29-t
 expect_eq "and the forward is the pick on the target, one commit" "$(git -C "$fo" rev-list --count release/2.6.0..forward/pr-29-to-release-2.6.0)" "1"
 expect_eq "its PR names the file in the way" "$(grep -c 'Release notes in the way' "$FAKE_GH_LOG")" "1"
 expect_eq "and does not call the clean pick a conflict" "$(grep -c 'does not apply cleanly' "$FAKE_GH_LOG")" "0"
+# Review on #1558, round 27: a note left out before the one in the way (2.3.5.md sorts before 2.4.0.md) does not stay
+# left out on the branch a person resolves, so the PR names it and says to leave every other version's notes out again.
+git -C "$f" switch -q -c nestfix2 release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo "A 2.3.5 changelog." >"$f/docs/changelog/2.3.5.md"; echo nest2 >"$f/nest2.txt"
+git -C "$f" add -A; commit "$f" "fix: code, a 2.3.5 changelog, and a changelog path made a directory"; N2SHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 51 release/2.5.0 "$N2SHA" release/2.6.0 2>&1)"
+expect_eq "a note left out before the one in the way still sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #51 to release/2.6.0: opened (conflict)"
+expect_eq "its PR names the note left out before it" "$(grep -cF 'Left out: the notes of v2.3.5, which' "$FAKE_GH_LOG")" "1"
+expect_eq "and says to leave every other version's notes out by hand" "$(grep -cF "put every release note and changelog of a version other than \`2.6.0\` back to \`release/2.6.0\`'s state" "$FAKE_GH_LOG")" "1"
+expect_eq "except the one in the way" "$(grep -cF 'except the one in the way, which you decide by hand' "$FAKE_GH_LOG")" "1"
 # The reverse: the target has the note fastlane/release-notes/v2.3.0/en-US.txt and the fix puts a plain file at its
 # directory, which is not a note. Putting the note back would drop that file, so this one goes to a person too.
 git -C "$f" switch -q release/2.6.0; mkdir -p "$f/fastlane/release-notes/v2.3.0"; echo "Old 2.3.0." >"$f/fastlane/release-notes/v2.3.0/en-US.txt"
