@@ -947,10 +947,15 @@ checks the beta track before it waits, so the missed promotion fails early.
   `release/X.Y.Z` (or `hotfix/X.Y.Z`), labelled into that milestone
   automatically. When it merges, `release-forward.yml` opens it again, as the
   release App, into every newer open `release/*` branch and into `develop`, each
-  linking the original. A forward PR that conflicts is still opened, empty, and
-  stays open for a person. It is opened with `needs-owner` beside `no-landing`,
-  so `needs-owner-notice.yml` posts the notice; remove the label once it is
-  resolved. A forward PR into a release branch holds that
+  linking the original. A forward PR that conflicts is still opened, and it carries
+  the pick with its conflict markers in place, so the change is visible and a person
+  resolves it there; it is never an empty commit, and nothing closes it as empty
+  (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
+  Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
+  both sides' lines (a union, the same one the approver recomputes); a code conflict,
+  or a file the line lacks, is a person's. A forward PR that conflicts stays open for a person.
+  It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
+  posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
@@ -987,8 +992,8 @@ checks the beta track before it waits, so the missed promotion fails early.
   both open, it does not close it (#1561).
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
     carrier. An open forward PR for that line is closed with a comment.
-  - Not present: the forward opens (a conflict still opens it, empty, for a
-    person), and the merged forward is a push to the release branch, so it is a
+  - Not present: the forward opens (a code conflict still opens it, with its
+    markers, for a person), and the merged forward is a push to the release branch, so it is a
     new RC on that line's own track.
   - Scope: this is checked on the fix commit's paths only. A line can differ on
     other files for unrelated reasons and still be present for this fix.
@@ -1152,10 +1157,11 @@ with no `--write` to preview). One file per listing locale,
   which notes were left out, so the person resolving it leaves them out too.
   When putting a note back would drop another file the fix changes (the fix made
   the note's path a directory, or put a file where the note's directory is), the
-  forward opens empty for a person, as a conflict does, and its PR names that
-  file; `forward-approve.sh` holds such a forward too.
-  Leaving notes out stops at that note, and nothing left out before it carries
-  over to the branch, so its PR asks the person to put every other version's
+  note is not put back: the forward carries the pick as it applied and waits for
+  a person, as a conflict does, and its PR names that file; `forward-approve.sh`
+  holds such a forward too.
+  Leaving notes out stops at that note, so the branch may still carry other
+  versions' notes, and its PR asks the person to put every other version's
   notes back to the line's state by hand, except the one in the way.
 
 ### Cutting a release

@@ -105,6 +105,23 @@ take_from() { # REV PATH
   fi
 }
 
+# The union forward-fix.sh's resolve_docs_union writes for an ADR both sides changed, put in the index: merge-file
+# --union over the parent's, the base's and the pick's versions. Fails when any of the three is missing.
+union_into_index() { # PARENT BASE PICK PATH
+  local tmp blob rc=0
+  tmp="$(mktemp -d)" || return 1
+  if git cat-file blob "$1:$4" >"$tmp/ours" 2>/dev/null \
+    && git cat-file blob "$2:$4" >"$tmp/base" 2>/dev/null \
+    && git cat-file blob "$3:$4" >"$tmp/theirs" 2>/dev/null \
+    && git merge-file -p --union "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/out" 2>/dev/null; then
+    blob="$(git hash-object -w "$tmp/out")" && index_git update-index --add --cacheinfo 100644 "$blob" "$4" || rc=1
+  else
+    rc=1
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
 # Lists the temporary index's entries under PATHSPEC, NUL-separated, into the
 # file LIST. Fails when the index cannot be read: a failed read must not look
 # like no entry (review on #1558, round 24). A command substitution would drop
@@ -199,8 +216,10 @@ build_expected() { # PARENT BASE PICK WANT
     elif is_release_notes_glob "$path" && ! git cat-file -e "$parent:$path" 2>/dev/null \
       && git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$pick:$path" 2>/dev/null; then
       take_from "$pick" "$path" || { WHY="could not take $path from the original"; return 1; }
+    elif [[ "$path" =~ ^docs/adr/[^/]+\.md$ ]] && union_into_index "$parent" "$base" "$pick" "$path"; then
+      :
     else
-      WHY="the original conflicts on $path, which forward-fix.sh does not resolve"
+      WHY="the original conflicts on $path, which forward-fix.sh does not resolve (a person resolves it)"
       return 1
     fi
   done <<<"$conflicted"
