@@ -752,12 +752,14 @@ narrowed it to approvals from people and refused bot-opened fixes, and both narr
 keeps the strict rule: the owner or CodeRabbit, with no other approver.
 
 The judge also reads the PR's state at the final read: a PR that is closed or a draft by then is not approved, whatever its
-SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). The judged branch name is passed to the dismissal,
+SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). A draft whose base moved is never listed for
+judging again, so that read first dismisses the approvals judged against the old base, as the base-moved cleanup does. The judged branch name is passed to the dismissal,
 so a refusal for one branch never dismisses an approval that stands for another branch at the same commit.
 
 The judge compares a diff by what it changes: the paths (read from the rename and copy lines or the ---/+++ lines, so a path
 containing " b/" is read whole), the file operations and modes, and the ordered edits. A rename's similarity score is not part
-of that comparison.
+of that comparison, and neither is a `\ No newline at end of file` marker after an unchanged line (one after an added or
+removed line is part of the edit).
 
 The re-read is the last gate: a retarget between it and the submission is the window that remains (#1599).
 
