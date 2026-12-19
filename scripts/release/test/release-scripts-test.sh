@@ -398,8 +398,11 @@ expect_eq "an internal fix reaches develop only, never an older stage" "$(mt rel
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
 expect_eq "and carries no-landing" "$(grep -c -- '--label no-landing' "$FAKE_GH_LOG")" "1"
+expect_eq "a clean forward does not wait on the owner" "$(grep -c -- '--label needs-owner' "$FAKE_GH_LOG")" "0"
 : >"$FAKE_GH_LOG"; expect_eq "a conflict still opens the PR, empty, for a person" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.3.0)" "forward #7 to release/1.3.0: opened (conflict)"
 expect_eq "its body names the conflict" "$(grep -c 'Conflicts' "$FAKE_GH_LOG")" "1"
+# Review on #1558, round 26: a forward that waits for a person carries needs-owner beside no-landing.
+expect_eq "a conflict forward takes needs-owner" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
 expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo" log --format=%s -n 1 forward/pr-7-to-release-1.3.0)" "chore(release): forward #7 to release/1.3.0 needs a person"
 expect_eq "a merge commit is forwarded as its branch's change (-m 1)" "$(ff forward 8 release/1.1.0 "$MERGESHA" release/1.2.0 >/dev/null && git -C "$fo" show forward/pr-8-to-release-1.2.0:side.txt)" "side"
 : >"$FAKE_GH_LOG"; expect_eq "an open forward PR is not opened twice" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: already open as #9"
@@ -705,6 +708,7 @@ git -C "$f" switch -q -f develop
 : >"$FAKE_GH_LOG"; out="$(ff forward 47 release/2.5.0 "$GLFSHA" release/2.6.0 2>&1)"
 expect_eq "a gitlink note that would drop a kept file sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #47 to release/2.6.0: opened (conflict)"
 expect_eq "it names the file the gitlink would drop" "$(grep -c "would drop $GLA/nested.md" <<<"$out")" "1"
+expect_eq "and the held forward takes needs-owner too" "$(grep -c -- '--label needs-owner' "$FAKE_GH_LOG")" "1"
 # Second, the fix points the other gitlink at another commit and changes code: the gitlink is put back as the target
 # has it, and the forward opens clean.
 git -C "$f" switch -q -c glmove release/2.6.0; git -C "$f" update-index --cacheinfo "160000,$GLSHA2,$GLB"; echo glm >"$f/glmove.txt"
@@ -714,6 +718,33 @@ git -C "$f" switch -q -f develop
 expect_eq "a code fix that moved another version's gitlink forwards clean" "$out" "forward #48 to release/2.6.0: opened (clean)"
 expect_eq "with the target's gitlink kept" "$(git -C "$fo" ls-tree forward/pr-48-to-release-2.6.0 -- "$GLB")" "160000 commit $GLSHA	$GLB"
 expect_eq "and the code" "$(git -C "$fo" show forward/pr-48-to-release-2.6.0:glmove.txt)" "glm"
+# Review on #1558, round 26: leaving out a gitlink the fix adds at another version's note path must not touch
+# .gitmodules. `git rm` of a gitlink also drops its .gitmodules section, so the forward lost the section the fix added,
+# where forward-approve.sh's take_from keeps it, and the verifier held the forward. First where the target has nothing
+# at the path, then where it has a notes directory there.
+GMA='docs/changelog/2.4.5.md'; GMB='fastlane/release-notes/v2.2.1/g'
+git -C "$f" switch -q -f release/2.6.0; mkdir -p "$f/$GMB"; echo "Target 2.2.1." >"$f/$GMB/en-US.txt"
+git -C "$f" add -- "$GMB/en-US.txt"; commit "$f" "chore: a 2.2.1 notes directory on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+gm_fix() { # BRANCH PATH FILE MESSAGE
+  git -C "$f" switch -q -f -c "$1" release/2.6.0
+  if git -C "$f" cat-file -e "release/2.6.0:$2" 2>/dev/null; then git -C "$f" rm -q -r -- "$2"; fi
+  git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$2"
+  printf '[submodule "keep"]\n\tpath = %s\n\turl = https://example.invalid/keep\n' "$2" >"$f/.gitmodules"
+  echo "$1" >"$f/$3"; git -C "$f" add -- .gitmodules "$3"; commit "$f" "$4"; git -C "$f" rev-parse HEAD
+}
+GMASHA="$(gm_fix gmadd "$GMA" gmadd.txt "fix: code, a submodule, and a gitlink at a changelog path")"
+GMBSHA="$(gm_fix gmdir "$GMB" gmdir.txt "fix: code, a submodule, and a gitlink over a notes directory")"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 49 release/2.5.0 "$GMASHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink left out where the target has none forwards clean" "$out" "forward #49 to release/2.6.0: opened (clean)"
+expect_eq "without the gitlink" "$(git -C "$fo" ls-tree forward/pr-49-to-release-2.6.0 -- "$GMA")" ""
+expect_eq "with the fix's .gitmodules as it wrote it" "$(git -C "$fo" rev-parse forward/pr-49-to-release-2.6.0:.gitmodules)" "$(git -C "$f" rev-parse "$GMASHA:.gitmodules")"
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-49-to-release-2.6.0:gmadd.txt)" "gmadd"
+: >"$FAKE_GH_LOG"; out="$(ff forward 50 release/2.5.0 "$GMBSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink over a notes directory forwards clean" "$out" "forward #50 to release/2.6.0: opened (clean)"
+expect_eq "with the target's notes put back" "$(git -C "$fo" show "forward/pr-50-to-release-2.6.0:$GMB/en-US.txt")" "Target 2.2.1."
+expect_eq "and the fix's .gitmodules kept" "$(git -C "$fo" rev-parse forward/pr-50-to-release-2.6.0:.gitmodules)" "$(git -C "$f" rev-parse "$GMBSHA:.gitmodules")"
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-50-to-release-2.6.0:gmdir.txt)" "gmdir"
 # Review on #1558, round 23: a git command that fails while the notes are left out is no collision. The forward stops
 # before any push, and opens no PR that says the notes are in the way.
 git -C "$f" switch -q -c gitfail release/2.6.0; echo "Changed 2.2.0." >"$f/$ND/en-US.txt"; echo gf >"$f/gitfail.txt"
