@@ -123,7 +123,19 @@ class ProductionGuardTest < Minitest::Test
   end
 
   ["[]", "null", "{}", '{"newest": 1}', '{"staged": null}', '{"newest": 1, "staged": []}',
-   '{"newest": 1, "staged": {"status": "halted"}}'].each_with_index do |text, i|
+   '{"newest": 1, "staged": {"status": "halted"}}',
+   # Valid JSON with the keys but values of another type: each would raise or compare wrongly in refusal.
+   '{"newest": 1, "staged": {"codes": [1, "2"], "status": "inProgress"}}',
+   '{"newest": 1, "staged": {"codes": [null, 1], "status": "inProgress"}}',
+   '{"newest": 1, "staged": {"codes": [{}, {}], "status": "inProgress"}}',
+   '{"newest": 1, "staged": {"codes": [1.5], "status": "inProgress"}}',
+   '{"newest": 1, "staged": {"codes": null, "status": "inProgress"}}',
+   '{"newest": "1", "staged": null}',
+   '{"newest": 1.0, "staged": null}',
+   '{"newest": [1], "staged": null}',
+   '{"newest": 1, "staged": {"codes": [1]}}',
+   '{"newest": 1, "staged": {"codes": [1], "status": 5}}',
+   '{"newest": 1, "staged": {"codes": [1], "status": null}}'].each_with_index do |text, i|
     define_method("test_the_command_treats_a_malformed_state_as_unreadable_#{i}") do
       Dir.mktmpdir do |dir|
         good = write_raw(dir, "good.json", JSON.generate(state))
@@ -148,6 +160,17 @@ class ProductionGuardTest < Minitest::Test
   def test_a_state_with_both_keys_is_readable
     assert ProductionGuard.readable?(state)
     assert ProductionGuard.readable?(state(newest: nil, staged: staged))
+    assert ProductionGuard.readable?(state(staged: staged(codes: [], fraction: nil)))
+  end
+
+  # The same malformed value on both sides must not pass either: equal values compare equal in refusal.
+  def test_a_malformed_value_on_both_sides_does_not_pass
+    Dir.mktmpdir do |dir|
+      bad = write_raw(dir, "bad.json", '{"newest": "1", "staged": {"codes": ["1"], "status": "inProgress"}}')
+      _out, err, status = run_guard("check", bad, bad)
+      assert_equal 2, status.exitstatus
+      assert_includes err, "could not read the production state"
+    end
   end
 
   def test_the_command_refuses_a_usage_error_with_exit_two

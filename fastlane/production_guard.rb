@@ -19,8 +19,9 @@
 #     exit 0: the change may run; exit 1: refused (the reason is on stderr); exit 2: usage or an unreadable state.
 #
 # A state file is {"newest": <versionCode or null>, "staged": null | {"codes": [..], "status": "...", "fraction": x}}.
-# Both keys are required (the production_state lane always writes them); a state without them, or one that is not an
-# object, is unreadable (exit 2), never a refusal.
+# Both keys are required (the production_state lane always writes them); a state without them, one that is not an
+# object, or one whose values have another type (newest not an integer, codes not all integers, status not a string)
+# is unreadable (exit 2), never a refusal.
 require "json"
 
 module ProductionGuard
@@ -28,12 +29,19 @@ module ProductionGuard
 
   module_function
 
-  # Whether a parsed state has the shape refusal reads: an object with both keys, staged null or an object with codes.
+  # Whether a parsed state has the shape refusal reads: an object with both keys, newest an integer or null, staged
+  # null or an object with integer codes and a string status. Anything else would compare wrongly or raise in refusal
+  # (codes of mixed types cannot be sorted), so it is unreadable rather than a refusal.
   def readable?(state)
     return false unless state.is_a?(Hash) && state.key?("newest") && state.key?("staged")
+    return false unless state["newest"].nil? || state["newest"].is_a?(Integer)
 
     staged = state["staged"]
-    staged.nil? || (staged.is_a?(Hash) && staged["codes"].is_a?(Array))
+    staged.nil? || (staged.is_a?(Hash) && integers?(staged["codes"]) && staged["status"].is_a?(String))
+  end
+
+  def integers?(value)
+    value.is_a?(Array) && value.all? { |code| code.is_a?(Integer) }
   end
 
   # The reasons the change must not run, joined; nil when it may run.
@@ -77,7 +85,8 @@ if __FILE__ == $PROGRAM_NAME
     exit 2
   end
   unless ProductionGuard.readable?(before) && ProductionGuard.readable?(after)
-    warn "could not read the production state (not a state object with newest and staged); the change is not run"
+    warn "could not read the production state (not a state object with an integer newest and a staged release of " \
+         "integer codes and a string status); the change is not run"
     exit 2
   end
   reason = ProductionGuard.refusal(before, after)
