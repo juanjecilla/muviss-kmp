@@ -811,7 +811,12 @@ then this workflow), the ruleset's dismissal is what removes the old approval.
    (`gh secret set APPROVER_APP_PRIVATE_KEY --env back-merge < '/path/to/new-approver-key.pem'`
    and `gh secret set APPROVER_APP_PRIVATE_KEY --env release-approval < '/path/to/new-approver-key.pem'`,
    with the example path replaced by the downloaded key's path: the key arrives on
-   stdin, not in the command line), then delete the old key on the App's page. Only secret names appear here; the key itself never goes in
+   stdin, not in the command line). GitHub reads an environment's secrets when a job
+   starts, so a job that started before the change still holds the old key: one in
+   `forward-auto.yml` can still be checking the PR before it mints its token. Let the
+   jobs that were already running finish, then delete the old key on the App's page.
+   A job that still fails when it mints its token only needs a re-run, which reads the
+   new key. Only secret names appear here; the key itself never goes in
    a command line or a file in the repository.
 2. Set the repository variable `RELEASE_APP_SLUG` to the release App's slug, so
    its notes commits are recognised as bot commits.
@@ -949,7 +954,9 @@ checks the beta track before it waits, so the missed promotion fails early.
   (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
   Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
   both sides' lines (a union, the same one the approver recomputes); a code conflict,
-  or a file the line lacks, is a person's. A forward PR that conflicts stays open for a person; a forward PR into a release branch holds that
+  or a file the line lacks, is a person's. A forward PR that conflicts stays open for a person.
+  It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
+  posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
