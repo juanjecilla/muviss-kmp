@@ -91,6 +91,32 @@ jobs:
         with:
           bundler-cache: true
 
+      # A retired version does not reach production by hand either (#1600): the check release.yml's production job makes
+      # (#1572). upload asks about its tag's version; promote names none, so it asks about the version of beta's newest
+      # build, the build the lane promotes. Fail CLOSED: only an answer of `false` goes on, so a retired version, an
+      # unreadable marker or an unreadable track stops the run before Play changes. The job's issues: write covers the read.
+      - name: Refuse to promote a retired version
+        if: inputs.action == 'promote' || inputs.action == 'upload'
+        shell: bash
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          ACTION: ${{ inputs.action }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" = upload ]; then
+            [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-rc[0-9]+$ ]] || { echo "::error::upload needs a candidate tag, vX.Y.Z-rcN (got '$TAG')"; exit 1; }
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            TRACK_RESULT_FILE="$RUNNER_TEMP/beta-latest" bundle exec fastlane android track_latest track:beta
+            VERSION="$(ruby -Ifastlane -rplay_rollout -e 'puts PlayRollout.tag_for(File.read(ARGV[0]).strip).to_s.delete_prefix("v")' "$RUNNER_TEMP/beta-latest")"
+            [ -n "$VERSION" ] || { echo "::error::beta's newest build names no release version; nothing is promoted"; exit 1; }
+          fi
+          RETIRED="$(ruby fastlane/release_promote.rb retired "$VERSION")"
+          [ "$RETIRED" = false ] || { echo "::error::$VERSION was retired, or its retirement could not be read ('$RETIRED'). Nothing is promoted."; exit 1; }
+
       - name: Run fastlane
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
