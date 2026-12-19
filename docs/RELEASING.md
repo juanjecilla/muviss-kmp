@@ -1152,6 +1152,9 @@ with no `--write` to preview). One file per listing locale,
   the note's path a directory, or put a file where the note's directory is), the
   forward opens empty for a person, as a conflict does, and its PR names that
   file; `forward-approve.sh` holds such a forward too.
+  Leaving notes out stops at that note, and nothing left out before it carries
+  over to the branch, so its PR asks the person to put every other version's
+  notes back to the line's state by hand, except the one in the way.
 
 ### Cutting a release
 
