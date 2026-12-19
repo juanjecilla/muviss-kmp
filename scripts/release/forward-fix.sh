@@ -219,18 +219,23 @@ notes_collision() { # TARGET PATH WANT
 # same tree (review on #1558, round 26). Nothing is removed recursively: a gitlink
 # leaves an empty directory, which goes if it is empty, and a file entry over a
 # directory in the work tree fails, as `git rm` without -r does.
+# What is removed from the work tree is decided by what is there, not by the first
+# stage listed: a conflict can have a gitlink on one stage and a file on another
+# (the fix made another version's gitlink a note the target deleted), and the file
+# it left in the work tree stopped the next pick (review on #1558, round 29). Any
+# stage that is a gitlink allows an empty directory to go.
 drop_entry() { # PATH
-  local list rec mode=""
+  local list rec gitlink=""
   list="$(mktemp)" || return 1
   if ! git_list "$list" --literal-pathspecs ls-files -s -z -- "$1"; then rm -f "$list"; return 1; fi
   while IFS= read -r -d '' rec; do
-    [ "${rec#*$'\t'}" = "$1" ] && { mode="${rec%% *}"; break; }
+    [ "${rec#*$'\t'}" = "$1" ] && [ "${rec%% *}" = 160000 ] && gitlink=yes
   done <"$list"
   rm -f "$list"
-  if [ "$mode" != 160000 ] && [ -d "$1" ] && [ ! -L "$1" ]; then return 1; fi
+  if [ -z "$gitlink" ] && [ -d "$1" ] && [ ! -L "$1" ]; then return 1; fi
   git update-index --force-remove -- "$1" || return 1
-  if [ "$mode" = 160000 ]; then
-    [ ! -d "$1" ] || [ -L "$1" ] || rmdir -- "$1" 2>/dev/null || true
+  if [ -d "$1" ] && [ ! -L "$1" ]; then
+    rmdir -- "$1" 2>/dev/null || true
   else
     rm -f -- "$1"
   fi

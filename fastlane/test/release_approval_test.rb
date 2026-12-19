@@ -268,6 +268,24 @@ class ReleaseApprovalTest < Minitest::Test
     ENV.delete("RELEASE_APP_SLUG")
   end
 
+  # Review on #1558, round 29: a release PR refused on its commits is refused before its checks are read, so a failed
+  # check read cannot turn the refusal into an unjudged run. With approvable commits the checks stay mandatory.
+  def test_a_release_pr_refused_on_its_commits_is_refused_without_reading_its_checks
+    a = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } }, reviews: { 90 => [[]] })
+    a.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    ok = gh = nil
+    capture_io { ok, gh = judge(a) }
+    assert_equal false, ok
+    refute(gh.calls.any? { |c| c.last.include?("/check-runs") }, "the checks were read")
+  end
+
+  def test_a_release_pr_with_approvable_commits_whose_checks_cannot_be_read_fails_the_judgement
+    a = answers
+    a.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    error = assert_raises(RuntimeError) { capture_io { judge(a) } }
+    assert_match(/no answer for .*check-runs/, error.message)
+  end
+
   # H1 -> H2 -> H1: the head moves to an eligible H2 while H1's evidence is read and is back on H1 at the final read.
   # H1's bot commit changes code and its PR has no approval, so H1 is refused on its own commits, read by the range that
   # ends at H1's sha. H2's commit listing is never read, so H2 cannot authorise H1 (review on #1558, round 21).
@@ -280,12 +298,12 @@ class ReleaseApprovalTest < Minitest::Test
     live = HEAD
     heads = []
     a["repos/#{REPO}/pulls/7"] = -> { pr_json(head: live) }
-    # The head leaves for H2 once H1's range is read, and comes back to H1 once H1's checks are read: both before the
-    # final read of the PR.
+    # The head leaves for H2 once H1's range is read, and comes back to H1 once c1's files are read: both before the
+    # final read of the PR. H1's checks are never read: its commits already refuse it (review on #1558, round 29).
     range = a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]
     a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = -> { live = OLD; heads << live; range }
-    checks = a["repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"]
-    a["repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"] = -> { live = HEAD; heads << live; checks }
+    files = a["repos/#{REPO}/commits/c1/files?per_page=100"]
+    a["repos/#{REPO}/commits/c1/files?per_page=100"] = -> { live = HEAD; heads << live; files }
     gh = FakeGh.new(a)
     gh.define_singleton_method(:call) do |args|
       value = @answers.fetch(args.last)
@@ -999,6 +1017,108 @@ class ReleaseApprovalTest < Minitest::Test
     refute(gh.calls.any? { |args| args.any? { |a| a.to_s.include?("application/vnd.github.diff") } }, "a diff was read")
   end
 
+  # Review on #1558, round 29: one rule for every read the judgement makes. A refusal already confirmed is returned
+  # before the next read, which cannot change it; with no refusal established, that read stays mandatory.
+
+  def forward_judgement_of(gh, pr = forward_pr_json)
+    ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).send(:forward_judgement, 1535, pr, APP, HEAD)
+  end
+
+  def diff_read?(gh)
+    gh.calls.any? { |args| args.any? { |a| a.to_s.include?("application/vnd.github.diff") } }
+  end
+
+  # The forward's checks before its diff: a red check is refused even when the diff cannot be read.
+  def test_a_forward_with_a_red_check_is_refused_without_reading_its_diff
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    red = [{ "name" => "build", "status" => "completed", "conclusion" => "failure" }]
+    answers_hash["repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"] = [{ "check_runs" => red }]
+    gh = FakeGh.new(answers_hash, { "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH })
+    assert_equal ["check build is failure"], forward_judgement_of(gh)
+    forward_diff = gh.calls.any? do |args|
+      args.last == "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" && args.any? { |a| a.to_s.include?("application/vnd.github.diff") }
+    end
+    refute forward_diff, "the forward's diff was read"
+  end
+
+  # The original's metadata before its reviews: an original that did not merge into a release or hotfix branch, or that a
+  # bot opened, is refused even when its reviews cannot be read.
+  def test_an_original_not_merged_into_a_release_branch_is_refused_without_reading_its_reviews
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/pulls/1534/reviews")
+    answers_hash["repos/#{REPO}/pulls/1534"] = answers_hash["repos/#{REPO}/pulls/1534"].merge("base" => { "ref" => "develop" })
+    gh = FakeGh.new(answers_hash, {})
+    assert_equal ["original #1534 is not merged into a release or hotfix branch"], forward_judgement_of(gh)
+    refute(gh.calls.any? { |args| args.last.end_with?("/pulls/1534/reviews") }, "the original's reviews were read")
+    refute diff_read?(gh), "a diff was read"
+  end
+
+  def test_an_original_a_bot_opened_is_refused_without_reading_its_reviews
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/pulls/1534/reviews")
+    answers_hash["repos/#{REPO}/pulls/1534"] = answers_hash["repos/#{REPO}/pulls/1534"].merge("user" => { "login" => "renovate[bot]", "type" => "Bot" })
+    gh = FakeGh.new(answers_hash, {})
+    assert_equal ["original #1534 was opened by a bot, not a person"], forward_judgement_of(gh)
+    refute(gh.calls.any? { |args| args.last.end_with?("/pulls/1534/reviews") }, "the original's reviews were read")
+  end
+
+  # The other order: an original whose metadata qualifies still needs its reviews read.
+  def test_a_qualifying_original_whose_reviews_cannot_be_read_fails_the_judgement
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/pulls/1534/reviews")
+    gh = FakeGh.new(answers_hash, {})
+    error = assert_raises(RuntimeError) { forward_judgement_of(gh) }
+    assert_match(%r{no answer for .*/pulls/1534/reviews}, error.message)
+  end
+
+  # The forward's shape on the PR object before the comparison: a draft is refused even when the comparison cannot be read.
+  def test_a_draft_forward_is_refused_without_reading_the_comparison
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}")
+    gh = FakeGh.new(answers_hash, {})
+    assert_equal ["the PR is a draft"], forward_judgement_of(gh, forward_pr_json.merge("draft" => true))
+    refute(gh.calls.any? { |args| args.last.include?("/compare/") }, "the comparison was read")
+  end
+
+  # The other order: a forward whose shape qualifies still needs its comparison read.
+  def test_a_qualifying_forward_whose_comparison_cannot_be_read_fails_the_judgement
+    answers_hash = forward_answers(reviews: [])
+    answers_hash.delete("repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}")
+    gh = FakeGh.new(answers_hash, {})
+    error = assert_raises(RuntimeError) { forward_judgement_of(gh) }
+    assert_match(%r{no answer for .*/compare/}, error.message)
+  end
+
+  # The back-merge allow-list before the head's checks: a back-merge that changes code is refused even when its checks
+  # cannot be read.
+  def test_a_back_merge_that_changes_code_is_refused_without_reading_its_checks
+    answers_hash = back_merge_answers(live_files: [], compared: ["fastlane/Fastfile"])
+    answers_hash.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    gh = FakeGh.new(answers_hash)
+    assert_equal ["the back-merge changes fastlane/Fastfile, which is not release notes for 1.8.0"], cli_back_merge_reasons(gh)
+    refute(gh.calls.any? { |args| args.last.include?("/check-runs") }, "the checks were read")
+  end
+
+  # The other order: a notes-only back-merge still needs its checks read.
+  def test_a_notes_only_back_merge_whose_checks_cannot_be_read_fails_the_judgement
+    answers_hash = back_merge_answers(live_files: [], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"])
+    answers_hash.delete("repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100")
+    gh = FakeGh.new(answers_hash)
+    error = assert_raises(RuntimeError) { cli_back_merge_reasons(gh) }
+    assert_match(/no answer for .*check-runs/, error.message)
+  end
+
+  # The back-merge's shape on the PR object before the comparison: a draft is refused even when the comparison cannot be read.
+  def test_a_draft_back_merge_is_refused_without_reading_the_comparison
+    answers_hash = back_merge_answers(live_files: [], compared: [])
+    answers_hash.delete("repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}")
+    gh = FakeGh.new(answers_hash)
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    reasons = cli.send(:back_merge_reasons, 7, back_merge_pr_json.merge("draft" => true), APP, HEAD)
+    assert_equal ["the PR is a draft"], reasons
+    refute(gh.calls.any? { |args| args.last.include?("/compare/") }, "the comparison was read")
+  end
+
   # The forward rule reads its commit count from the compare: exactly one commit beyond the base commit (the Bash rule holds
   # the same). A second commit that is empty has the same files and diff, so only the count tells them apart (review on
   # #1558, round 9).
@@ -1141,7 +1261,8 @@ class ReleaseApprovalTest < Minitest::Test
     paths = gh.calls.map(&:last)
     refute paths.any? { |path| path.include?("/pulls/1534") }, "the original is not looked up"
     refute paths.any? { |path| path.include?("check-runs") }, "the checks are not read"
-    assert_equal 1, paths.count { |path| path.include?("/compare/") }, "only the listing's compare is read, not the diff"
+    # Not even the listing's compare: the author is on the PR object (review on #1558, round 29).
+    assert_equal 0, paths.count { |path| path.include?("/compare/") }, "no compare is read for a refused shape"
   end
 
   def test_a_forward_that_is_a_draft_is_refused_before_the_original_is_read
@@ -2204,7 +2325,8 @@ class ApproverOwnershipOrderTest < Minitest::Test
   # dismisses before that read, and relies on dismiss_approvals reading ownership on its own live read.
   def test_the_ownership_check_runs_before_the_first_dismissal
     text = judge_step
-    filter_end = text.index("esac") or flunk "no target filter"
+    filter = text.index('case "$base:$ref" in') or flunk "no target filter"
+    filter_end = text.index("esac", filter) or flunk "no target filter"
     owned = text.index("release_approval.rb owned")
     assert owned, "the judge step must ask whether the back-merge workflow owns the PR"
     assert filter_end < owned, "ownership is read on the judged path, after the target filter"
@@ -2427,7 +2549,22 @@ class RetargetTest < Minitest::Test
     assert_equal [1], gh.dismissed
   end
 
+  # Review on #1558, round 29 (#1636): a draft whose head alone moved is not judged either, so the gate's clean dismissal
+  # runs whatever moved. The approval on the old head goes; one on the live head and base stays.
+  def test_a_draft_whose_head_alone_moved_dismisses_the_approval_on_the_old_head
+    reviews = [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)]
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop").merge("draft" => true)], reviews: reviews)
+    assert_equal :not_open, state_of(gh, head: OLD)
+    assert_equal [1], gh.dismissed
+  end
+
   # A closed PR is left alone: nothing is approved, and nothing is dismissed on it.
+  def test_a_closed_pr_whose_head_moved_dismisses_nothing
+    gh = Gh.new(pulls: [pr(head: HEAD, base: "develop").merge("state" => "closed")], reviews: [review(1, APPROVER, "APPROVED", OLD)])
+    assert_equal :not_open, state_of(gh, head: OLD)
+    assert_equal [], gh.dismissed
+  end
+
   def test_a_closed_pr_on_a_moved_base_dismisses_nothing
     gh = Gh.new(pulls: [pr(head: HEAD, base: "main").merge("state" => "closed")], reviews: [review(1, APPROVER, "APPROVED", HEAD)])
     assert_equal :not_open, state_of(gh)
@@ -2447,6 +2584,23 @@ class ApproverRetargetOrderTest < Minitest::Test
     workflow = YAML.load_file(File.expand_path("../../.github/workflows/release-pr-approve.yml", __dir__))
     workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []).filter_map { |step| step["run"] } }
             .find { |run| run.include?("release_approval.rb check") } or flunk "no judge step"
+  end
+
+  # Review on #1558, round 29 (#1636): open drafts are listed, and a release-shaped draft gets the clean dismissal only,
+  # before any ownership read, judgement or approval. Closed PRs stay out of the listing.
+  def test_a_release_shaped_draft_is_listed_and_only_cleaned_up
+    text = step_run
+    listing = text[/--jq '([^']*)'/, 1] or flunk "no listing"
+    assert_includes listing, 'select(.state == "open" and'
+    refute_includes listing, ".draft == false", "drafts are listed"
+    assert_includes listing, ".draft] | @tsv"
+    branch = text.index('if [ "$draft" != false ]; then') or flunk "no draft branch"
+    clean = text.index('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean', branch)
+    assert clean, "a draft gets the clean dismissal"
+    draft_block = text[branch..text.index("continue", branch) + "continue".size]
+    assert_includes draft_block, "continue", "a draft is never judged"
+    refute_includes draft_block, "refused"
+    assert branch < text.index("release_approval.rb owned"), "drafts leave before the ownership read and the judgement"
   end
 
   # The full argument lists: the base branch AND the base commit (a shortened call exits 2 before judging, and nothing says so).

@@ -102,7 +102,8 @@ jobs:
               exit 1
             }
           }
-          # The open, non-draft PRs whose head is this commit, from this repository.
+          # The open PRs whose head is this commit, from this repository. A draft is listed too, but never judged: a
+          # release-shaped draft gets the clean dismissal only (below).
           # Without the variable no PR is recognised as owned by back-merge-auto, so the judge handles every PR as before
           # the ownership rule (#1558). Its cleanup still keeps an unmarked approval on an untouched tagged back-merge's head,
           # which may be back-merge-auto's (dismiss_approvals, review on #1558, round 14). Say so in the run, not silently.
@@ -110,13 +111,26 @@ jobs:
             echo "::notice title=Back-merge ownership::RELEASE_APP_SLUG is empty; no back-merge is recognised as owned by back-merge-auto, so each is judged as before, and an unmarked approval on a back-merge head at its release tag is kept."
           fi
           prs="$(gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
-            --jq '.[] | select(.state == "open" and .draft == false and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref, .base.sha] | @tsv')"
+            --jq '.[] | select(.state == "open" and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref, .base.sha, .draft] | @tsv')"
           if [ -z "$prs" ]; then
             echo "No open release PR has head $HEAD_SHA; nothing to judge." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          while IFS=$'\t' read -r number ref base base_sha; do
+          while IFS=$'\t' read -r number ref base base_sha draft; do
             [ -n "$number" ] || continue
+            # A draft is never judged or approved here. One with a release-shaped head gets the clean dismissal: an approval
+            # its live head and base do not stand behind (an older head's, one judged against an older base) goes, and one
+            # that matches the live target stays. Without it a draft whose base moved kept the old base's approval until it
+            # was judged again, which no run does while it is a draft (review on #1558, round 29; #1636). Any other draft is
+            # not this rule's.
+            if [ "$draft" != false ]; then
+              case "$ref" in
+                release/*|hotfix/*|back-merge/*|forward/pr-*)
+                  dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                  echo "- #$number (\`$ref\` into \`$base\`): a draft, not judged; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY" ;;
+              esac
+              continue
+            fi
             case "$base:$ref" in
               main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*) ;;
               # A release-shaped head on another base was retargeted (its head may be unchanged). Nothing judges it here,
@@ -242,8 +256,8 @@ jobs:
                 continue ;;
               4)
                 # Like the moved-head and moved-base branches, the skip goes to the summary: the check above already wrote
-                # "Approvable" there (review on #1558, round 13). A draft whose base also moved had the approvals judged
-                # against the old base dismissed by the gate itself (review on #1558, round 28).
+                # "Approvable" there (review on #1558, round 13). An open draft had the approvals its live head and base
+                # do not stand behind dismissed by the gate itself (review on #1558, rounds 28 and 29).
                 echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY"
                 continue ;;
               3)

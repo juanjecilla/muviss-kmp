@@ -180,18 +180,30 @@ notes_collision() { # REV PATH WANT
 # Builds, in a temporary index, the tree forward-fix.sh commits for PICK onto
 # PARENT (the forward commit's parent, the target as it was when forwarded).
 build_expected() { # PARENT BASE PICK WANT
-  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree conflicted="" path p
-  out="$(git merge-tree --write-tree --name-only --no-messages --merge-base="$base" "$parent" "$pick")" || rc=$?
+  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree="" path p
+  # NUL-separated, as the producer reads paths: a line list C-quotes a name with a
+  # quote or a non-ASCII byte, which no note rule below would recognise (review on
+  # #1558, round 29; #1628). With -z the tree comes first, then each conflicted
+  # path, each ending in NUL. A file, since a command substitution drops NULs.
+  local conflicted=() rec first=yes
+  out="$(mktemp)" || { WHY="could not list the merge of the original"; return 1; }
+  git merge-tree -z --write-tree --name-only --no-messages --merge-base="$base" "$parent" "$pick" >"$out" || rc=$?
+  if [ "$rc" -le 1 ]; then
+    while IFS= read -r -d '' rec; do
+      if [ "$first" = yes ]; then tree="$rec"; first=""; else conflicted+=("$rec"); fi
+    done <"$out"
+  fi
+  rm -f "$out"
   [ "$rc" -le 1 ] || { WHY="the original does not merge onto $parent"; return 1; }
-  tree="${out%%$'\n'*}"
   [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || { WHY="the merge of the original gave no tree"; return 1; }
-  [ "$rc" = 0 ] || conflicted="$(tail -n +2 <<<"$out")"
+  # A clean merge lists no paths after the tree.
+  [ "$rc" = 1 ] || conflicted=()
 
   index_git read-tree "$tree" || { WHY="could not read the merged tree"; return 1; }
   # A conflict is settled as forward-fix.sh settles it: another version's note
   # is the parent's (skip_other_version_notes), a note the target deleted and the
   # pick changed takes the picked side (resolve_release_notes, a DU conflict).
-  while IFS= read -r path; do
+  for path in ${conflicted[@]+"${conflicted[@]}"}; do
     [ -n "$path" ] || continue
     if is_other_version_note "$path" "$want"; then
       ! notes_collision "$parent" "$path" "$want" || return 1
@@ -203,7 +215,7 @@ build_expected() { # PARENT BASE PICK WANT
       WHY="the original conflicts on $path, which forward-fix.sh does not resolve"
       return 1
     fi
-  done <<<"$conflicted"
+  done
 
   # Every other version's note is the parent's, whether the pick changed it, added
   # it, or removed it: skip_other_version_notes restores it wherever it differs. NUL-separated,

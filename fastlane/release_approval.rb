@@ -369,24 +369,42 @@ module ReleaseApproval
   # release notes of its own version and nothing else, is not a draft, merges cleanly, and its checks are green.
   # Returns the reasons it is refused; [] means approvable.
   def back_merge_refusals(pr:, checks:, release_app_slug: nil)
+    policy = back_merge_policy(pr, release_app_slug: release_app_slug)
+    return policy if policy.any?
+
+    reason = checks_green?(checks)
+    return [reason] if reason
+
+    # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
+    pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
+  end
+
+  # The back-merge checks that need only the PR object, no comparison: the judge runs them before it reads the
+  # comparison, so a failed read cannot turn one of these refusals into an unjudged run (review on #1558, round 29).
+  def back_merge_shape(pr, release_app_slug: nil)
     head = pr[:head_ref].to_s
-    version = head[BACK_MERGE_HEAD, 1]
-    return ["not a back-merge branch (#{head})"] unless version
+    return ["not a back-merge branch (#{head})"] unless head.match?(BACK_MERGE_HEAD)
     return ["not into develop (#{pr[:base_ref]})"] unless pr[:base_ref] == "develop"
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
     return ["the PR is a draft"] if pr[:draft]
     return ["the PR conflicts with develop"] if pr[:mergeable] == false
+
+    []
+  end
+
+  # Every back-merge check but the checks and the pending mergeability: its shape, then its pinned file listing against
+  # the allow-list. The judge returns these before it reads the head's checks, which cannot change them; a back-merge
+  # that passes them still needs readable, green checks (review on #1558, round 29).
+  def back_merge_policy(pr, release_app_slug: nil)
+    shape = back_merge_shape(pr, release_app_slug: release_app_slug)
+    return shape if shape.any?
     return ["the back-merge changes no files"] if pr[:files].empty?
     return [INCOMPLETE_LISTING] if pr[:incomplete]
 
+    version = pr[:head_ref].to_s[BACK_MERGE_HEAD, 1]
     allowed = notes_paths(version)
     other = pr[:files].reject { |path| allowed.any? { |re| re.match?(path) } }
-    reasons = []
-    reasons << "the back-merge changes #{other.first}, which is not release notes for #{version}" unless other.empty?
-    reason = checks_green?(checks)
-    reasons << reason if reason
-    # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
-    reasons.empty? && pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : reasons
+    other.empty? ? [] : ["the back-merge changes #{other.first}, which is not release notes for #{version}"]
   end
 
   # Forward PRs: head forward/pr-N-to-TARGET, into develop or release/X.Y.Z, opened by the release App. Approvable when
@@ -399,14 +417,8 @@ module ReleaseApproval
   # checks or the diff, so an ineligible PR is refused without those reads (review on #1558, round 9). The same list leads
   # forward_refusals, so the verdict does not depend on which caller asked.
   def forward_eligibility(pr, release_app_slug: nil)
-    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
-    return ["not a forward branch (#{pr[:head_ref]})"] unless match
-    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
-    return ["the PR is a draft"] if pr[:draft]
-    # The target checks come before the empty return: a PR on the wrong base is refused as such, empty or not (review on
-    # #1558, round 10). The empty return stays before the original and diff reads (forward_judgement).
-    return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
-    return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
+    shape = forward_shape(pr, release_app_slug: release_app_slug)
+    return shape if shape.any?
     return [EMPTY_FORWARD] if pr[:files].empty?
     # The Bash rule (forward-approve.sh) holds a forward that is not exactly one commit beyond its target, and so does this
     # one: a second commit that changes nothing has the same files and diff as a one-commit forward. The tree match does not
@@ -432,28 +444,46 @@ module ReleaseApproval
     []
   end
 
+  # The forward checks that need only the PR object, no comparison, in forward_eligibility's order. The judge runs them
+  # before it reads the comparison, so a failed read cannot turn one of these refusals into an unjudged run (review on
+  # #1558, round 29). The target checks come before the empty return: a PR on the wrong base is refused as such, empty
+  # or not (review on #1558, round 10). The empty return stays before the original and diff reads (forward_judgement).
+  def forward_shape(pr, release_app_slug: nil)
+    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
+    return ["not a forward branch (#{pr[:head_ref]})"] unless match
+    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
+    return ["the PR is a draft"] if pr[:draft]
+    return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
+    return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
+
+    []
+  end
+
   def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, release_app_slug: nil)
     early = forward_eligibility(pr, release_app_slug: release_app_slug)
     return early if early.any?
 
-    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
-    shown = diff_paths(forward_patch)
-    missing = pr[:files].reject { |path| shown.include?(path.b) }
-    return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
+    # The order forward_judgement reads in: each confirmed refusal comes before the next read, so the verdict does not
+    # depend on which caller asked. The conflict, then the original, then the forward's checks, and the forward's diff
+    # last (review on #1558, rounds 28 and 29).
     conflict = forward_conflict(pr)
     return conflict if conflict.any?
 
+    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
     refused = original_refusals(original, match[1])
     return refused if refused.any?
 
+    reason = checks_green?(checks)
+    return [reason] if reason
+
+    shown = diff_paths(forward_patch)
+    missing = pr[:files].reject { |path| shown.include?(path.b) }
+    return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
     # The original is compared as it lands on this target: the other versions' notes are not part of the forward.
     return ["the original renames release notes across versions, which the forward's patch cannot be compared with: a person judges it"] \
       if cross_version_rename?(original_patch, pr[:base_ref])
     original_change = drop_other_notes(original_patch, pr[:base_ref])
     return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_change)
-
-    reason = checks_green?(checks)
-    return [reason] if reason
 
     # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
     pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
@@ -469,12 +499,22 @@ module ReleaseApproval
   # original's diff, so a failed diff read cannot turn a refusal into an unjudged run (review on #1558, round 27); the
   # same list decides here, so the two cannot drift.
   def original_refusals(original, number)
-    return ["original ##{number} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
-    return ["original ##{number} was opened by a bot, not a person"] if original[:bot]
+    metadata = original_metadata_refusals(original, number)
+    return metadata if metadata.any?
     # A fix that merged without an owner or CodeRabbit approval is held for a person by forward-approve.sh; the App's
     # approval of its forward is no better than that hold.
     return ["original ##{number} has no standing approval from the owner or CodeRabbit"] if original[:trusted].to_i.zero?
     return ["original ##{number} has a standing approval from someone other than the owner or CodeRabbit"] if original[:other].to_i.positive?
+
+    []
+  end
+
+  # The original's checks that need only its PR object: merged into a release or hotfix branch, opened by a person.
+  # original_judgement runs them before it reads the original's reviews, which cannot change them (review on #1558,
+  # round 29); an original that passes them still needs readable reviews.
+  def original_metadata_refusals(original, number)
+    return ["original ##{number} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
+    return ["original ##{number} was opened by a bot, not a person"] if original[:bot]
 
     []
   end
@@ -711,18 +751,17 @@ module ReleaseApproval
     # the live target, and the caller withholds its own approval. The judged run did not refuse anything here, so the
     # dismissal is not a refusal: an approval that matches a base the PR has returned to is kept. :head_moved changes
     # nothing here; the caller dismisses what the new head does not stand behind.
-    # A PR that is closed or a draft now is :not_open: nothing is approved, whatever its SHAs say (the caller skips it). A
-    # draft whose base moved too gets the base-moved cleanup first: a draft is never listed for judging, so no later run
-    # would withdraw the approval judged against its old base (review on #1558, round 28). A closed PR is left alone.
+    # A PR that is closed or a draft now is :not_open: nothing is approved, whatever its SHAs say (the caller skips it). An
+    # open draft gets the clean dismissal first, whatever moved: the approvals its live head and base do not stand behind
+    # go (an older head's, or one judged against an older base), and one that matches the live target stays. A draft is
+    # not judged, so no judgement would withdraw them while it stays a draft (review on #1558, rounds 28 and 29; #1636).
+    # A closed PR is left alone.
     def target_state(number, judged_head:, judged_base:, judged_ref:, approver:)
       pr = api("repos/#{@repo}/pulls/#{number}")
       unless pr["state"] == "open" && pr["draft"] != true
         if pr["state"] == "open"
-          _, live_base, live_ref = live_target_of(number, pr)
-          if live_base != judged_base || live_ref != judged_ref
-            dismiss_approvals(number, approver: approver, judged_head: judged_head, judged_base: judged_base, judged_ref: judged_ref,
-                              refused: false)
-          end
+          dismiss_approvals(number, approver: approver, judged_head: judged_head, judged_base: judged_base, judged_ref: judged_ref,
+                            refused: false)
         end
         return :not_open
       end
@@ -831,18 +870,35 @@ module ReleaseApproval
       commits = commit_set(pr, sha, reasons)
       reasons += ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
                                 .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
+      # One rule for every judged shape: a refusal already confirmed is returned before the next read, which cannot change
+      # it, and with no refusal established every read stays mandatory. A failed read after a confirmed refusal exits 2,
+      # whose clean cleanup keeps an approval on the live target, where the refusal withdraws it (review on #1558, rounds
+      # 28 and 29). Here: the commits before the head's checks.
+      return reasons if reasons.any?
+
       reason = ReleaseApproval.checks_green?(head_checks(sha))
-      reasons << reason if reason
-      reasons
+      reason ? [reason] : []
     end
 
+    # The same rule as release_reasons: the shape on the PR object before the comparison is read, the allow-list on the
+    # pinned comparison before the head's checks are read (review on #1558, round 29).
     def back_merge_reasons(number, pr, slug, sha)
-      ReleaseApproval.back_merge_refusals(pr: pr_facts(number, pr, sha), checks: head_checks(sha), release_app_slug: slug)
-    end
+      shape = ReleaseApproval.back_merge_shape(pr_own_facts(number, pr), release_app_slug: slug)
+      return shape if shape.any?
 
+      facts = pr_facts(number, pr, sha)
+      policy = ReleaseApproval.back_merge_policy(facts, release_app_slug: slug)
+      return policy if policy.any?
+
+      ReleaseApproval.back_merge_refusals(pr: facts, checks: head_checks(sha), release_app_slug: slug)
+    end
 
     # The forward rule on the head sha, with no side effect (forward_reasons adds the empty-forward comment).
     def forward_judgement(number, pr, slug, sha)
+      # The shape on the PR object first, before the comparison is read (review on #1558, round 29).
+      shape = ReleaseApproval.forward_shape(pr_own_facts(number, pr), release_app_slug: slug)
+      return shape if shape.any?
+
       facts = pr_facts(number, pr, sha)
       # The checks that need only the PR's own facts decide first, before the original, the checks or the diff are read: an
       # ineligible PR (a person's, a draft) is refused without those reads, and an empty forward (a cherry-pick that needs a
@@ -863,8 +919,14 @@ module ReleaseApproval
       refused = original_number ? ReleaseApproval.original_refusals(original, original_number) : []
       return refused if refused.any?
 
+      # The forward's checks before its diff: a red or unfinished check is a confirmed refusal, so a diff that cannot be
+      # read does not turn it into an unjudged run. With green checks the diff stays mandatory (review on #1558, round 29).
+      checks = head_checks(sha)
+      reason = ReleaseApproval.checks_green?(checks)
+      return [reason] if reason
+
       ReleaseApproval.forward_refusals(
-        pr: facts, original: original, checks: head_checks(sha), release_app_slug: slug,
+        pr: facts, original: original, checks: checks, release_app_slug: slug,
         forward_patch: raw(compare_path(facts[:base_sha], sha)), original_patch: original_patch
       )
     end
@@ -883,8 +945,8 @@ module ReleaseApproval
     # listing that reaches it is marked incomplete and refused. A rename lists its old path too. mergeable is nil until
     # GitHub has computed it.
     def pr_facts(number, pr, sha)
-      base_sha = pr.dig("base", "sha").to_s
-      raise "the base commit of ##{number} could not be read" unless base_sha.match?(/\A\h{40}\z/)
+      own = pr_own_facts(number, pr)
+      base_sha = own[:base_sha]
 
       compare = api(compare_path(base_sha, sha))
       entries = Array(compare["files"])
@@ -898,10 +960,18 @@ module ReleaseApproval
                               id: listed.dig("committer", "id"), email: listed.dig("commit", "committer", "email") }
       # Its parents, from the same listed commit (the forward rule needs exactly one); nil when it is not listed.
       parent_count = listed && listed["parents"].is_a?(Array) ? listed["parents"].size : nil
+      own.merge(files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
+                commit_count: commit_count.is_a?(Integer) ? commit_count : nil, committer: committer, parent_count: parent_count)
+    end
+
+    # The facts the PR object itself gives, with no further read: what back_merge_shape and forward_shape judge before
+    # the comparison is read (review on #1558, round 29).
+    def pr_own_facts(number, pr)
+      base_sha = pr.dig("base", "sha").to_s
+      raise "the base commit of ##{number} could not be read" unless base_sha.match?(/\A\h{40}\z/)
+
       { number: number, head_ref: pr.dig("head", "ref"), base_ref: pr.dig("base", "ref"), base_sha: base_sha,
-        author: pr.dig("user", "login").to_s, files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
-        commit_count: commit_count.is_a?(Integer) ? commit_count : nil, committer: committer, parent_count: parent_count,
-        draft: pr["draft"] == true, mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
+        author: pr.dig("user", "login").to_s, draft: pr["draft"] == true, mergeable: pr["mergeable"], merged: !pr["merged_at"].nil? }
     end
 
     # The original fix, judged from its merge commit: the change is its merge against the merge's first parent, both
@@ -912,12 +982,18 @@ module ReleaseApproval
     # run (review on #1558, round 27).
     def original_judgement(number)
       pr = api("repos/#{@repo}/pulls/#{number}")
-      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       merge = pr["merge_commit_sha"].to_s
       merged = !pr["merged_at"].nil?
-      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
       bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type"))
-      original = { number: number, base_ref: pr.dig("base", "ref"), merged: merged, trusted: trusted, other: other, bot: bot }
+      original = { number: number, base_ref: pr.dig("base", "ref"), merged: merged, bot: bot }
+      # Its metadata before its reviews: an original that did not merge into a release or hotfix branch, or that a bot
+      # opened, is refused whatever its reviews say, so a failed review read cannot turn that refusal into an unjudged
+      # run. An original that passes still needs readable reviews (review on #1558, round 29).
+      return [original, ""] if ReleaseApproval.original_metadata_refusals(original, number).any?
+
+      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
+      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
+      original = original.merge(trusted: trusted, other: other)
       return [original, ""] if ReleaseApproval.original_refusals(original, number).any?
 
       patch = ""

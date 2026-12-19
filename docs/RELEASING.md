@@ -749,9 +749,21 @@ narrowed it to approvals from people and refused bot-opened fixes, and both narr
 keeps the strict rule: the owner or CodeRabbit, with no other approver.
 
 The judge also reads the PR's state at the final read: a PR that is closed or a draft by then is not approved, whatever its
-SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). A draft whose base moved is never listed for
-judging again, so that read first dismisses the approvals judged against the old base, as the base-moved cleanup does. The judged branch name is passed to the dismissal,
-so a refusal for one branch never dismisses an approval that stands for another branch at the same commit.
+SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). A draft is never judged, so on an open draft
+that read first runs the clean dismissal, whatever moved: an approval for an older head or an older base goes, and one that
+matches the live target stays. The listing includes open drafts for the same reason: a release, hotfix, back-merge or forward
+head that is a draft gets that clean dismissal and nothing else (no ownership read, judgement or approval), so a run for its
+head (a push, or a rerun of its checks) withdraws an approval it no longer stands behind (#1636). A closed PR is left alone.
+The judged branch name is passed to the dismissal, so a refusal for one branch never dismisses an approval that stands for
+another branch at the same commit.
+
+The judge reads only what can still change its verdict. A refusal it has already confirmed is returned before the next
+read: the PR's own shape (branch, author, draft, target, a confirmed conflict) before the comparison, a back-merge's file
+allow-list or a release PR's commits before the head's checks, a forward's original before the forward's checks, the
+original's merge, branch and author before its reviews, and a red or unfinished check before the forward's diff. A read
+that fails after a confirmed refusal would otherwise end the run unjudged (exit 2), whose clean cleanup keeps an approval
+the refusal withdraws. With no refusal established, every read stays mandatory, and one that fails fails the run. The
+ownership read stays first: who owns a back-merge decides whether anything here judges or dismisses it.
 
 The judge compares a diff by what it changes: the paths (read from the rename and copy lines or the ---/+++ lines, so a path
 containing " b/" is read whole), the file operations and modes, and the ordered edits. A rename's similarity score is not part

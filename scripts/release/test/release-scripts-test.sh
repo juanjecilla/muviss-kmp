@@ -762,6 +762,25 @@ expect_eq "a gitlink over a notes directory forwards clean" "$out" "forward #50 
 expect_eq "with the target's notes put back" "$(git -C "$fo" show "forward/pr-50-to-release-2.6.0:$GMB/en-US.txt")" "Target 2.2.1."
 expect_eq "and the fix's .gitmodules kept" "$(git -C "$fo" rev-parse forward/pr-50-to-release-2.6.0:.gitmodules)" "$(git -C "$f" rev-parse "$GMBSHA:.gitmodules")"
 expect_eq "and the code" "$(git -C "$fo" show forward/pr-50-to-release-2.6.0:gmdir.txt)" "gmdir"
+# Review on #1558, round 29: the fix makes another version's gitlink a regular note, and the target deleted that path.
+# The conflict's stage 1 is the gitlink and stage 3 the file; leaving the note out removed the index entries but left
+# the file in the work tree, untracked, so the next pick in the same work tree failed on it and read as "already there".
+GLC='docs/changelog/2.4.7.md'
+git -C "$f" switch -q -f release/2.6.0; git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLC"
+commit "$f" "chore: a gitlink at a changelog path on the 2.6.0 line"; GLCBASE="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -c glreg "$GLCBASE"; git -C "$f" rm -q --cached "$GLC"; rm -rf "${f:?}/$GLC"
+echo "Now a note." >"$f/$GLC"; echo glr >"$f/glreg.txt"
+git -C "$f" add -- "$GLC" glreg.txt; commit "$f" "fix: code, and a gitlink changelog made a note"; GLRSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f release/2.6.0; git -C "$f" rm -q --cached "$GLC"; rm -rf "${f:?}/$GLC"
+commit "$f" "chore: the 2.6.0 line drops that gitlink"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 81 release/2.5.0 "$GLRSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink made a note where the target has none forwards clean" "$out" "forward #81 to release/2.6.0: opened (clean)"
+expect_eq "without the note" "$(git -C "$fo" ls-tree forward/pr-81-to-release-2.6.0 -- "$GLC")" ""
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-81-to-release-2.6.0:glreg.txt)" "glr"
+expect_eq "the note is not left behind in the work tree" "$( [ -e "$f/$GLC" ] && echo left)" ""
+: >"$FAKE_GH_LOG"; out="$(ff forward 82 release/2.5.0 "$GLRSHA" release/2.6.0 2>/dev/null)"
+expect_eq "so the next pick in the same work tree forwards it too" "$out" "forward #82 to release/2.6.0: opened (clean)"
 # Review on #1558, round 23: a git command that fails while the notes are left out is no collision. The forward stops
 # before any push, and opens no PR that says the notes are in the way.
 git -C "$f" switch -q -c gitfail release/2.6.0; echo "Changed 2.2.0." >"$f/$ND/en-US.txt"; echo gf >"$f/gitfail.txt"
@@ -1590,6 +1609,21 @@ expect_eq "a forward that drops a quoted other-version note merges" \
   "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQ" "$OQ")" "merge"
 expect_eq "a forward that keeps a quoted other-version note waits" \
   "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQKEEP" "$OQ" | cut -d: -f1)" "hold"
+
+# Review on #1558, round 29 (#1628): the same quoted note in a CONFLICT (both sides changed it) is settled to the
+# target's side, as forward-fix.sh settles it. The conflicted paths are read NUL-separated: a line list C-quotes
+# the name, which no note rule recognised, so the clean code forward forward-fix.sh opened was held.
+nsw "$B0"; nput "$QN" 'Quoted.\n'; git -C "$nw" commit -q -m "chore: a quoted note"; BQ="$(nrev HEAD)"
+nput f.txt "$X"; nput "$QN" 'Quoted target.\n'; git -C "$nw" commit -q -m "feat: x, quoted note edited"; RQ="$(nrev HEAD)"
+nsw "$BQ"; nput f.txt 'a\nb\nc fixed\nd\ne\n'; nput "$QN" 'Quoted fixed.\n'; git -C "$nw" commit -q -m "fix: c and the quoted note"; OQC="$(nrev HEAD)"
+nstage "$RQ" "$OQC"; nctl checkout -q --ours -- "$QN"; nctl add -- "$QN"; nseal "$OQC"; FQC="$(nrev HEAD)"
+nstage "$RQ" "$OQC"; nctl checkout -q --theirs -- "$QN"; nctl add -- "$QN"; nseal "$OQC"; FQCKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$RQ"
+expect_eq "a forward that settles a conflicted quoted other-version note to the target's side merges" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FQC" "$OQC")" "merge"
+expect_eq "a forward that takes the original's side of a conflicted quoted other-version note waits" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FQCKEEP" "$OQC" | cut -d: -f1)" "hold"
+nref release/1.1.0 "$R1"
 
 # Review on #1558, round 19: an other-version notes directory the original replaced with a file is the target's
 # directory again, as forward-fix.sh's checkout leaves it. The expected tree used to get the directory's tree
