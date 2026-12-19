@@ -1019,6 +1019,32 @@ checks the beta track before it waits, so the missed promotion fails early.
   is a direct push to `main` rather than a merge, so that bypass has to cover
   pushes as well. Not verified against the live ruleset yet (#716).
 
+### A stuck train: how to recover
+
+The train is stuck when a release cannot move on its own: the nightly check raised a `release-blocker` issue ("Release X.Y.Z does not merge into main"), the release issue shows a hold, or the Sunday step refuses. Find the cause first; each kind has one way out, and none of them needs the approver to trust anything it has not recomputed.
+
+1. **A conflict only in docs/adr amendments, release notes, `docs/changelog/` or `CHANGELOG.md`.** The nightly does this itself (#c): it builds the merge of main into the release branch, pushes it to `sync/main-into-release-X` and opens the PR into `release/X`. The approver approves that PR only after recomputing the merge from its two parents, so a person merges it. If the PR is not there, the release is not conflicting in those paths any more, or a sync branch holds something a person pushed; the blocker says which. Nothing is pushed over a person's commit.
+2. **Any other conflict (code).** The nightly never resolves code. A person merges main into `release/X` (or lets the forward of a fix land there), resolves the conflict, and pushes. The next nightly run clears the blocker when the branch merges again. To check sooner, dispatch `release-train.yml`: the mergeability job runs on every dispatch, and the cut itself acts only on the train day under the stagger rule.
+3. **A version that will not reach production.** It holds the next cut while it is in internal or beta. A version retired without reaching production is `done` and holds nothing (the stagger plan tests). The retire command that does this is in #1572; until it is merged, a version still in beta has to be moved on by hand, and that is a decision for the owner, not a workflow.
+4. **A fix missing from a live release line.** A fix merged into main or hotfix is forwarded by `release-forward.yml` as a PR into each newer `release/*`. A forward that conflicts is opened with its conflict markers and waits for a person; an empty forward is never closed silently. A release that merges cleanly with main but lacks a non-colliding hotfix is not blocked at all.
+
+Whatever the kind, a rerun is safe: the nightly and the approver read the current heads and act only on what they can recompute.
+
+### Who approves what
+
+Approval is by rule for release App PRs and by a person for everything else. The approver App approves only the head it judged, and only when the rule for that PR holds (`fastlane/release_approval.rb`, `release-pr-approve.yml`).
+
+| PR | Approved by | When |
+|---|---|---|
+| `forward/pr-N-to-X` into `release/*` or `develop` | the approver App (`forward-auto.yml`) | the cherry-pick is the same change as the merged PR N, not empty, and its checks are green |
+| `back-merge/vX.Y.Z` into `develop` | the approver App (`back-merge-auto.yml`) | it touches only the release notes of its own version and its checks are green |
+| `release/*` or `hotfix/*` into `main` | the approver App (`release-pr-approve.yml`) | every commit is an approved fix or a bot notes commit, and the checks are green |
+| `sync/main-into-release-X` into `release/X` | the approver App (`release-pr-approve.yml`) | it is not a draft, its checks are green, and the merge recomputes exactly from its two parents (the first must be the PR's base) |
+| any other PR | a person | the rule does not apply, so it stays open and the refusal is named in the job summary |
+| the production change | a person, at the `production` environment | every promotion and rollout to production waits for it |
+
+Two rulesets matter here. `develop` and `main` each require one approval, which the approver App or CodeRabbit provides. The `release/*` and `hotfix/*` ruleset carries no required approval, so a sync PR or forward into a release line needs its checks and the approver's judgement, not a second reviewer. A forward PR is merged by `forward-auto.yml` as the release App once it is approved; a sync PR has no automatic merge, so a person merges it. The approver never merges.
+
 ### main carries what the release candidate lacks (#1332)
 
 The Sunday step and `ship-release.yml` hold a merge into main that would ship a
