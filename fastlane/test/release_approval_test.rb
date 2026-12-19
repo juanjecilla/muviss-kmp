@@ -1633,6 +1633,161 @@ class ReleaseApprovalTest < Minitest::Test
                              prs: [pr(1535, base: BRANCH, merged: true, approved: true)])
     assert_equal [], refusals(forwarded)
   end
+
+  # --- The read order, read by read (ReleaseApproval, "The read order"; review on #1558, rounds 28 to 30) -------------
+  #
+  # One table per judge, through Cli#check, the workflow's path. Each row makes ONE read fail. Where the reads made before
+  # it already decide a refusal, the verdict is :refused (exit 1, whose cleanup withdraws the approval); where nothing
+  # refuses, the same failed read leaves the PR :unjudged (exit 2). Every fallible read of each judge has both rows.
+
+  # :approvable (exit 0), :refused (exit 1), :unjudged (a raise: exit 2), or what else check returned.
+  def verdict_of(number, answers, diffs = {}, approver: nil)
+    gh = FakeGh.new(answers, diffs)
+    ENV["RELEASE_APP_SLUG"] = APP
+    ENV["APPROVER_LOGIN"] = approver if approver
+    ok = nil
+    capture_io { ok = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check(number, HEAD) }
+    { true => :approvable, false => :refused }.fetch(ok, ok)
+  rescue StandardError
+    :unjudged
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+    ENV.delete("APPROVER_LOGIN")
+  end
+
+  # Runs a table: each row is [what, answers, diffs, the read that fails, the expected verdict]. The read is removed from
+  # the answers (a JSON read) or the diffs (a diff read), which makes FakeGh raise as a failed gh call does.
+  def assert_read_order(number, rows, approver: nil)
+    failures = rows.filter_map do |what, answers, diffs, read, expected|
+      answers = answers.dup
+      diffs = diffs.dup
+      removed = answers.delete(read) || diffs.delete(read)
+      next "#{what}: the read #{read} is not in the fixture" unless removed
+
+      got = verdict_of(number, answers, diffs, approver: approver)
+      "#{what}: #{got}, not #{expected}" unless got == expected
+    end
+    assert_empty failures
+  end
+
+  def with_commit(answers, sha, author:, files:, pulls:)
+    a = answers.dup
+    range = a.find { |path, _| path.match?(%r{/compare/#{BASE_SHA}\.\.\.#{HEAD}\z}) }
+    a[range[0]] = range[1].merge("commits" => range[1]["commits"] + [{ "sha" => sha, "author" => { "login" => author } }],
+                                 "total_commits" => range[1]["total_commits"] + 1)
+    a["repos/#{REPO}/commits/#{sha}/files?per_page=100"] = [files.map { |f| { "filename" => f } }]
+    a["repos/#{REPO}/commits/#{sha}/pulls"] = [pulls]
+    a
+  end
+
+  def test_the_release_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
+    files = "repos/#{REPO}/commits/c1/files?per_page=100"
+    pulls = "repos/#{REPO}/commits/c1/pulls"
+    reviews = "repos/#{REPO}/pulls/90/reviews"
+    checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
+    clean = answers
+    assert_equal :approvable, verdict_of("7", clean)
+    # c1, the release App's commit, changes code through a PR that has no approval: refused.
+    refused = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } }, reviews: { 90 => [[]] })
+    incomplete = answers(details: { "c1" => { "files" => Array.new(3000) { |i| { "filename" => notes_file(i) } } } })
+    to_develop = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } },
+                         pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => "develop" }, "merged_at" => "t" }]] })
+    develop_pr = { "number" => 91, "base" => { "ref" => "develop" }, "merged_at" => "t" }
+    with_other = lambda do |a|
+      a.merge(pulls => [a[pulls].first + [develop_pr]], "repos/#{REPO}/pulls/91/reviews" => [[]])
+    end
+    c2 = ->(a) { with_commit(a, "c2", author: "someone", files: ["app/Other.kt"], pulls: []) }
+    c2_files = "repos/#{REPO}/commits/c2/files?per_page=100"
+    assert_read_order("7", [
+      ["another commit's files, c1 refused", c2.call(refused), {}, c2_files, :refused],
+      ["another commit's files, c1 approvable", c2.call(clean), {}, c2_files, :unjudged],
+      ["the PRs of a commit whose listing is incomplete", incomplete, {}, pulls, :refused],
+      ["the PRs of a commit with a complete listing", clean, {}, pulls, :unjudged],
+      ["the reviews, with no PR merged into the branch", to_develop, {}, reviews, :refused],
+      ["the reviews of the PR merged into the branch", clean, {}, reviews, :unjudged],
+      ["another PR's reviews, the fix unapproved", with_other.call(refused), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
+      ["another PR's reviews, the fix approved", with_other.call(clean), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
+      ["the head's checks, a commit refused", refused, {}, checks, :refused],
+      ["the head's checks, every commit approvable", clean, {}, checks, :unjudged],
+    ])
+  end
+
+  # Review on #1558, round 30: a commit whose App forward cannot be re-judged does not hide another commit's refusal.
+  def test_an_unreadable_app_forward_does_not_hide_another_commits_refusal
+    base = release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)])
+    assert_equal :approvable, verdict_of("9", base, release_judgement_diffs, approver: APPROVER)
+    with_refused = with_commit(base, "c2", author: "someone", files: ["app/Other.kt"], pulls: [])
+    forward_read = "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}"
+    assert_read_order("9", [
+      ["the App forward's comparison, another commit refused", with_refused, release_judgement_diffs, forward_read, :refused],
+      ["the App forward's comparison, nothing else refused", base, release_judgement_diffs, forward_read, :unjudged],
+    ], approver: APPROVER)
+  end
+
+  def test_the_back_merge_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
+    tags = { "repos/#{REPO}/git/matching-refs/tags/v1.8.0" => [] }
+    notes = back_merge_answers(live_files: [], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"]).merge(tags)
+    code = back_merge_answers(live_files: [], compared: ["fastlane/Fastfile"]).merge(tags)
+    pr_read = "repos/#{REPO}/pulls/7"
+    draft = notes.merge(pr_read => back_merge_pr_json.merge("draft" => true))
+    conflict = notes.merge(pr_read => back_merge_pr_json.merge("mergeable" => false))
+    compare = "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"
+    checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
+    assert_equal :approvable, verdict_of("7", notes)
+    assert_read_order("7", [
+      ["the comparison of a draft", draft, {}, compare, :refused],
+      ["the comparison of a conflicting back-merge", conflict, {}, compare, :refused],
+      ["the comparison of an eligible back-merge", notes, {}, compare, :unjudged],
+      ["the checks of a back-merge that changes code", code, {}, checks, :refused],
+      ["the checks of a notes-only back-merge", notes, {}, checks, :unjudged],
+    ])
+  end
+
+  BINARY_PATCH = "diff --git a/app/icon.png b/app/icon.png\nindex 1111111..2222222 100644\nBinary files a/app/icon.png and b/app/icon.png differ\n".freeze
+
+  def test_the_forward_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
+    approved = forward_answers(reviews: [review("muviss", "APPROVED")])
+    forward_diff = "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"
+    original_diff = "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}"
+    diffs = { forward_diff => FORWARD_PATCH, original_diff => ORIGINAL_PATCH }
+    assert_equal :approvable, verdict_of("1535", approved, diffs)
+    pr_read = "repos/#{REPO}/pulls/1535"
+    compare = forward_diff # the JSON comparison; the diff read of the same path is in diffs
+    original = "repos/#{REPO}/pulls/1534"
+    original_reviews = "repos/#{REPO}/pulls/1534/reviews"
+    checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
+    merge = "repos/#{REPO}/commits/#{ORIG_MERGE}"
+    conflict = approved.merge(pr_read => forward_pr_json.merge("mergeable" => false))
+    draft = approved.merge(pr_read => forward_pr_json.merge("draft" => true))
+    two_commits = approved.merge(compare => approved[compare].merge("total_commits" => 2))
+    to_develop = approved.merge(original => approved[original].merge("base" => { "ref" => "develop" }))
+    unapproved = forward_answers(reviews: [])
+    red = approved.merge(checks => [{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => "failure" }] }])
+    binary = diffs.merge(original_diff => BINARY_PATCH)
+    assert_read_order("1535", [
+      ["the comparison of a conflicting forward", conflict, diffs, compare, :refused],
+      ["the comparison of a draft forward", draft, diffs, compare, :refused],
+      ["the comparison of an eligible forward", approved, diffs, compare, :unjudged],
+      ["the original of a forward two commits ahead", two_commits, diffs, original, :refused],
+      ["the original of an eligible forward", approved, diffs, original, :unjudged],
+      ["the reviews of an original merged into develop", to_develop, diffs, original_reviews, :refused],
+      ["the reviews of an original merged into a hotfix branch", approved, diffs, original_reviews, :unjudged],
+      ["the checks of a forward whose original nobody approved", unapproved, diffs, checks, :refused],
+      ["the checks of a forward whose original stands", approved, diffs, checks, :unjudged],
+      ["the original's merge, with a red check", red, diffs, merge, :refused],
+      ["the original's merge, with green checks", approved, diffs, merge, :unjudged],
+      ["the original's diff, with a red check", red, diffs, original_diff, :refused],
+      ["the original's diff, with green checks", approved, diffs, original_diff, :unjudged],
+    ])
+    # The forward's diff is a diff read of the comparison's path: removed from the diffs only.
+    rows = [["the forward's diff, the original's change binary", approved, binary, :refused],
+            ["the forward's diff, the original's change comparable", approved, diffs, :unjudged]]
+    failures = rows.filter_map do |what, a, d, expected|
+      got = verdict_of("1535", a, d.reject { |path, _| path == forward_diff })
+      "#{what}: #{got}, not #{expected}" unless got == expected
+    end
+    assert_empty failures
+  end
 end
 
 # The entrypoint's exit codes, pinned end to end: the real script, with a stub `gh` first on the PATH that serves
@@ -1830,11 +1985,14 @@ class ApprovalDismissalTest < Minitest::Test
     attr_reader :calls
 
     # live_sequence: the heads successive PR reads return, the last repeating, for a head that moves during a run.
-    def initialize(live:, reviews:, fail_dismissal: false, live_sequence: [])
+    # state and draft: what every live read of the PR says (an open, ready PR unless given).
+    def initialize(live:, reviews:, fail_dismissal: false, live_sequence: [], state: "open", draft: false)
       @live = live
       @live_sequence = live_sequence.dup
       @reviews = reviews
       @fail_dismissal = fail_dismissal
+      @state = state
+      @draft = draft
       @calls = []
     end
 
@@ -1852,7 +2010,7 @@ class ApprovalDismissalTest < Minitest::Test
 
         return "{}"
       end
-      return JSON.generate("state" => "open", "draft" => false, "head" => { "sha" => next_live }, "base" => { "sha" => BASE, "ref" => BASE_REF }) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate("state" => @state, "draft" => @draft, "head" => { "sha" => next_live }, "base" => { "sha" => BASE, "ref" => BASE_REF }) if path.match?(%r{/pulls/\d+\z})
       return JSON.generate([@reviews]) if path.end_with?("/reviews")
 
       raise "no answer for #{path}"
@@ -1879,6 +2037,24 @@ class ApprovalDismissalTest < Minitest::Test
   def test_a_late_cleanup_from_an_older_head_keeps_the_live_heads_approval
     gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
     assert_equal [1], dismiss(gh, judged: OLD, refused: false)
+    assert_equal [1], gh.dismissed_ids
+  end
+
+  # Review on #1558, round 30: a forward that merged (closed) after the listing is left alone, whatever the cleanup's mode:
+  # no dismissal is sent, as target_state leaves a closed PR alone.
+  def test_a_closed_pr_is_left_alone_by_either_cleanup
+    [true, false].each do |refused|
+      gh = Gh.new(live: HEAD, state: "closed", reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+      assert_equal [], dismiss(gh, judged: HEAD, refused: refused)
+      assert_equal [], gh.dismissed_ids
+    end
+  end
+
+  # Review on #1558, round 30: a forward made a draft after the listing is refused as a draft, and the refusal cleanup then
+  # runs. A draft keeps the approval its live target stands behind (the clean dismissal's rule); a stale one still goes.
+  def test_a_refusal_cleanup_on_a_draft_keeps_the_approval_of_its_live_target
+    gh = Gh.new(live: HEAD, draft: true, reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
+    assert_equal [1], dismiss(gh, judged: HEAD, refused: true)
     assert_equal [1], gh.dismissed_ids
   end
 

@@ -760,10 +760,17 @@ another branch at the same commit.
 The judge reads only what can still change its verdict. A refusal it has already confirmed is returned before the next
 read: the PR's own shape (branch, author, draft, target, a confirmed conflict) before the comparison, a back-merge's file
 allow-list or a release PR's commits before the head's checks, a forward's original before the forward's checks, the
-original's merge, branch and author before its reviews, and a red or unfinished check before the forward's diff. A read
-that fails after a confirmed refusal would otherwise end the run unjudged (exit 2), whose clean cleanup keeps an approval
-the refusal withdraws. With no refusal established, every read stays mandatory, and one that fails fails the run. The
-ownership read stays first: who owns a back-merge decides whether anything here judges or dismisses it.
+original's merge, branch and author before its reviews, a red or unfinished check before the original's patch, and what the
+original's patch alone decides (a rename across versions, a binary change) before the forward's diff. A release PR's
+commits are judged one at a time: a commit with an incomplete file listing is refused before its PRs are read, one with no
+PR merged into the branch before any review is read, and a refused commit is reported even when another commit cannot be
+read. A read that fails after a confirmed refusal would otherwise end the run unjudged (exit 2), whose clean cleanup keeps
+an approval the refusal withdraws. With no refusal established, every read stays mandatory, and one that fails fails the
+run. The ownership read stays first: who owns a back-merge decides whether anything here judges or dismisses it. The order
+is written once, in `fastlane/release_approval.rb` ("The read order"), and a table test makes each read fail in turn.
+
+The refusal cleanup leaves a PR that is closed on its live read alone, and keeps, on a PR that is a draft on that read, the
+approval its live target stands behind, as the clean dismissal does.
 
 The judge compares a diff by what it changes: the paths (read from the rename and copy lines or the ---/+++ lines, so a path
 containing " b/" is read whole), the file operations and modes, and the ordered edits. A rename's similarity score is not part

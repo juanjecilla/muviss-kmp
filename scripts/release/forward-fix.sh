@@ -241,6 +241,30 @@ drop_entry() { # PATH
   fi
 }
 
+# Removes what the pick put under PATH/ from the index and the work tree, before a
+# file or gitlink the target has at PATH is put back. A checkout of PATH drops those
+# index entries but leaves their files on disk, untracked, and the next target's
+# pick in the same work tree failed on them and read as "already there" (review on
+# #1558, round 30). notes_collision has already confirmed that each of them is
+# another version's note. Each entry goes through drop_entry (.gitmodules is left
+# alone); a directory it empties goes with rmdir, never recursively.
+drop_descendants() { # PATH
+  local list rec dir rc=0
+  list="$(mktemp)" || return 1
+  if ! git_list "$list" --literal-pathspecs ls-files -z -- "$1/"; then rm -f "$list"; return 1; fi
+  while IFS= read -r -d '' rec; do
+    drop_entry "$rec" || { rc=1; break; }
+    dir="${rec%/*}"
+    while [ "$dir" != "$1" ] && [[ "$dir" == "$1"/* ]]; do
+      rmdir -- "$dir" 2>/dev/null || break
+      dir="${dir%/*}"
+    done
+  done <"$list"
+  rm -f "$list"
+  [ "$rc" = 0 ] || return 1
+  if [ -d "$1" ] && [ ! -L "$1" ]; then rmdir -- "$1" 2>/dev/null || true; fi
+}
+
 # Puts back a note PATH where origin/TARGET has a directory: the file the pick put
 # at PATH goes, and of the directory's files only other versions' notes come back,
 # one at a time. A clean pick cannot keep a file under PATH/ beside a file at PATH,
@@ -293,6 +317,7 @@ skip_other_version_notes() {
     if [ "$kind" = tree ]; then
       restore_note_dir "$target" "$path" "$want" || return 1
     elif [ -n "$kind" ]; then
+      drop_descendants "$path" || return 1
       git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
       git --literal-pathspecs add -- "$path" || return 1
     else

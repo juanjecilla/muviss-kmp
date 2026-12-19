@@ -80,16 +80,77 @@ module ReleaseApproval
 
   module_function
 
+  # --- The read order: one rule for every judge (review on #1558, rounds 28, 29 and 30) ------------------------------
+  #
+  # A failed read exits 2, and the workflow's cleanup for it is clean: an approval that matches the live target is kept.
+  # A refusal exits 1, and its cleanup withdraws that approval. So a refusal that the data already read decides is
+  # returned BEFORE the next read that can fail: that read cannot change it, and its failure must not turn the refusal
+  # into an unjudged run. When nothing refuses yet, every read stays mandatory, and its failure still fails the run.
+  #
+  # Each judge is a list of stages run by first_refusal: a stage may read, then judges only what has been read by then,
+  # and the first stage that refuses ends the judgement. The order of the stages is the order of the reads:
+  #
+  #   release PR (Cli#release_reasons)    the PR object (a release PR into main)
+  #                                       -> the commit range (complete)
+  #                                       -> each commit, judged on its own (judge_all: a refused commit is reported even
+  #                                          when another commit cannot be read): its files (the listing is complete), its
+  #                                          associated PRs (association_refusal), the reviews of those merged into the
+  #                                          branch (an approval, or the App's forward exception, which judges that
+  #                                          forward in this same order), then the other PRs' reviews (still read for a
+  #                                          commit nothing refused, round 12)
+  #                                       -> the head's checks
+  #   back-merge (Cli#back_merge_reasons) the PR object (back_merge_shape, the conflict included)
+  #                                       -> the pinned comparison (back_merge_policy) -> the head's checks
+  #                                       -> a pending mergeability, last
+  #   forward (Cli#forward_judgement)     the PR object (forward_shape, the conflict included)
+  #                                       -> the pinned comparison (forward_eligibility)
+  #                                       -> the original's PR object (original_metadata_refusals)
+  #                                       -> its reviews (original_refusals) -> the forward's checks
+  #                                       -> the original's merge and patch (original_change_refusals)
+  #                                       -> the forward's diff (forward_change_refusals) -> a pending mergeability, last
+  #
+  # Cli#check makes two more reads that stay mandatory whatever the judge decided: before it, the back-merge ownership read,
+  # which makes the PR :not_mine (never judged, never refused); after it, the final read of the PR, which turns any verdict
+  # into :stale when the base moved. The empty-forward notice is posted after that refusal, and a failed post exits 2:
+  # an empty forward is never approvable, so no approval of the App matches its head and base, and the clean cleanup has
+  # nothing of it to keep. The pure rules (refusals, back_merge_refusals, forward_refusals) run the same stages on facts
+  # already in hand.
+
+  # Runs the stages in order and returns the first refusal; [] when none refuses. A stage is a lambda returning a list of
+  # reasons. A stage after a refusing one is never called, so its reads are never made.
+  def first_refusal(*stages)
+    stages.each do |stage|
+      refused = stage.call
+      return refused if refused.any?
+    end
+    []
+  end
+
+  # Judges every item on its own: the block returns [sha, reason or nil] and may raise when a read fails. The refusals
+  # established are returned even when another item could not be read, since one refused commit refuses the PR whatever
+  # that read would say; the first read error is raised only when nothing was refused (review on #1558, round 30).
+  def judge_all(items)
+    refused = []
+    unreadable = nil
+    items.each do |item|
+      sha, reason = yield(item)
+      refused << { sha: sha, reason: reason } if reason
+    rescue StandardError => e
+      unreadable ||= e
+    end
+    raise unreadable if refused.empty? && unreadable
+
+    refused
+  end
+
   # commits: [Commit] in PR order. branch: "release/X.Y.Z". release_app_slug: the release
   # App's slug (its login is slug + "[bot]"), or nil.
-  # Returns [] when the PR may be approved, else a list of {sha:, reason:} refusals.
+  # Returns [] when the PR may be approved, else a list of {sha:, reason:} refusals. A commit whose App forward cannot be
+  # read does not hide another commit's refusal (judge_all).
   def refusals(commits:, branch:, release_app_slug: nil)
     return [{ sha: nil, reason: "the PR has no commits" }] if commits.empty?
 
-    commits.filter_map do |commit|
-      reason = refusal_for(commit, branch: branch, release_app_slug: release_app_slug)
-      { sha: commit.sha, reason: reason } if reason
-    end
+    judge_all(commits) { |commit| [commit.sha, refusal_for(commit, branch: branch, release_app_slug: release_app_slug)] }
   end
 
   def approvable?(commits:, branch:, release_app_slug: nil)
@@ -97,25 +158,46 @@ module ReleaseApproval
   end
 
   def refusal_for(commit, branch:, release_app_slug:)
-    return "the file list of this commit is incomplete (GitHub lists at most #{COMMIT_FILES_CAP} files); a person judges it" if commit.complete == false
+    listing = listing_refusal(commit)
+    return listing if listing
     # A bot notes commit qualifies on its own files, so it is accepted before the App's forward exception is read: that read
     # (the forward's original, compare and diff) cannot turn a commit the notes rule accepts into a failed judgement (review
     # on #1558, round 11). The commit's associated PRs and their reviews are still read when its facts are gathered
-    # (commit_facts), so a failed read there fails the judgement closed (round 12). A bot commit that changes anything else
+    # (Cli#commit_judgement), so a failed read there fails the judgement closed (round 12). A bot commit that changes anything else
     # still needs an approved PR below, and a failed read for it still fails closed.
-    return nil if bot?(commit.author, release_app_slug) && bot_refusal(commit, branch).nil?
+    return nil if notes_commit?(commit, branch, release_app_slug)
+
+    association = association_refusal(commit, branch: branch, release_app_slug: release_app_slug)
+    return association if association
     # An approved fix merged into the branch is judged as a fix, even when the release App made the merge commit (a
     # forward the approver accepted and the release App merged): the bot rule below is for commits with no approved PR.
     return nil if merged_fix?(commit, branch)
     return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
 
-    if commit.prs.empty?
-      "no merged PR into #{branch} for this commit"
-    elsif commit.prs.none? { |pr| pr.base_ref == branch && pr.merged }
-      "the PR for this commit did not merge into #{branch}"
-    else
-      "the fix PR into #{branch} has no approval"
-    end
+    "the fix PR into #{branch} has no approval"
+  end
+
+  # A commit's first stage: its file listing. An incomplete one refuses the commit before its PRs are read.
+  def listing_refusal(commit)
+    return nil unless commit.complete == false
+
+    "the file list of this commit is incomplete (GitHub lists at most #{COMMIT_FILES_CAP} files); a person judges it"
+  end
+
+  # A bot commit that changes the release notes of its branch and nothing else: approvable on its files alone.
+  def notes_commit?(commit, branch, release_app_slug)
+    bot?(commit.author, release_app_slug) && bot_refusal(commit, branch).nil?
+  end
+
+  # A commit's second stage: its associated PRs, by their base and merge state alone. A commit with no PR merged into the
+  # branch is refused before any review is read, since no review can make it a merged fix (review on #1558, round 30).
+  # nil when one did merge into the branch (its reviews decide), or for a notes-only bot commit.
+  def association_refusal(commit, branch:, release_app_slug:)
+    return nil if notes_commit?(commit, branch, release_app_slug)
+    return nil if commit.prs.any? { |pr| pr.base_ref == branch && pr.merged }
+    return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
+
+    commit.prs.empty? ? "no merged PR into #{branch} for this commit" : "the PR for this commit did not merge into #{branch}"
   end
 
   def bot?(author, release_app_slug)
@@ -369,14 +451,12 @@ module ReleaseApproval
   # release notes of its own version and nothing else, is not a draft, merges cleanly, and its checks are green.
   # Returns the reasons it is refused; [] means approvable.
   def back_merge_refusals(pr:, checks:, release_app_slug: nil)
-    policy = back_merge_policy(pr, release_app_slug: release_app_slug)
-    return policy if policy.any?
-
-    reason = checks_green?(checks)
-    return [reason] if reason
-
-    # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
-    pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
+    # Cli#back_merge_reasons's stages, in the same order (the read order above).
+    first_refusal(
+      -> { back_merge_policy(pr, release_app_slug: release_app_slug) },
+      -> { green_refusals(checks) },
+      -> { pending_refusals(pr) }
+    )
   end
 
   # The back-merge checks that need only the PR object, no comparison: the judge runs them before it reads the
@@ -456,46 +536,65 @@ module ReleaseApproval
     return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
     return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
 
-    []
+    # A confirmed conflict is on the PR object too, so it is refused before the comparison is read; an empty forward that
+    # conflicts is refused as a conflict, with no notice (review on #1558, round 30).
+    forward_conflict(pr)
   end
 
+  # forward_judgement's stages on facts already in hand, in the same order (the read order above), so the verdict does not
+  # depend on which caller asked.
   def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, release_app_slug: nil)
-    early = forward_eligibility(pr, release_app_slug: release_app_slug)
-    return early if early.any?
+    number = original_number(pr[:head_ref])
+    first_refusal(
+      -> { forward_eligibility(pr, release_app_slug: release_app_slug) },
+      -> { original_refusals(original, number) },
+      -> { green_refusals(checks) },
+      -> { original_change_refusals(original_patch, pr[:base_ref], number) },
+      -> { forward_change_refusals(pr, forward_patch, original_patch) },
+      -> { pending_refusals(pr) }
+    )
+  end
 
-    # The order forward_judgement reads in: each confirmed refusal comes before the next read, so the verdict does not
-    # depend on which caller asked. The conflict, then the original, then the forward's checks, and the forward's diff
-    # last (review on #1558, rounds 28 and 29).
-    conflict = forward_conflict(pr)
-    return conflict if conflict.any?
-
-    match = FORWARD_HEAD.match(pr[:head_ref].to_s)
-    refused = original_refusals(original, match[1])
-    return refused if refused.any?
-
+  def green_refusals(checks)
     reason = checks_green?(checks)
-    return [reason] if reason
+    reason ? [reason] : []
+  end
 
-    shown = diff_paths(forward_patch)
-    missing = pr[:files].reject { |path| shown.include?(path.b) }
-    return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
-    # The original is compared as it lands on this target: the other versions' notes are not part of the forward.
-    return ["the original renames release notes across versions, which the forward's patch cannot be compared with: a person judges it"] \
-      if cross_version_rename?(original_patch, pr[:base_ref])
-    original_change = drop_other_notes(original_patch, pr[:base_ref])
-    return ["the forward is not the same change as ##{match[1]}"] unless same_change?(forward_patch, original_change)
-
-    # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
+  # Last: a pending mergeability is the verdict only when nothing else refuses the PR (PENDING_MERGEABILITY).
+  def pending_refusals(pr)
     pr[:mergeable].nil? ? [PENDING_MERGEABILITY] : []
   end
 
-  # A confirmed conflict with the target, from the PR's own facts. forward_judgement returns it before the original and
-  # the diff are read (review on #1558, round 28); the same list decides here.
+  # What the original's patch decides alone, before the forward's diff is read (review on #1558, round 30). The original
+  # is compared as it lands on the target: the other versions' notes are not part of the forward. A rename across versions
+  # cannot be compared; a binary change, or a change with no significant line, is never the same change (same_change?).
+  def original_change_refusals(original_patch, target, number)
+    return ["the original renames release notes across versions, which the forward's patch cannot be compared with: a person judges it"] \
+      if cross_version_rename?(original_patch, target)
+
+    change = drop_other_notes(original_patch, target)
+    return ["the forward is not the same change as ##{number}"] if binary_change?(change) || changed_lines(change).values.none?(&:any?)
+
+    []
+  end
+
+  # The forward's diff: it shows every file the pinned comparison lists, and makes the original's change.
+  def forward_change_refusals(pr, forward_patch, original_patch)
+    shown = diff_paths(forward_patch)
+    missing = pr[:files].reject { |path| shown.include?(path.b) }
+    return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
+
+    original_change = drop_other_notes(original_patch, pr[:base_ref])
+    same_change?(forward_patch, original_change) ? [] : ["the forward is not the same change as ##{original_number(pr[:head_ref])}"]
+  end
+
+  # A confirmed conflict with the target, from the PR's own facts: the last of forward_shape, so it is refused before the
+  # comparison, the original and the diff are read (review on #1558, rounds 28 and 30).
   def forward_conflict(pr)
     pr[:mergeable] == false ? ["the forward conflicts with #{pr[:base_ref]}"] : []
   end
 
-  # The original's own checks, from its metadata and reviews alone. original_judgement runs them before it reads the
+  # The original's own checks, from its metadata and reviews alone. forward_judgement runs them before it reads the
   # original's diff, so a failed diff read cannot turn a refusal into an unjudged run (review on #1558, round 27); the
   # same list decides here, so the two cannot drift.
   def original_refusals(original, number)
@@ -510,7 +609,7 @@ module ReleaseApproval
   end
 
   # The original's checks that need only its PR object: merged into a release or hotfix branch, opened by a person.
-  # original_judgement runs them before it reads the original's reviews, which cannot change them (review on #1558,
+  # forward_judgement runs them before it reads the original's reviews, which cannot change them (review on #1558,
   # round 29); an original that passes them still needs readable reviews.
   def original_metadata_refusals(original, number)
     return ["original ##{number} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
@@ -724,6 +823,10 @@ module ReleaseApproval
       dismissed = []
       approvals.each do |review|
         live = api("repos/#{@repo}/pulls/#{number}")
+        # A PR that closed (a forward that merged) since the listing is left alone, as target_state leaves it: nothing is
+        # dismissed on it, and its target is not validated (review on #1558, round 30). An open draft is cleaned up.
+        return dismissed if live["state"] == "closed"
+
         live_head, live_base, live_ref = live_target_of(number, live)
         # The back-merge workflow owns the live PR: nothing here dismisses its approvals. Ownership is read on this same live
         # read, not taken from the run's earlier `owned` answer, which a retarget away and back can make stale (review on
@@ -734,8 +837,11 @@ module ReleaseApproval
         next if review["commit_id"] == live_head && approval_target(review).nil? && ownership_unknown?(live, live_head)
 
         # A refusal dismisses the approval on the judged target only when that target is still the live one, branch name
-        # included: a refusal for another branch at the same commit must not dismiss a review that stands for this one.
-        own_refusal = refused && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
+        # included: a refusal for another branch at the same commit must not dismiss a review that stands for this one. A PR
+        # that is a draft on this read keeps the approval its live target stands behind, as target_state's clean dismissal
+        # keeps it: a forward made a draft after the listing is refused as a draft, which is no verdict on its change
+        # (review on #1558, round 30).
+        own_refusal = refused && live["draft"] != true && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
         next if !own_refusal && review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
 
         @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
@@ -866,68 +972,67 @@ module ReleaseApproval
     def release_reasons(number, pr, slug, sha)
       return ["#{pr.dig('head', 'ref')} into #{pr.dig('base', 'ref')} is not a release PR into main"] unless release_pr?(pr)
 
-      reasons = []
-      commits = commit_set(pr, sha, reasons)
-      reasons += ReleaseApproval.refusals(commits: commits, branch: pr.dig("head", "ref"), release_app_slug: slug)
-                                .map { |r| "#{r[:sha]&.[](0, 12) || 'the PR'}: #{r[:reason]}" }
-      # One rule for every judged shape: a refusal already confirmed is returned before the next read, which cannot change
-      # it, and with no refusal established every read stays mandatory. A failed read after a confirmed refusal exits 2,
-      # whose clean cleanup keeps an approval on the live target, where the refusal withdraws it (review on #1558, rounds
-      # 28 and 29). Here: the commits before the head's checks.
-      return reasons if reasons.any?
+      branch = pr.dig("head", "ref")
+      listed = nil
+      # The stages in the read order (ReleaseApproval, "The read order").
+      ReleaseApproval.first_refusal(
+        lambda {
+          listed, reason = commit_range(pr, sha)
+          reason ? [reason] : []
+        },
+        lambda {
+          next ["the PR: the PR has no commits"] if listed.empty?
 
-      reason = ReleaseApproval.checks_green?(head_checks(sha))
-      reason ? [reason] : []
+          ReleaseApproval.judge_all(listed) { |raw| commit_judgement(raw, branch, slug) }
+                         .map { |r| "#{r[:sha][0, 12]}: #{r[:reason]}" }
+        },
+        -> { ReleaseApproval.green_refusals(head_checks(sha)) }
+      )
     end
 
-    # The same rule as release_reasons: the shape on the PR object before the comparison is read, the allow-list on the
-    # pinned comparison before the head's checks are read (review on #1558, round 29).
+    # The stages in the read order (ReleaseApproval, "The read order"): the shape on the PR object, the allow-list on the
+    # pinned comparison, then the head's checks.
     def back_merge_reasons(number, pr, slug, sha)
-      shape = ReleaseApproval.back_merge_shape(pr_own_facts(number, pr), release_app_slug: slug)
-      return shape if shape.any?
-
-      facts = pr_facts(number, pr, sha)
-      policy = ReleaseApproval.back_merge_policy(facts, release_app_slug: slug)
-      return policy if policy.any?
-
-      ReleaseApproval.back_merge_refusals(pr: facts, checks: head_checks(sha), release_app_slug: slug)
+      facts = nil
+      ReleaseApproval.first_refusal(
+        -> { ReleaseApproval.back_merge_shape(pr_own_facts(number, pr), release_app_slug: slug) },
+        lambda {
+          facts = pr_facts(number, pr, sha)
+          ReleaseApproval.back_merge_policy(facts, release_app_slug: slug)
+        },
+        -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.pending_refusals(facts) }
+      )
     end
 
-    # The forward rule on the head sha, with no side effect (forward_reasons adds the empty-forward comment).
+    # The forward rule on the head sha, with no side effect (check posts the empty-forward notice). The stages in the read
+    # order (ReleaseApproval, "The read order"): each refusal the facts read so far decide comes before the next read. An
+    # empty forward is named on the comparison, before the original, the checks or a diff is read, so a failed read
+    # cannot stop the notice (review on #1558, round 9).
     def forward_judgement(number, pr, slug, sha)
-      # The shape on the PR object first, before the comparison is read (review on #1558, round 29).
-      shape = ReleaseApproval.forward_shape(pr_own_facts(number, pr), release_app_slug: slug)
-      return shape if shape.any?
-
-      facts = pr_facts(number, pr, sha)
-      # The checks that need only the PR's own facts decide first, before the original, the checks or the diff are read: an
-      # ineligible PR (a person's, a draft) is refused without those reads, and an empty forward (a cherry-pick that needs a
-      # person's conflict resolution) is named without them, so a failed read cannot stop the comment that says so (review on
-      # #1558, round 9).
-      early = ReleaseApproval.forward_eligibility(facts, release_app_slug: slug)
-      return early if early.any?
-
-      # A refusal already confirmed is returned before the next read: a conflict on the PR read above before the original
-      # is read, and a refused original before the forward's checks and diff. A failed read after a confirmed refusal used
-      # to exit 2, whose clean cleanup keeps an approval on the live target, where the refusal withdraws it. With no refusal
-      # established every read stays mandatory (review on #1558, round 28).
-      conflict = ReleaseApproval.forward_conflict(facts)
-      return conflict if conflict.any?
-
-      original_number = ReleaseApproval.original_number(facts[:head_ref])
-      original, original_patch = original_number ? original_judgement(original_number) : [nil, ""]
-      refused = original_number ? ReleaseApproval.original_refusals(original, original_number) : []
-      return refused if refused.any?
-
-      # The forward's checks before its diff: a red or unfinished check is a confirmed refusal, so a diff that cannot be
-      # read does not turn it into an unjudged run. With green checks the diff stays mandatory (review on #1558, round 29).
-      checks = head_checks(sha)
-      reason = ReleaseApproval.checks_green?(checks)
-      return [reason] if reason
-
-      ReleaseApproval.forward_refusals(
-        pr: facts, original: original, checks: checks, release_app_slug: slug,
-        forward_patch: raw(compare_path(facts[:base_sha], sha)), original_patch: original_patch
+      facts = original = original_patch = nil
+      original_number = ReleaseApproval.original_number(pr.dig("head", "ref"))
+      ReleaseApproval.first_refusal(
+        -> { ReleaseApproval.forward_shape(pr_own_facts(number, pr), release_app_slug: slug) },
+        lambda {
+          facts = pr_facts(number, pr, sha)
+          ReleaseApproval.forward_eligibility(facts, release_app_slug: slug)
+        },
+        lambda {
+          original = original_metadata(original_number)
+          ReleaseApproval.original_metadata_refusals(original, original_number)
+        },
+        lambda {
+          original = original_reviews(original)
+          ReleaseApproval.original_refusals(original, original_number)
+        },
+        -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        lambda {
+          original_patch = original_patch_of(original)
+          ReleaseApproval.original_change_refusals(original_patch, facts[:base_ref], original_number)
+        },
+        -> { ReleaseApproval.forward_change_refusals(facts, raw(compare_path(facts[:base_sha], sha)), original_patch) },
+        -> { ReleaseApproval.pending_refusals(facts) }
       )
     end
 
@@ -965,7 +1070,8 @@ module ReleaseApproval
     end
 
     # The facts the PR object itself gives, with no further read: what back_merge_shape and forward_shape judge before
-    # the comparison is read (review on #1558, round 29).
+    # the comparison is read (review on #1558, round 29). A base commit that is not a SHA raises here, before any shape is
+    # judged: Cli#check has already compared it with the listed base, so only a caller that passed none can meet one.
     def pr_own_facts(number, pr)
       base_sha = pr.dig("base", "sha").to_s
       raise "the base commit of ##{number} could not be read" unless base_sha.match?(/\A\h{40}\z/)
@@ -976,34 +1082,32 @@ module ReleaseApproval
 
     # The original fix, judged from its merge commit: the change is its merge against the merge's first parent, both
     # pinned by SHA (the merge commit of a merged PR does not move). Its reviews give the standing approval the forward
-    # rule needs. An unmerged original has no change, so it is refused by the rule, not here. Its metadata and reviews are
-    # judged first (original_refusals): the merge's parent and diff are read only for an original that qualifies, so a
-    # refused original is refused even when its diff cannot be read, and a failed read of a qualifying one still fails the
-    # run (review on #1558, round 27).
-    def original_judgement(number)
+    # rule needs. An unmerged original has no change, so it is refused by the rule, not here. Three reads, each a stage of
+    # forward_judgement (the read order): its PR object (original_metadata), its reviews (original_reviews), and, only
+    # after the forward's checks, its merge's parent and patch (original_patch_of). So a refused original, or a forward
+    # with a red check, is refused even when a later read fails, and a failed read of a qualifying one still fails the run
+    # (review on #1558, rounds 27, 29 and 30).
+    def original_metadata(number)
       pr = api("repos/#{@repo}/pulls/#{number}")
-      merge = pr["merge_commit_sha"].to_s
-      merged = !pr["merged_at"].nil?
       bot = ReleaseApproval.bot_author?(pr.dig("user", "login"), pr.dig("user", "type"))
-      original = { number: number, base_ref: pr.dig("base", "ref"), merged: merged, bot: bot }
-      # Its metadata before its reviews: an original that did not merge into a release or hotfix branch, or that a bot
-      # opened, is refused whatever its reviews say, so a failed review read cannot turn that refusal into an unjudged
-      # run. An original that passes still needs readable reviews (review on #1558, round 29).
-      return [original, ""] if ReleaseApproval.original_metadata_refusals(original, number).any?
+      { number: number, base_ref: pr.dig("base", "ref"), merged: !pr["merged_at"].nil?, bot: bot,
+        author: pr.dig("user", "login"), merge: pr["merge_commit_sha"].to_s }
+    end
 
-      reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
-      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
-      original = original.merge(trusted: trusted, other: other)
-      return [original, ""] if ReleaseApproval.original_refusals(original, number).any?
+    def original_reviews(original)
+      reviews = api("repos/#{@repo}/pulls/#{original[:number]}/reviews", list: true)
+      trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: original[:author])
+      original.merge(trusted: trusted, other: other)
+    end
 
-      patch = ""
-      if merge.match?(/\A\h{40}\z/)
-        parent = api("repos/#{@repo}/commits/#{merge}").dig("parents", 0, "sha").to_s
-        raise "the parent of the merge of ##{number} could not be read" unless parent.match?(/\A\h{40}\z/)
+    def original_patch_of(original)
+      merge = original[:merge]
+      return "" unless merge.match?(/\A\h{40}\z/)
 
-        patch = raw(compare_path(parent, merge))
-      end
-      [original, patch]
+      parent = api("repos/#{@repo}/commits/#{merge}").dig("parents", 0, "sha").to_s
+      raise "the parent of the merge of ##{original[:number]} could not be read" unless parent.match?(/\A\h{40}\z/)
+
+      raw(compare_path(parent, merge))
     end
 
     # Every page of the check runs on the head: the endpoint returns 30 by default.
@@ -1018,22 +1122,17 @@ module ReleaseApproval
     # saw to expected_sha. The PR's commit listing and branch names are live views that a force-push can move
     # between two reads, so a commit from another head could join this set (H1 -> H2 -> H1). A range that the API
     # truncates (it lists at most 250 commits) is refused as incomplete, not judged on its first 250.
-    def commit_set(pr, expected_sha, reasons)
+    # Returns [listed commits, nil], or [[], the refusal].
+    def commit_range(pr, expected_sha)
       base_sha = pr.dig("base", "sha").to_s
-      if base_sha.empty?
-        reasons << "the base commit is not known"
-        return []
-      end
+      return [[], "the base commit is not known"] if base_sha.empty?
 
       range = api("repos/#{@repo}/compare/#{base_sha}...#{expected_sha}")
       listed = Array(range["commits"])
       total = range["total_commits"]
-      unless total.is_a?(Integer) && listed.size == total
-        reasons << "the commit set is incomplete: #{listed.size} of #{total.inspect} commits listed"
-        return []
-      end
+      return [[], "the commit set is incomplete: #{listed.size} of #{total.inspect} commits listed"] unless total.is_a?(Integer) && listed.size == total
 
-      listed.map { |c| commit_facts(c) }
+      [listed, nil]
     end
 
     # One comment per empty forward, however often the workflow runs: the marker is what it looks for. A failed post
@@ -1055,16 +1154,39 @@ module ReleaseApproval
       @runner.call(["api", "-H", "Accept: application/vnd.github.diff", path]).b
     end
 
-    def commit_facts(raw)
+    # One commit of a release PR, judged in its stages (the read order): its files, its associated PRs, the reviews of those
+    # merged into the branch. Returns [sha, refusal or nil]; a read that fails raises, and judge_all keeps another commit's
+    # refusal over it.
+    def commit_judgement(raw, branch, slug)
       sha = raw.fetch("sha")
-      author = raw.dig("author", "login").to_s
+      commit = Commit.new(sha: sha, author: raw.dig("author", "login").to_s, prs: [])
       # Every page of the file listing, followed to its end. The commit object itself carries only its first 300
       # files, so a bot commit read from it could hide a code file on a later page.
       entries = api("repos/#{@repo}/commits/#{sha}/files?per_page=100", list: true)
       # A rename lists its new path as filename and its old path as previous_filename: both count.
-      files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
-      prs = api("repos/#{@repo}/commits/#{sha}/pulls", list: true).map { |p| pull_request_facts(p) }
-      Commit.new(sha: sha, author: author, files: files, prs: prs, complete: entries.size < COMMIT_FILES_CAP)
+      commit.files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      commit.complete = entries.size < COMMIT_FILES_CAP
+      listing = ReleaseApproval.listing_refusal(commit)
+      return [sha, listing] if listing
+
+      pulls = api("repos/#{@repo}/commits/#{sha}/pulls", list: true)
+      commit.prs = pulls.map { |p| pull_request_shell(p) }
+      association = ReleaseApproval.association_refusal(commit, branch: branch, release_app_slug: slug)
+      return [sha, association] if association
+
+      into_branch = ->(p) { p.dig("base", "ref") == branch && !p["merged_at"].nil? }
+      commit.prs = pulls.map { |p| into_branch.call(p) ? pull_request_facts(p) : pull_request_shell(p) }
+      reason = ReleaseApproval.refusal_for(commit, branch: branch, release_app_slug: slug)
+      # A commit nothing refused still has every associated PR's reviews read, so a failed read fails it closed (review on
+      # #1558, round 12). They are read last: no other PR's review can change the verdict of this one.
+      pulls.reject(&into_branch).each { |p| api("repos/#{@repo}/pulls/#{p.fetch('number')}/reviews", list: true) } unless reason
+      [sha, reason]
+    end
+
+    # An associated PR by its base and merge state alone, before (or without) its reviews: never approved.
+    def pull_request_shell(pr)
+      PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"), merged: !pr["merged_at"].nil?, approved: false,
+                      app_forward: nil)
     end
 
     def pull_request_facts(pr)
@@ -1072,7 +1194,7 @@ module ReleaseApproval
       trusted, other = ReleaseApproval.standing_approvals(reviews, owner: owner, author: pr.dig("user", "login"))
       # A fix (an ordinary PR) counts any standing approval, bots included: the rule the base branch has always applied,
       # restored at the owner's decision (the narrowing to people was reverted). A forward keeps the strict rule (owner or
-      # CodeRabbit, and no other approver). A forward's original is judged on its own, in original_judgement and
+      # CodeRabbit, and no other approver). A forward's original is judged on its own, in forward_judgement and
       # forward_refusals. A forward is the App's own (app_forward_pr?), not any PR whose branch has a forward's name.
       forward = ReleaseApproval.app_forward_pr?(head_ref: pr.dig("head", "ref"), head_repo: pr.dig("head", "repo", "full_name"),
                                                 author: pr.dig("user", "login"), repo: @repo,

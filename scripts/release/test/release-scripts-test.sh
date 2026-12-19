@@ -781,6 +781,25 @@ expect_eq "and the code" "$(git -C "$fo" show forward/pr-81-to-release-2.6.0:glr
 expect_eq "the note is not left behind in the work tree" "$( [ -e "$f/$GLC" ] && echo left)" ""
 : >"$FAKE_GH_LOG"; out="$(ff forward 82 release/2.5.0 "$GLRSHA" release/2.6.0 2>/dev/null)"
 expect_eq "so the next pick in the same work tree forwards it too" "$out" "forward #82 to release/2.6.0: opened (clean)"
+# Review on #1558, round 30: the fix replaces another version's gitlink with a directory of that version's notes, and the
+# target keeps the gitlink. Restoring the gitlink with `git checkout` dropped the index entries under it but left the picked
+# note/child.md on disk, untracked, so the next target that keeps the gitlink failed its pick on it and the run reported
+# the fix as already there. Both forwards run in the same work tree.
+GLD='fastlane/release-notes/v2.2.3/note'
+git -C "$f" switch -q -f release/2.6.0; git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLD"
+commit "$f" "chore: a gitlink at a notes path on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c release/2.7.0 release/2.6.0; git -C "$f" push -q origin release/2.7.0
+git -C "$f" switch -q -c gldir release/2.6.0; git -C "$f" rm -q --cached "$GLD"; rm -rf "${f:?}/$GLD"; mkdir -p "$f/$GLD"
+echo "A 2.2.3 note." >"$f/$GLD/child.md"; echo gld >"$f/gldir.txt"
+git -C "$f" add -- "$GLD/child.md" gldir.txt; commit "$f" "fix: code, and a 2.2.3 gitlink made a notes directory"; GLDSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 83 release/2.5.0 "$GLDSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink made a notes directory forwards clean where the target keeps the gitlink" "$out" "forward #83 to release/2.6.0: opened (clean)"
+expect_eq "with the target's gitlink put back" "$(git -C "$fo" ls-tree forward/pr-83-to-release-2.6.0 -- "$GLD")" "160000 commit $GLSHA	$GLD"
+expect_eq "the picked note is not left behind in the work tree" "$( [ -e "$f/$GLD/child.md" ] && echo left)" ""
+: >"$FAKE_GH_LOG"; out="$(ff forward 83 release/2.5.0 "$GLDSHA" release/2.7.0 2>/dev/null)"
+expect_eq "so the next target that keeps the gitlink gets the fix too" "$out" "forward #83 to release/2.7.0: opened (clean)"
+expect_eq "with its code" "$(git -C "$fo" show forward/pr-83-to-release-2.7.0:gldir.txt 2>/dev/null)" "gld"
 # Review on #1558, round 23: a git command that fails while the notes are left out is no collision. The forward stops
 # before any push, and opens no PR that says the notes are in the way.
 git -C "$f" switch -q -c gitfail release/2.6.0; echo "Changed 2.2.0." >"$f/$ND/en-US.txt"; echo gf >"$f/gitfail.txt"
