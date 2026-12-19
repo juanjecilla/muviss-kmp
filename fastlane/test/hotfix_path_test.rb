@@ -535,11 +535,13 @@ class HotfixPathTest < Minitest::Test
     assert_equal %w[promote-production promote-ungated], in_group
   end
 
-  # The halt is refused by Play when a snapshot or ramp edit invalidated its open edit; the step retries it once. Only the
-  # ungated job runs halt, and its retry is the only one (a halt is idempotent).
-  def test_the_halt_retries_once_when_an_open_edit_was_invalidated
+  # The halt is refused by Play when a snapshot or ramp edit invalidated its open edit; the step retries it twice, so one
+  # more overlapping snapshot does not leave it unapplied (#1635). Only the ungated job runs halt, and its retries are the
+  # only ones (a halt is idempotent).
+  def test_the_halt_retries_twice_when_an_open_edit_was_invalidated
     run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-ungated")), "Run fastlane")["run"]
-    assert_includes run, "bundle exec fastlane android halt || { sleep 20; bundle exec fastlane android halt; } ;;"
+    assert_includes run, "bundle exec fastlane android halt || { sleep 20; bundle exec fastlane android halt; } " \
+                         "|| { sleep 40; bundle exec fastlane android halt; } ;;"
     assert_includes run, "resume) bundle exec fastlane android resume ;;"
     production_run = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-production")), "Run fastlane")["run"]
     refute_includes production_run, "android halt", "the promote-production job never runs halt"

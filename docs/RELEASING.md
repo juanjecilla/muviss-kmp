@@ -375,8 +375,8 @@ check and the change.
 
 The snapshot is not in the `play-promote` group (#1563). It opens a Play edit, and Play
 invalidates an open edit of the same account when another opens, so it can make a halt's
-or the ramp's open edit fail. A halt that Play refuses this way is retried once after a
-pause, by its own job. The snapshot stays out of the group because one pending run per
+or the ramp's open edit fail. A halt that Play refuses this way is retried twice after a
+pause, by its own job; the ramp is not retried (#1635). The snapshot stays out of the group because one pending run per
 group is replaced when another queues, and nothing reports a replaced halt: a snapshot
 there could cancel a halt waiting behind a running edit, and the rollout would continue.
 Its own group means only snapshots replace snapshots, which change nothing. The approver
