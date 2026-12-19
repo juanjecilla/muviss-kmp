@@ -89,10 +89,49 @@ notes_version() {
 # drops them. The changelog of a version is dropped the same way. develop takes
 # every version. Each such path is put back to the target's state (removed when
 # the target does not have it), whether the pick applied cleanly or conflicted
-# on it. Logs to stderr, and records the skipped versions in SKIPPED_NOTES
-# (space separated) for the caller.
-SKIPPED_NOTES=""
+# on it. Logs to stderr, and records the skipped versions in SKIPPED_NOTES for
+# the caller: an array, one version per element, so a name with a space or a
+# newline in it stays one name (review on #1558, round 27).
+SKIPPED_NOTES=()
 NOTES_RE='^(fastlane/release-notes/v[^/]+/|docs/changelog/[^/]+\.md$)'
+
+# Whether VERSION is already in SKIPPED_NOTES (an exact match, whatever its bytes).
+skipped_already() { # VERSION
+  local v
+  for v in ${SKIPPED_NOTES[@]+"${SKIPPED_NOTES[@]}"}; do
+    [ "$v" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# One left-out version as the PR body shows it: an ordinary version as vX.Y.Z, as
+# before; any other name in backticks, with a control character, a backslash or a
+# backtick escaped, so a newline in a changelog stem stays visible and one name stays
+# one name (review on #1558, round 27). The same output on bash 3.2 and 5.
+note_name() { # VERSION
+  local v="$1" out="" c i
+  if [[ "$v" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+    printf 'v%s' "$v"
+    return 0
+  fi
+  for ((i = 0; i < ${#v}; i++)); do
+    c="${v:i:1}"
+    case "$c" in
+      $'\n') out+='\n' ;;
+      $'\t') out+='\t' ;;
+      $'\r') out+='\r' ;;
+      \\) out+="\\\\" ;;
+      \`) out+='\x60' ;;
+      *)
+        if [[ "$c" == [[:cntrl:]] ]]; then
+          out+="$(printf '\\x%02X' "'$c")"
+        else
+          out+="$c"
+        fi ;;
+    esac
+  done
+  printf "\`v%s\`" "$out"
+}
 
 # True when PATH is a release note or changelog of another version than WANT.
 is_other_version_note() { # PATH WANT
@@ -263,9 +302,9 @@ skip_other_version_notes() {
         drop_entry "$path" || return 1
       fi
     fi
-    if [[ " $SKIPPED_NOTES " != *" $version "* ]]; then
+    if ! skipped_already "$version"; then
       echo "skipped v$version notes for $target" >&2
-      SKIPPED_NOTES="$SKIPPED_NOTES $version"
+      SKIPPED_NOTES+=("$version")
     fi
   # The source commit's paths, plus what the pick changed against the target: git can carry
   # an edit onto a file the target renamed, which the source commit never names. No rename
@@ -410,7 +449,7 @@ forward() {
   local existing body title status="clean" flags notes="" skipped_line="" docs_union="" conflict_paths=""
   local skip_rc=0 collision="" picked_clean="" labels
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
-  SKIPPED_NOTES=""
+  SKIPPED_NOTES=()
 
   existing="$(gh pr list --repo "$GH_REPO" --head "$branch" --state open --json number --jq '.[0].number // ""')"
 
@@ -450,7 +489,7 @@ forward() {
     skip_other_version_notes "$target" "$sha" || skip_rc=$?
     [ "$skip_rc" != 1 ] || notes_failed "$pr" "$target"
     if [ "$skip_rc" = 0 ]; then
-      if [ -n "$SKIPPED_NOTES" ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
+      if [ "${#SKIPPED_NOTES[@]}" -gt 0 ] && { ! git diff --cached --quiet || ! git diff --quiet; }; then
         git commit -q --amend --no-edit --allow-empty
       fi
     else
@@ -477,7 +516,7 @@ forward() {
     # version's release notes. A PR would be empty, and on a release branch it
     # would hold the promotion for nothing.
     git cherry-pick --abort >/dev/null 2>&1 || git cherry-pick --skip >/dev/null 2>&1 || true
-    if [ -n "$SKIPPED_NOTES" ]; then
+    if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
       echo "forward #$pr to $target: nothing left once the other version's release notes are skipped"
     else
       echo "forward #$pr to $target: already there, skipped"
@@ -495,7 +534,7 @@ forward() {
     status="conflict"
   fi
   if [ "$status" = clean ] && git diff --quiet "origin/$target" HEAD; then
-    if [ -n "$SKIPPED_NOTES" ]; then
+    if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
       echo "forward #$pr to $target: nothing left once the other version's release notes are skipped"
     else
       echo "forward #$pr to $target: already there, skipped"
@@ -524,14 +563,22 @@ forward() {
 
 **Docs.** Both sides changed an ADR in this fix's range, and the lines of both are kept (a union), in the order git's merge puts them. The approval check recomputes the same union."
   fi
-  if [ -n "$SKIPPED_NOTES" ]; then
-    skipped_line="$(for v in $SKIPPED_NOTES; do printf 'v%s, ' "$v"; done)"
+  if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
+    skipped_line="$(for v in "${SKIPPED_NOTES[@]}"; do note_name "$v"; printf ', '; done)"
     body="$body
 
 **Release notes.** Left out: the notes of ${skipped_line%, }, which belong to their own release line, not to \`$target\`."
     if [ "$status" = "conflict" ] && [ -z "$collision" ]; then
       body="$body When you resolve the conflict below, leave them out too: after the cherry-pick, restore those notes to \`$target\`'s state (or remove them where \`$target\` has none) before pushing."
     fi
+  fi
+  # A note in the way stops the leaving out: the notes after it in path order were never checked, and a clean pick keeps
+  # none of what was left out before it (a conflicted pick commits those restores), so the person leaves every other
+  # version's notes out by hand (review on #1558, round 27).
+  if [ -n "$collision" ]; then
+    body="$body
+
+**Other versions' notes.** Leaving them out stopped at the note in the way below, so this branch may still carry notes of other versions (the ones named above, if any, were found before it; later ones were never checked). When you settle it, put every release note and changelog of a version other than \`${target#release/}\` back to \`$target\`'s state (or remove it where \`$target\` has none), except the one in the way, which you decide by hand."
   fi
   if [ -n "$collision" ]; then
     body="$body
