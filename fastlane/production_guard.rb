@@ -19,12 +19,22 @@
 #     exit 0: the change may run; exit 1: refused (the reason is on stderr); exit 2: usage or an unreadable state.
 #
 # A state file is {"newest": <versionCode or null>, "staged": null | {"codes": [..], "status": "...", "fraction": x}}.
+# Both keys are required (the production_state lane always writes them); a state without them, or one that is not an
+# object, is unreadable (exit 2), never a refusal.
 require "json"
 
 module ProductionGuard
   HALTED = "halted".freeze
 
   module_function
+
+  # Whether a parsed state has the shape refusal reads: an object with both keys, staged null or an object with codes.
+  def readable?(state)
+    return false unless state.is_a?(Hash) && state.key?("newest") && state.key?("staged")
+
+    staged = state["staged"]
+    staged.nil? || (staged.is_a?(Hash) && staged["codes"].is_a?(Array))
+  end
 
   # The reasons the change must not run, joined; nil when it may run.
   def refusal(before, after)
@@ -64,6 +74,10 @@ if __FILE__ == $PROGRAM_NAME
     after = JSON.parse(File.read(after_path))
   rescue StandardError => e
     warn "could not read the production state (#{e.class}); the change is not run"
+    exit 2
+  end
+  unless ProductionGuard.readable?(before) && ProductionGuard.readable?(after)
+    warn "could not read the production state (not a state object with newest and staged); the change is not run"
     exit 2
   end
   reason = ProductionGuard.refusal(before, after)

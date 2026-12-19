@@ -117,6 +117,39 @@ class ProductionGuardTest < Minitest::Test
     end
   end
 
+  # Valid JSON that is not a state is unreadable too: exit 2, never the refusal's exit 1, and never a pass.
+  def write_raw(dir, name, text)
+    File.join(dir, name).tap { |path| File.write(path, text) }
+  end
+
+  ["[]", "null", "{}", '{"newest": 1}', '{"staged": null}', '{"newest": 1, "staged": []}',
+   '{"newest": 1, "staged": {"status": "halted"}}'].each_with_index do |text, i|
+    define_method("test_the_command_treats_a_malformed_state_as_unreadable_#{i}") do
+      Dir.mktmpdir do |dir|
+        good = write_raw(dir, "good.json", JSON.generate(state))
+        bad = write_raw(dir, "bad.json", text)
+        [[bad, good], [good, bad]].each do |b, a|
+          _out, err, status = run_guard("check", b, a)
+          assert_equal 2, status.exitstatus, "#{text} as #{b == bad ? 'before' : 'after'}"
+          assert_includes err, "could not read the production state"
+        end
+      end
+    end
+  end
+
+  def test_an_empty_object_on_both_sides_does_not_pass
+    Dir.mktmpdir do |dir|
+      empty = write_raw(dir, "empty.json", "{}")
+      _out, _err, status = run_guard("check", empty, empty)
+      assert_equal 2, status.exitstatus
+    end
+  end
+
+  def test_a_state_with_both_keys_is_readable
+    assert ProductionGuard.readable?(state)
+    assert ProductionGuard.readable?(state(newest: nil, staged: staged))
+  end
+
   def test_the_command_refuses_a_usage_error_with_exit_two
     _out, _err, status = run_guard("check", "only-one")
     assert_equal 2, status.exitstatus
