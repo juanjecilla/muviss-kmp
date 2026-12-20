@@ -1258,14 +1258,21 @@ if command -v openssl >/dev/null; then
 # Deletes are recorded in state/deleted, mode writes in state/put.log, the environments listing's arguments in state/listargs.
 S="$AP_STATE"; env=""; prev=""
 for a in "$@"; do case "$prev" in --env) env="$a" ;; esac; prev="$a"; done
+# The environment named in a REST path (environments/NAME/...), if any.
+path_env=""
+all="$*"  # joined first: ${*##...} would apply the pattern to each argument, not to the string
+case "$all" in *"environments/"*) path_env="${all##*environments/}"; path_env="${path_env%% *}"; path_env="${path_env%%/*}"; path_env="${path_env%%\?*}" ;; esac
+# Like GitHub: environment names are case-insensitive, and an environment not in state/envs does not exist (404).
+listed() { [ -n "$1" ] && grep -qixF -- "$1" "$S/envs" 2>/dev/null; }
 case "$*" in
-  *"secret list"*) [ -e "$S/fail.$env" ] && exit 1; cat "$S/names.$env" 2>/dev/null; exit 0 ;;
-  *"secret set"*) if [ -e "$S/failset.$env.$3" ]; then cat >/dev/null; exit 1; fi; cat >"$S/set.$env.$3"; exit 0 ;;
+  *"secret list"*) listed "$env" || exit 1; [ -e "$S/fail.$env" ] && exit 1; cat "$S/names.$env" 2>/dev/null; exit 0 ;;
+  *"secret set"*) listed "$env" || exit 1; if [ -e "$S/failset.$env.$3" ]; then cat >/dev/null; exit 1; fi; cat >"$S/set.$env.$3"; exit 0 ;;
   *"secret delete"*) echo "$env $3" >>"$S/deleted"; exit 0 ;;
-  *"deployment-branch-policies"*) cat "$S/policies" 2>/dev/null || echo "branch:develop"; exit 0 ;;
+  *"-X PUT"*) echo put >>"$S/put.log"; cat >/dev/null; echo "$path_env" >>"$S/envs"; exit 0 ;;
+  *"-X POST"*) echo "branch:develop" >"$S/policies"; exit 0 ;;
+  *"deployment-branch-policies"*) listed "$path_env" || exit 1; cat "$S/policies" 2>/dev/null || echo "branch:develop"; exit 0 ;;
   *"/environments?"*) echo "$*" >>"$S/listargs"; [ -e "$S/fail.list" ] && exit 1; cat "$S/envs" 2>/dev/null; exit 0 ;;
-  *"-X PUT"*) echo put >>"$S/put.log"; cat >/dev/null; exit 0 ;;
-  *"environments/"*) cat "$S/mode" 2>/dev/null || echo "false true"; exit 0 ;;
+  *"environments/"*) listed "$path_env" || exit 1; cat "$S/mode" 2>/dev/null || echo "false true"; exit 0 ;;
 esac
 exit 0
 STUB
@@ -1273,10 +1280,12 @@ STUB
   {
     echo 'REPO=muviss/app'
     echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
+    sed -n '/^approver_env_listed()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'wait_enter() { read -r a || true; return 0; }'
@@ -1287,6 +1296,7 @@ STUB
   {
     echo 'REPO=muviss/app'
     echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
+    sed -n '/^approver_env_listed()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
@@ -1317,8 +1327,24 @@ INPUT
   out="$(run_approver 0)"
   expect_eq "a repair over a stored App ID is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and it names the environments that hold it" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
-  expect_eq "and it points at the rotation for the same App" "$(grep -c 'rotate its key with' <<<"$out")" "1"
+  expect_eq "a ready environment is not sent to the rotation from the refusal (check_approver passes, step skips)" "$(grep -c 'rotate its key with' <<<"$out")" "0"
   expect_eq "and nothing is written when refused" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  # diagnosis: a stored repair names what is wrong in each environment, and sends nothing to the rotation
+  echo "true false" >"$ap/state/mode"
+  out="$(run_approver 0)"
+  expect_eq "a wrong policy mode is named for each environment" "$(grep -c "deployment policy mode is 'true false'" <<<"$out")" "2"
+  expect_eq "and the refusal still writes nothing" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  rm -f "$ap/state/mode"
+  echo "branch:develop,tag:v*" >"$ap/state/policies"
+  out="$(run_approver 0)"
+  expect_eq "extra deployment rules are named for each environment" "$(grep -c "deployment rules are 'branch:develop,tag:v\*'" <<<"$out")" "2"
+  rm -f "$ap/state/policies"
+  # GitHub environment names are case-insensitive: Back-Merge is the same environment as back-merge (#1574 round 3)
+  printf 'Back-Merge\nRelease-Approval\n' >"$ap/state/envs"
+  out="$(run_approver 0)"
+  expect_eq "a stored ID under a differently cased environment name is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and both environments are found stored" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
+  printf 'back-merge\nrelease-approval\n' >"$ap/state/envs"
   out="$(run_approver 1)"
   expect_eq "with --allow-different-app the repair is stored" "$(grep -c 'exit=0' <<<"$out")" "1"
   expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
@@ -1360,28 +1386,43 @@ INPUT
   expect_eq "and the stored back-merge secrets are not deleted" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge ')" "0"
   expect_eq "and the rerun advice names the same-App repair" "$(grep -c 'run it with --allow-different-app and the same App' <<<"$out")" "1"
   rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID"
-  # a first install: the environments do not exist yet, so nothing is stored and the wizard proceeds
-  rm -f "$ap/state"/names.* "$ap/state/envs"
-  # extra deployment rules are refused before the environment's mode is changed (#1574 round 2)
-  rm -f "$ap/state/put.log" "$ap/state/deleted"
+  # extra deployment rules are refused before the environment's mode is changed (#1574 round 2): the environments exist
+  rm -f "$ap/state"/names.* "$ap/state/put.log" "$ap/state/deleted"
   echo "branch:develop,tag:v*" >"$ap/state/policies"
   out="$(run_approver 0)"
   expect_eq "extra deployment rules refuse the repair" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and no environment mode is changed" "$(cat "$ap/state/put.log" 2>/dev/null | grep -c put)" "0"
   expect_eq "and nothing is written" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
   rm -f "$ap/state/policies"
+  # a first install: the environments do not exist yet (404 on their rules), so the preflight skips them, the PUT creates
+  # them, and their rules are then added and checked (#1574 round 3)
+  rm -f "$ap/state/envs" "$ap/state/put.log"
+  : >"$ap/state/policies"
+  out="$(run_approver 0)"
+  expect_eq "a first install with no environments is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and both environments are created" "$(grep -c put "$ap/state/put.log" 2>/dev/null)" "2"
+  expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
+  rm -f "$ap/state/policies"
   # a first install whose write fails removes only what this attempt created
-  rm -f "$ap/state/deleted"
+  rm -f "$ap/state"/names.* "$ap/state/envs" "$ap/state/deleted"
   touch "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
   out="$(run_approver 0)"
   expect_eq "a failed first write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and the secrets it created are removed" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP')" "2"
   rm -f "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
+  # a fresh install after that: the environments exist only once the PUT creates them
+  rm -f "$ap/state/envs"
   out="$(run_approver 0)"
-  expect_eq "a first install with no environments is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
-  expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
+  expect_eq "a rerun after a failed first install proceeds" "$(grep -c 'exit=0' <<<"$out")" "1"
   rm -rf "$ap"
 fi
+
+# rotate-approver-key.sh reads every page of the rules too, as owner-setup.sh does (#1574 round 3). Lifting the function
+# shows the call, not a stub's answer: a one-page read would let a develop rule on page one hide an extra rule on page two.
+expect_eq "rotate-approver-key.sh reads every page of the deployment rules" \
+  "$(sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/rotate-approver-key.sh" | grep -c -- '--paginate')" "1"
+expect_eq "owner-setup.sh reads every page of the deployment rules" \
+  "$(sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh" | grep -c -- '--paginate')" "1"
 
 # owner-setup.sh: the release-and-hotfix ruleset body (#985). The script talks to gh
 # on load, so only the JSON producer is lifted out and run.
@@ -2219,7 +2260,7 @@ expect_eq "the refusal names the environment" "$(grep -c 'refused: release-appro
 reset_state
 printf 'APPROVER_APP_PRIVATE_KEY\n' >"$rk/state/names.back-merge"
 out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
-expect_eq "a missing secret name is refused, pointing at owner-setup" "$(grep -c 'run owner-setup.sh first' <<<"$out")" "1"
+expect_eq "a missing secret name is refused, pointing at the flagged owner-setup repair" "$(grep -c 'owner-setup.sh --allow-different-app' <<<"$out")" "1"
 expect_eq "and nothing is written" "$(ls "$rk/state" | grep -c '^set\.')" "0"
 
 reset_state

@@ -131,12 +131,21 @@ approver_env_mode() {
   gh api "repos/$REPO/environments/$1" \
     --jq '"\(.deployment_branch_policy.protected_branches) \(.deployment_branch_policy.custom_branch_policies)"' 2>/dev/null
 }
-# The secret names of an environment, one per line. An environment missing from the repository's list is confirmed
-# absent and holds none (first install). Any failed read exits non-zero: an unreadable environment is not an empty one.
+# Whether an environment exists: 0 listed, 1 confirmed absent (first install, or a migration to a new environment), 2
+# unreadable. Environment names are case-insensitive on GitHub, so the match is too. Every page is read.
+approver_env_listed() {
+  local envs
+  envs="$(gh api --paginate "repos/$REPO/environments?per_page=100" --jq '.environments[].name' 2>/dev/null)" || return 2
+  grep -qixF -- "$1" <<<"$envs" && return 0
+  return 1
+}
+# The secret names of an environment, one per line. A confirmed-absent environment holds none. Any failed read exits
+# non-zero: an unreadable environment is not an empty one.
 approver_secret_names() {
-  local envs names
-  envs="$(gh api --paginate "repos/$REPO/environments?per_page=100" --jq '.environments[].name' 2>/dev/null)" || return 1
-  grep -qx "$1" <<<"$envs" || return 0
+  local rc names
+  approver_env_listed "$1"; rc=$?
+  [ "$rc" -eq 1 ] && return 0
+  [ "$rc" -eq 0 ] || return 1
   names="$(gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null)" || return 1
   printf '%s\n' "$names"
 }
@@ -146,6 +155,23 @@ approver_env_ready() {
   [ "$(approver_policies "$1")" = "branch:develop" ] || return 1
   names="$(approver_secret_names "$1")" || return 1
   grep -qx APPROVER_APP_PRIVATE_KEY <<<"$names" && grep -qx APPROVER_APP_ID <<<"$names"
+}
+# What is wrong with one environment's approver setup, one line per problem: the same three checks approver_env_ready
+# makes, so a clean environment prints nothing. Rotation needs all three too (assert_env_ready).
+approver_env_diagnosis() {
+  local env="$1" mode policies names n missing=""
+  mode="$(approver_env_mode "$env")"
+  [ "$mode" = "false true" ] \
+    || say "$env: deployment policy mode is '${mode:-unreadable}', needs 'false true' (custom policies on, protected branches off). Set it in the environment's settings, then rerun."
+  policies="$(approver_policies "$env")" || policies="unreadable"
+  [ "$policies" = "branch:develop" ] \
+    || say "$env: deployment rules are '${policies:-none}', need only branch:develop. Fix them in the environment's settings, then rerun."
+  names="$(approver_secret_names "$env")" || names=""
+  for n in APPROVER_APP_ID APPROVER_APP_PRIVATE_KEY; do
+    grep -qx "$n" <<<"$names" || missing="$missing $n"
+  done
+  [ -z "$missing" ] \
+    || say "$env: missing$missing. For the same App's current key, rerun with --allow-different-app, which stores both secrets in each environment."
 }
 check_approver() {
   local env
@@ -169,24 +195,16 @@ do_approver() {
   # A stored APPROVER_APP_ID cannot be read back, so this run cannot tell the same App from a different one. Storing a
   # different App leaves the previous App's approvals standing (#1604), so that is refused unless --allow-different-app
   # is given. The same App is rotated instead (rotate-approver-key.sh).
-  local stored="" names env complete=0
+  local stored="" names env
   for env in "${APPROVER_ENVS[@]}"; do
     names="$(approver_secret_names "$env")" \
       || { say "could not read the secret names of $env, so it cannot be told whether APPROVER_APP_ID is stored there."; say "Nothing was stored."; return 1; }
     grep -qx APPROVER_APP_ID <<<"$names" && stored="$stored $env"
-    # The rotation needs both names in every environment (assert_env_ready), so it is recommended only then.
-    if grep -qx APPROVER_APP_ID <<<"$names" && grep -qx APPROVER_APP_PRIVATE_KEY <<<"$names"; then
-      complete=$((complete + 1))
-    fi
   done
   if [ -n "$stored" ] && [ "$ALLOW_DIFFERENT_APP" -ne 1 ]; then
     say "APPROVER_APP_ID is already stored in:$stored, and its value cannot be read back here."
-    if [ "$complete" -eq "${#APPROVER_ENVS[@]}" ]; then
-      say "The same App: rotate its key with scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>."
-    else
-      say "The rotation refuses until every environment holds both names. For the same App's current key, run the"
-      say "wizard with --allow-different-app, which stores both secrets in each environment."
-    fi
+    # The rotation is not recommended here: it needs every environment ready (check_approver), which this path is not.
+    for env in "${APPROVER_ENVS[@]}"; do approver_env_diagnosis "$env"; done
     say "A different App: run the wizard with --allow-different-app, then dismiss the previous App's approvals"
     say "on the open release and forward PRs by hand (docs/RELEASING.md, approver App)."
     say "Nothing was stored."
@@ -196,8 +214,12 @@ do_approver() {
     || { say "the .pem does not parse as an unencrypted RSA private key; nothing was stored"; return 1; }
   # Refuse extra deployment rules before any environment is changed: the mode write below would otherwise
   # leave the environment in custom mode with the extra rule still present.
-  local policies prior name
+  local policies prior name rc
   for env in "${APPROVER_ENVS[@]}"; do
+    approver_env_listed "$env"; rc=$?
+    # A confirmed-absent environment has no rules yet: the PUT below creates it, and the checks after it still run.
+    [ "$rc" -eq 1 ] && continue
+    [ "$rc" -eq 0 ] || { say "could not list the environments; nothing was changed and the approver's key was not stored."; return 1; }
     policies="$(approver_policies "$env")" \
       || { say "could not read the deployment rules of $env; nothing was changed and the approver's key was not stored."; return 1; }
     if [ -n "$policies" ] && [ "$policies" != "branch:develop" ]; then

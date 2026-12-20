@@ -57,8 +57,9 @@ REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \
 
 # The environment's deployment rules as "type:name" pairs, joined.
 approver_policies() {
-  gh api "repos/$REPO/environments/$1/deployment-branch-policies?per_page=100" \
-    --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(",")' 2>/dev/null
+  # Every page, one rule per line, joined: a rule on page two must not be missed (set -o pipefail is on).
+  gh api --paginate "repos/$REPO/environments/$1/deployment-branch-policies?per_page=100" \
+    --jq '.branch_policies[] | "\(.type):\(.name)"' 2>/dev/null | paste -sd, -
 }
 
 # The environment's mode as "protected_branches custom_branch_policies". The rule list above is only enforced while
@@ -85,7 +86,8 @@ assert_env_ready() {
   names="$(gh secret list --repo "$REPO" --env "$env" --json name --jq '.[].name' 2>/dev/null)" \
     || { echo "refused: could not list the secret names of $env" >&2; return 1; }
   for n in APPROVER_APP_ID APPROVER_APP_PRIVATE_KEY; do
-    grep -qx "$n" <<<"$names" || { echo "refused: $env has no $n; run owner-setup.sh first" >&2; return 1; }
+    # owner-setup.sh without a flag refuses a stored App ID, so the repair is the flagged run, not a plain one.
+    grep -qx "$n" <<<"$names" || { echo "refused: $env has no $n; repair it with owner-setup.sh --allow-different-app (the same App's current key)" >&2; return 1; }
   done
 }
 
