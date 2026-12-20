@@ -202,6 +202,14 @@ class ReleasePromotion
               reason = "#{state['version']} was retired in #{e.fresh['retired_in']}; #{REFUSAL_EFFECTS.fetch(:play)}"
               @out.puts "#{state['version']} not promoted: #{reason}"
               next Outcome.new(state["version"], :play_retry, :retired, [reason])
+            rescue ReleaseStages::MarkerConflict => e
+              # The marker became unreadable, or kept changing, between the check above and the save: held, and the next
+              # run retries the reconciliation. Without this the raise left `run` and skipped every later version. The
+              # reason does not claim nothing was written: a write that kept changing may have landed before the raise.
+              reason = "the merge of #{state['version']} could not be recorded on its release marker (#{e.class.name.split('::').last}); " \
+                       "#{REFUSAL_EFFECTS.fetch(:play)}"
+              @out.puts "#{state['version']} not promoted: #{reason}"
+              next Outcome.new(state["version"], :play_retry, :held, [reason])
             end
           end
           step = :play_retry

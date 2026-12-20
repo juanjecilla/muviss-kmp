@@ -134,14 +134,15 @@ module ReleaseStages
 
   class MarkerConflict < StandardError; end
 
-  # A save whose own fresh read of the marker matched its `refuse` predicate (#1622): nothing was written. `fresh` is the
-  # marker that read found, so the caller can say why.
+  # A save whose own fresh read of the marker matched its `refuse` predicate (#1622): that attempt wrote nothing (an
+  # earlier attempt whose read back did not match may have). `fresh` is the marker that read found, so the caller can
+  # say why.
   class SaveRefused < StandardError
     attr_reader :fresh
 
     def initialize(fresh)
       @fresh = fresh
-      super("the marker refused this write; nothing was recorded")
+      super("the marker refused this write")
     end
   end
 

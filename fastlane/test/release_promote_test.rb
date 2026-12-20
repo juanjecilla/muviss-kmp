@@ -1134,6 +1134,32 @@ class ReleasePromotionTest < Minitest::Test
     assert_nil state["production_started_on"]
   end
 
+  # A marker that turns unreadable between the reconciliation's check and its save's fresh read: the save raises
+  # MarkerConflict before any write, the version is held for the next run, Play is not asked, and the run goes on to
+  # the next version instead of stopping (#1622).
+  def test_a_marker_turning_unreadable_at_the_reconciliation_save_holds_and_the_run_goes_on
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    add_version("1.2.0", "internal")
+    @git.heads.delete("1.1.0")
+    @github.merged_prs["1.1.0"] = 41
+    @github.foreign_write = lambda do |_github|
+      @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    end
+    outcomes = run_on(Date.new(2026, 10, 25))
+    outcome = outcome_for(outcomes, "1.1.0")
+    assert_equal :held, outcome.status
+    assert_equal :play_retry, outcome.step
+    assert_match(/could not be recorded on its release marker \(MarkerConflict\)/, outcome.reasons.first)
+    assert_match(/promotion to production was refused/, outcome.reasons.first)
+    refute_match(/nothing was/, outcome.reasons.first)
+    number = issue_for("1.1.0")["number"]
+    assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
+    refute(@play.calls.any? { |c| c.first == :production })
+    refute_nil outcome_for(outcomes, "1.2.0"), "a later version still gets its outcome"
+  end
+
   # The save's refusal is opt-in: without `refuse` a save writes as before, and a live marker is not refused.
   def test_a_save_refuses_only_when_its_fresh_read_matches
     @github.issues.clear
