@@ -1275,6 +1275,80 @@ class ReleaseApprovalTest < Minitest::Test
     refute gh.calls.map(&:last).any? { |path| path.include?("/pulls/1534") }
   end
 
+  # --- A draft is a lifecycle state, not a refusal (review on #1558, round 32) ---------------------------------------------
+  #
+  # Cli#check on PR NUMBER whose first read is FIRST and whose later reads are FINAL (FIRST when nil), the other reads from
+  # ANSWERS and DIFFS. The comparison is removed, so a draft that reads past the PR object would be :unjudged.
+  def check_draft(number, answers, first, final = nil, diffs: {})
+    answers = answers.reject { |path, _| path.include?("/compare/") }
+    gh = FakeGh.new(answers, diffs)
+    reads = 0
+    runner = lambda do |args|
+      if args.last == "repos/#{REPO}/pulls/#{number}"
+        reads += 1
+        return JSON.generate(reads > 1 && final ? final : first)
+      end
+      gh.call(args)
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    result = nil
+    _out, err = capture_io do
+      result = ReleaseApproval::Cli.new(repo: REPO, runner: runner).check(number, HEAD, expected_base: first.dig("base", "ref"),
+                                                                                        expected_base_sha: BASE_SHA)
+    end
+    [result, err]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def back_merge_draft_answers
+    back_merge_answers(live_files: [], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"])
+      .merge("repos/#{REPO}/git/matching-refs/tags/v1.8.0" => [])
+  end
+
+  # The reviewer's case: a PR made a draft during the judgement and ready again by the final read. A draft alone is :draft
+  # (exit 7, the clean cleanup), never a refusal that would withdraw the approval its live target stands behind.
+  def test_a_forward_read_as_a_draft_and_ready_again_is_a_draft_not_a_refusal
+    result, err = check_draft("1535", forward_answers(reviews: []), forward_pr_json.merge("draft" => true), forward_pr_json)
+    assert_equal :draft, result, err
+    refute_includes err, "refused:"
+  end
+
+  def test_a_back_merge_read_as_a_draft_and_ready_again_is_a_draft_not_a_refusal
+    result, err = check_draft("7", back_merge_draft_answers, back_merge_pr_json.merge("draft" => true), back_merge_pr_json)
+    assert_equal :draft, result, err
+    refute_includes err, "refused:"
+  end
+
+  # A draft and a refusal the PR object already decides: the refusal stands (exit 1), the draft does not hide it.
+  def test_a_conflicting_draft_forward_is_refused_for_the_conflict
+    result, err = check_draft("1535", forward_answers(reviews: []), forward_pr_json.merge("draft" => true, "mergeable" => false))
+    assert_equal false, result
+    assert_includes err, "refused: the forward conflicts with develop"
+  end
+
+  def test_a_conflicting_draft_back_merge_is_refused_for_the_conflict
+    result, err = check_draft("7", back_merge_draft_answers, back_merge_pr_json.merge("draft" => true, "mergeable" => false))
+    assert_equal false, result
+    assert_includes err, "refused: the PR conflicts with develop"
+  end
+
+  def test_a_draft_forward_on_the_wrong_target_is_refused_for_its_target
+    wrong = forward_pr_json.merge("draft" => true, "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA })
+    result, err = check_draft("1535", forward_answers(reviews: []), wrong)
+    assert_equal false, result
+    assert_includes err, "refused: the forward does not target its branch (release/1.8.0)"
+  end
+
+  # A draft whose head moved during the judgement is stale, as an approvable or pending one is: the run for the new head
+  # judges it, and nothing is refused.
+  def test_a_draft_whose_head_moved_is_stale
+    moved = forward_pr_json.merge("head" => forward_pr_json["head"].merge("sha" => OLD))
+    result, err = check_draft("1535", forward_answers(reviews: []), forward_pr_json.merge("draft" => true), moved)
+    assert_equal :stale, result
+    refute_includes err, "refused:"
+  end
+
   # check returns :stale, not a refusal, when the base is not the one the run listed: nothing was judged on that base, so
   # the caller must not clean up an approval for it as a refusal (review on #1558, round 9).
   def test_a_base_that_differs_from_the_listed_one_before_the_judgement_is_stale_and_judges_nothing
@@ -1732,11 +1806,14 @@ class ReleaseApprovalTest < Minitest::Test
     pr_read = "repos/#{REPO}/pulls/7"
     draft = notes.merge(pr_read => back_merge_pr_json.merge("draft" => true))
     conflict = notes.merge(pr_read => back_merge_pr_json.merge("mergeable" => false))
+    draft_conflict = notes.merge(pr_read => back_merge_pr_json.merge("draft" => true, "mergeable" => false))
     compare = "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"
     checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
     assert_equal :approvable, verdict_of("7", notes)
     assert_read_order("7", [
-      ["the comparison of a draft", draft, {}, compare, :refused],
+      # Review on #1558, round 32: a draft alone is no refusal (exit 7, clean cleanup); a draft the PR object also refuses is.
+      ["the comparison of a draft", draft, {}, compare, :draft],
+      ["the comparison of a conflicting draft", draft_conflict, {}, compare, :refused],
       ["the comparison of a conflicting back-merge", conflict, {}, compare, :refused],
       ["the comparison of an eligible back-merge", notes, {}, compare, :unjudged],
       ["the checks of a back-merge that changes code", code, {}, checks, :refused],
@@ -1760,6 +1837,7 @@ class ReleaseApprovalTest < Minitest::Test
     merge = "repos/#{REPO}/commits/#{ORIG_MERGE}"
     conflict = approved.merge(pr_read => forward_pr_json.merge("mergeable" => false))
     draft = approved.merge(pr_read => forward_pr_json.merge("draft" => true))
+    draft_conflict = approved.merge(pr_read => forward_pr_json.merge("draft" => true, "mergeable" => false))
     two_commits = approved.merge(compare => approved[compare].merge("total_commits" => 2))
     to_develop = approved.merge(original => approved[original].merge("base" => { "ref" => "develop" }))
     unapproved = forward_answers(reviews: [])
@@ -1773,7 +1851,8 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal :refused, verdict_of("1535", to_release, cross)
     assert_read_order("1535", [
       ["the comparison of a conflicting forward", conflict, diffs, compare, :refused],
-      ["the comparison of a draft forward", draft, diffs, compare, :refused],
+      ["the comparison of a draft forward", draft, diffs, compare, :draft],
+      ["the comparison of a conflicting draft forward", draft_conflict, diffs, compare, :refused],
       ["the comparison of an eligible forward", approved, diffs, compare, :unjudged],
       ["the original of a forward two commits ahead", two_commits, diffs, original, :refused],
       ["the original of an eligible forward", approved, diffs, original, :unjudged],
@@ -1815,7 +1894,7 @@ class ApprovalExitStatusTest < Minitest::Test
       moved = ENV["STUB_MOVE"] == "1" && reads >= ENV.fetch("STUB_MOVE_FROM", "1").to_i
       puts JSON.generate("head" => { "sha" => (moved ? other : head), "ref" => ENV.fetch("STUB_HEAD_REF", "release/1.8.0") },
                          "base" => { "ref" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? "develop" : ENV.fetch("STUB_BASE_REF", "main")), "sha" => (ENV["STUB_RETARGET"] == "1" && reads >= 1 ? other_base : base) }, "user" => { "login" => ENV.fetch("STUB_USER", "someone") },
-                         "state" => "open", "draft" => false, "mergeable" => (ENV["STUB_MERGEABLE"] == "null" ? nil : true), "merged_at" => nil)
+                         "state" => "open", "draft" => ENV["STUB_DRAFT"] == "1", "mergeable" => (ENV["STUB_MERGEABLE"] == "null" ? nil : ENV["STUB_MERGEABLE"] != "false"), "merged_at" => nil)
     elsif path.include?("/git/matching-refs/tags/")
       puts JSON.generate([])
     elsif path.include?("/compare/")
@@ -1884,6 +1963,30 @@ class ApprovalExitStatusTest < Minitest::Test
     assert_equal 6, status.exitstatus, err
     assert_includes out, "pending"
     refute_includes err, "refused:"
+  end
+
+  # Review on #1558, round 32: a back-merge that is a draft and nothing else is exit 7, no refusal; a draft that conflicts
+  # is exit 1, refused for the conflict.
+  def run_draft_back_merge(mergeable)
+    env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => APP,
+            "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_OTHER_BASE" => OTHER_BASE,
+            "STUB_STATE" => @state, "STUB_HEAD_REF" => "back-merge/v1.8.0", "STUB_BASE_REF" => "develop",
+            "STUB_USER" => "#{APP}[bot]", "STUB_DRAFT" => "1", "STUB_MERGEABLE" => mergeable }
+    Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA, "develop", BASE)
+  end
+
+  def test_a_draft_back_merge_exits_seven_without_a_refusal
+    out, err, status = run_draft_back_merge("true")
+    assert_equal 7, status.exitstatus, err
+    assert_includes out, "draft"
+    refute_includes err, "refused:"
+  end
+
+  def test_a_conflicting_draft_back_merge_exits_one_for_the_conflict
+    out, err, status = run_draft_back_merge("false")
+    assert_equal 1, status.exitstatus, err
+    assert_includes err, "refused: the PR conflicts with develop"
+    assert_includes out, "not approvable"
   end
 
   # Git accepts `qa+next` as a branch name, so a forward retargeted there is judged and refused for its target, not stopped
@@ -2853,6 +2956,20 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert_includes branch, "The pending verdict withdrew no approval; the cleanup before judging"
     sweep = text.rindex('dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean', pending) or flunk "no clean sweep before the judgement"
     assert sweep < text.index("release_approval.rb check"), "the clean sweep runs before the judgement"
+  end
+
+  # Review on #1558, round 32: exit 7 (a draft nothing else refuses) is no refusal. It is handled before the error and
+  # refusal branches and dismisses clean, so an approval the live target stands behind is kept, and the next PR is judged.
+  def test_a_draft_result_is_a_clean_dismissal_before_the_refusal_branch
+    text = step_run
+    draft = text.index('"$status" -eq 7') or flunk "exit 7 is not handled"
+    assert draft < text.index('"$status" -gt 1'), "exit 7 must not reach the error branch"
+    assert draft < text.index('"$status" -ne 0'), "exit 7 must not reach the refusal cleanup"
+    branch = text[draft..][/\A.*?continue/m]
+    assert_includes branch, %(dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean)
+    refute_includes branch, %("$base" refused), "a draft is never dismissed as a refusal"
+    refute_includes branch, "target moved", "the summary must not say the target moved"
+    assert_includes branch, "rerun its checks, or push to it, to have it judged."
   end
 
   # Exit 2 from the judge (a failed empty-forward notice, an API error) prints the rule's reason before the cleanup, so a

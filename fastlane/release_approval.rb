@@ -22,6 +22,10 @@
 #     exit 6: pending, GitHub had still not computed whether the PR merges cleanly on the final read of the same target,
 #       and nothing else refused it: nothing is approved or refused (the caller dismisses nothing for it; a rerun of the
 #       PR's checks judges it again).
+#     exit 7: a draft, and nothing the PR object shows refuses it: a lifecycle state, not a verdict, so nothing was judged,
+#       approved or refused (the caller dismisses clean, keeping an approval the live target stands behind; a rerun of the
+#       PR's checks once it is ready judges it). A draft that the PR object also refuses (a conflict, a wrong target)
+#       exits 1 (review on #1558, round 32).
 #
 # Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
@@ -70,6 +74,10 @@ module ReleaseApproval
   # rules return it only when nothing else refuses the PR, and the CLI resolves it with its final read of the same
   # target, or withholds the approval without refusing (Cli#check, review on #1558, round 23).
   PENDING_MERGEABILITY = "mergeability is not known yet".freeze
+  # A draft is a lifecycle state, never a policy refusal on its own: each shape names it last, only when nothing else on the
+  # PR object refuses the PR, and Cli#check turns it into :draft (exit 7), whose cleanup is the clean one (review on #1558,
+  # round 32).
+  DRAFT = "the PR is a draft".freeze
   # The notes paths of each version, as forward-fix.sh's notes_version reads them (the capture is the version).
   NOTES_VERSION = [
     %r{\Afastlane/release-notes/v([^/]+)/},
@@ -108,6 +116,10 @@ module ReleaseApproval
   #                                       -> its reviews (original_refusals) -> the forward's checks
   #                                       -> the original's merge and patch (original_change_refusals)
   #                                       -> the forward's diff (forward_change_refusals) -> a pending mergeability, last
+  #
+  # A draft is checked last on the PR object, after its branch, author, target and a confirmed conflict, and stops the
+  # judgement there: nothing past the PR object is read for it. A draft that nothing else refuses is :draft (exit 7), no
+  # refusal; one the PR object refuses too is refused for that reason (review on #1558, round 32).
   #
   # Cli#check makes two more reads that stay mandatory whatever the judge decided: before it, the back-merge ownership read,
   # which makes the PR :not_mine (never judged, never refused); after it, the final read of the PR, which turns any verdict
@@ -467,10 +479,10 @@ module ReleaseApproval
     return ["not a back-merge branch (#{head})"] unless head.match?(BACK_MERGE_HEAD)
     return ["not into develop (#{pr[:base_ref]})"] unless pr[:base_ref] == "develop"
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
-    return ["the PR is a draft"] if pr[:draft]
     return ["the PR conflicts with develop"] if pr[:mergeable] == false
 
-    []
+    # Last: a draft is the verdict only when nothing above refuses the PR (DRAFT).
+    pr[:draft] ? [DRAFT] : []
   end
 
   # Every back-merge check but the checks and the pending mergeability: its shape, then its pinned file listing against
@@ -533,13 +545,16 @@ module ReleaseApproval
     match = FORWARD_HEAD.match(pr[:head_ref].to_s)
     return ["not a forward branch (#{pr[:head_ref]})"] unless match
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
-    return ["the PR is a draft"] if pr[:draft]
     return ["the forward targets #{pr[:base_ref]}, which is neither develop nor a release branch"] unless forward_target?(pr[:base_ref])
     return ["the forward does not target its branch (#{pr[:base_ref]})"] unless match[2] == pr[:base_ref].tr("/", "-")
 
     # A confirmed conflict is on the PR object too, so it is refused before the comparison is read; an empty forward that
     # conflicts is refused as a conflict, with no notice (review on #1558, round 30).
-    forward_conflict(pr)
+    conflict = forward_conflict(pr)
+    return conflict if conflict.any?
+
+    # Last: a draft is the verdict only when nothing above refuses the PR (DRAFT).
+    pr[:draft] ? [DRAFT] : []
   end
 
   # forward_judgement's stages on facts already in hand, in the same order (the read order above), so the verdict does not
@@ -722,7 +737,8 @@ module ReleaseApproval
     # judged is approved, and a head move alone is not a refusal of it.
     # Returns true (approvable), false (refused, with the reasons on stderr), :stale (the head or the base is not the judged
     # one: nothing is refused), :pending (GitHub has still not computed its mergeability on the final read: nothing is
-    # approved or refused), or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
+    # approved or refused), :draft (a draft that nothing on the PR object refuses: nothing is judged, approved or refused),
+    # or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
     # expected_base and expected_base_sha are what the CLI always passes (the base the listing read). The commit is what is
     # bound: a base branch keeps its name while its commit moves. A caller without them judges the head alone.
     def check(number, expected_sha, expected_base: nil, expected_base_sha: nil)
@@ -768,12 +784,19 @@ module ReleaseApproval
       end
       # A pending mergeability is no policy reason (PENDING_MERGEABILITY): nothing else refused the judged commit.
       pending = reasons == [ReleaseApproval::PENDING_MERGEABILITY]
+      # A draft that nothing else refused is no policy reason either (DRAFT): a PR made a draft during the judgement and
+      # ready again before the cleanup keeps the approval its live target stands behind (review on #1558, round 32).
+      draft = reasons == [ReleaseApproval::DRAFT]
       # A head that moved with no policy reason against the judged commit is :stale too: a refusal would dismiss the approval
       # on that commit if the head came back to it before the cleanup (review on #1558, round 11). A policy refusal of the
       # judged commit stays a refusal, with the move named beside it.
-      if moved != expected_sha && (reasons.empty? || pending)
+      if moved != expected_sha && (reasons.empty? || pending || draft)
         warn "stale target: the head moved to #{moved} during the judgement; the run for that head judges it"
         return :stale
+      end
+      if draft
+        warn "draft: the PR was a draft when it was read; nothing was judged, approved or refused"
+        return :draft
       end
       # The final read is of the same head and base: its mergeability decides a pending one. A confirmed conflict is a
       # refusal; one still pending withholds the approval without refusing, so nothing is dismissed for it (review on
@@ -848,8 +871,8 @@ module ReleaseApproval
         # A refusal dismisses the approval on the judged target only when that target is still the live one, branch name
         # included: a refusal for another branch at the same commit must not dismiss a review that stands for this one. A PR
         # that is a draft on this read keeps the approval its live target stands behind, as target_state's clean dismissal
-        # keeps it: a forward made a draft after the listing is refused as a draft, which is no verdict on its change
-        # (review on #1558, round 30).
+        # keeps it (review on #1558, round 30). A draft alone is no refusal (it exits 7, round 32); this covers a PR refused
+        # for another reason that is a draft when the cleanup reads it.
         own_refusal = refused && live["draft"] != true && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
         next if !own_refusal && review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
 
@@ -1349,6 +1372,12 @@ if __FILE__ == $PROGRAM_NAME
     # The reason (a head or a base that moved) is on stderr.
     puts "stale target: the head or the base moved; nothing was judged on the live target, and nothing is refused"
     exit 5
+  end
+  if ok == :draft
+    # Not a refusal: the caller dismisses clean (an approval the live target stands behind is kept), and a rerun of the PR's
+    # checks once it is ready judges it.
+    puts "draft: the PR was a draft when it was read; nothing was judged, approved or refused"
+    exit 7
   end
   if ok == :pending
     # Not a refusal: the caller dismisses nothing for it, and the judgement is made again on a rerun of the PR's checks.

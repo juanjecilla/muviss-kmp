@@ -205,6 +205,18 @@ jobs:
               } >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
+            # Exit 7 is a draft that nothing on the PR object refuses: a lifecycle state, not a verdict, so nothing was judged.
+            # Its cleanup is the clean one: an approval the live target stands behind is kept (a PR made a draft during the
+            # judgement and ready again by now keeps it), and one for another head or base goes. A draft and a real refusal
+            # exits 1 and takes the refusal cleanup below (review on #1558, round 32).
+            if [ "$status" -eq 7 ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+              {
+                echo "- #$number: it was a draft when judged, so nothing was judged or approved; the approver's approvals the live target does not stand behind were dismissed."
+                echo "  Once it is ready, rerun its checks, or push to it, to have it judged."
+              } >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             if [ "$status" -gt 1 ]; then
               # The reason goes out before the cleanup, so a dismissal that fails cannot hide it. The rule's stderr names a
               # failed empty-forward notice or the error class only, never a URL or a response body (review on #1558, round 15).

@@ -814,7 +814,7 @@ The judged branch name is passed to the dismissal, so a refusal for one branch n
 another branch at the same commit.
 
 The judge reads only what can still change its verdict. A refusal it has already confirmed is returned before the next
-read: the PR's own shape (branch, author, draft, target, a confirmed conflict) before the comparison, a back-merge's file
+read: the PR's own shape (branch, author, target, a confirmed conflict, then a draft) before the comparison, a back-merge's file
 allow-list or a release PR's commits before the head's checks, a forward's original before the forward's checks, the
 original's merge, branch and author before its reviews, a red or unfinished check before the original's patch, and what the
 original's patch alone decides (a rename across versions, a binary change) before the forward's diff. A release PR's
@@ -827,6 +827,13 @@ is written once, in `fastlane/release_approval.rb` ("The read order"), and a tab
 
 The refusal cleanup leaves a PR that is closed on its live read alone, and keeps, on a PR that is a draft on that read, the
 approval its live target stands behind, as the clean dismissal does.
+
+A draft is a state of the PR, not a verdict on it (review on #1558, round 32). A back-merge or forward that the judge reads
+as a draft, with nothing else on the PR object refusing it, exits 7: nothing is judged, approved or refused, the workflow
+dismisses clean (an approval the live target stands behind is kept, so a PR made a draft during the judgement and ready
+again before the cleanup keeps it; one for another head or base goes), and the job summary says to rerun its checks, or
+push to it, once it is ready. A draft that the PR object also refuses (a confirmed conflict, a wrong target) exits 1 for
+that reason and takes the refusal cleanup. A draft whose head moved during the judgement is a stale target (exit 5).
 
 The judge compares a diff by what it changes: the paths (read from the rename and copy lines or the ---/+++ lines, so a path
 containing " b/" is read whole), the file operations and modes, and the ordered edits. A rename's similarity score is not part
