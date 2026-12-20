@@ -2962,7 +2962,8 @@ class ApproverRetargetOrderTest < Minitest::Test
   # refusal branches and dismisses clean, so an approval the live target stands behind is kept, and the next PR is judged.
   def test_a_draft_result_is_a_clean_dismissal_before_the_refusal_branch
     text = step_run
-    draft = text.index('"$status" -eq 7') or flunk "exit 7 is not handled"
+    # A word-boundary match: `-eq 77` (or any other code that starts with 7) does not handle exit 7.
+    draft = text.index(/"\$status" -eq 7\b/) or flunk "exit 7 is not handled"
     assert draft < text.index('"$status" -gt 1'), "exit 7 must not reach the error branch"
     assert draft < text.index('"$status" -ne 0'), "exit 7 must not reach the refusal cleanup"
     branch = text[draft..][/\A.*?continue/m]
