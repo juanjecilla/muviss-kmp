@@ -1190,8 +1190,14 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal [], @play.calls
     reason = outcome.reasons.first
     refute_match(/nothing was merged/, reason)
-    assert_match(/the merge into main stands/, reason)
-    assert_nil state_of("1.1.0")["production_started_on"]
+    assert_match(/retired in 1\.1\.1; promotion to production was refused before Play was asked; the merge into main stands/, reason)
+    # The merge record's save refuses on its own read (review on #1622): nothing is written to the retired issue.
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
+    state = state_of("1.1.0")
+    assert_nil state["merged_on"]
+    assert_nil state["release_pr"]
+    assert_nil state["production_started_on"]
   end
 
   # All three branches carry the boundary's wording: retired, unreadable, and a read that raised.
@@ -1889,16 +1895,22 @@ class ReleasePromotionTest < Minitest::Test
 
   # A conflicting marker that lands during the reconciliation save's fresh read is refused there too, not only a
   # retirement (#1622): no merge record, no comment, and Play is not asked. The reason names the conflict.
+  # The rewrite lands on the SECOND read: the first is the check before the save, which must see a live marker, so
+  # only the save's own predicate can refuse (review on #1622).
+  def rewrite_on_next_read(version, rewrite)
+    @github.foreign_write = lambda do |_github|
+      issue = issue_for(version)
+      issue["body"] = ReleaseStages.render(rewrite.call(ReleaseStages.parse(issue["body"])))
+    end
+  end
+
   def reconciliation_refused_by(rewrite)
     @github.issues.clear
     add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
     @git.heads.delete("1.1.0")
     @github.merged_prs["1.1.0"] = 41
-    @github.foreign_write = lambda do |_github|
-      issue = issue_for("1.1.0")
-      issue["body"] = ReleaseStages.render(rewrite.call(ReleaseStages.parse(issue["body"])))
-    end
+    @github.foreign_write = ->(_github) { rewrite_on_next_read("1.1.0", rewrite) }
     outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
     refute_includes @github.calls.map(&:first), :update_issue
     refute_includes @github.calls.map(&:first), :comment
@@ -1921,6 +1933,107 @@ class ReleasePromotionTest < Minitest::Test
     assert_match(/is done without a retirement; promotion to production was refused/, outcome.reasons.first)
     assert_nil state["merged_on"]
     assert_nil state["release_pr"]
+  end
+
+  # The merge record after this run's own merge refuses every conflict on its save's read, not only a retirement
+  # (review on #1622). The check before the merge reads a live marker; the conflict lands on the save's read.
+  def merge_record_refused_by(rewrite)
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @github.foreign_write = ->(_github) { rewrite_on_next_read("1.1.0", rewrite) }
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_includes @github.calls.map(&:first), :merge
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
+    assert_equal [], @play.calls
+    assert_equal :production, outcome.step
+    assert_match(/; promotion to production was refused before Play was asked; the merge into main stands\z/, outcome.reasons.first)
+    state = state_of("1.1.0")
+    assert_nil state["merged_on"]
+    assert_nil state["release_pr"]
+    [outcome, state]
+  end
+
+  def test_a_fresh_marker_naming_another_version_refuses_the_merge_record
+    outcome, = merge_record_refused_by(->(s) { s.merge("version" => "9.9.9") })
+    assert_equal :held, outcome.status
+    assert_match(/names 9\.9\.9; /, outcome.reasons.first)
+  end
+
+  def test_a_fresh_done_marker_without_retirement_refuses_the_merge_record
+    outcome, = merge_record_refused_by(->(s) { s.merge("stage" => "done", "completed_on" => "2026-10-24") })
+    assert_equal :held, outcome.status
+    assert_match(/is done without a retirement; /, outcome.reasons.first)
+  end
+
+  # A marker that turns unreadable at the merge record's save: held with the boundary's wording, Play is not asked, and
+  # the run goes on to the next version instead of leaving `run` (#1622).
+  def test_a_marker_turning_unreadable_at_the_merge_record_holds_and_the_run_goes_on
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    add_version("1.2.0", "internal")
+    @github.foreign_write = lambda do |_github|
+      @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    end
+    outcomes = run_on(Date.new(2026, 10, 25))
+    outcome = outcome_for(outcomes, "1.1.0")
+    assert_equal :held, outcome.status
+    assert_match(/the merge of 1\.1\.0 could not be recorded on its release marker \(MarkerConflict\)/, outcome.reasons.first)
+    assert_match(/the merge into main stands/, outcome.reasons.first)
+    number = issue_for("1.1.0")["number"]
+    assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
+    assert_equal [], @play.calls
+    refute_nil outcome_for(outcomes, "1.2.0"), "a later version still gets its outcome"
+  end
+
+  # A conflict landing after Play took the promotion: the production record refuses on its save's read, no comment goes
+  # to the issue, and the reason says Play has it (#1622).
+  def test_a_conflict_landing_after_play_promoted_refuses_the_production_record
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    github = @github
+    test = self
+    @play.define_singleton_method(:promote_to_production) do |code|
+      calls << [:production, code]
+      test.retire_on_next_read("1.1.0", "1.1.1")
+    end
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :retired, outcome.status
+    assert_equal [[:production, 1_010_003]], @play.calls
+    assert_match(/retired in 1\.1\.1; Play already took the promotion to production; it was not recorded on the marker/, outcome.reasons.first)
+    comments = github.calls.select { |c| c.first == :comment }.map(&:last)
+    assert_equal 1, comments.size, "only the merge record's comment"
+    refute(comments.any? { |c| c.include?("from beta to production") })
+    state = state_of("1.1.0")
+    assert_equal "done", state["stage"]
+    assert_nil state["production_started_on"]
+  end
+
+  # A hold whose save reads a retirement writes nothing and posts no comment (#1622); the outcome is still held.
+  def test_a_retirement_landing_at_a_hold_save_writes_nothing
+    @git.codes.delete("v1.1.0-rc3")
+    retire_on_next_read("1.1.0", "1.1.1")
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :held, outcome.status
+    number = issue_for("1.1.0")["number"]
+    assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
+    assert_match(/1\.1\.0 hold not recorded: 1\.1\.0 was retired in 1\.1\.1/, @out.string)
+    assert_nil state_of("1.1.0")["holds"]&.first
+  end
+
+  # The manual path's record refuses a conflict landing after it read the marker: no record, no comment, a warning.
+  def test_record_production_refuses_a_conflict_on_its_save_read
+    retire_on_next_read("1.1.0", "1.1.1")
+    promotion = ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                                     today: Date.new(2026, 10, 25), apply: true, out: @out)
+    promotion.record_production("1.1.0")
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
+    assert_nil state_of("1.1.0")["production_started_on"]
+    assert_match(/::warning::1\.1\.0 was retired in 1\.1\.1; Play already took the promotion/, @out.string)
   end
 
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
