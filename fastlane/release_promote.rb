@@ -184,6 +184,13 @@ class ReleasePromotion
       if step == :production
         merged = safe("merged release PR") { @github.merged_release_pr(state["version"]) }
         if merged
+          # Asked before the reconciliation writes anything (#1622): a version retired since the run chose it gets no
+          # merge record and no comment on its closed issue. The check before Play stays, for a retirement landing now.
+          refusal = @apply && retirement_refusal(issue, state["version"], before: :play)
+          if refusal
+            @out.puts "#{state['version']} not promoted: #{refusal.reason}"
+            next Outcome.new(state["version"], :play_retry, refusal.status, [refusal.reason])
+          end
           state = state.merge("merged_on" => @today.iso8601, "release_pr" => merged, "rc_tag" => state["rc_tag"] || safe("latest RC") { @git.latest_rc(state["version"]) })
           if @apply
             persist(issue, state, "release/#{state['version']} was already merged into main (PR ##{merged}); retrying only the promotion to production.")
@@ -789,7 +796,7 @@ class ReleasePromotion
       persist(issue, state, already ? "#{rc} (versionCode #{facts[:rc_code]}) was already on open beta; the beta week starts now." : "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta.")
       [nil, state]
     else
-      refusal = retirement_refusal(issue, version)
+      refusal = retirement_refusal(issue, version, before: :merge)
       return [refusal, state] if refusal
 
       pr = nil
@@ -865,7 +872,7 @@ class ReleasePromotion
   # took it, which is what keeps a failed promotion pending.
   def promote_to_production!(issue, state, facts)
     rc = facts[:rc_tag]
-    refusal = retirement_refusal(issue, state["version"])
+    refusal = retirement_refusal(issue, state["version"], before: :play)
     return [refusal, state] if refusal
 
     problem = act("promote #{rc} from beta to production") { @play.promote_to_production(facts[:rc_code]) }
@@ -880,14 +887,26 @@ class ReleasePromotion
   # Play is asked. The run chose this version from a marker read at its start, and a retirement may have landed since, so
   # the marker is read again from the issue. Fails CLOSED, like `retired?` in release.yml: a marker that cannot be read
   # refuses the write as surely as a retired one does.
-  def retirement_refusal(issue, version)
-    state = ReleaseStages.parse(@github.issue_body(issue["number"]))
-    return Refusal.new(:held, "the release marker of #{version} cannot be read again; nothing was merged or promoted") unless state
-    return Refusal.new(:retired, "#{version} was retired in #{state['retired_in']}; nothing was merged or promoted") if retired_marker?(state)
+  #
+  # `before` names the boundary, and the reason says only what that boundary left undone (#1622): before the merge
+  # (:merge) nothing was merged or promoted; before Play (:play) a merge into main has already happened, this run's or
+  # an earlier one's, and stands, so the reason says only that production promotion was refused.
+  REFUSAL_EFFECTS = {
+    merge: "nothing was merged or promoted",
+    play: "promotion to production was refused before Play was asked; the merge into main stands"
+  }.freeze
+
+  def retirement_refusal(issue, version, before:)
+    effect = REFUSAL_EFFECTS.fetch(before)
+    begin
+      state = ReleaseStages.parse(@github.issue_body(issue["number"]))
+    rescue StandardError => e
+      return Refusal.new(:held, "#{failure("re-read the release marker of #{version}", e)}; #{effect}")
+    end
+    return Refusal.new(:held, "the release marker of #{version} cannot be read again; #{effect}") unless state
+    return Refusal.new(:retired, "#{version} was retired in #{state['retired_in']}; #{effect}") if retired_marker?(state)
 
     nil
-  rescue StandardError => e
-    Refusal.new(:held, "#{failure("re-read the release marker of #{version}", e)}; nothing was merged or promoted")
   end
 
   # Runs one side effect. A failure becomes the hold's reason, without the

@@ -1084,9 +1084,9 @@ class ReleasePromotionTest < Minitest::Test
     assert_nil state["production_started_on"]
   end
 
-  # The retry of a promotion after an unrecorded merge asks again right before Play: a retirement that landed meanwhile
-  # (here during the merge's record) stops it, and production_started_on is never written.
-  def test_a_retirement_landing_before_a_promotion_retry_stops_play
+  # An unrecorded merge is reconciled only after the marker is read again (#1622): a retirement that landed after the
+  # run chose the version gets no merge record and no comment on its closed issue, and Play is not asked.
+  def test_a_retirement_landing_before_the_unrecorded_merge_is_reconciled_writes_nothing
     @github.issues.clear
     add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
@@ -1096,11 +1096,82 @@ class ReleasePromotionTest < Minitest::Test
     outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
     assert_equal :retired, outcome.status
     assert_equal :play_retry, outcome.step
+    refute_match(/nothing was merged/, outcome.reasons.first)
+    assert_match(/promotion to production was refused/, outcome.reasons.first)
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
     assert_equal [], @play.calls
     state = state_of("1.1.0")
     assert_equal "done", state["stage"]
     assert_equal "1.1.1", state["retired_in"]
+    assert_nil state["merged_on"]
+    assert_nil state["release_pr"]
     assert_nil state["production_started_on"]
+  end
+
+  # The retry still asks again right before Play: a retirement that lands during the reconciliation's own record (the
+  # second read of the marker) stops the promotion, and production_started_on is never written.
+  def test_a_retirement_landing_during_the_reconciliation_record_stops_play
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @git.heads.delete("1.1.0")
+    @github.merged_prs["1.1.0"] = 41
+    @github.foreign_write = ->(_github) { retire_on_next_read("1.1.0", "1.1.1") }
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :retired, outcome.status
+    assert_equal :play_retry, outcome.step
+    refute_match(/nothing was merged/, outcome.reasons.first)
+    assert_equal [], @play.calls
+    state = state_of("1.1.0")
+    assert_equal "done", state["stage"]
+    assert_nil state["production_started_on"]
+  end
+
+  # The refusal right before Play follows this run's own merge, so its reason must not deny that merge (#1622).
+  def test_a_retirement_landing_after_this_runs_merge_says_the_merge_stands
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    # First read: the check before the merge (live). Second: the merge record's save, where the retirement lands.
+    @github.foreign_write = ->(_github) { retire_on_next_read("1.1.0", "1.1.1") }
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :retired, outcome.status
+    assert_includes @github.calls.map(&:first), :merge
+    assert_equal [], @play.calls
+    reason = outcome.reasons.first
+    refute_match(/nothing was merged/, reason)
+    assert_match(/the merge into main stands/, reason)
+    assert_nil state_of("1.1.0")["production_started_on"]
+  end
+
+  # All three branches carry the boundary's wording: retired, unreadable, and a read that raised.
+  def test_each_refusal_branch_words_its_boundary
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    issue = issue_for("1.1.0")
+    live = issue["body"]
+    promotion = ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                                     today: Date.new(2026, 10, 25), apply: true, out: @out)
+    reasons = lambda do |before|
+      issue["body"] = live
+      assert_nil promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      retire_on_next_read("1.1.0", "1.1.1")
+      retired = promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      issue["body"] = "<!-- muviss-release: {broken -->"
+      unreadable = promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      @github.foreign_write = ->(_github) { raise "boom" }
+      raised = promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      assert_equal %i[retired held held], [retired, unreadable, raised].map(&:status)
+      assert_match(/cannot be read again/, unreadable.reason)
+      assert_match(/could not re-read/, raised.reason)
+      [retired, unreadable, raised].map(&:reason)
+    end
+    reasons.call(:merge).each { |r| assert_match(/; nothing was merged or promoted\z/, r) }
+    reasons.call(:play).each do |r|
+      refute_match(/nothing was merged/, r)
+      assert_match(/; promotion to production was refused before Play was asked; the merge into main stands\z/, r)
+    end
   end
 
   # Fails closed: a marker that cannot be read again refuses the merge and the promotion, and holds without a write.

@@ -1167,7 +1167,9 @@ Two checks read the retirement afterwards, and they answer differently when the 
   again. A version with no release issue is not retired. No permission is added for either check.
 - **The other two production paths** fail closed the same way (#1600, #1606): `play-promote.yml`'s production job asks
   `retired` before a promote (about beta's newest build) or an upload (about its tag), and the Sunday step re-reads the
-  marker before its merge into main and again before Play, refusing a version retired since the run chose it.
+  marker before its merge into main, before it records a merge it finds unrecorded, and again before Play, refusing a
+  version retired since the run chose it. A refusal before Play says the merge into main stands; only one before the
+  merge says nothing was merged.
 
 **Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
 repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
