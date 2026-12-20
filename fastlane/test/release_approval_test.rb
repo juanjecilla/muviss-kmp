@@ -2912,10 +2912,16 @@ class EmptyForwardReadTest < Minitest::Test
 
     # heads: the head each PR read returns, the last repeating (a head that moves during the judgement). refs: the base
     # branch each read returns, the same way (a branch renamed during the judgement).
-    def initialize(heads: [HEAD], refs: ["develop"])
+    # lifecycles: the [state, draft] each read returns, the same way (a PR closed or made a draft during the judgement).
+    def initialize(heads: [HEAD], refs: ["develop"], lifecycles: [["open", false]])
       @comments = []
       @heads = heads.dup
       @refs = refs.dup
+      @lifecycles = lifecycles.dup
+    end
+
+    def next_lifecycle
+      @lifecycles.size > 1 ? @lifecycles.shift : @lifecycles.first
     end
 
     def next_head
@@ -2931,14 +2937,14 @@ class EmptyForwardReadTest < Minitest::Test
       raise "the empty forward's diff must not be read" if args.include?("Accept: application/vnd.github.diff")
       return(@comments << args) && "{}" if args.include?("POST") && path.end_with?("/comments")
       return "[[]]" if path.end_with?("/comments")
-      return JSON.generate(pr(next_head, next_ref)) if path.match?(%r{/pulls/7\z})
+      return JSON.generate(pr(next_head, next_ref, *next_lifecycle)) if path.match?(%r{/pulls/7\z})
       return JSON.generate("files" => [], "commits" => [], "total_commits" => 0) if path.include?("/compare/")
 
       raise "no answer for #{path}"
     end
 
-    def pr(head, ref)
-      { "number" => 7, "state" => "open", "draft" => false, "mergeable" => true, "merged_at" => nil,
+    def pr(head, ref, state, draft)
+      { "number" => 7, "state" => state, "draft" => draft, "mergeable" => true, "merged_at" => nil,
         "head" => { "sha" => head, "ref" => "forward/pr-1534-to-develop" }, "base" => { "ref" => ref, "sha" => BASE },
         "user" => { "login" => "release-app[bot]" } }
     end
@@ -2975,6 +2981,31 @@ class EmptyForwardReadTest < Minitest::Test
     _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
     refute result
     assert_includes err, "the head moved to #{other}"
+    assert_empty gh.comments
+  end
+
+  # The PR closes, or becomes a draft, after it was judged empty: the final read says so, and no notice is posted, because the
+  # workflow's last gate runs only after the judge returns. The verdict stays the empty-forward refusal (review on #1558,
+  # round 31).
+  def test_an_empty_forward_closed_on_the_final_read_gets_no_notice
+    gh = Gh.new(lifecycles: [["open", false], ["closed", false]])
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+    result = nil
+    _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
+    refute result
+    assert_includes err, ReleaseApproval::EMPTY_FORWARD
+    assert_includes err, "no empty-forward notice: the PR is closed on the final read"
+    assert_empty gh.comments
+  end
+
+  def test_an_empty_forward_made_a_draft_on_the_final_read_gets_no_notice
+    gh = Gh.new(lifecycles: [["open", false], ["open", true]])
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh)
+    result = nil
+    _out, err = capture_io { result = cli.check(7, HEAD, expected_base: "develop", expected_base_sha: BASE) }
+    refute result
+    assert_includes err, ReleaseApproval::EMPTY_FORWARD
+    assert_includes err, "no empty-forward notice: the PR is a draft on the final read"
     assert_empty gh.comments
   end
 

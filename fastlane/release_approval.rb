@@ -111,7 +111,8 @@ module ReleaseApproval
   #
   # Cli#check makes two more reads that stay mandatory whatever the judge decided: before it, the back-merge ownership read,
   # which makes the PR :not_mine (never judged, never refused); after it, the final read of the PR, which turns any verdict
-  # into :stale when the base moved. The empty-forward notice is posted after that refusal, and a failed post exits 2:
+  # into :stale when the base moved. The empty-forward notice is posted after that read, only when it reports the PR open and
+  # not a draft (a closed or draft PR gets none, the refusal is unchanged), and a failed post exits 2:
   # an empty forward is never approvable, so no approval of the App matches its head and base, and the clean cleanup has
   # nothing of it to keep. The pure rules (refusals, back_merge_refusals, forward_refusals) run the same stages on facts
   # already in hand.
@@ -795,8 +796,16 @@ module ReleaseApproval
       end
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       # The empty-forward notice is posted only now, after the final read: a head that moved during the judgement is not the
-      # commit the notice would name, and that commit gets its own judgement.
-      comment_empty_forward(number, expected_sha) if reasons.include?(ReleaseApproval::EMPTY_FORWARD) && moved == expected_sha
+      # commit the notice would name, and that commit gets its own judgement. A PR the final read reports closed or a draft
+      # gets no notice either: the workflow's last gate runs only after this returns, so it cannot hold a post made here
+      # (review on #1558, round 31). The verdict is unchanged; only the notice is withheld.
+      if reasons.include?(ReleaseApproval::EMPTY_FORWARD) && moved == expected_sha
+        if after["state"] == "open" && after["draft"] != true
+          comment_empty_forward(number, expected_sha)
+        else
+          warn "no empty-forward notice: the PR is #{after['state'] == 'open' ? 'a draft' : after['state']} on the final read"
+        end
+      end
       reasons.each { |reason| warn "refused: #{reason}" }
       reasons.empty?
     end
