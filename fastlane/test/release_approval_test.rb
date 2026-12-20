@@ -459,6 +459,12 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal ["the PR is a draft"], sync_reasons(sync(draft: true))
   end
 
+  # Review on #1558, round 32: the draft is checked last on the PR object, as for back-merges and forwards, so a conflict is
+  # not hidden behind it.
+  def test_a_conflicting_draft_sync_is_refused_for_the_conflict
+    assert_equal ["the PR conflicts with its base"], sync_reasons(sync(draft: true, mergeable: false))
+  end
+
   def test_a_sync_into_the_wrong_release_line_is_refused
     assert_match(/not into release\/1\.9\.0/, sync_reasons(sync(base_ref: "release/1.8.0")).first)
   end
@@ -1931,7 +1937,10 @@ class ReleaseApprovalTest < Minitest::Test
       ["a recomputation that disagrees, mergeability resolved late", { verdict: disagrees, first: nil }, :refused],
       ["a red build, mergeability resolved late", { checks: "failure", first: nil }, :refused],
       ["a failed recomputation, mergeability pending", { verdict: :raise, first: nil }, :unjudged],
-      ["a failed recomputation of a draft", { verdict: :raise, draft: true }, :refused],
+      # Review on #1558, round 32: a draft alone is no refusal (exit 7, the clean cleanup), and nothing past the PR object
+      # is read for it; a draft the PR object also refuses is refused, and a draft whose head moved is stale.
+      ["a failed recomputation of a draft", { verdict: :raise, draft: true }, :draft],
+      ["a failed recomputation of a conflicting draft", { verdict: :raise, draft: true, first: false }, :refused],
       ["a failed recomputation of a conflicting sync", { verdict: :raise, first: false }, :refused],
       ["unreadable checks, the recomputation disagreeing", { verdict: disagrees, checks: :missing }, :refused],
       ["unreadable checks, the recomputation accepting", { checks: :missing, first: nil }, :unjudged],

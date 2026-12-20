@@ -831,8 +831,8 @@ is written once, in `fastlane/release_approval.rb` ("The read order"), and a tab
 The refusal cleanup leaves a PR that is closed on its live read alone, and keeps, on a PR that is a draft on that read, the
 approval its live target stands behind, as the clean dismissal does.
 
-A draft is a state of the PR, not a verdict on it (review on #1558, round 32). A back-merge or forward that the judge reads
-as a draft, with nothing else on the PR object refusing it, exits 7: nothing is judged, approved or refused, the workflow
+A draft is a state of the PR, not a verdict on it (review on #1558, round 32). A back-merge, forward or sync PR that the judge
+reads as a draft, with nothing else on the PR object refusing it, exits 7: nothing is judged, approved or refused, the workflow
 dismisses clean (an approval the live target stands behind is kept, so a PR made a draft during the judgement and ready
 again before the cleanup keeps it; one for another head or base goes), and the job summary says to rerun its checks, or
 push to it, once it is ready. A draft that the PR object also refuses (a confirmed conflict, a wrong target) exits 1 for

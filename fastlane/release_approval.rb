@@ -530,10 +530,11 @@ module ReleaseApproval
     return ["not a sync branch (#{pr[:head_ref]})"] unless match
     return ["not into release/#{match[1]} (#{pr[:base_ref]})"] unless pr[:base_ref] == "release/#{match[1]}"
     return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
-    return ["the PR is a draft"] if pr[:draft]
     return ["the PR conflicts with its base"] if pr[:mergeable] == false
 
-    []
+    # Last, as in the back-merge and forward shapes: a draft is the verdict only when nothing above refuses the PR (DRAFT),
+    # and Cli#check turns it into :draft (exit 7), no refusal (review on #1558, round 32).
+    pr[:draft] ? [DRAFT] : []
   end
 
   def verdict_refusals(reason)
