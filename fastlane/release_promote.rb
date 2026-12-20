@@ -436,8 +436,14 @@ class ReleasePromotion
     issue, state = find(version)
     return false unless issue
     raise "#{version}'s release marker cannot be read; nothing is promoted" unless state
+    raise "#{version}'s release marker names #{state['version']}; nothing is promoted" if names_another_version?(state, version)
 
     retired_marker?(state)
+  end
+
+  # A marker filed under one version's title but naming another is a hand edit: neither gate reads it as retired.
+  def names_another_version?(state, version)
+    state["version"] != version
   end
 
   def retired_marker?(state)
@@ -921,6 +927,12 @@ class ReleasePromotion
       return Refusal.new(:held, "#{failure("re-read the release marker of #{version}", e)}; #{effect}")
     end
     return Refusal.new(:held, "the release marker of #{version} cannot be read again; #{effect}") unless state
+    return Refusal.new(:held, "the release marker of #{version} names #{state['version']}; #{effect}") if names_another_version?(state, version)
+    # Only a live version (internal or beta) reaches this gate, so a done marker that is not retired is a conflict.
+    # `retired?` does not share this check: completion and supersede also write done without retired_in.
+    if state["stage"] == ReleaseStages::DONE && state["retired_in"].nil?
+      return Refusal.new(:held, "the release marker of #{version} is done without a retirement; #{effect}")
+    end
     return Refusal.new(:retired, "#{version} was retired in #{state['retired_in']}; #{effect}") if retired_marker?(state)
 
     nil

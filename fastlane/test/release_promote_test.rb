@@ -1857,6 +1857,36 @@ class ReleasePromotionTest < Minitest::Test
     assert_raises(RuntimeError) { promotion_for_test.retired?("1.8.0") }
   end
 
+  # A marker filed under 1.1.0's title but naming another version is held by the write gate and not read as retired.
+  def test_a_marker_naming_another_version_is_held_at_both_boundaries_and_not_retired
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    issue = issue_for("1.1.0")
+    issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("version" => "9.9.9"))
+    promotion = promotion_for_test
+    %i[merge play].each do |before|
+      refusal = promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      assert_equal :held, refusal.status
+      assert_match(/names 9\.9\.9; /, refusal.reason)
+    end
+    assert_raises(RuntimeError) { promotion.retired?("1.1.0") }
+  end
+
+  # A done marker with no retired_in is what completion and supersede write, so `retired?` stays false for it. Only the
+  # write gate holds it, and only because a live version never reaches that gate in this state.
+  def test_a_done_marker_without_retirement_is_held_by_the_write_gate_only
+    @github.issues.clear
+    add_version("1.1.0", "done", "completed_on" => "2026-10-18")
+    issue = issue_for("1.1.0")
+    promotion = promotion_for_test
+    %i[merge play].each do |before|
+      refusal = promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      assert_equal :held, refusal.status
+      assert_match(/is done without a retirement; /, refusal.reason)
+    end
+    refute promotion.retired?("1.1.0")
+  end
+
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
   def test_retire_refuses_when_testflight_cannot_be_read
     @github.issues.clear
