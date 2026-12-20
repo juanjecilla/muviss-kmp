@@ -180,12 +180,28 @@ class ReleasePromotion
       next nil if only && state["version"] != only
 
       version = state["version"]
+      # Identity before anything is classified or written (review on #1622): a marker under one version's title that
+      # names another is a hand edit. Nothing is written to it, and its beta reservation (under the version it names)
+      # stays, so a later beta step is held rather than let through.
+      titled = issue["title"].to_s.delete_prefix(ReleaseStages.title(""))
+      if titled != version
+        reason = "#{conflict_reason(:another_version, titled, state)}; nothing was promoted or recorded"
+        @out.puts "#{titled} not promoted: #{reason}"
+        next Outcome.new(titled, nil, :held, [reason])
+      end
+
+      # A hold whose save reads a retirement of this version reports it (review on #1622): the outcome is :retired and
+      # the beta reservation is released. Any other refusal keeps both the hold and the reservation.
+      held = lambda do |held_step, reasons|
+        refusal = hold!(issue, state, reasons)
+        next Outcome.new(version, held_step, :held, reasons) unless refusal&.status == :retired
+
+        beta_reserved.delete(version)
+        Outcome.new(version, held_step, :retired, [refusal.reason])
+      end
 
       unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::PLAY_DATE_KEYS)
-      if unreadable
-        hold!(issue, state, [unreadable])
-        next Outcome.new(state["version"], nil, :held, [unreadable])
-      end
+      next held.call(nil, [unreadable]) if unreadable
       step = ReleaseGates.due_step(state, @today)
       next Outcome.new(state["version"], nil, :not_due, []) unless step
 
@@ -235,10 +251,7 @@ class ReleasePromotion
       facts = step == :play_retry ? retry_facts(state) : gather(state, step)
       facts[:others_in_beta] = Array(facts[:others_in_beta]) | (beta_reserved - [version]) if step == :beta
       reasons = step == :play_retry ? retry_holds(facts) : ReleaseGates.holds(facts: facts) + merge_holds(facts)
-      unless reasons.empty?
-        hold!(issue, state, reasons)
-        next Outcome.new(state["version"], step, :held, reasons)
-      end
+      next held.call(step, reasons) unless reasons.empty?
       unless @apply
         if step == :production && facts[:conflicts]&.any?
           @out.puts "would self-resolve #{state['version']}: #{facts[:conflicts].join(', ')} as a union of both sides"
@@ -254,10 +267,7 @@ class ReleasePromotion
         @out.puts "#{state['version']} #{problem.played ? 'promoted, record not confirmed' : 'not promoted'}: #{problem.reason}"
         next Outcome.new(state["version"], step, problem.status, [problem.reason])
       end
-      if problem
-        hold!(issue, state, [problem])
-        next Outcome.new(state["version"], step, :held, [problem])
-      end
+      next held.call(step, [problem]) if problem
       if step == :beta
         beta_reserved |= [version]
       else
@@ -472,7 +482,7 @@ class ReleasePromotion
     raise "#{version}'s release marker cannot be read; nothing is promoted" unless state
 
     conflict = marker_conflict(state, version)
-    raise "#{conflict_reason(conflict, version, state)}; nothing is promoted" if conflict == :another_version
+    raise "#{conflict_reason(conflict, version, state)}; nothing is promoted" if %i[another_version unknown_stage].include?(conflict)
 
     retired_marker?(state)
   end
@@ -483,13 +493,18 @@ class ReleasePromotion
 
   # The one marker-shape check every gate uses, the write gates and `retired?` alike (#1622). `version` is the version
   # the caller acts on. Returns nil when the marker may be written or promoted, else the conflict:
-  #   :retired                 a retirement is recorded on it
   #   :another_version         it sits under this version's title but names another version (a hand edit)
+  #   :unknown_stage           its stage is none of ReleaseStages::STAGES (a hand edit such as "Done"), so it cannot be
+  #                            read as retired or live: it fails closed like an unreadable marker
+  #   :retired                 a retirement is recorded on it
   #   :done_without_retirement a done marker no retirement ended; completion and supersede write this shape too
+  # Identity and shape come first (review on #1622): a retirement on a marker naming another version, or with an unknown
+  # stage, is not this version's retirement, so it must not release what a retirement releases.
   # A stage behind what a writer saw is not a conflict here: merge_marker keeps the further stage of two writes.
   def marker_conflict(state, version)
-    return :retired if retired_marker?(state)
     return :another_version if state["version"] != version
+    return :unknown_stage unless ReleaseStages::STAGES.include?(state["stage"])
+    return :retired if retired_marker?(state)
     return :done_without_retirement if state["stage"] == ReleaseStages::DONE && state["retired_in"].nil?
 
     nil
@@ -500,6 +515,7 @@ class ReleasePromotion
     case conflict
     when :retired then "#{version} was retired in #{state['retired_in']}"
     when :another_version then "the release marker of #{version} names #{state['version']}"
+    when :unknown_stage then "the release marker of #{version} has no known stage (#{state['stage'].inspect})"
     else "the release marker of #{version} is done without a retirement"
     end
   end
@@ -1050,25 +1066,32 @@ class ReleasePromotion
     record["track"]
   end
 
+  # Returns nil, or the Refusal its save met (a retirement of this version is :retired, anything else :held), so `run`
+  # can release a beta reservation a retirement ended (review on #1622).
   def hold!(issue, state, reasons)
     line = reasons.map { |r| "- #{r}" }.join("\n")
     if reasons == Array(state["holds"])
       @out.puts "#{state['version']} held (unchanged): #{reasons.join('; ')}"
-      return
+      return nil
     end
     @out.puts "#{state['version']} held: #{reasons.join('; ')}"
-    return unless @apply
+    return nil unless @apply
 
     state = state.merge("holds" => reasons)
     begin
       persist(issue, state, "Held, and will be retried next Sunday:\n\n#{line}", refuse: conflict_refusal(state["version"]))
+      nil
     rescue ReleaseStages::SaveRefused => e
       # A conflict that landed since the run chose this version (#1622): this attempt writes no hold and no comment
       # goes to its issue. An earlier attempt may have written, so the log says "not confirmed", not "not written".
       conflict = marker_conflict(e.fresh, state["version"])
-      @out.puts "#{state['version']} hold not confirmed: #{conflict_reason(conflict, state['version'], e.fresh)}"
+      reason = conflict_reason(conflict, state["version"], e.fresh)
+      @out.puts "#{state['version']} hold not confirmed: #{reason}"
+      Refusal.new(conflict == :retired ? :retired : :held, reason)
     rescue ReleaseStages::MarkerConflict => e
-      @out.puts "#{state['version']} hold not confirmed: the release marker kept changing or became unreadable (#{e.class.name.split('::').last})"
+      reason = "the release marker kept changing or became unreadable (#{e.class.name.split('::').last})"
+      @out.puts "#{state['version']} hold not confirmed: #{reason}"
+      Refusal.new(:held, reason)
     end
   end
 

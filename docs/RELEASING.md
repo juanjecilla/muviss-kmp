@@ -1174,7 +1174,9 @@ Two checks read the retirement afterwards, and they answer differently when the 
   version retired since the run chose it. A refusal before Play says the merge into main stands; only one before the
   merge says nothing was merged. Each production-path marker save (the merge record, the production record, a hold,
   and `record-production`) also refuses on its own fresh read when that read finds a retirement, a marker naming
-  another version, or a done marker with no retirement; that attempt writes nothing and posts no comment. A record
+  another version, a stage that is not one of the four, or a done marker with no retirement (identity and stage are
+  checked before a retirement is believed, so a retirement on a marker naming another version is not this one's); that
+  attempt writes nothing and posts no comment. A record
   refused or left unconfirmed after Play says Play accepted the promotion and its record could not be confirmed (an
   earlier attempt may have written it). The beta step has no such gate yet (#1644). The window between a save's fresh
   read and its PATCH stays open (#647).

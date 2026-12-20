@@ -2176,12 +2176,102 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal [], beta_promotions
   end
 
-  # A hold whose save reads a retirement writes nothing and posts no comment (#1622); the outcome is still held.
+  # A beta version held on its gates whose hold save reads its own retirement releases the beta track: the later beta
+  # step goes on in the same run (review on #1622).
+  def test_a_retirement_met_by_a_hold_save_frees_the_beta_track
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    @git.codes.delete("v1.1.0-rc3")
+    retire_on_next_read("1.1.0", "1.1.1")
+    outcomes = run_on(Date.new(2026, 10, 25))
+    assert_equal :retired, outcome_for(outcomes, "1.1.0").status
+    assert_equal :done, outcome_for(outcomes, "1.2.0").status
+    assert_equal [1_020_001], beta_promotions
+  end
+
+  # A conflict that is not this version's retirement, met by the same hold save, keeps the reservation.
+  def test_a_conflict_met_by_a_hold_save_keeps_the_beta_track_reserved
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    @git.codes.delete("v1.1.0-rc3")
+    rewrite_on_next_read("1.1.0", ->(st) { st.merge("version" => "9.9.9", "stage" => "done", "retired_in" => "9.9.10") })
+    outcomes = run_on(Date.new(2026, 10, 25))
+    assert_equal :held, outcome_for(outcomes, "1.1.0").status
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal [:beta, :held], [later.step, later.status]
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_equal [], beta_promotions
+  end
+
+  # Identity before classification: a fresh marker that names another version and records that version's retirement is
+  # not 1.1.0's retirement. The write gate holds it as :another_version and 1.1.0 keeps the beta track.
+  def test_a_retirement_on_a_marker_naming_another_version_keeps_the_beta_track_reserved
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    rewrite_on_next_read("1.1.0", ->(st) { st.merge("version" => "9.9.9", "stage" => "done", "retired_in" => "9.9.10") })
+    outcomes = run_on(Date.new(2026, 10, 25))
+    first = outcome_for(outcomes, "1.1.0")
+    assert_equal :held, first.status
+    assert_match(/the release marker of 1\.1\.0 names 9\.9\.9; nothing was merged or promoted/, first.reasons.first)
+    assert_equal :held, outcome_for(outcomes, "1.2.0").status
+    assert_equal [], @play.calls
+    refute_includes @github.calls.map(&:first), :merge
+  end
+
+  def test_marker_conflict_checks_identity_and_stage_before_retirement
+    promotion = promotion_for_test
+    retired = { "version" => "1.1.0", "stage" => "done", "retired_in" => "1.1.1" }
+    assert_equal :retired, promotion.send(:marker_conflict, retired, "1.1.0")
+    assert_equal :another_version, promotion.send(:marker_conflict, retired.merge("version" => "9.9.9"), "1.1.0")
+    assert_equal :unknown_stage, promotion.send(:marker_conflict, retired.merge("stage" => "Done"), "1.1.0")
+    assert_equal :unknown_stage, promotion.send(:marker_conflict, retired.merge("stage" => nil), "1.1.0")
+    assert_nil promotion.send(:marker_conflict, { "version" => "1.1.0", "stage" => "beta" }, "1.1.0")
+  end
+
+  # A retired marker with a stage no writer produces ("Done") fails closed: `retired?` raises (the promote step stops),
+  # and the Sunday write gate holds it, naming the stage, instead of reading it as live.
+  def test_an_unknown_stage_fails_closed_at_both_gates
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    issue = issue_for("1.1.0")
+    issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("stage" => "Done", "retired_in" => "1.1.1"))
+    promotion = promotion_for_test
+    error = assert_raises(RuntimeError) { promotion.retired?("1.1.0") }
+    assert_match(/has no known stage \("Done"\); nothing is promoted/, error.message)
+    %i[merge play].each do |before|
+      refusal = promotion.send(:retirement_refusal, issue, "1.1.0", before: before)
+      assert_equal :held, refusal.status
+      assert_match(/has no known stage \("Done"\); /, refusal.reason)
+    end
+  end
+
+  # A marker under 1.1.0's title naming another version is held at selection: nothing is written to it.
+  def test_a_marker_naming_another_version_at_selection_is_held_without_a_write
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3", "version" => "1.1.5")
+    add_rc("1.1.5", rc: 3, code: 1_010_003)
+    @git.codes.delete("v1.1.5-rc3") # a gate hold would otherwise be written onto the wrong issue
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_match(/the release marker of 1\.1\.0 names 1\.1\.5; nothing was promoted or recorded/, outcome.reasons.first)
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
+    assert_equal [], @play.calls
+  end
+
+  # A hold whose save reads a retirement writes nothing and posts no comment (#1622); the outcome reports the retirement.
   def test_a_retirement_landing_at_a_hold_save_writes_nothing
     @git.codes.delete("v1.1.0-rc3")
     retire_on_next_read("1.1.0", "1.1.1")
     outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
-    assert_equal :held, outcome.status
+    assert_equal :retired, outcome.status
+    assert_equal ["1.1.0 was retired in 1.1.1"], outcome.reasons
     number = issue_for("1.1.0")["number"]
     assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
     assert_match(/1\.1\.0 hold not confirmed: 1\.1\.0 was retired in 1\.1\.1/, @out.string)
