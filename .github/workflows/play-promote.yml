@@ -53,21 +53,74 @@ jobs:
   # Manual actions that change Google Play's production track wait for the `production` environment's required
   # reviewers (#1545). The approval is a job of its own, with no concurrency group, so a run waiting for it holds
   # nothing: halt and resume and the daily ramp keep running. The work job below needs it, and takes the group.
+  # It needs the snapshot, so the production baseline is read before the approver is asked (#1563). Its output names the
+  # snapshot attempt it was approved against; the work job refuses a snapshot taken on another attempt.
   approve-production:
     if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
+    needs: snapshot-production
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: production
     permissions:
       contents: read
+    outputs:
+      snapshot_attempt: ${{ steps.approved.outputs.snapshot_attempt }}
     steps:
       - name: Production approved
-        run: echo "The production environment approved this run."
+        id: approved
+        env:
+          SNAPSHOT_ATTEMPT: ${{ needs.snapshot-production.outputs.attempt }}
+        run: |
+          echo "snapshot_attempt=$SNAPSHOT_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "The production environment approved this run."
+
+  # The state production had when this run's snapshot read it, before the approval is asked for (#1562). The read is the
+  # first successful one of the run, shortly after the dispatch, not the dispatch instant: a change made in between is
+  # part of this baseline. It has no environment, so it runs at once and reads only: the work job compares production
+  # with this after the approval, and refuses a change that a halt or a replacement made since (fastlane/production_guard.rb).
+  # The snapshot is read with the same read-only credential the work job uses.
+  # The snapshot opens a Play edit, and Play invalidates an open edit of the same account when another opens, so an
+  # edit of a halt or the ramp open at that moment fails (the halt's step retries it twice; the ramp is not retried, #1635). The
+  # snapshot does NOT take the play-promote group: GitHub keeps one pending run per group and a newer run replaces it, so
+  # a snapshot in that group could replace a halt waiting behind a running edit, and a halt cancelled that way is not
+  # noticed (review on #1563, round 2). In its own group a snapshot can replace only another snapshot, and a snapshot
+  # changes nothing. It never waits on the approver.
+  snapshot-production:
+    if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: production-snapshot
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      state: ${{ steps.snapshot.outputs.state }}
+      attempt: ${{ steps.snapshot.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        with:
+          bundler-cache: true
+
+      - name: Read production (this run's baseline)
+        id: snapshot
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          bundle exec fastlane android production_state out:"$RUNNER_TEMP/before.json"
+          echo "state=$(tr -d '\n' < "$RUNNER_TEMP/before.json")" >> "$GITHUB_OUTPUT"
+          echo "attempt=$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   # The production change. Shares the play-promote group with halt, resume and the daily ramp (the same staged
   # release, one edit at a time), and never waits on the approval itself.
   promote-production:
-    needs: approve-production
+    needs: [approve-production, snapshot-production]
     if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -90,6 +143,31 @@ jobs:
         uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           bundler-cache: true
+
+      # The approval names the snapshot attempt it was given against. A rerun, of failed jobs or of one job, reruns the
+      # jobs that depend on the rerun ones: rerunning the snapshot reruns the approval with the new attempt, and rerunning
+      # only this job keeps both outputs of the same attempt. So the two always match; this check is a guard in case an
+      # approval ever reaches this job with a snapshot from another attempt (#1563).
+      - name: Check the approval and the snapshot are from the same attempt
+        env:
+          APPROVED_ATTEMPT: ${{ needs.approve-production.outputs.snapshot_attempt }}
+          SNAPSHOT_ATTEMPT: ${{ needs.snapshot-production.outputs.attempt }}
+        run: |
+          if [ -z "$APPROVED_ATTEMPT" ] || [ "$APPROVED_ATTEMPT" != "$SNAPSHOT_ATTEMPT" ]; then
+            echo "::error::The approval was given against another snapshot attempt than this one. Start a new run to approve it again." >&2
+            exit 1
+          fi
+
+      # After the approval: refuse the change if the staged release was halted, or production was replaced, since this
+      # run's snapshot (#1562, the baseline the approver was shown). The check runs before anything is changed.
+      - name: Recheck production since the snapshot
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          BEFORE: ${{ needs.snapshot-production.outputs.state }}
+        run: |
+          printf '%s' "$BEFORE" > "$RUNNER_TEMP/before.json"
+          bundle exec fastlane android production_state out:"$RUNNER_TEMP/after.json"
+          ruby fastlane/production_guard.rb check "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
 
       - name: Run fastlane
         env:
@@ -125,7 +203,12 @@ jobs:
               git fetch --no-tags --quiet origin "+refs/tags/$TAG:refs/tags/$TAG"
               scripts/release/candidate-notes.sh "$TAG"
               # The lane records the release a production upload displaces before the upload, and
-              # finalizes it after (#1521): a rerun from any point finishes the supersede.
+              # finalizes it after (#1521); the lane reconciles pending marks before it changes production.
+              # A rerun finishes that supersede only while production is the state this run
+              # snapshotted: once the upload has moved production, the recheck above refuses a rerun before the lane
+              # runs. The recheck introduced this limit (#1563): before it, a rerun reached the lane's reconciliation.
+              # The mark stays pending until a new run with a new approval reaches the lane. An interrupted
+              # production upload is #1614, which tracks letting the rerun accept its own upload.
               BY="${TAG%-rc*}"
               RELEASE_TAG="$TAG" bundle exec fastlane android upload "track:$TRACK" "aab:${aabs[0]}" "rollout:$FRACTION" "branch:$BRANCH" "by:${BY#v}" listing:false
               ;;
@@ -172,7 +255,13 @@ jobs:
           case "$ACTION" in
             promote) bundle exec fastlane android promote "rollout:$FRACTION" ;;
             rollout) bundle exec fastlane android rollout "fraction:$FRACTION" ;;
-            halt|resume) bundle exec fastlane android "$ACTION" ;;
+            halt)
+              # A halt whose edit a production snapshot or ramp edit invalidated is refused by Play at its commit, and fails.
+              # It is retried twice after a pause: a halt is idempotent (a release already halted is left alone), and it is
+              # never cancelled by a snapshot, which runs in its own group (#1563, round 2). The second retry means one
+              # more overlapping snapshot does not leave the halt unapplied (#1635).
+              bundle exec fastlane android halt || { sleep 20; bundle exec fastlane android halt; } || { sleep 40; bundle exec fastlane android halt; } ;;
+            resume) bundle exec fastlane android resume ;;
             upload)
               [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$ ]] || { echo "::error::upload needs a candidate tag, vX.Y.Z-rcN (got '$TAG')"; exit 1; }
               mkdir -p artifacts
