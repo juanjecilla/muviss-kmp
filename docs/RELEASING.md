@@ -350,6 +350,62 @@ A manual dispatch that changes production (`promote`, `rollout`, and `upload` wi
 
 The approval is its own job (`approve-production`) with no concurrency group, and the production change (`promote-production`) takes the `play-promote` group only after that approval passes. A run waiting for approval therefore holds nothing: a `halt` dispatched meanwhile runs at once, and the daily ramp is not blocked by it. Halt, resume, rollout and promote all edit the same staged production release, so they share `play-promote` and never overlap. GitHub keeps one pending run per group (see "A production run replaced before it started" above), so a `halt` queued behind a production change that is itself queued can cancel a `halt` that is waiting: dispatch it again when a halt shows as cancelled.
 
+**Recheck after the approval (#1562).** A production change can wait for days, so the
+state the approver saw may be gone by the time it runs. A read-only job
+(`snapshot-production`, no environment) records production at the start of the run: its
+staged release (the versionCodes, the status, the fraction) and the newest versionCode on
+the track. That is the run's first successful read, shortly after the dispatch, not the
+dispatch instant: a change made between the dispatch and that read is part of the
+baseline, and the recheck does not refuse on it (#1620). After the approval, the work job
+reads production again and runs `fastlane/production_guard.rb`, and it refuses the change,
+before anything is changed, when, since that baseline:
+
+- **halted**: the staged release is halted now and was not halted in the baseline (a
+  release already halted in the baseline is acted on as before; resume is the separate
+  action);
+- **replaced**: the staged release's versionCodes differ (another release was staged, or
+  the staged one completed and left the track), or the newest versionCode on production
+  differs.
+
+A change of the fraction alone, from the daily ramp, is not a replacement. A refusal
+names the reason and exits non-zero; dispatch the action again to act on the current
+state. Halt and resume are not rechecked: they are not gated, and the work job holds the
+`play-promote` group from the recheck to its end, so a halt cannot land between the
+check and the change.
+
+The snapshot is not in the `play-promote` group (#1563). It opens a Play edit, and Play
+invalidates an open edit of the same account when another opens, so it can make a halt's
+or the ramp's open edit fail. A halt that Play refuses this way is retried twice after a
+pause, by its own job; the ramp is not retried (#1635). The snapshot stays out of the group because one pending run per
+group is replaced when another queues, and nothing reports a replaced halt: a snapshot
+there could cancel a halt waiting behind a running edit, and the rollout would continue.
+Its own group means only snapshots replace snapshots, which change nothing. The approver
+is asked only after the snapshot (`approve-production` needs it), and the approval records
+the snapshot attempt it was given against.
+
+Limits, stated as they are: a halt that is still refused after its retry fails visibly
+and must be dispatched again. The baseline is the first successful read of the run, not
+the dispatch instant (#1620). A production change or resume queued in `play-promote` can
+still replace a pending halt (#1619).
+
+**Reruns of a failed run.** A rerun of failed jobs keeps the outputs of the jobs that
+succeeded, and reruns the failed jobs and the jobs that depend on them. Two cases, and
+neither produces an attempt mismatch:
+
+- **Only `promote-production` failed.** The rerun runs that job alone. The snapshot and
+  approval outputs come from the first attempt, and their attempt numbers still match, so
+  the work job accepts them and asks for no new approval. The recheck still compares
+  production with the first snapshot, and refuses if production has moved since (#1614).
+- **`snapshot-production` failed.** The rerun runs the snapshot again, and
+  `approve-production` with it, so the approver is asked afresh and the new approval names
+  the new attempt.
+
+Rerunning one job that already succeeded gives no mismatch either: GitHub reruns the jobs
+that depend on it too. Rerunning `snapshot-production` reruns `approve-production` with it,
+so the approver is asked again and the approval names the new attempt. The work job's
+attempt check is a guard that these rules keep from firing; it refuses the change only if
+an approval and a snapshot from different attempts ever reach it.
+
 ### Staged releases (ADR 0030)
 
 | When | Stage | What happens |
