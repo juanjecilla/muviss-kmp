@@ -5,7 +5,7 @@ android-minSdk = "24"
 android-targetSdk = "36"
 androidx-activity = "1.13.0"
 androidx-appcompat = "1.8.0"
-androidx-core = "1.19.1"
+androidx-core = "1.20.0"
 androidx-espresso = "3.7.0"
 androidx-glance = "1.1.1"
 androidx-lifecycle = "2.11.0"
@@ -18,13 +18,13 @@ androidx-uiautomator = "2.4.1"
 composeMultiplatform = "1.12.2"
 junit = "4.13.2"
 kotlin = "2.4.21"
-kotlin-wrappers = "2026.11.4"
+kotlin-wrappers = "2026.12.2"
 # Pinned to the -0.6.x-compat line that io.ktor:ktor-openapi-schema already resolves (via
 # ktor-serialization-kotlinx-json). Plain 0.8.0 would upgrade that transitive graph for every consumer.
 kotlinx-datetime = "0.8.0-0.6.x-compat"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
-ktor = "3.6.2"
+ktor = "3.6.3"
 material3 = "1.9.0"
 material3Adaptive = "1.2.0"
 
@@ -37,12 +37,12 @@ configcat = "5.1.0"
 # (allowDependency), not the licence URL: a version bump has to be allowed again by hand.
 playReview = "2.0.2"
 ksafe = "3.3.2"
-coil = "3.6.3"
+coil = "3.7.0"
 telephoto = "0.19.0"
 navigationCompose = "2.9.2"
 turbine = "1.2.1"
 detekt = "1.23.8"
-detektCompose = "0.6.8"
+detektCompose = "0.7.0"
 spotless = "8.12.0"
 ktlint = "1.8.0"
 sentryKmp = "0.30.0"
@@ -58,14 +58,14 @@ sentryCocoa = "9.29.2"
 # stamps `release`/`dist`. It is a build-time tool: it runs on the build machine
 # and is not part of the shipped app, so the `licensee` allow-list below does not
 # see it.
-sentryGradlePlugin = "6.28.0"
+sentryGradlePlugin = "6.29.0"
 licensee = "1.14.1"
 # Coverage report only, no threshold yet (EPIC 38, #71).
 kover = "0.9.11"
 androidxWork = "2.12.0"
 # AppFunctions (EPIC 701): Android-only, consumed by :app:androidApp alone. KSP generates the service.
 appfunctions = "1.0.0"
-ksp = "2.3.14"
+ksp = "2.3.16"
 
 [libraries]
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }

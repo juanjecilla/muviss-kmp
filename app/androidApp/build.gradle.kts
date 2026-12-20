@@ -62,7 +62,7 @@ dependencies {
     // ActivityResult APIs `MainActivity` uses (InvalidFragmentVersionForActivityResult, needs 1.3.0).
     // A constraint raises whatever version is resolved without adding a direct dependency on it.
     constraints {
-        implementation("androidx.fragment:fragment:1.9.1") {
+        implementation("androidx.fragment:fragment:1.9.2") {
             because("Play In-App Review (#410) pulls fragment 1.1.0; lint needs 1.3.0+ for registerForActivityResult")
         }
     }
