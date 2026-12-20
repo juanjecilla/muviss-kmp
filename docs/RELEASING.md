@@ -1462,7 +1462,10 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   The approver is one App, and its key is rotated, not replaced by another App. The setup
   wizard refuses to store a different App's ID over a stored one, because a stored ID cannot
   be read back to tell the two apart; it stores nothing and says so. Running it with
-  `--allow-different-app` is the rare repair case. Then the previous App's approvals must be
+  `--allow-different-app` is the rare repair case. A repair that fails part-way is recorded in
+  this clone's `.git/owner-setup.done`: until it completes the wizard reports the approver not
+  ready, and a rerun with `--allow-different-app` finishes it (on another machine, run that too,
+  since it has no record). Then the previous App's approvals must be
   dismissed by hand: revoking its key does not remove reviews it already posted, and the
   approval workflow only dismisses the approver App's own login. Revoke the previous App's
   key and dismiss its approvals on each open release and forward PR, or they stand.

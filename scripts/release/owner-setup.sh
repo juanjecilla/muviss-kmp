@@ -20,6 +20,8 @@ LIST_ONLY="${1:-}"
 # A repair over a stored approver App ID is refused unless this flag is given (#1604): see do_approver.
 ALLOW_DIFFERENT_APP=0
 for arg in "$@"; do [ "$arg" = "--allow-different-app" ] && ALLOW_DIFFERENT_APP=1; done
+# Set once this run has repaired the approver, so the flag does not keep the step open after its own repair.
+APPROVER_REPAIR_RAN=0
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -173,8 +175,21 @@ approver_env_diagnosis() {
   [ -z "$missing" ] \
     || say "$env: missing$missing. For the same App's current key, rerun with --allow-different-app, which stores both secrets in each environment."
 }
+# The wizard's record of a credential repair it could not finish, in this clone's $DONE_FILE. A failed write can leave
+# both environments with both names and the rules in place, so readiness cannot see it: while the record is there the
+# approver is not ready, and the rerun goes through do_approver with --allow-different-app.
+APPROVER_REPAIR_MARK=approver-repair-pending
+approver_repair_pending() { marked "$APPROVER_REPAIR_MARK"; }
+approver_repair_begin() { mark "$APPROVER_REPAIR_MARK"; }
+approver_repair_end() {
+  grep -vx "$APPROVER_REPAIR_MARK" "$DONE_FILE" >"$DONE_FILE.tmp"
+  mv "$DONE_FILE.tmp" "$DONE_FILE"
+}
 check_approver() {
   local env
+  approver_repair_pending && return 1
+  # The flag makes the step run the repair even when the environments look ready (another machine has no record).
+  [ "$ALLOW_DIFFERENT_APP" -eq 1 ] && [ "$APPROVER_REPAIR_RAN" -eq 0 ] && return 1
   for env in "${APPROVER_ENVS[@]}"; do approver_env_ready "$env" || return 1; done
 }
 do_approver() {
@@ -203,6 +218,7 @@ do_approver() {
   done
   if [ -n "$stored" ] && [ "$ALLOW_DIFFERENT_APP" -ne 1 ]; then
     say "APPROVER_APP_ID is already stored in:$stored, and its value cannot be read back here."
+    approver_repair_pending && say "An earlier repair did not finish (recorded in $DONE_FILE): run it again with --allow-different-app."
     # The rotation is not recommended here: it needs every environment ready (check_approver), which this path is not.
     for env in "${APPROVER_ENVS[@]}"; do approver_env_diagnosis "$env"; done
     say "A different App: run the wizard with --allow-different-app, then dismiss the previous App's approvals"
@@ -253,6 +269,8 @@ do_approver() {
   for env in "${APPROVER_ENVS[@]}"; do
     prior="$(approver_secret_names "$env")" \
       || { say "could not read the secret names of $env; nothing more was stored. Run the wizard again."; return 1; }
+    # Recorded before the first write and cleared only after both environments succeed (approver_repair_pending).
+    approver_repair_begin
     if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
       && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null; then
       continue
@@ -261,10 +279,13 @@ do_approver() {
     for name in APPROVER_APP_ID APPROVER_APP_PRIVATE_KEY; do
       grep -qx "$name" <<<"$prior" || gh secret delete "$name" --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
     done
-    say "Secrets already stored in $env were left in place and may have been replaced. Run the wizard again; if it"
-    say "refuses because APPROVER_APP_ID is still stored, run it with --allow-different-app and the same App's current .pem."
+    say "Secrets already stored in $env were left in place and may have been replaced. The unfinished repair is recorded"
+    say "in $DONE_FILE, so the wizard will not report the approver ready until it completes. Run the wizard again with"
+    say "--allow-different-app and the same App's current .pem. On another machine, which has no record, run that too."
     return 1
   done
+  approver_repair_end
+  APPROVER_REPAIR_RAN=1
   say "Delete the .pem from your downloads once it is in a password manager."
   say "To replace the key later: scripts/release/rotate-approver-key.sh --app-id $app_id --pem <new .pem>"
   return 0

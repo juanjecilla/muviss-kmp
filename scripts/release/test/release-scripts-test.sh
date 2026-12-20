@@ -1286,12 +1286,19 @@ STUB
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^marked()/p;/^mark()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_repair_pending()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_repair_end()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^check_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'wait_enter() { read -r a || true; return 0; }'
     echo 'open_url() { :; }'
     echo 'ALLOW_DIFFERENT_APP="$1"'
+    echo 'DONE_FILE="$AP_STATE/done"; APPROVER_REPAIR_RAN=0; APPROVER_REPAIR_MARK=approver-repair-pending'
+    echo 'check_approver; echo "pre=$?"'
     echo 'do_approver; echo "exit=$?"'
+    echo 'check_approver; echo "post=$?"'
   } >"$ap/harness.sh"
   {
     echo 'REPO=muviss/app'
@@ -1329,6 +1336,32 @@ INPUT
   expect_eq "and it names the environments that hold it" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
   expect_eq "a ready environment is not sent to the rotation from the refusal (check_approver passes, step skips)" "$(grep -c 'rotate its key with' <<<"$out")" "0"
   expect_eq "and nothing is written when refused" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  # the repair record and the flag (#1574 round 4): a recorded unfinished repair keeps the approver not ready, and the
+  # flag makes the step run the repair even when the environments look ready
+  rm -f "$ap/state/done"
+  out="$(run_approver 0)"
+  expect_eq "a ready approver with no record and no flag is ready before the wizard runs" "$(grep -c 'pre=0' <<<"$out")" "1"
+  out="$(run_approver 1)"
+  expect_eq "the flag makes the step run the repair even when the environments look ready" "$(grep -c 'pre=1' <<<"$out")" "1"
+  expect_eq "and the flagged repair completes, so the approver is then ready" "$(grep -c 'post=0' <<<"$out")" "1"
+  expect_eq "and no record is left behind" "$(cat "$ap/state/done" 2>/dev/null | grep -c approver-repair-pending)" "0"
+  printf 'approver-repair-pending\n' >"$ap/state/done"
+  out="$(run_approver 0)"
+  expect_eq "a recorded unfinished repair makes the approver not ready" "$(grep -c 'pre=1' <<<"$out")" "1"
+  expect_eq "and a rerun without the flag is refused, pointing at the flag" "$(grep -c 'run it again with --allow-different-app' <<<"$out")" "1"
+  expect_eq "and that refusal writes nothing" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  out="$(run_approver 1)"
+  expect_eq "the flagged rerun completes the recorded repair" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and clears the record" "$(cat "$ap/state/done" 2>/dev/null | grep -c approver-repair-pending)" "0"
+  expect_eq "and the approver is ready afterwards" "$(grep -c 'post=0' <<<"$out")" "1"
+  touch "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  out="$(run_approver 1)"
+  expect_eq "a repair that fails part-way refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and keeps the record, so the wizard is not ready" "$(cat "$ap/state/done" | grep -c approver-repair-pending)" "1"
+  expect_eq "and the message names the record and the flag" "$(grep -c 'The unfinished repair is recorded' <<<"$out")" "1"
+  expect_eq "and the approver is not ready afterwards" "$(grep -c 'post=1' <<<"$out")" "1"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID" "$ap/state/done"
+
   # diagnosis: a stored repair names what is wrong in each environment, and sends nothing to the rotation
   echo "true false" >"$ap/state/mode"
   out="$(run_approver 0)"
@@ -1384,7 +1417,7 @@ INPUT
   out="$(run_approver 1)"
   expect_eq "a failed write over stored secrets refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and the stored back-merge secrets are not deleted" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge ')" "0"
-  expect_eq "and the rerun advice names the same-App repair" "$(grep -c 'run it with --allow-different-app and the same App' <<<"$out")" "1"
+  expect_eq "and the rerun advice names the same-App repair" "$(grep -c "allow-different-app and the same App's current" <<<"$out")" "1"
   rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID"
   # extra deployment rules are refused before the environment's mode is changed (#1574 round 2): the environments exist
   rm -f "$ap/state"/names.* "$ap/state/put.log" "$ap/state/deleted"
