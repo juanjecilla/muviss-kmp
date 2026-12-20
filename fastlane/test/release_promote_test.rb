@@ -2044,6 +2044,138 @@ class ReleasePromotionTest < Minitest::Test
     assert_match(/1\.1\.0 promoted, record not confirmed: /, @out.string)
   end
 
+  # ---- the beta reservation across one run (review on #1622) -----------------
+  # The run goes on after a version fails, so the beta track stays reserved for a version this run selected on beta (or
+  # put on beta) until Play takes it to production or a retirement refuses it, whatever its marker reads by then.
+
+  # `beta_latest` is the build on the beta track, so the candidates below it are really promoted (not "already there").
+  def beta_candidate(version, code, beta_latest: 1_010_003)
+    add_version(version, "internal")
+    add_rc(version, rc: 1, code: code)
+    @play.beta_latest = beta_latest
+  end
+
+  def beta_promotions
+    @play.calls.select { |c| c.is_a?(Integer) }
+  end
+
+  # 1.1.0 is on beta and its unrecorded merge cannot be confirmed (the marker turns unreadable): 1.2.0 must not take the
+  # beta track in the same run, although 1.1.0's marker no longer reads beta.
+  def test_an_unconfirmed_reconciliation_keeps_the_beta_track_reserved
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    @git.heads.delete("1.1.0")
+    @github.merged_prs["1.1.0"] = 41
+    @github.foreign_write = lambda do |_github|
+      @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    end
+    outcomes = run_on(Date.new(2026, 10, 25))
+    assert_equal :held, outcome_for(outcomes, "1.1.0").status
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal :held, later.status
+    assert_equal :beta, later.step
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_equal [], beta_promotions
+  end
+
+  # 1.1.0's beta promotion is accepted by Play but its record cannot be confirmed: 1.2.0's beta step in the same run is
+  # held, naming 1.1.0, instead of replacing it on the beta track.
+  def test_an_unconfirmed_beta_record_holds_later_beta_steps_in_the_run
+    beta_candidate("1.2.0", 1_020_001, beta_latest: 1_000_000)
+    @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    outcomes = run_on(SUNDAY_BETA)
+    first = outcome_for(outcomes, "1.1.0")
+    assert_equal [:beta, :held], [first.step, first.status]
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal [:beta, :held], [later.step, later.status]
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_equal [1_010_003], beta_promotions
+  end
+
+  # Released by Play taking the version to production even when that record is refused: the later beta step goes on.
+  def test_a_production_promotion_with_an_unconfirmed_record_frees_the_beta_track
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    test = self
+    @play.define_singleton_method(:promote_to_production) do |code|
+      calls << [:production, code]
+      test.retire_on_next_read("1.1.0", "1.1.1")
+    end
+    outcomes = run_on(Date.new(2026, 10, 25))
+    assert_equal :retired, outcome_for(outcomes, "1.1.0").status
+    assert_equal :done, outcome_for(outcomes, "1.2.0").status
+    assert_equal [1_020_001], beta_promotions
+  end
+
+  # Released by a retirement refusing the version before anything moved: the later beta step goes on.
+  def test_a_retirement_refusal_frees_the_beta_track
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    retire_on_next_read("1.1.0", "1.1.1")
+    outcomes = run_on(Date.new(2026, 10, 25))
+    assert_equal :retired, outcome_for(outcomes, "1.1.0").status
+    assert_equal :done, outcome_for(outcomes, "1.2.0").status
+    assert_equal [1_020_001], beta_promotions
+  end
+
+  # The same for an unrecorded merge whose reconciliation a retirement refuses, at the check or at the save's own read.
+  def test_a_retirement_refusing_the_reconciliation_frees_the_beta_track
+    [->(t) { t.retire_on_next_read("1.1.0", "1.1.1") },
+     ->(t) { t.instance_variable_get(:@github).foreign_write = ->(_gh) { t.retire_on_next_read("1.1.0", "1.1.1") } }].each do |retire|
+      setup
+      @github.issues.clear
+      add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+      add_rc("1.1.0", rc: 3, code: 1_010_003)
+      beta_candidate("1.2.0", 1_020_001)
+      @git.heads.delete("1.1.0")
+      @github.merged_prs["1.1.0"] = 41
+      retire.call(self)
+      outcomes = run_on(Date.new(2026, 10, 25))
+      assert_equal :retired, outcome_for(outcomes, "1.1.0").status
+      assert_equal :done, outcome_for(outcomes, "1.2.0").status
+      assert_equal [1_020_001], beta_promotions
+    end
+  end
+
+  # This run merged 1.1.0, then its merge record could not be confirmed (held, Play not asked): 1.1.0 keeps the beta
+  # track, and 1.2.0's beta step is held although 1.1.0's marker no longer reads beta.
+  def test_an_unconfirmed_merge_record_keeps_the_beta_track_reserved
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    @github.foreign_write = lambda do |_github|
+      @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    end
+    outcomes = run_on(Date.new(2026, 10, 25))
+    first = outcome_for(outcomes, "1.1.0")
+    assert_equal [:production, :held], [first.step, first.status]
+    assert_includes @github.calls.map(&:first), :merge
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal [:beta, :held], [later.step, later.status]
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_equal [], @play.calls
+  end
+
+  # A production step that holds on its gates keeps the reservation (its marker still reads beta, too).
+  def test_a_held_production_step_keeps_the_beta_track_reserved
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    @git.codes.delete("v1.1.0-rc3")
+    outcomes = run_on(Date.new(2026, 10, 25))
+    assert_equal :held, outcome_for(outcomes, "1.1.0").status
+    assert_equal :held, outcome_for(outcomes, "1.2.0").status
+    assert_equal [], beta_promotions
+  end
+
   # A hold whose save reads a retirement writes nothing and posts no comment (#1622); the outcome is still held.
   def test_a_retirement_landing_at_a_hold_save_writes_nothing
     @git.codes.delete("v1.1.0-rc3")

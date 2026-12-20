@@ -450,7 +450,10 @@ an approval and a snapshot from different attempts ever reach it.
   - another version is still on the beta track (one per stage). This is read from
     the release issues' markers, not from Play: a version promoted to beta by hand,
     or whose marker is missing or stale, is not seen here. Production also checks
-    Play itself before merging, that beta's newest build is the RC (#349);
+    Play itself before merging, that beta's newest build is the RC (#349). Within
+    one run the track is also reserved: a version the run found on beta, or put on
+    beta, keeps it until Play takes it to production or a retirement refuses it,
+    even if its marker turns unreadable or its record cannot be confirmed (#1622);
   - for production: the version has not had its full week on beta. A held beta
     step pushes production back with it.
 - **A beta step run by hand early in the week keeps the cadence.** Promoted on a

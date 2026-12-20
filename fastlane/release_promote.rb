@@ -166,11 +166,20 @@ class ReleasePromotion
 
   # Every live version (internal or beta) whose step is due, in the order a
   # Sunday must run them: production before beta, so the beta track is free.
+  #
+  # One run goes on after a version fails (#1622), so the beta track is reserved for the whole run, not only read from
+  # the markers: every version this run selected on beta, and every version this run's Play call put on beta, holds it.
+  # `others_in_beta` re-reads the markers, and a marker that turned unreadable, or a beta record that could not be
+  # confirmed, would otherwise free the track for a later beta step while that version still needs it. A reservation
+  # is released only when Play took the version to production (recorded or not) or a retirement refused it.
   def run(only: nil)
     records = live_records
+    beta_reserved = records.map { |_, state| state["version"] if state["stage"] == ReleaseStages::BETA }.compact
     ordered = records.sort_by { |_, state| [state["stage"] == ReleaseStages::BETA ? 0 : 1, Gem::Version.new(state["version"])] }
     ordered.map do |issue, state|
       next nil if only && state["version"] != only
+
+      version = state["version"]
 
       unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::PLAY_DATE_KEYS)
       if unreadable
@@ -190,6 +199,7 @@ class ReleasePromotion
           # merge record and no comment on its closed issue. The check before Play stays, for a retirement landing now.
           refusal = @apply && retirement_refusal(issue, state["version"], before: :play)
           if refusal
+            beta_reserved.delete(version) if refusal.status == :retired
             @out.puts "#{state['version']} not promoted: #{refusal.reason}"
             next Outcome.new(state["version"], :play_retry, refusal.status, [refusal.reason])
           end
@@ -204,6 +214,7 @@ class ReleasePromotion
               # The refuse predicate is `marker_conflict`, so the fresh marker has a conflict; it says which (#1622).
               conflict = marker_conflict(e.fresh, state["version"])
               reason = "#{conflict_reason(conflict, state['version'], e.fresh)}; #{REFUSAL_EFFECTS.fetch(:play)}"
+              beta_reserved.delete(version) if conflict == :retired
               @out.puts "#{state['version']} not promoted: #{reason}"
               next Outcome.new(state["version"], :play_retry, conflict == :retired ? :retired : :held, [reason])
             rescue ReleaseStages::MarkerConflict => e
@@ -222,6 +233,7 @@ class ReleasePromotion
 
       # The merge already passed every gate; what is left is Play alone.
       facts = step == :play_retry ? retry_facts(state) : gather(state, step)
+      facts[:others_in_beta] = Array(facts[:others_in_beta]) | (beta_reserved - [version]) if step == :beta
       reasons = step == :play_retry ? retry_holds(facts) : ReleaseGates.holds(facts: facts) + merge_holds(facts)
       unless reasons.empty?
         hold!(issue, state, reasons)
@@ -237,6 +249,8 @@ class ReleasePromotion
       end
       problem, state = perform!(step, issue, state, facts)
       if problem.is_a?(Refusal)
+        # Play took it to production (only the record is unconfirmed), or a retirement refused it: the track is free.
+        beta_reserved.delete(version) if problem.status == :retired || problem.played
         @out.puts "#{state['version']} #{problem.played ? 'promoted, record not confirmed' : 'not promoted'}: #{problem.reason}"
         next Outcome.new(state["version"], step, problem.status, [problem.reason])
       end
@@ -244,8 +258,16 @@ class ReleasePromotion
         hold!(issue, state, [problem])
         next Outcome.new(state["version"], step, :held, [problem])
       end
+      if step == :beta
+        beta_reserved |= [version]
+      else
+        beta_reserved.delete(version)
+      end
       Outcome.new(state["version"], step, :done, [])
     rescue ReleaseStages::SaveRefused, ReleaseStages::MarkerConflict => e
+      # Only the beta record reaches this backstop, after Play accepted the beta promotion: the version holds the beta
+      # track for the rest of the run, whatever its marker now reads (review on #1622).
+      beta_reserved |= [version] if step == :beta
       # A backstop (#1622): every marker write in this block that can refuse or conflict has its own rescue with its
       # boundary's wording. One that does not must still not leave `run` and skip every later version.
       reason = "the release marker of #{state['version']} refused or lost a write (#{e.class.name.split('::').last}); " \
