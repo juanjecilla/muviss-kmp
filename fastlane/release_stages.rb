@@ -134,10 +134,24 @@ module ReleaseStages
 
   class MarkerConflict < StandardError; end
 
+  # A save whose own fresh read of the marker matched its `refuse` predicate (#1622): nothing was written. `fresh` is the
+  # marker that read found, so the caller can say why.
+  class SaveRefused < StandardError
+    attr_reader :fresh
+
+    def initialize(fresh)
+      @fresh = fresh
+      super("the marker refused this write; nothing was recorded")
+    end
+  end
+
   # Saves a writer's `state` as the issue's marker and keeps `state` and `issue["body"]` in step with what was
   # written, so the next save merges against it (see write_marker).
-  def save(github, issue, state)
-    written = write_marker(github, issue["number"], base: parse(issue["body"]), mine: state)
+  # `refuse`, when given, is asked about every fresh read before the write: a true answer raises SaveRefused and nothing
+  # is written. It closes the gap between a caller's own check and this save's read, not the one between the read and the
+  # PATCH (see write_marker).
+  def save(github, issue, state, refuse: nil)
+    written = write_marker(github, issue["number"], base: parse(issue["body"]), mine: state, refuse: refuse)
     # The caller keeps using `state` (a second save after the store call, say). Left as it was, it
     # lacks what another writer added before this one, and the next save would read that as this
     # writer removing it.
@@ -155,9 +169,11 @@ module ReleaseStages
   # and the read back cannot tell, because it shows this writer's state. The window is those two calls.
   # The REST API documents no precondition on an issue update, so only a lock would close it (#623's
   # follow-up, docs/EPICS.md). docs/RELEASING.md (staged releases) records the same window.
-  def write_marker(github, number, base:, mine:, attempts: 3)
+  def write_marker(github, number, base:, mine:, attempts: 3, refuse: nil)
     attempts.times do
       fresh = read_marker(github.issue_body(number), number)
+      raise SaveRefused, fresh if refuse&.call(fresh)
+
       merged = merge_marker(base, mine, fresh)
       github.update_issue(number, render(merged))
       readback = read_marker(github.issue_body(number), number)

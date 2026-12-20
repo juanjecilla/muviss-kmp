@@ -193,7 +193,16 @@ class ReleasePromotion
           end
           state = state.merge("merged_on" => @today.iso8601, "release_pr" => merged, "rc_tag" => state["rc_tag"] || safe("latest RC") { @git.latest_rc(state["version"]) })
           if @apply
-            persist(issue, state, "release/#{state['version']} was already merged into main (PR ##{merged}); retrying only the promotion to production.")
+            begin
+              # The save refuses on its own fresh read too: a retirement landing after the check above still gets no
+              # merge record, and the comment is never posted (#1622). The read-to-PATCH window stays (#647).
+              persist(issue, state, "release/#{state['version']} was already merged into main (PR ##{merged}); retrying only the promotion to production.",
+                      refuse: ->(fresh) { retired_marker?(fresh) })
+            rescue ReleaseStages::SaveRefused => e
+              reason = "#{state['version']} was retired in #{e.fresh['retired_in']}; #{REFUSAL_EFFECTS.fetch(:play)}"
+              @out.puts "#{state['version']} not promoted: #{reason}"
+              next Outcome.new(state["version"], :play_retry, :retired, [reason])
+            end
           end
           step = :play_retry
         end
@@ -944,8 +953,8 @@ class ReleasePromotion
     persist(issue, state, "Held, and will be retried next Sunday:\n\n#{line}")
   end
 
-  def persist(issue, state, comment)
-    ReleaseStages.save(@github, issue, state)
+  def persist(issue, state, comment, refuse: nil)
+    ReleaseStages.save(@github, issue, state, refuse: refuse)
     @github.comment(issue["number"], comment)
   end
 end

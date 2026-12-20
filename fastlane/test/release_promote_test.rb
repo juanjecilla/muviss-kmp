@@ -1109,9 +1109,10 @@ class ReleasePromotionTest < Minitest::Test
     assert_nil state["production_started_on"]
   end
 
-  # The retry still asks again right before Play: a retirement that lands during the reconciliation's own record (the
-  # second read of the marker) stops the promotion, and production_started_on is never written.
-  def test_a_retirement_landing_during_the_reconciliation_record_stops_play
+  # A retirement that lands after that check but before the reconciliation's save reads the marker (the save's own fresh
+  # read, the second read): the save refuses on what it read, so the retired issue gets no merge record and no comment,
+  # and Play is not asked (#1622).
+  def test_a_retirement_landing_during_the_reconciliation_record_writes_nothing_and_stops_play
     @github.issues.clear
     add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
@@ -1122,10 +1123,32 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :retired, outcome.status
     assert_equal :play_retry, outcome.step
     refute_match(/nothing was merged/, outcome.reasons.first)
+    assert_match(/retired in 1\.1\.1; promotion to production was refused/, outcome.reasons.first)
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
     assert_equal [], @play.calls
     state = state_of("1.1.0")
     assert_equal "done", state["stage"]
+    assert_nil state["merged_on"]
+    assert_nil state["release_pr"]
     assert_nil state["production_started_on"]
+  end
+
+  # The save's refusal is opt-in: without `refuse` a save writes as before, and a live marker is not refused.
+  def test_a_save_refuses_only_when_its_fresh_read_matches
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18")
+    issue = issue_for("1.1.0")
+    state = ReleaseStages.parse(issue["body"]).merge("merged_on" => "2026-10-25")
+    ReleaseStages.save(@github, issue, state, refuse: ->(fresh) { fresh["stage"] == "done" })
+    assert_equal "2026-10-25", state_of("1.1.0")["merged_on"]
+    retire_on_next_read("1.1.0", "1.1.1")
+    later = ReleaseStages.parse(issue["body"]).merge("release_pr" => 41)
+    error = assert_raises(ReleaseStages::SaveRefused) do
+      ReleaseStages.save(@github, issue, later, refuse: ->(fresh) { fresh["stage"] == "done" })
+    end
+    assert_equal "1.1.1", error.fresh["retired_in"]
+    assert_nil state_of("1.1.0")["release_pr"]
   end
 
   # The refusal right before Play follows this run's own merge, so its reason must not deny that merge (#1622).
