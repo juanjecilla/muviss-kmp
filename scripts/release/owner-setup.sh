@@ -124,10 +124,27 @@ approver_policies() {
   gh api "repos/$REPO/environments/$1/deployment-branch-policies?per_page=100" \
     --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(",")' 2>/dev/null
 }
+# The environment's mode as "protected_branches custom_branch_policies". The rules above are enforced only while custom
+# mode is on, so readiness needs "false true", the same rule rotate-approver-key.sh applies.
+approver_env_mode() {
+  gh api "repos/$REPO/environments/$1" \
+    --jq '"\(.deployment_branch_policy.protected_branches) \(.deployment_branch_policy.custom_branch_policies)"' 2>/dev/null
+}
+# The secret names of an environment, one per line. An environment missing from the repository's list is confirmed
+# absent and holds none (first install). Any failed read exits non-zero: an unreadable environment is not an empty one.
+approver_secret_names() {
+  local envs names
+  envs="$(gh api "repos/$REPO/environments?per_page=100" --jq '.environments[].name' 2>/dev/null)" || return 1
+  grep -qx "$1" <<<"$envs" || return 0
+  names="$(gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null)" || return 1
+  printf '%s\n' "$names"
+}
 approver_env_ready() {
-  [ "$(approver_policies "$1")" = "branch:develop" ] \
-    && gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_PRIVATE_KEY \
-    && gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID
+  local names
+  [ "$(approver_env_mode "$1")" = "false true" ] || return 1
+  [ "$(approver_policies "$1")" = "branch:develop" ] || return 1
+  names="$(approver_secret_names "$1")" || return 1
+  grep -qx APPROVER_APP_PRIVATE_KEY <<<"$names" && grep -qx APPROVER_APP_ID <<<"$names"
 }
 check_approver() {
   local env
@@ -151,13 +168,20 @@ do_approver() {
   # A stored APPROVER_APP_ID cannot be read back, so this run cannot tell the same App from a different one. Storing a
   # different App leaves the previous App's approvals standing (#1604), so that is refused unless --allow-different-app
   # is given. The same App is rotated instead (rotate-approver-key.sh).
-  local stored=""
+  local stored="" names
   for env in "${APPROVER_ENVS[@]}"; do
-    gh secret list --repo "$REPO" --env "$env" --json name --jq '.[].name' 2>/dev/null | grep -qx APPROVER_APP_ID && stored="$stored $env"
+    names="$(approver_secret_names "$env")" \
+      || { say "could not read the secret names of $env, so it cannot be told whether APPROVER_APP_ID is stored there."; say "Nothing was stored."; return 1; }
+    grep -qx APPROVER_APP_ID <<<"$names" && stored="$stored $env"
   done
   if [ -n "$stored" ] && [ "$ALLOW_DIFFERENT_APP" -ne 1 ]; then
     say "APPROVER_APP_ID is already stored in:$stored, and its value cannot be read back here."
-    say "The same App: rotate its key with scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>."
+    if [ "$(wc -w <<<"$stored")" -eq "${#APPROVER_ENVS[@]}" ]; then
+      say "The same App: rotate its key with scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>."
+    else
+      say "Stored in one environment only: the rotation refuses until both hold it. For the same App's current key,"
+      say "run the wizard with --allow-different-app to store it in the other environment as well."
+    fi
     say "A different App: run the wizard with --allow-different-app, then dismiss the previous App's approvals"
     say "on the open release and forward PRs by hand (docs/RELEASING.md, approver App)."
     say "Nothing was stored."

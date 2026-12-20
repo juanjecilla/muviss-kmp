@@ -1252,13 +1252,17 @@ if command -v openssl >/dev/null; then
   cat >"$ap/bin/gh" <<'STUB'
 #!/bin/bash
 # Stub gh for do_approver: names come from state/names.ENV, secret writes are recorded as state/set.ENV.NAME.
+# state/envs lists the environments that exist, state/mode is the environment's mode (default "false true"),
+# state/fail.ENV makes that environment's secret listing fail, state/fail.list makes the environments listing fail.
 S="$AP_STATE"; env=""; prev=""
 for a in "$@"; do case "$prev" in --env) env="$a" ;; esac; prev="$a"; done
 case "$*" in
-  *"secret list"*) cat "$S/names.$env" 2>/dev/null; exit 0 ;;
+  *"secret list"*) [ -e "$S/fail.$env" ] && exit 1; cat "$S/names.$env" 2>/dev/null; exit 0 ;;
   *"secret set"*) cat >"$S/set.$env.$3"; exit 0 ;;
   *"deployment-branch-policies"*) echo "branch:develop"; exit 0 ;;
-  *"environments/"*) cat >/dev/null; exit 0 ;;
+  *"/environments?"*) [ -e "$S/fail.list" ] && exit 1; cat "$S/envs" 2>/dev/null; exit 0 ;;
+  *"-X PUT"*) cat >/dev/null; exit 0 ;;
+  *"environments/"*) cat "$S/mode" 2>/dev/null || echo "false true"; exit 0 ;;
 esac
 exit 0
 STUB
@@ -1267,6 +1271,9 @@ STUB
     echo 'REPO=muviss/app'
     echo 'APPROVER_ENVS=(back-merge release-approval)'
     sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'wait_enter() { read -r a || true; return 0; }'
@@ -1274,6 +1281,15 @@ STUB
     echo 'ALLOW_DIFFERENT_APP="$1"'
     echo 'do_approver; echo "exit=$?"'
   } >"$ap/harness.sh"
+  {
+    echo 'REPO=muviss/app'
+    echo 'APPROVER_ENVS=(back-merge release-approval)'
+    sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'approver_env_ready "$1"; echo "ready=$?"'
+  } >"$ap/ready.sh"
   run_approver() { # $1 = allow flag (0 or 1)
     rm -f "$ap/state"/set.* ; (PATH="$ap/bin:$PATH" AP_STATE="$ap/state" bash "$ap/harness.sh" "$1" 2>&1 <<INPUT
 
@@ -1282,8 +1298,19 @@ $ap/key.pem
 INPUT
 )
   }
+  run_ready() { # $1 = environment
+    (PATH="$ap/bin:$PATH" AP_STATE="$ap/state" bash "$ap/ready.sh" "$1" 2>&1)
+  }
   printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.back-merge"
   printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.release-approval"
+  printf 'back-merge\nrelease-approval\n' >"$ap/state/envs"
+  # readiness: the mode is part of it, as in rotate-approver-key.sh
+  expect_eq "an environment in custom-policy mode with both names is ready" "$(run_ready release-approval | grep -c 'ready=0')" "1"
+  echo "true false" >"$ap/state/mode"
+  expect_eq "an environment whose policy mode is not custom-only is not ready" "$(run_ready release-approval | grep -c 'ready=1')" "1"
+  echo "false false" >"$ap/state/mode"
+  expect_eq "an environment with custom policies off is not ready even with protected branches off" "$(run_ready release-approval | grep -c 'ready=1')" "1"
+  rm -f "$ap/state/mode"
   out="$(run_approver 0)"
   expect_eq "a repair over a stored App ID is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and it names the environments that hold it" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
@@ -1292,9 +1319,31 @@ INPUT
   out="$(run_approver 1)"
   expect_eq "with --allow-different-app the repair is stored" "$(grep -c 'exit=0' <<<"$out")" "1"
   expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
-  rm -f "$ap/state"/names.*
+  # a partial store: only back-merge holds the ID, so the rotation refuses and the recovery names the same-App path
+  rm -f "$ap/state/names.release-approval"
   out="$(run_approver 0)"
-  expect_eq "a first install with no stored ID is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "a partial store is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the recovery names the same-App path for the other environment" "$(grep -c 'store it in the other environment as well' <<<"$out")" "1"
+  expect_eq "and it does not send a one-environment store to the rotation" "$(grep -c 'rotate its key with' <<<"$out")" "0"
+  expect_eq "and nothing is written in the partial case either" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.release-approval"
+  # a failed listing is never read as an absent ID (#1604 review)
+  touch "$ap/state/fail.release-approval"
+  out="$(run_approver 1)"
+  expect_eq "an unreadable environment refuses the repair even with the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and it says the secret names could not be read" "$(grep -c 'could not read the secret names of release-approval' <<<"$out")" "1"
+  expect_eq "and nothing is written when a listing failed" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  rm -f "$ap/state/fail.release-approval"
+  touch "$ap/state/fail.list"
+  out="$(run_approver 0)"
+  expect_eq "a failed environments listing refuses the repair" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and nothing is written when the environments listing failed" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  rm -f "$ap/state/fail.list"
+  # a first install: the environments do not exist yet, so nothing is stored and the wizard proceeds
+  rm -f "$ap/state"/names.* "$ap/state/envs"
+  out="$(run_approver 0)"
+  expect_eq "a first install with no environments is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
   rm -rf "$ap"
 fi
 
