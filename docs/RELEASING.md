@@ -810,8 +810,8 @@ keeps the strict rule: the owner or CodeRabbit, with no other approver.
 The judge also reads the PR's state at the final read: a PR that is closed or a draft by then is not approved, whatever its
 SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). A draft is never judged, so on an open draft
 that read first runs the clean dismissal, whatever moved: an approval for an older head or an older base goes, and one that
-matches the live target stays. The listing includes open drafts for the same reason: a release, hotfix, back-merge or forward
-head that is a draft gets that clean dismissal and nothing else (no ownership read, judgement or approval), so a run for its
+matches the live target stays. The listing includes open drafts for the same reason: a release, hotfix, back-merge, forward or
+sync head that is a draft gets that clean dismissal and nothing else (no ownership read, judgement or approval), so a run for its
 head (a push, or a rerun of its checks) withdraws an approval it no longer stands behind (#1636). A closed PR is left alone.
 The judged branch name is passed to the dismissal, so a refusal for one branch never dismisses an approval that stands for
 another branch at the same commit.

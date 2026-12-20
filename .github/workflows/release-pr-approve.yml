@@ -129,7 +129,7 @@ jobs:
             # not this rule's.
             if [ "$draft" != false ]; then
               case "$ref" in
-                release/*|hotfix/*|back-merge/*|forward/pr-*)
+                release/*|hotfix/*|back-merge/*|forward/pr-*|sync/main-into-release-*)
                   dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
                   echo "- #$number (\`$ref\` into \`$base\`): a draft, not judged; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY" ;;
               esac

@@ -3143,6 +3143,17 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert branch < text.index("release_approval.rb owned"), "drafts leave before the ownership read and the judgement"
   end
 
+  # Every head the judge accepts when it is ready gets the clean dismissal when it is a draft, a sync PR included: otherwise a
+  # sync draft listed by a run for its head keeps an approval its live target does not stand behind (#1636).
+  def test_every_judged_head_is_cleaned_up_as_a_draft
+    text = step_run
+    draft_arm = text[/case "\$ref" in\n\s*([^\n)]+)\)/, 1] or flunk "no draft arm"
+    judged_arm = text[/case "\$base:\$ref" in\n\s*([^\n)]+)\)/, 1] or flunk "no judged arm"
+    judged = judged_arm.split("|").map { |pattern| pattern.split(":", 2).last }.uniq
+    assert_includes judged, "sync/main-into-release-*"
+    assert_empty judged - draft_arm.split("|"), "a judged head that is a draft must get the clean dismissal"
+  end
+
   # The full argument lists: the base branch AND the base commit (a shortened call exits 2 before judging, and nothing says so).
   def test_the_judge_is_given_the_base_the_listing_read
     assert_includes step_run, %(release_approval.rb check "$number" "$HEAD_SHA" "$base" "$base_sha" 2> refusals.txt)
