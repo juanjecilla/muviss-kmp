@@ -121,8 +121,9 @@ APPROVER_ENVS=(back-merge release-approval)
 # develop does not admit a branch run, and any other rule would let the approver's
 # key be read from a branch the workflow never reviewed.
 approver_policies() {
-  gh api "repos/$REPO/environments/$1/deployment-branch-policies?per_page=100" \
-    --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(",")' 2>/dev/null
+  # Every page, one rule per line, joined: a rule on page two must not be missed.
+  gh api --paginate "repos/$REPO/environments/$1/deployment-branch-policies?per_page=100" \
+    --jq '.branch_policies[] | "\(.type):\(.name)"' 2>/dev/null | paste -sd, -
 }
 # The environment's mode as "protected_branches custom_branch_policies". The rules above are enforced only while custom
 # mode is on, so readiness needs "false true", the same rule rotate-approver-key.sh applies.
@@ -134,7 +135,7 @@ approver_env_mode() {
 # absent and holds none (first install). Any failed read exits non-zero: an unreadable environment is not an empty one.
 approver_secret_names() {
   local envs names
-  envs="$(gh api "repos/$REPO/environments?per_page=100" --jq '.environments[].name' 2>/dev/null)" || return 1
+  envs="$(gh api --paginate "repos/$REPO/environments?per_page=100" --jq '.environments[].name' 2>/dev/null)" || return 1
   grep -qx "$1" <<<"$envs" || return 0
   names="$(gh secret list --repo "$REPO" --env "$1" --json name --jq '.[].name' 2>/dev/null)" || return 1
   printf '%s\n' "$names"
@@ -168,19 +169,23 @@ do_approver() {
   # A stored APPROVER_APP_ID cannot be read back, so this run cannot tell the same App from a different one. Storing a
   # different App leaves the previous App's approvals standing (#1604), so that is refused unless --allow-different-app
   # is given. The same App is rotated instead (rotate-approver-key.sh).
-  local stored="" names
+  local stored="" names env complete=0
   for env in "${APPROVER_ENVS[@]}"; do
     names="$(approver_secret_names "$env")" \
       || { say "could not read the secret names of $env, so it cannot be told whether APPROVER_APP_ID is stored there."; say "Nothing was stored."; return 1; }
     grep -qx APPROVER_APP_ID <<<"$names" && stored="$stored $env"
+    # The rotation needs both names in every environment (assert_env_ready), so it is recommended only then.
+    if grep -qx APPROVER_APP_ID <<<"$names" && grep -qx APPROVER_APP_PRIVATE_KEY <<<"$names"; then
+      complete=$((complete + 1))
+    fi
   done
   if [ -n "$stored" ] && [ "$ALLOW_DIFFERENT_APP" -ne 1 ]; then
     say "APPROVER_APP_ID is already stored in:$stored, and its value cannot be read back here."
-    if [ "$(wc -w <<<"$stored")" -eq "${#APPROVER_ENVS[@]}" ]; then
+    if [ "$complete" -eq "${#APPROVER_ENVS[@]}" ]; then
       say "The same App: rotate its key with scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>."
     else
-      say "Stored in one environment only: the rotation refuses until both hold it. For the same App's current key,"
-      say "run the wizard with --allow-different-app to store it in the other environment as well."
+      say "The rotation refuses until every environment holds both names. For the same App's current key, run the"
+      say "wizard with --allow-different-app, which stores both secrets in each environment."
     fi
     say "A different App: run the wizard with --allow-different-app, then dismiss the previous App's approvals"
     say "on the open release and forward PRs by hand (docs/RELEASING.md, approver App)."
@@ -189,6 +194,19 @@ do_approver() {
   fi
   openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
     || { say "the .pem does not parse as an unencrypted RSA private key; nothing was stored"; return 1; }
+  # Refuse extra deployment rules before any environment is changed: the mode write below would otherwise
+  # leave the environment in custom mode with the extra rule still present.
+  local policies prior name
+  for env in "${APPROVER_ENVS[@]}"; do
+    policies="$(approver_policies "$env")" \
+      || { say "could not read the deployment rules of $env; nothing was changed and the approver's key was not stored."; return 1; }
+    if [ -n "$policies" ] && [ "$policies" != "branch:develop" ]; then
+      say "The $env environment allows more than the develop branch: $policies"
+      say "Remove the other deployment rules on the environment, then run the wizard again."
+      say "Nothing was changed, and the approver's key was not stored."
+      return 1
+    fi
+  done
   for env in "${APPROVER_ENVS[@]}"; do
     say "Its key goes into the '$env' environment, which only develop may use."
     printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
@@ -207,16 +225,22 @@ do_approver() {
       return 1
     fi
   done
-  # Both writes must succeed for an environment. On a failure, what was written
-  # there is removed, so the next run finds the step not done and stores both again.
+  # Both writes must succeed for an environment. On a failure, only the secrets this attempt created are removed, so the
+  # next run finds the step not done. A secret that was already stored is never deleted: a write that succeeded may
+  # have replaced it, and its previous value cannot be read back.
   for env in "${APPROVER_ENVS[@]}"; do
+    prior="$(approver_secret_names "$env")" \
+      || { say "could not read the secret names of $env; nothing more was stored. Run the wizard again."; return 1; }
     if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
       && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null; then
       continue
     fi
-    say "Storing the approver's secrets in $env failed; removing what was written there. Run the wizard again."
-    gh secret delete APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
-    gh secret delete APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+    say "Storing the approver's secrets in $env failed."
+    for name in APPROVER_APP_ID APPROVER_APP_PRIVATE_KEY; do
+      grep -qx "$name" <<<"$prior" || gh secret delete "$name" --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+    done
+    say "Secrets already stored in $env were left in place and may have been replaced. Run the wizard again; if it"
+    say "refuses because APPROVER_APP_ID is still stored, run it with --allow-different-app and the same App's current .pem."
     return 1
   done
   say "Delete the .pem from your downloads once it is in a password manager."

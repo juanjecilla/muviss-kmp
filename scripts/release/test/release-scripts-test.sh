@@ -1254,22 +1254,25 @@ if command -v openssl >/dev/null; then
 # Stub gh for do_approver: names come from state/names.ENV, secret writes are recorded as state/set.ENV.NAME.
 # state/envs lists the environments that exist, state/mode is the environment's mode (default "false true"),
 # state/fail.ENV makes that environment's secret listing fail, state/fail.list makes the environments listing fail.
+# state/failset.ENV.NAME makes that secret write fail; state/policies holds the rules (default branch:develop).
+# Deletes are recorded in state/deleted, mode writes in state/put.log, the environments listing's arguments in state/listargs.
 S="$AP_STATE"; env=""; prev=""
 for a in "$@"; do case "$prev" in --env) env="$a" ;; esac; prev="$a"; done
 case "$*" in
   *"secret list"*) [ -e "$S/fail.$env" ] && exit 1; cat "$S/names.$env" 2>/dev/null; exit 0 ;;
-  *"secret set"*) cat >"$S/set.$env.$3"; exit 0 ;;
-  *"deployment-branch-policies"*) echo "branch:develop"; exit 0 ;;
-  *"/environments?"*) [ -e "$S/fail.list" ] && exit 1; cat "$S/envs" 2>/dev/null; exit 0 ;;
-  *"-X PUT"*) cat >/dev/null; exit 0 ;;
+  *"secret set"*) if [ -e "$S/failset.$env.$3" ]; then cat >/dev/null; exit 1; fi; cat >"$S/set.$env.$3"; exit 0 ;;
+  *"secret delete"*) echo "$env $3" >>"$S/deleted"; exit 0 ;;
+  *"deployment-branch-policies"*) cat "$S/policies" 2>/dev/null || echo "branch:develop"; exit 0 ;;
+  *"/environments?"*) echo "$*" >>"$S/listargs"; [ -e "$S/fail.list" ] && exit 1; cat "$S/envs" 2>/dev/null; exit 0 ;;
+  *"-X PUT"*) echo put >>"$S/put.log"; cat >/dev/null; exit 0 ;;
   *"environments/"*) cat "$S/mode" 2>/dev/null || echo "false true"; exit 0 ;;
 esac
 exit 0
 STUB
-  chmod +x "$ap/bin/gh"
+  must chmod +x "$ap/bin/gh"
   {
     echo 'REPO=muviss/app'
-    echo 'APPROVER_ENVS=(back-merge release-approval)'
+    echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
     sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
@@ -1283,7 +1286,7 @@ STUB
   } >"$ap/harness.sh"
   {
     echo 'REPO=muviss/app'
-    echo 'APPROVER_ENVS=(back-merge release-approval)'
+    echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
     sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
@@ -1323,9 +1326,15 @@ INPUT
   rm -f "$ap/state/names.release-approval"
   out="$(run_approver 0)"
   expect_eq "a partial store is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
-  expect_eq "and the recovery names the same-App path for the other environment" "$(grep -c 'store it in the other environment as well' <<<"$out")" "1"
+  expect_eq "and the recovery names the same-App path for the other environment" "$(grep -c 'stores both secrets in each environment' <<<"$out")" "1"
   expect_eq "and it does not send a one-environment store to the rotation" "$(grep -c 'rotate its key with' <<<"$out")" "0"
   expect_eq "and nothing is written in the partial case either" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  # both environments hold the ID but release-approval lacks the key: the rotation would refuse, so it is not recommended
+  printf 'APPROVER_APP_ID\n' >"$ap/state/names.release-approval"
+  out="$(run_approver 0)"
+  expect_eq "an ID without its key in one environment is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the rotation is not recommended for it" "$(grep -c 'rotate its key with' <<<"$out")" "0"
+  expect_eq "and the same-App repair is named" "$(grep -c 'stores both secrets in each environment' <<<"$out")" "1"
   printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.release-approval"
   # a failed listing is never read as an absent ID (#1604 review)
   touch "$ap/state/fail.release-approval"
@@ -1339,8 +1348,35 @@ INPUT
   expect_eq "a failed environments listing refuses the repair" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and nothing is written when the environments listing failed" "$(ls "$ap/state" | grep -c '^set\.')" "0"
   rm -f "$ap/state/fail.list"
+  # the environments listing pages through every environment (#1574 round 2)
+  rm -f "$ap/state/listargs"
+  run_approver 0 >/dev/null
+  expect_eq "the environments listing pages through every environment" "$(grep -q -- --paginate "$ap/state/listargs" && echo yes)" "yes"
+  # a repair whose write fails must not delete a secret that was already stored (#1574 round 2)
+  rm -f "$ap/state/deleted" "$ap/state"/set.*
+  touch "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  out="$(run_approver 1)"
+  expect_eq "a failed write over stored secrets refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the stored back-merge secrets are not deleted" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge ')" "0"
+  expect_eq "and the rerun advice names the same-App repair" "$(grep -c 'run it with --allow-different-app and the same App' <<<"$out")" "1"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID"
   # a first install: the environments do not exist yet, so nothing is stored and the wizard proceeds
   rm -f "$ap/state"/names.* "$ap/state/envs"
+  # extra deployment rules are refused before the environment's mode is changed (#1574 round 2)
+  rm -f "$ap/state/put.log" "$ap/state/deleted"
+  echo "branch:develop,tag:v*" >"$ap/state/policies"
+  out="$(run_approver 0)"
+  expect_eq "extra deployment rules refuse the repair" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and no environment mode is changed" "$(cat "$ap/state/put.log" 2>/dev/null | grep -c put)" "0"
+  expect_eq "and nothing is written" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  rm -f "$ap/state/policies"
+  # a first install whose write fails removes only what this attempt created
+  rm -f "$ap/state/deleted"
+  touch "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
+  out="$(run_approver 0)"
+  expect_eq "a failed first write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the secrets it created are removed" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP')" "2"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
   out="$(run_approver 0)"
   expect_eq "a first install with no environments is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
   expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
@@ -2119,7 +2155,7 @@ case "$*" in
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 STUB
-chmod +x "$rk/bin/gh"
+must chmod +x "$rk/bin/gh"
 # curl answers only GET /app with a Bearer header whose token has three parts. The JWT arrives on stdin as a config
 # line, and the stub records its argument list (never the token) so a test can show the token is not an argument.
 cat >"$rk/bin/curl" <<'STUB'
@@ -2136,8 +2172,7 @@ if [ -n "${RK_APP_FAIL:-}" ] || [ "$scheme" != "Bearer" ] || [ "$(awk -F. '{prin
 fi
 echo '{"slug":"muviss-approver","id":42}'
 STUB
-chmod +x "$rk/bin/curl"
-O
+must chmod +x "$rk/bin/curl"
 ROT="$SCRIPTS/rotate-approver-key.sh"
 run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" "$ROT" "$@") ; }
 reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.* "$rk/state"/mode.*; }
