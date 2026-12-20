@@ -1878,6 +1878,73 @@ class ReleaseApprovalTest < Minitest::Test
     ])
   end
 
+  # The sync judge through Cli#check, its recomputation stubbed: VERDICT is its reason (nil accepts the merge, :raise is a
+  # failed fetch), CHECKS the head's conclusion (:missing for a failed read), FIRST and FINAL the mergeability on the first
+  # and the final read of the PR. Returns the verdict (as verdict_of names it) and the API paths read.
+  def sync_check(verdict: nil, checks: "success", first: true, final: true, draft: false)
+    pr = { "head" => { "sha" => HEAD, "ref" => "sync/main-into-release-1.9.0" },
+           "base" => { "ref" => "release/1.9.0", "sha" => BASE_SHA }, "user" => { "login" => "#{APP}[bot]" },
+           "draft" => draft, "merged_at" => nil }
+    check_read = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
+    answers = {}
+    answers[check_read] = [{ "check_runs" => GREEN.map { |c| c.transform_keys(&:to_s).merge("conclusion" => checks) } }] unless checks == :missing
+    gh = FakeGh.new(answers)
+    reads = []
+    pr_reads = 0
+    runner = lambda do |args|
+      reads << args.last
+      if args.last == "repos/#{REPO}/pulls/1600"
+        pr_reads += 1
+        return JSON.generate(pr.merge("mergeable" => pr_reads > 1 ? final : first))
+      end
+      gh.call(args)
+    end
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: runner)
+    cli.define_singleton_method(:sync_verdict) do |_commit, _base|
+      raise "the sync commit could not be fetched" if verdict == :raise
+
+      verdict
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    ok = nil
+    begin
+      capture_io { ok = cli.check("1600", HEAD) }
+      got = { true => :approvable, false => :refused }.fetch(ok, ok)
+    rescue StandardError
+      got = :unjudged
+    end
+    [got, reads]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  # Every row runs and the failures are reported together. A pending mergeability is never a reason to skip the
+  # recomputation or the checks: Cli#check approves it once the final read says the PR merges cleanly.
+  def test_the_sync_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
+    disagrees = "the merge's tree is not the sync merge of these heads"
+    rows = [
+      ["a genuine sync, mergeability known", {}, :approvable],
+      ["a genuine sync, mergeability resolved on the final read", { first: nil }, :approvable],
+      ["a genuine sync, mergeability still pending", { first: nil, final: nil }, :pending],
+      ["a red build and a recomputation that disagrees, mergeability resolved late",
+       { verdict: disagrees, checks: "failure", first: nil }, :refused],
+      ["a recomputation that disagrees, mergeability resolved late", { verdict: disagrees, first: nil }, :refused],
+      ["a red build, mergeability resolved late", { checks: "failure", first: nil }, :refused],
+      ["a failed recomputation, mergeability pending", { verdict: :raise, first: nil }, :unjudged],
+      ["a failed recomputation of a draft", { verdict: :raise, draft: true }, :refused],
+      ["a failed recomputation of a conflicting sync", { verdict: :raise, first: false }, :refused],
+      ["unreadable checks, the recomputation disagreeing", { verdict: disagrees, checks: :missing }, :refused],
+      ["unreadable checks, the recomputation accepting", { checks: :missing, first: nil }, :unjudged],
+    ]
+    failures = rows.filter_map do |what, args, expected|
+      got, = sync_check(**args)
+      "#{what}: #{got}, not #{expected}" unless got == expected
+    end
+    _, reads = sync_check(verdict: disagrees)
+    failures << "the checks were read after the recomputation refused" if reads.any? { |r| r.include?("/check-runs") }
+    assert_empty failures
+  end
+
   BINARY_PATCH = "diff --git a/app/icon.png b/app/icon.png\nindex 1111111..2222222 100644\nBinary files a/app/icon.png and b/app/icon.png differ\n".freeze
 
   def test_the_forward_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
