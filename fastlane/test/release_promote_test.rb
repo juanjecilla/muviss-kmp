@@ -1887,6 +1887,42 @@ class ReleasePromotionTest < Minitest::Test
     refute promotion.retired?("1.1.0")
   end
 
+  # A conflicting marker that lands during the reconciliation save's fresh read is refused there too, not only a
+  # retirement (#1622): no merge record, no comment, and Play is not asked. The reason names the conflict.
+  def reconciliation_refused_by(rewrite)
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @git.heads.delete("1.1.0")
+    @github.merged_prs["1.1.0"] = 41
+    @github.foreign_write = lambda do |_github|
+      issue = issue_for("1.1.0")
+      issue["body"] = ReleaseStages.render(rewrite.call(ReleaseStages.parse(issue["body"])))
+    end
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    refute_includes @github.calls.map(&:first), :update_issue
+    refute_includes @github.calls.map(&:first), :comment
+    assert_equal [], @play.calls
+    [outcome, state_of("1.1.0")]
+  end
+
+  def test_a_fresh_marker_naming_another_version_refuses_the_reconciliation_save
+    outcome, state = reconciliation_refused_by(->(s) { s.merge("version" => "9.9.9") })
+    assert_equal :held, outcome.status
+    assert_equal :play_retry, outcome.step
+    assert_match(/names 9\.9\.9; promotion to production was refused/, outcome.reasons.first)
+    assert_nil state["merged_on"]
+    assert_nil state["release_pr"]
+  end
+
+  def test_a_fresh_done_marker_without_retirement_refuses_the_reconciliation_save
+    outcome, state = reconciliation_refused_by(->(s) { s.merge("stage" => "done", "completed_on" => "2026-10-24") })
+    assert_equal :held, outcome.status
+    assert_match(/is done without a retirement; promotion to production was refused/, outcome.reasons.first)
+    assert_nil state["merged_on"]
+    assert_nil state["release_pr"]
+  end
+
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
   def test_retire_refuses_when_testflight_cannot_be_read
     @github.issues.clear

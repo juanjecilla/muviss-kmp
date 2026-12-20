@@ -197,11 +197,13 @@ class ReleasePromotion
               # The save refuses on its own fresh read too: a retirement landing after the check above still gets no
               # merge record, and the comment is never posted (#1622). The read-to-PATCH window stays (#647).
               persist(issue, state, "release/#{state['version']} was already merged into main (PR ##{merged}); retrying only the promotion to production.",
-                      refuse: ->(fresh) { retired_marker?(fresh) })
+                      refuse: ->(fresh) { marker_conflict(fresh, state["version"]) })
             rescue ReleaseStages::SaveRefused => e
-              reason = "#{state['version']} was retired in #{e.fresh['retired_in']}; #{REFUSAL_EFFECTS.fetch(:play)}"
+              # The refuse predicate is `marker_conflict`, so the fresh marker has a conflict; it says which (#1622).
+              conflict = marker_conflict(e.fresh, state["version"])
+              reason = "#{conflict_reason(conflict, state['version'], e.fresh)}; #{REFUSAL_EFFECTS.fetch(:play)}"
               @out.puts "#{state['version']} not promoted: #{reason}"
-              next Outcome.new(state["version"], :play_retry, :retired, [reason])
+              next Outcome.new(state["version"], :play_retry, conflict == :retired ? :retired : :held, [reason])
             rescue ReleaseStages::MarkerConflict => e
               # The marker became unreadable, or kept changing, between the check above and the save: held, and the next
               # run retries the reconciliation. Without this the raise left `run` and skipped every later version. The
@@ -436,18 +438,38 @@ class ReleasePromotion
     issue, state = find(version)
     return false unless issue
     raise "#{version}'s release marker cannot be read; nothing is promoted" unless state
-    raise "#{version}'s release marker names #{state['version']}; nothing is promoted" if names_another_version?(state, version)
+
+    conflict = marker_conflict(state, version)
+    raise "#{conflict_reason(conflict, version, state)}; nothing is promoted" if conflict == :another_version
 
     retired_marker?(state)
   end
 
-  # A marker filed under one version's title but naming another is a hand edit: neither gate reads it as retired.
-  def names_another_version?(state, version)
-    state["version"] != version
-  end
-
   def retired_marker?(state)
     state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
+  end
+
+  # The one marker-shape check every gate uses, the write gates and `retired?` alike (#1622). `version` is the version
+  # the caller acts on. Returns nil when the marker may be written or promoted, else the conflict:
+  #   :retired                 a retirement is recorded on it
+  #   :another_version         it sits under this version's title but names another version (a hand edit)
+  #   :done_without_retirement a done marker no retirement ended; completion and supersede write this shape too
+  # A stage behind what a writer saw is not a conflict here: merge_marker keeps the further stage of two writes.
+  def marker_conflict(state, version)
+    return :retired if retired_marker?(state)
+    return :another_version if state["version"] != version
+    return :done_without_retirement if state["stage"] == ReleaseStages::DONE && state["retired_in"].nil?
+
+    nil
+  end
+
+  # What a conflict says about the marker, without the boundary's effect (`REFUSAL_EFFECTS`).
+  def conflict_reason(conflict, version, state)
+    case conflict
+    when :retired then "#{version} was retired in #{state['retired_in']}"
+    when :another_version then "the release marker of #{version} names #{state['version']}"
+    else "the release marker of #{version} is done without a retirement"
+    end
   end
 
   # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
@@ -927,15 +949,11 @@ class ReleasePromotion
       return Refusal.new(:held, "#{failure("re-read the release marker of #{version}", e)}; #{effect}")
     end
     return Refusal.new(:held, "the release marker of #{version} cannot be read again; #{effect}") unless state
-    return Refusal.new(:held, "the release marker of #{version} names #{state['version']}; #{effect}") if names_another_version?(state, version)
-    # Only a live version (internal or beta) reaches this gate, so a done marker that is not retired is a conflict.
-    # `retired?` does not share this check: completion and supersede also write done without retired_in.
-    if state["stage"] == ReleaseStages::DONE && state["retired_in"].nil?
-      return Refusal.new(:held, "the release marker of #{version} is done without a retirement; #{effect}")
-    end
-    return Refusal.new(:retired, "#{version} was retired in #{state['retired_in']}; #{effect}") if retired_marker?(state)
 
-    nil
+    conflict = marker_conflict(state, version)
+    return nil unless conflict
+
+    Refusal.new(conflict == :retired ? :retired : :held, "#{conflict_reason(conflict, version, state)}; #{effect}")
   end
 
   # Runs one side effect. A failure becomes the hold's reason, without the
