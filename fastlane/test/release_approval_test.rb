@@ -1656,12 +1656,13 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   # Runs a table: each row is [what, answers, diffs, the read that fails, the expected verdict]. The read is removed from
-  # the answers (a JSON read) or the diffs (a diff read), which makes FakeGh raise as a failed gh call does.
+  # the answers (a JSON read) or the diffs (a diff read), which makes FakeGh raise as a failed gh call does. A read given as
+  # [:diff, path] is the diff read of a path whose JSON read stays. Every row runs, and the failures are reported together.
   def assert_read_order(number, rows, approver: nil)
     failures = rows.filter_map do |what, answers, diffs, read, expected|
       answers = answers.dup
       diffs = diffs.dup
-      removed = answers.delete(read) || diffs.delete(read)
+      removed = read.is_a?(Array) ? diffs.delete(read.last) : (answers.delete(read) || diffs.delete(read))
       next "#{what}: the read #{read} is not in the fixture" unless removed
 
       got = verdict_of(number, answers, diffs, approver: approver)
@@ -1764,6 +1765,12 @@ class ReleaseApprovalTest < Minitest::Test
     unapproved = forward_answers(reviews: [])
     red = approved.merge(checks => [{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => "failure" }] }])
     binary = diffs.merge(original_diff => BINARY_PATCH)
+    # A forward into a release branch whose original renames another version's notes into it: refused on the original's
+    # patch alone.
+    to_release = approved.merge(pr_read => forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" },
+                                                                 "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA }))
+    cross = diffs.merge(original_diff => ORIGINAL_PATCH + CROSS_RENAME)
+    assert_equal :refused, verdict_of("1535", to_release, cross)
     assert_read_order("1535", [
       ["the comparison of a conflicting forward", conflict, diffs, compare, :refused],
       ["the comparison of a draft forward", draft, diffs, compare, :refused],
@@ -1778,15 +1785,10 @@ class ReleaseApprovalTest < Minitest::Test
       ["the original's merge, with green checks", approved, diffs, merge, :unjudged],
       ["the original's diff, with a red check", red, diffs, original_diff, :refused],
       ["the original's diff, with green checks", approved, diffs, original_diff, :unjudged],
+      ["the forward's diff, the original's change binary", approved, binary, [:diff, forward_diff], :refused],
+      ["the forward's diff, the original renaming notes across versions", to_release, cross, [:diff, forward_diff], :refused],
+      ["the forward's diff, the original's change comparable", approved, diffs, [:diff, forward_diff], :unjudged],
     ])
-    # The forward's diff is a diff read of the comparison's path: removed from the diffs only.
-    rows = [["the forward's diff, the original's change binary", approved, binary, :refused],
-            ["the forward's diff, the original's change comparable", approved, diffs, :unjudged]]
-    failures = rows.filter_map do |what, a, d, expected|
-      got = verdict_of("1535", a, d.reject { |path, _| path == forward_diff })
-      "#{what}: #{got}, not #{expected}" unless got == expected
-    end
-    assert_empty failures
   end
 end
 
