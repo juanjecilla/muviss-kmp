@@ -143,7 +143,9 @@ class ReleasePromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
   # A production write the fresh marker read refused (#1606): status is :retired, or :held when the marker cannot be
   # read. Nothing is written to the issue for either: a retired one is closed, and an unreadable one cannot take a hold.
-  Refusal = Struct.new(:status, :reason)
+  # `played` is true when Play had already taken the promotion and only its record was refused (#1622): the run's log
+  # line must not then say the version was not promoted.
+  Refusal = Struct.new(:status, :reason, :played)
 
   # Commands whose stdout a workflow captures into a variable (`$(ruby ...)`) and writes to GITHUB_OUTPUT or a gate. Their
   # stdout is the answer alone: every diagnostic goes to stderr. A diagnostic on stdout (a warning about a malformed
@@ -235,7 +237,7 @@ class ReleasePromotion
       end
       problem, state = perform!(step, issue, state, facts)
       if problem.is_a?(Refusal)
-        @out.puts "#{state['version']} not promoted: #{problem.reason}"
+        @out.puts "#{state['version']} #{problem.played ? 'promoted, not recorded' : 'not promoted'}: #{problem.reason}"
         next Outcome.new(state["version"], step, problem.status, [problem.reason])
       end
       if problem
@@ -248,7 +250,8 @@ class ReleasePromotion
       # boundary's wording. One that does not must still not leave `run` and skip every later version.
       reason = "the release marker of #{state['version']} refused or lost a write (#{e.class.name.split('::').last}); " \
                "the step stopped there and is retried next run"
-      @out.puts "#{state['version']} not promoted: #{reason}"
+      # Neutral wording: this can fire after a Play call (the beta record, #1644), so it must not say "not promoted".
+      @out.puts "#{state['version']} stopped: #{reason}"
       Outcome.new(state["version"], step, :held, [reason])
     end.compact
   end
@@ -945,7 +948,7 @@ class ReleasePromotion
     # Play has the promotion by now. A conflict landing after the check above still gets no record and no comment
     # (#1622), and the reason says Play took it, so the owner can act on a retired version in production.
     refusal = record!(issue, state, "Promoted #{rc} (versionCode #{facts[:rc_code]}) from beta to production at 20%. The daily ramp takes it to 100%.",
-                      what: "the production promotion of #{state['version']}", effect: RECORD_AFTER_PLAY)
+                      what: "the production promotion of #{state['version']}", effect: RECORD_AFTER_PLAY, played: true)
     return [refusal, state] if refusal
 
     [nil, state]
@@ -976,15 +979,15 @@ class ReleasePromotion
   # Saves a step's record with that predicate. nil when it was written; else the Refusal, whose reason names the conflict
   # (or the MarkerConflict) and then `effect`. A MarkerConflict reason does not claim nothing was written: a write that
   # kept changing may have landed before the raise.
-  def record!(issue, state, comment, what:, effect:)
+  def record!(issue, state, comment, what:, effect:, played: false)
     version = state["version"]
     persist(issue, state, comment, refuse: conflict_refusal(version))
     nil
   rescue ReleaseStages::SaveRefused => e
     conflict = marker_conflict(e.fresh, version)
-    Refusal.new(conflict == :retired ? :retired : :held, "#{conflict_reason(conflict, version, e.fresh)}; #{effect}")
+    Refusal.new(conflict == :retired ? :retired : :held, "#{conflict_reason(conflict, version, e.fresh)}; #{effect}", played)
   rescue ReleaseStages::MarkerConflict => e
-    Refusal.new(:held, "#{what} could not be recorded on its release marker (#{e.class.name.split('::').last}); #{effect}")
+    Refusal.new(:held, "#{what} could not be recorded on its release marker (#{e.class.name.split('::').last}); #{effect}", played)
   end
 
   def retirement_refusal(issue, version, before:)

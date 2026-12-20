@@ -2007,6 +2007,8 @@ class ReleasePromotionTest < Minitest::Test
     comments = github.calls.select { |c| c.first == :comment }.map(&:last)
     assert_equal 1, comments.size, "only the merge record's comment"
     refute(comments.any? { |c| c.include?("from beta to production") })
+    refute_match(/not promoted/, @out.string)
+    assert_match(/1\.1\.0 promoted, not recorded: /, @out.string)
     state = state_of("1.1.0")
     assert_equal "done", state["stage"]
     assert_nil state["production_started_on"]
