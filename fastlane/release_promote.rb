@@ -210,7 +210,7 @@ class ReleasePromotion
               # The marker became unreadable, or kept changing, between the check above and the save: held, and the next
               # run retries the reconciliation. Without this the raise left `run` and skipped every later version. The
               # reason does not claim nothing was written: a write that kept changing may have landed before the raise.
-              reason = "the merge of #{state['version']} could not be recorded on its release marker (#{e.class.name.split('::').last}); " \
+              reason = "the merge of #{state['version']} could not be confirmed on its release marker (#{e.class.name.split('::').last}); " \
                        "#{REFUSAL_EFFECTS.fetch(:play)}"
               @out.puts "#{state['version']} not promoted: #{reason}"
               next Outcome.new(state["version"], :play_retry, :held, [reason])
@@ -237,7 +237,7 @@ class ReleasePromotion
       end
       problem, state = perform!(step, issue, state, facts)
       if problem.is_a?(Refusal)
-        @out.puts "#{state['version']} #{problem.played ? 'promoted, not recorded' : 'not promoted'}: #{problem.reason}"
+        @out.puts "#{state['version']} #{problem.played ? 'promoted, record not confirmed' : 'not promoted'}: #{problem.reason}"
         next Outcome.new(state["version"], step, problem.status, [problem.reason])
       end
       if problem
@@ -967,8 +967,9 @@ class ReleasePromotion
     play: "promotion to production was refused before Play was asked; the merge into main stands"
   }.freeze
 
-  # What a refused record after Play says: Play was asked and took the promotion, only the marker lacks it.
-  RECORD_AFTER_PLAY = "Play already took the promotion to production; it was not recorded on the marker"
+  # What a refused or unconfirmed record after Play says: Play accepted the promotion. It does not say the record is
+  # absent: write_marker can PATCH on one attempt and then refuse or raise on a later one (review on #1622).
+  RECORD_AFTER_PLAY = "Play accepted the promotion to production; its record on the marker could not be confirmed"
 
   # The refuse predicate of every Sunday-path marker write (#1622): the save's own fresh read is checked with the same
   # `marker_conflict` the gates use, which closes the gap between a gate and the save (not the read-to-PATCH one, #647).
@@ -987,7 +988,7 @@ class ReleasePromotion
     conflict = marker_conflict(e.fresh, version)
     Refusal.new(conflict == :retired ? :retired : :held, "#{conflict_reason(conflict, version, e.fresh)}; #{effect}", played)
   rescue ReleaseStages::MarkerConflict => e
-    Refusal.new(:held, "#{what} could not be recorded on its release marker (#{e.class.name.split('::').last}); #{effect}", played)
+    Refusal.new(:held, "#{what} could not be confirmed on its release marker (#{e.class.name.split('::').last}); #{effect}", played)
   end
 
   def retirement_refusal(issue, version, before:)
@@ -1040,12 +1041,12 @@ class ReleasePromotion
     begin
       persist(issue, state, "Held, and will be retried next Sunday:\n\n#{line}", refuse: conflict_refusal(state["version"]))
     rescue ReleaseStages::SaveRefused => e
-      # A conflict that landed since the run chose this version (#1622): the hold is not written onto it, and no
-      # comment goes to its issue.
+      # A conflict that landed since the run chose this version (#1622): this attempt writes no hold and no comment
+      # goes to its issue. An earlier attempt may have written, so the log says "not confirmed", not "not written".
       conflict = marker_conflict(e.fresh, state["version"])
-      @out.puts "#{state['version']} hold not recorded: #{conflict_reason(conflict, state['version'], e.fresh)}"
+      @out.puts "#{state['version']} hold not confirmed: #{conflict_reason(conflict, state['version'], e.fresh)}"
     rescue ReleaseStages::MarkerConflict => e
-      @out.puts "#{state['version']} hold not recorded: the release marker kept changing or became unreadable (#{e.class.name.split('::').last})"
+      @out.puts "#{state['version']} hold not confirmed: the release marker kept changing or became unreadable (#{e.class.name.split('::').last})"
     end
   end
 

@@ -1151,7 +1151,7 @@ class ReleasePromotionTest < Minitest::Test
     outcome = outcome_for(outcomes, "1.1.0")
     assert_equal :held, outcome.status
     assert_equal :play_retry, outcome.step
-    assert_match(/could not be recorded on its release marker \(MarkerConflict\)/, outcome.reasons.first)
+    assert_match(/could not be confirmed on its release marker \(MarkerConflict\)/, outcome.reasons.first)
     assert_match(/promotion to production was refused/, outcome.reasons.first)
     refute_match(/nothing was/, outcome.reasons.first)
     number = issue_for("1.1.0")["number"]
@@ -1980,7 +1980,7 @@ class ReleasePromotionTest < Minitest::Test
     outcomes = run_on(Date.new(2026, 10, 25))
     outcome = outcome_for(outcomes, "1.1.0")
     assert_equal :held, outcome.status
-    assert_match(/the merge of 1\.1\.0 could not be recorded on its release marker \(MarkerConflict\)/, outcome.reasons.first)
+    assert_match(/the merge of 1\.1\.0 could not be confirmed on its release marker \(MarkerConflict\)/, outcome.reasons.first)
     assert_match(/the merge into main stands/, outcome.reasons.first)
     number = issue_for("1.1.0")["number"]
     assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
@@ -2003,15 +2003,45 @@ class ReleasePromotionTest < Minitest::Test
     outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
     assert_equal :retired, outcome.status
     assert_equal [[:production, 1_010_003]], @play.calls
-    assert_match(/retired in 1\.1\.1; Play already took the promotion to production; it was not recorded on the marker/, outcome.reasons.first)
+    assert_match(/retired in 1\.1\.1; Play accepted the promotion to production; its record on the marker could not be confirmed/, outcome.reasons.first)
     comments = github.calls.select { |c| c.first == :comment }.map(&:last)
     assert_equal 1, comments.size, "only the merge record's comment"
     refute(comments.any? { |c| c.include?("from beta to production") })
     refute_match(/not promoted/, @out.string)
-    assert_match(/1\.1\.0 promoted, not recorded: /, @out.string)
+    assert_match(/1\.1\.0 promoted, record not confirmed: /, @out.string)
     state = state_of("1.1.0")
     assert_equal "done", state["stage"]
     assert_nil state["production_started_on"]
+  end
+
+  # A production record whose PATCH lands but whose read back never matches (another writer keeps changing the field):
+  # write_marker raises MarkerConflict after writing, so the reason says the record could not be confirmed, never that
+  # it is absent (review on #1622).
+  def test_a_production_record_written_but_never_confirmed_says_unconfirmed
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    github = @github
+    test = self
+    keep_changing = lambda do |_gh|
+      issue = test.issue_for("1.1.0")
+      issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("production_started_on" => "1999-01-01"))
+      github.foreign_write = keep_changing
+    end
+    @play.define_singleton_method(:promote_to_production) do |code|
+      calls << [:production, code]
+      github.foreign_write = keep_changing
+    end
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    @github.foreign_write = nil
+    assert_equal :held, outcome.status
+    assert_equal [[:production, 1_010_003]], @play.calls
+    reason = outcome.reasons.first
+    assert_match(/the production promotion of 1\.1\.0 could not be confirmed on its release marker \(MarkerConflict\)/, reason)
+    assert_match(/Play accepted the promotion to production; its record on the marker could not be confirmed\z/, reason)
+    refute_match(/not recorded|was not written|nothing was/, reason)
+    assert_operator @github.calls.count { |c| c.first == :update_issue }, :>=, 2, "the merge record and at least one production PATCH landed"
+    assert_match(/1\.1\.0 promoted, record not confirmed: /, @out.string)
   end
 
   # A hold whose save reads a retirement writes nothing and posts no comment (#1622); the outcome is still held.
@@ -2022,7 +2052,7 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :held, outcome.status
     number = issue_for("1.1.0")["number"]
     assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
-    assert_match(/1\.1\.0 hold not recorded: 1\.1\.0 was retired in 1\.1\.1/, @out.string)
+    assert_match(/1\.1\.0 hold not confirmed: 1\.1\.0 was retired in 1\.1\.1/, @out.string)
     assert_nil state_of("1.1.0")["holds"]&.first
   end
 
@@ -2035,7 +2065,7 @@ class ReleasePromotionTest < Minitest::Test
     refute_includes @github.calls.map(&:first), :update_issue
     refute_includes @github.calls.map(&:first), :comment
     assert_nil state_of("1.1.0")["production_started_on"]
-    assert_match(/::warning::1\.1\.0 was retired in 1\.1\.1; Play already took the promotion/, @out.string)
+    assert_match(/::warning::1\.1\.0 was retired in 1\.1\.1; Play accepted the promotion to production; its record on the marker could not be confirmed/, @out.string)
   end
 
   # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.

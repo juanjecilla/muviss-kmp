@@ -1171,8 +1171,10 @@ Two checks read the retirement afterwards, and they answer differently when the 
   version retired since the run chose it. A refusal before Play says the merge into main stands; only one before the
   merge says nothing was merged. Each production-path marker save (the merge record, the production record, a hold,
   and `record-production`) also refuses on its own fresh read when that read finds a retirement, a marker naming
-  another version, or a done marker with no retirement, and then writes nothing and posts no comment. A record refused
-  after Play says Play already has the promotion. The beta step has no such gate yet (#1644).
+  another version, or a done marker with no retirement; that attempt writes nothing and posts no comment. A record
+  refused or left unconfirmed after Play says Play accepted the promotion and its record could not be confirmed (an
+  earlier attempt may have written it). The beta step has no such gate yet (#1644). The window between a save's fresh
+  read and its PATCH stays open (#647).
 
 **Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
 repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
