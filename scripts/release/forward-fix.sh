@@ -377,18 +377,25 @@ unmerged_records() {
 # NUL byte, and holds a conflict marker. A binary file can hold a line that looks like a marker, so the marker alone
 # is not the test (review on #1575).
 is_text_conflict() {
-  local attr stage
+  local attr stage size marker
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   attr="$(git check-attr merge -- "$1")" || return 1
   attr="${attr##*: }"
   case "$attr" in unset|binary) return 1 ;; esac
-  # Git merges as binary when ANY stage holds a NUL byte, and the retained target alone can hold none (review on #1575).
+  # Git calls a file binary when its first 8000 bytes (xdiff's FIRST_FEW_BYTES) hold a NUL, and it checks every stage
+  # it merges, not the retained target alone (review on #1575). Only those bytes are read here, for the same reason.
   for stage in 1 2 3; do
     git --literal-pathspecs cat-file -e ":$stage:$1" 2>/dev/null || continue
-    [ "$(git --literal-pathspecs show ":$stage:$1" | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
+    [ "$(git --literal-pathspecs show ":$stage:$1" | head -c 8000 | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
   done
-  [ "$(tr -dc '\000' <"$1" | wc -c)" -eq 0 ] || return 1
-  grep -q '^<<<<<<<' -- "$1" 2>/dev/null
+  [ "$(head -c 8000 <"$1" | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
+  # The marker is as long as conflict-marker-size says (an attribute, then the config; 7 by default), so `>>>` is read too.
+  size="$(git check-attr conflict-marker-size -- "$1")" || size=""
+  size="${size##*: }"
+  case "$size" in unspecified|"") size="$(git config --get conflict.marker-size 2>/dev/null)" || size="" ;; esac
+  [[ "$size" =~ ^[0-9]+$ ]] || size=7
+  marker="$(printf '%*s' "$size" '' | tr ' ' '<')"
+  grep -q "^$marker" -- "$1" 2>/dev/null
 }
 
 # Ends a forward that cannot be committed for a person, with no PR and nothing pushed: the pick is aborted and a
@@ -560,6 +567,16 @@ fix_present() {
   [ "$counted" -gt 0 ] && [ "$present" -eq 1 ]
 }
 
+# 0 when the index has an entry named exactly PATH. ls-files is read NUL-separated: its line form C-quotes a non-ASCII name,
+# which never equals PATH (review on #1575).
+index_has_exact() {
+  local rec
+  while IFS= read -r -d '' rec; do
+    [ "$rec" = "$1" ] && return 0
+  done < <(git --literal-pathspecs ls-files -z -- "$1")
+  return 1
+}
+
 # Stages the paths the pick changed and the unmerged ones, and no other path of the checkout: `git add -A` would
 # commit whatever else sat in the worktree, to a PR that a person reviews as the fix (review on #1575). NUL-separated,
 # so a non-ASCII name is staged as the bytes it is.
@@ -574,7 +591,9 @@ stage_pick_paths() { # SHA
     # A path that is now a directory (the target put one where the fix changed a file) is not staged recursively: a
     # stray file under it would be committed. The picked file is relocated to its own unmerged path, which is listed.
     # The index entry must be named exactly PATH: a tracked file under it makes ls-files list that file too.
-    if [ -d "$rec" ] && [ ! -L "$rec" ] && [ "$(git --literal-pathspecs ls-files -- "$rec" | grep -cFx -- "$rec")" -eq 0 ]; then continue; fi
+    # Only what the index names exactly is the pick's: an untracked file at a path the pick names (the source of a rename
+    # the target made, say) is not staged, and a directory is not staged recursively (review on #1575).
+    if ! index_has_exact "$rec" && { [ -e "$rec" ] || [ -L "$rec" ]; }; then continue; fi
     # A path the target does not have and the pick drops (a note settled above) is in neither the index nor the
     # worktree: staging it would fail, and staging its removal is a no-op.
     if ! git --literal-pathspecs add -A -- "$rec" 2>/dev/null; then
@@ -681,6 +700,13 @@ forward() {
   elif [ "$skip_rc" != 2 ] && resolve_docs_union; then
     finish_pick "$pr" "$target"
     docs_union="yes"
+  elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && [ -n "$(git status --porcelain)" ]; then
+    # Nothing conflicts and nothing is staged, yet the checkout is not clean: git refused the pick (an untracked file it
+    # would overwrite, say). That is not "already there": the fix was not applied, so the run fails and pushes nothing
+    # (review on #1575).
+    git cherry-pick --abort >/dev/null 2>&1 || git cherry-pick --skip >/dev/null 2>&1 || true
+    echo "forward #$pr to $target: the cherry-pick was refused (the checkout has files git would overwrite?); nothing was pushed" >&2
+    exit 1
   elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
     # Nothing conflicts and nothing changed: the target already has the fix
     # (it also landed there some other way), or the only change was another
@@ -774,7 +800,7 @@ forward() {
     # After the reset (picked_clean) the notes are on the branch again: the body must not say they are left out.
     left_out_text="the notes of ${skipped_line%, }, which belong to their own release line, not to \`$target\`."
     if [ "$picked_clean" = yes ]; then
-      left_out_text="Still on \`$branch\`: $left_out_text A note of another version in the way could not be left out (below), so the reset put these back. Remove them by hand."
+      left_out_text="Still on \`$branch\`: $left_out_text A note of another version in the way could not be left out (below), so the reset put these back. Put each back to \`$target\`'s state, or remove it where \`$target\` has none."
     else
       left_out_text="Left out: $left_out_text"
     fi

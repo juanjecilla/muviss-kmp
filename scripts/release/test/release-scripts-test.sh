@@ -597,6 +597,41 @@ must git -C "$bn" switch -q -c bn-fix develop; must eval 'printf "picked\0\n" >"
 expect_eq "a binary incoming side is named as binary" "$(grep -c 'Binary conflicts.* mixed.dat have no markers' "$FAKE_GH_LOG")" "1"
 expect_eq "and is not listed among the text conflicts" "$(grep -c 'markers in:.*mixed.dat' "$FAKE_GH_LOG")" "0"
 
+# Round 9 of #1575: git's binary boundary is the first 8000 bytes, the configured marker size is read, and an untracked file
+# at a path the pick names (the source of a rename the target made) is not staged.
+# (a) A NUL after the first 8000 bytes does not make a text conflict binary: git merges it as text, and it has markers.
+bd="$(new_repo)"; mkdir -p "$bd/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$bd/scripts/release/"; git -C "$bd" add -A; commit "$bd" "chore: init"
+bdo="$(mktemp -d)"; git -C "$bdo" init -q --bare -b develop; git -C "$bd" remote add origin "$bdo"; git -C "$bd" push -q origin develop
+must git -C "$bd" switch -q -c release/4.0.0 develop; must eval 'printf "target\n" >"$bd/boundary.dat"'; must git -C "$bd" add -A; must git -C "$bd" commit -q -m "chore: the line's file"; must git -C "$bd" push -q origin release/4.0.0; must git -C "$bd" switch -q develop
+must git -C "$bd" switch -q -c bd-fix develop; must eval 'printf "fix line\n" >"$bd/boundary.dat"; head -c 9000 /dev/zero | tr "\0" x >>"$bd/boundary.dat"; printf "\0\n" >>"$bd/boundary.dat"'
+must git -C "$bd" add -A; must git -C "$bd" commit -q -m "fix: a file with a NUL beyond 8000 bytes"; BD_FIX="$(git -C "$bd" rev-parse HEAD)"; must git -C "$bd" push -q origin bd-fix; must git -C "$bd" switch -q develop
+: >"$FAKE_GH_LOG"; bd_out="$(cd "$bd" && PATH="$ffbin:$PATH" "$bd/scripts/release/forward-fix.sh" forward 39 bd-fix "$BD_FIX" release/4.0.0 2>&1)"
+expect_eq "a NUL after 8000 bytes leaves a text conflict, named with its markers" "$(grep -c 'markers in:.*boundary.dat' "$FAKE_GH_LOG")" "1"
+expect_eq "and it is not called binary" "$(grep -c 'Binary conflicts.*boundary.dat' "$FAKE_GH_LOG")" "0"
+
+# (b) conflict-marker-size=3 (an attribute) makes the markers `<<<`: they are still text markers.
+sz="$(new_repo)"; mkdir -p "$sz/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$sz/scripts/release/"; printf 'size3.txt conflict-marker-size=3\n' >"$sz/.gitattributes"; git -C "$sz" add -A; commit "$sz" "chore: init"
+szo="$(mktemp -d)"; git -C "$sz" init -q --bare -b develop "$szo"; git -C "$sz" remote add origin "$szo"; git -C "$sz" push -q origin develop
+must git -C "$sz" switch -q -c release/4.1.0 develop; must eval 'printf "target\n" >"$sz/size3.txt"'; must git -C "$sz" add -A; must git -C "$sz" commit -q -m "chore: the line's file"; must git -C "$sz" push -q origin release/4.1.0; must git -C "$sz" switch -q develop
+must git -C "$sz" switch -q -c sz-fix develop; must eval 'printf "fix\n" >"$sz/size3.txt"'; must git -C "$sz" add -A; must git -C "$sz" commit -q -m "fix: the file"; SZ_FIX="$(git -C "$sz" rev-parse HEAD)"; must git -C "$sz" push -q origin sz-fix; must git -C "$sz" switch -q develop
+: >"$FAKE_GH_LOG"; sz_out="$(cd "$sz" && PATH="$ffbin:$PATH" "$sz/scripts/release/forward-fix.sh" forward 40 sz-fix "$SZ_FIX" release/4.1.0 2>&1)"
+expect_eq "a three-character marker is read, so the file is a text conflict" "$(grep -c 'markers in:.*size3.txt' "$FAKE_GH_LOG")" "1"
+expect_eq "and the file is not called binary" "$(grep -c 'Binary conflicts.*size3.txt' "$FAKE_GH_LOG")" "0"
+
+# (c) The target renamed old.txt to new.txt, and the checkout has an untracked old.txt that the pick would write: git refuses the
+# pick (no conflict, nothing staged). That is not "already there": nothing is pushed and the run fails (review on #1575).
+rp="$(new_repo)"; mkdir -p "$rp/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$rp/scripts/release/"; printf 'a\nb\nc\n' >"$rp/old.txt"; git -C "$rp" add -A; commit "$rp" "chore: init"
+rpo="$(mktemp -d)"; git -C "$rpo" init -q --bare -b develop; git -C "$rp" remote add origin "$rpo"; git -C "$rp" push -q origin develop
+must git -C "$rp" switch -q -c release/4.2.0 develop; must git -C "$rp" mv old.txt new.txt; must eval 'printf "a\nb\ntarget\n" >"$rp/new.txt"'
+must git -C "$rp" add -A; must git -C "$rp" commit -q -m "chore: the line renamed the file"; must git -C "$rp" push -q origin release/4.2.0
+must git -C "$rp" switch -q develop; must git -C "$rp" switch -q -c rp-fix develop; must eval 'printf "fixed\nb\nc\n" >"$rp/old.txt"'
+must git -C "$rp" commit -q -am "fix: old.txt"; RP_FIX="$(git -C "$rp" rev-parse HEAD)"; must git -C "$rp" push -q origin rp-fix
+must git -C "$rp" switch -q develop; must git -C "$rp" switch -q -c rp-idle develop; must git -C "$rp" rm -q old.txt; must git -C "$rp" commit -q -m "chore: no old.txt here"
+must eval 'printf "stray\n" >"$rp/old.txt"'
+: >"$FAKE_GH_LOG"; rp_out="$(cd "$rp" && PATH="$ffbin:$PATH" "$rp/scripts/release/forward-fix.sh" forward 41 rp-fix "$RP_FIX" release/4.2.0 2>&1)"; rp_rc=$?
+expect_eq "a refused pick says so, and the run fails" "$(grep -c 'the cherry-pick was refused' <<<"$rp_out")$([ "$rp_rc" -ne 0 ] && echo +fail)" "1+fail"
+expect_eq "no PR is opened and nothing is pushed for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$rpo" rev-parse --verify -q forward/pr-41-to-release-4.2.0 >/dev/null && echo pushed)" "0"
+
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
 git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop
@@ -877,6 +912,7 @@ git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; out="$(ff forward 51 release/2.5.0 "$N2SHA" release/2.6.0 2>&1)"
 expect_eq "a note left out before the one in the way still sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #51 to release/2.6.0: opened (conflict)"
 expect_eq "its PR names the note left out before it, which the branch still carries" "$(grep -cF 'Still on `forward/pr-51-to-release-2.6.0`: the notes of v2.3.5, which' "$FAKE_GH_LOG")" "1"
+expect_eq "and says to put it back to the target's state, not to remove it" "$(grep -c 'Put each back to' "$FAKE_GH_LOG")" "1"
 expect_eq "and says to leave every other version's notes out by hand" "$(grep -cF "put every release note and changelog of a version other than \`2.6.0\` back to \`release/2.6.0\`'s state" "$FAKE_GH_LOG")" "1"
 expect_eq "except the one in the way" "$(grep -cF 'except the one in the way, which you decide by hand' "$FAKE_GH_LOG")" "1"
 # The reverse: the target has the note fastlane/release-notes/v2.3.0/en-US.txt and the fix puts a plain file at its

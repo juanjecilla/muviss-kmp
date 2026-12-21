@@ -1052,7 +1052,9 @@ checks the beta track before it waits, so the missed promotion fails early.
   pushed and no PR is opened, so no PR holds promotion; the only signal is the
   `needs-owner` issue the bot opens (`Forward #N to TARGET needs a decision`). Close it
   once a person has decided. A resolved pick whose commit a hook refuses is a failed run,
-  not a conflict: nothing is pushed and the run exits non-zero.
+  not a conflict: nothing is pushed and the run exits non-zero. So is a pick git refuses
+  outright (an untracked file in the checkout that it would overwrite): it is never
+  taken for "already there".
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
   forward resolves by itself: it takes the notes as the release branch wrote
