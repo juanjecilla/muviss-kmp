@@ -432,6 +432,8 @@ git -C "$ac" switch -q develop
 acf() { (cd "$ac" && PATH="$ffbin:$PATH" "$ac/scripts/release/forward-fix.sh" "$@"); }
 : >"$FAKE_GH_LOG"; expect_eq "a non-ASCII ADR changed on both sides is resolved as a union" "$(acf forward 21 hotfix/1.0.1 "$ACC_FIX" release/1.1.0)" "forward #21 to release/1.1.0: opened (clean)"
 expect_eq "and carries no marker" "$(git -C "$aco" show 'forward/pr-21-to-release-1.1.0:docs/adr/café.md' | grep -c '^<<<<<<<')" "0"
+expect_eq "a union the approver holds takes needs-owner, as a conflict does" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
+expect_eq "and its body says a person judges the union" "$(grep -c 'A person judges the union' "$FAKE_GH_LOG")" "1"
 
 # A symlink on the target's side of an ADR conflict: never written through, the forward waits for a person.
 git -C "$ac" switch -q -c release/1.5.0 develop; git -C "$ac" rm -q docs/adr/café.md; mkdir -p "$ac/docs/adr"; ln -s ../../victim.txt "$ac/docs/adr/café.md"
@@ -468,6 +470,15 @@ git -C "$ac" push -q origin del-fix; git -C "$ac" switch -q develop
 expect_eq "and no pr create runs" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
 expect_eq "but an owner issue with needs-owner does" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
 expect_eq "and nothing is pushed for it" "$(git -C "$aco" rev-parse --verify -q forward/pr-25-to-release-1.8.0 >/dev/null && echo pushed || echo none)" "none"
+
+# A changed file that fails to stage is a failed staging, never dropped from the index: the forward stops, pushes nothing,
+# and does not commit the deletion of code.txt (review on #1575).
+stg="$(mktemp -d)"; printf '#!/bin/bash\ncase "$*" in *"add -A -- code.txt"*) echo "fake add failure" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stg/git"; chmod +x "$stg/git"
+: >"$FAKE_GH_LOG"; stg_out="$(cd "$ac" && PATH="$stg:$ffbin:$PATH" "$ac/scripts/release/forward-fix.sh" forward 26 stray-fix "$STRAY_FIX" release/1.7.0 2>&1)"; stg_rc=$?
+expect_eq "a changed file that fails to stage stops the forward" "$(echo "$stg_out" | grep -c 'could not stage')" "1"
+expect_eq "and the forward exits non-zero" "$([ "$stg_rc" -ne 0 ] && echo yes)" "yes"
+expect_eq "and nothing is pushed or opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$aco" rev-parse --verify -q forward/pr-26-to-release-1.7.0 >/dev/null && echo pushed)" "0"
+git -C "$ac" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$ac" reset -q --hard; git -C "$ac" switch -q develop; rm -rf "$stg"
 
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop

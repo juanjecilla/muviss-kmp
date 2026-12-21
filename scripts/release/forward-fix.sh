@@ -8,7 +8,8 @@
 # A forward PR whose cherry-pick conflicts is still opened, carrying the pick with its
 # conflict markers in place (never an empty commit), with the conflicting paths named in
 # its body, and it stays open for a person. A docs/ADR conflict that both sides changed is
-# resolved as a union (both sides' lines), which forward-approve.sh recomputes. A
+# resolved as a union (both sides' lines), and the forward PR is labelled needs-owner: a person
+# judges the union, and forward-approve.sh holds it (it does not approve a union). A
 # forward PR into a release/* branch is a fix in flight, so it holds that
 # version's promotion (release-promote.yml) until it merges.
 #
@@ -407,8 +408,8 @@ resolve_release_notes() {
 }
 
 # Resolves a cherry-pick whose only conflicts are docs/adr/*.md files that BOTH sides changed, typically two dated
-# amendments appended at the end of an ADR (#1569). The union keeps both sides' lines, which is what the approver
-# recomputes (forward-approve.sh, union_into_index), so the bot's commit and its check agree. Every unmerged entry
+# amendments appended at the end of an ADR (#1569). The union keeps both sides' lines. The approver holds it
+# (forward-approve.sh), so a person judges it, and the PR carries needs-owner. Every unmerged entry
 # must be such a regular ADR in UU or AA: a mix with another conflict (a release note the target deleted, say) is
 # not settled here, and nor is a symlink, which the union would write through (review on #1575). Any other
 # conflict returns non-zero and leaves the index for the caller.
@@ -533,7 +534,13 @@ stage_pick_paths() { # SHA
     # A path the target does not have and the pick drops (a note settled above) is in neither the index nor the
     # worktree: staging it would fail, and staging its removal is a no-op.
     if ! git --literal-pathspecs add -A -- "$rec" 2>/dev/null; then
-      git --literal-pathspecs rm -q --cached --ignore-unmatch -- "$rec" 2>/dev/null || rc=1
+      # Dropped only when the path is in neither the index nor the worktree. A path still there that failed to stage
+      # is a failed staging: removing it from the index would commit a deletion instead of the change (review on #1575).
+      if [ -n "$(git --literal-pathspecs ls-files -- "$rec")" ] || [ -e "$rec" ] || [ -L "$rec" ]; then
+        rc=1
+      else
+        git --literal-pathspecs rm -q --cached --ignore-unmatch -- "$rec" 2>/dev/null || rc=1
+      fi
     fi
   done <"$list"
   rm -f "$list"
@@ -683,7 +690,7 @@ forward() {
   if [ -n "$docs_union" ]; then
     body="$body
 
-**Docs.** Both sides changed an ADR in this fix's range, and the lines of both are kept (a union), in the order git's merge puts them. The approval check recomputes the same union."
+**Docs.** Both sides changed an ADR in this fix's range, and the lines of both are kept (a union), in the order git's merge puts them. A person judges the union: the approval check holds the forward, so it is not approved or merged automatically, and it carries the needs-owner label."
   fi
   if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
     skipped_line="$(for v in "${SKIPPED_NOTES[@]}"; do note_name "$v"; printf ', '; done)"
@@ -720,7 +727,8 @@ forward() {
   # release App's token adds it, and a label from an App token raises `labeled`, so
   # needs-owner-notice.yml posts the notice: no call from here (review on #1558, round 26).
   labels=(--label no-landing)
-  [ "$status" != conflict ] || labels+=(--label needs-owner)
+  # A held ADR union waits for a person as a conflict does, so it takes the label too.
+  if [ "$status" = conflict ] || [ -n "$docs_union" ]; then labels+=(--label needs-owner); fi
   gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" "${labels[@]}" --body "$body" >/dev/null
   echo "forward #$pr to $target: opened ($status)"
 }

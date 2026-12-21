@@ -1034,8 +1034,9 @@ checks the beta track before it waits, so the missed promotion fails early.
   resolves it there; it is never an empty commit, and nothing closes it as empty
   (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
   Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
-  both sides' lines (a union, the same one the approver recomputes); a code conflict,
-  or a file the line lacks, is a person's. A forward PR that conflicts stays open for a person.
+  both sides' lines (a union); the approver does not approve that union, so a person
+  judges it and the PR carries `needs-owner`. A code conflict, or a file the line
+  lacks, is a person's too. A forward PR that conflicts stays open for a person.
   It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
   posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
