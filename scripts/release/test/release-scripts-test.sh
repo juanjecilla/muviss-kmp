@@ -453,6 +453,7 @@ printf '\n## Amendment D\n\nthe fix too\n' >>"$ac/docs/adr/café.md"; git -C "$a
 MIX_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin mixed-fix; git -C "$ac" switch -q develop
 : >"$FAKE_GH_LOG"; expect_eq "an ADR union mixed with a note the target deleted is not settled: the forward opens for a person" "$(acf forward 23 mixed-fix "$MIX_FIX" release/1.6.0)" "forward #23 to release/1.6.0: opened (conflict)"
 expect_eq "and its body names both conflicting paths" "$(grep -c -e 'café.md' "$FAKE_GH_LOG")" "1"
+expect_eq "and names the note the target deleted under changed on one side" "$(grep -c 'Changed on one side only.*fastlane/release-notes/v1.6.0/notes.txt' "$FAKE_GH_LOG")" "1"
 
 # A stray file in the checkout is not published with the conflict: only the fix's paths and the unmerged ones are.
 git -C "$ac" switch -q -c release/1.7.0 develop; printf 'mine\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "feat: a line of its own"; git -C "$ac" push -q origin release/1.7.0; git -C "$ac" switch -q develop
@@ -492,10 +493,10 @@ expect_eq "the branch holds the target's bytes for the binary, not markers" "$(g
 # Round 5 of #1575: a conflict is classified by its kind, a partial ADR union is never committed, and a directory the
 # target put where the fix changed a file is not staged recursively.
 # (a) The target deleted a text file the fix modified: a modify/delete with no markers is not called a binary conflict.
-git -C "$ac" switch -q -c del-fix develop; printf 'fixed\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "fix: code, which the line deletes"; DM_FIX="$(git -C "$ac" rev-parse HEAD)"
-git -C "$ac" push -q origin del-fix; git -C "$ac" switch -q develop
+must git -C "$ac" switch -q -c dm-fix develop; must eval 'printf "fixed\n" >"$ac/code.txt"'; must git -C "$ac" commit -q -am "fix: code, which the line deletes"; DM_FIX="$(git -C "$ac" rev-parse HEAD)"
+must git -C "$ac" push -q origin dm-fix; must git -C "$ac" switch -q develop
 git -C "$ac" switch -q -c release/2.0.0 develop; git -C "$ac" rm -q code.txt; git -C "$ac" commit -q -m "chore: the line deletes code.txt"; git -C "$ac" push -q origin release/2.0.0; git -C "$ac" switch -q develop
-: >"$FAKE_GH_LOG"; expect_eq "a modify/delete on a text file opens for a person" "$(acf forward 28 del-fix "$DM_FIX" release/2.0.0)" "forward #28 to release/2.0.0: opened (conflict)"
+: >"$FAKE_GH_LOG"; expect_eq "a modify/delete on a text file opens for a person" "$(acf forward 28 dm-fix "$DM_FIX" release/2.0.0)" "forward #28 to release/2.0.0: opened (conflict)"
 expect_eq "its body says it is changed on one side only" "$(grep -c 'Changed on one side only' "$FAKE_GH_LOG")" "1"
 expect_eq "and does not call it binary" "$(grep -c 'Binary conflicts' "$FAKE_GH_LOG")" "0"
 
@@ -520,6 +521,41 @@ mkdir -p "$ac/dirfile.txt"; printf 'stray\n' >"$ac/dirfile.txt/stray"
 : >"$FAKE_GH_LOG"; expect_eq "a fix onto a line that made the file a directory opens for a person" "$(acf forward 30 dir-fix "$DIR_FIX" release/2.2.0)" "forward #30 to release/2.2.0: opened (conflict)"
 expect_eq "and the stray file under the directory is not published" "$(git -C "$aco" ls-tree -r --name-only forward/pr-30-to-release-2.2.0 | grep -c '^dirfile.txt/stray$')" "0"
 rm -rf "$ac/dirfile.txt"
+
+# Round 7 of #1575: a rename's source record is not read as an entry, a conflicting submodule pointer opens no PR, and a
+# text conflict is told from a binary one by the merge attribute and NUL bytes, not by a marker-like line alone.
+# (a) A pure rename in the fix beside an ADR both sides amended: the rename's source name starts with "UU", and the union still forms.
+rn="$(new_repo)"; mkdir -p "$rn/scripts/release" "$rn/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$rn/scripts/release/"
+printf 'Title\n\nbody\n' >"$rn/docs/adr/0030.md"; printf 'moved content, long enough to be a clean rename 1\n2\n3\n4\n' >"$rn/UU-old.txt"
+git -C "$rn" add -A; commit "$rn" "chore: init"; rno="$(mktemp -d)"; git -C "$rno" init -q --bare -b develop; git -C "$rn" remote add origin "$rno"; git -C "$rn" push -q origin develop
+must git -C "$rn" switch -q -c release/3.0.0 develop; printf '\n## Amendment B\n\nthe line\n' >>"$rn/docs/adr/0030.md"; must git -C "$rn" commit -q -am "docs: amendment B"; must git -C "$rn" push -q origin release/3.0.0
+must git -C "$rn" switch -q develop; must git -C "$rn" switch -q -c hotfix/3.0.1 develop; printf '\n## Amendment A\n\nthe fix\n' >>"$rn/docs/adr/0030.md"
+must git -C "$rn" mv UU-old.txt moved.txt; must git -C "$rn" commit -q -am "fix: amendment A and a rename"; RN_FIX="$(git -C "$rn" rev-parse HEAD)"; must git -C "$rn" push -q origin hotfix/3.0.1; must git -C "$rn" switch -q develop
+rnf() { (cd "$rn" && PATH="$ffbin:$PATH" "$rn/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; expect_eq "a rename beside an ADR union does not read the rename's source as a conflict" "$(rnf forward 32 hotfix/3.0.1 "$RN_FIX" release/3.0.0)" "forward #32 to release/3.0.0: opened (clean)"
+expect_eq "and the ADR keeps both amendments with no marker" "$(git -C "$rno" show forward/pr-32-to-release-3.0.0:docs/adr/0030.md | grep -c -e 'Amendment A' -e 'Amendment B' -e '^<<<<<<<' | tr -d ' ')" "2"
+
+# (b) A conflicting submodule pointer: no PR, no push, and an owner issue.
+gl="$(new_repo)"; mkdir -p "$gl/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$gl/scripts/release/"; commit "$gl" "chore: init"
+glo="$(mktemp -d)"; git -C "$glo" init -q --bare -b develop; git -C "$gl" remote add origin "$glo"; git -C "$gl" push -q origin develop
+must git -C "$gl" switch -q -c release/3.1.0 develop; must git -C "$gl" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub
+must git -C "$gl" commit -q -m "chore: the line pins sub"; must git -C "$gl" push -q origin release/3.1.0; must git -C "$gl" switch -q develop
+must git -C "$gl" switch -q -c gl-fix develop; must git -C "$gl" update-index --add --cacheinfo 160000,2222222222222222222222222222222222222222,sub
+must git -C "$gl" commit -q -m "fix: move sub"; GL_FIX="$(git -C "$gl" rev-parse HEAD)"; must git -C "$gl" push -q origin gl-fix; must git -C "$gl" switch -q develop
+: >"$FAKE_GH_LOG"; gl_out="$(cd "$gl" && PATH="$ffbin:$PATH" "$gl/scripts/release/forward-fix.sh" forward 33 gl-fix "$GL_FIX" release/3.1.0 2>&1)"
+expect_eq "a conflicting submodule pointer opens no PR, and says why" "$gl_out" "forward #33 to release/3.1.0: the cherry-pick conflicts on a submodule pointer; no PR, an issue asks the owner"
+expect_eq "and an owner issue is filed" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
+expect_eq "and no PR is created or pushed" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$glo" rev-parse --verify -q forward/pr-33-to-release-3.1.0 >/dev/null && echo pushed)" "0"
+
+# (c) A `-merge` file that holds a marker-like line is binary to git: it is named as binary, not as a text conflict.
+mk="$(new_repo)"; mkdir -p "$mk/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$mk/scripts/release/"
+printf 'marker.dat -merge\n' >"$mk/.gitattributes"; git -C "$mk" add -A; commit "$mk" "chore: init"; mko="$(mktemp -d)"; git -C "$mko" init -q --bare -b develop; git -C "$mk" remote add origin "$mko"; git -C "$mk" push -q origin develop
+must git -C "$mk" switch -q -c release/3.2.0 develop; must eval 'printf "target\n<<<<<<< fake\nline\n" >"$mk/marker.dat"'; must git -C "$mk" add -A; must git -C "$mk" commit -q -m "chore: the line's file"; must git -C "$mk" push -q origin release/3.2.0; must git -C "$mk" switch -q develop
+must git -C "$mk" switch -q -c mk-fix develop; must eval 'printf "fix\n<<<<<<< fake\nline2\n" >"$mk/marker.dat"'; must eval 'printf "x\n" >"$mk/text.txt"'; must git -C "$mk" add -A; must git -C "$mk" commit -q -m "fix: the file and a text"; MK_FIX="$(git -C "$mk" rev-parse HEAD)"; must git -C "$mk" push -q origin mk-fix; must git -C "$mk" switch -q develop
+: >"$FAKE_GH_LOG"; mk_out="$(cd "$mk" && PATH="$ffbin:$PATH" "$mk/scripts/release/forward-fix.sh" forward 34 mk-fix "$MK_FIX" release/3.2.0 2>&1)"
+expect_eq "a -merge file with a marker-like line opens for a person" "$(tail -n 1 <<<"$mk_out")" "forward #34 to release/3.2.0: opened (conflict)"
+expect_eq "its body names it as binary" "$(grep -c 'Binary conflicts.* marker.dat have no markers' "$FAKE_GH_LOG")" "1"
+expect_eq "and does not list it among the text conflicts" "$(grep -c 'markers in:.*marker.dat' "$FAKE_GH_LOG")" "0"
 
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
@@ -800,7 +836,7 @@ git -C "$f" add -A; commit "$f" "fix: code, a 2.3.5 changelog, and a changelog p
 git -C "$f" switch -q develop
 : >"$FAKE_GH_LOG"; out="$(ff forward 51 release/2.5.0 "$N2SHA" release/2.6.0 2>&1)"
 expect_eq "a note left out before the one in the way still sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #51 to release/2.6.0: opened (conflict)"
-expect_eq "its PR names the note left out before it" "$(grep -cF 'Left out: the notes of v2.3.5, which' "$FAKE_GH_LOG")" "1"
+expect_eq "its PR names the note left out before it, which the branch still carries" "$(grep -cF 'Still on `forward/pr-51-to-release-2.6.0`: the notes of v2.3.5, which' "$FAKE_GH_LOG")" "1"
 expect_eq "and says to leave every other version's notes out by hand" "$(grep -cF "put every release note and changelog of a version other than \`2.6.0\` back to \`release/2.6.0\`'s state" "$FAKE_GH_LOG")" "1"
 expect_eq "except the one in the way" "$(grep -cF 'except the one in the way, which you decide by hand' "$FAKE_GH_LOG")" "1"
 # The reverse: the target has the note fastlane/release-notes/v2.3.0/en-US.txt and the fix puts a plain file at its
@@ -2347,7 +2383,7 @@ rm -rf "$fdbin" "$nw"
 
 # An ADR both sides amended is a union forward-fix.sh writes, and the approver does not approve it (decision 2026-12-21):
 # the release check judges a union differently, so the forward waits for a person even when the union is exact.
-au="$(mktemp -d)"; git -C "$au" init -q -b develop; git -C "$au" config user.email t@t; git -C "$au" config user.name t
+au="$(new_repo)"
 mkdir -p "$au/docs/adr"; printf 'Title\n\nbody\n' >"$au/docs/adr/0030.md"; git -C "$au" add -A; git -C "$au" commit -q -m "chore: init"; AD0="$(git -C "$au" rev-parse HEAD)"
 git -C "$au" switch -q -c side "$AD0"; printf '\n## Amendment A\n\nthe fix\n' >>"$au/docs/adr/0030.md"; git -C "$au" commit -q -am "fix: amendment A"; AS="$(git -C "$au" rev-parse HEAD)"
 git -C "$au" switch -q -c release/1.0.0 "$AD0"; git -C "$au" merge -q --no-ff side -m "Merge side"; AM="$(git -C "$au" rev-parse HEAD)"

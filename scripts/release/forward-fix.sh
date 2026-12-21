@@ -352,14 +352,48 @@ skip_other_version_notes() {
 # records in a temporary file (its name is printed). A name is read as the bytes it
 # is: line output C-quotes a non-ASCII name, so `docs/adr/café.md` never matched
 # (review on #1575). The file is read twice, so a resolution cannot change the list.
+# A rename or copy entry is followed by its source path as a record of its own, with no status prefix, so that record is
+# consumed here and never read as an entry (review on #1575). Only unmerged entries are written.
 unmerged_records() {
-  local f
+  local f raw rec code
   f="$(mktemp)" || return 1
-  if ! git status --porcelain -z >"$f"; then
-    rm -f "$f"
+  raw="$(mktemp)" || { rm -f "$f"; return 1; }
+  if ! git status --porcelain -z >"$raw"; then
+    rm -f "$f" "$raw"
     return 1
   fi
+  while IFS= read -r -d '' rec; do
+    code="${rec:0:2}"
+    case "$code" in
+      R?|C?) IFS= read -r -d '' _ || break ;;
+      UU|AA|DD|AU|UA|UD|DU) printf '%s\0' "$rec" >>"$f" ;;
+    esac
+  done <"$raw"
+  rm -f "$raw"
   echo "$f"
+}
+
+# 0 when git merges the content conflict at PATH as text: the file is not `-merge` (unset) or `merge=binary`, holds no
+# NUL byte, and holds a conflict marker. A binary file can hold a line that looks like a marker, so the marker alone
+# is not the test (review on #1575).
+is_text_conflict() {
+  local attr
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  attr="$(git check-attr merge -- "$1")" || return 1
+  attr="${attr##*: }"
+  case "$attr" in unset|binary) return 1 ;; esac
+  [ "$(tr -dc '\000' <"$1" | wc -c)" -eq 0 ] || return 1
+  grep -q '^<<<<<<<' -- "$1" 2>/dev/null
+}
+
+# Ends a forward that cannot be committed for a person, with no PR and nothing pushed: the pick is aborted and a
+# needs-owner issue asks for the decision. ARGS: PR TARGET SHA WHY MESSAGE (the line the run prints).
+owner_issue_no_pr() {
+  git cherry-pick --abort >/dev/null 2>&1 || true
+  gh issue create --repo "$GH_REPO" --label needs-owner \
+    --title "Forward #$1 to $2 needs a decision (no PR opened)" \
+    --body "The fix from #$1 (\`$3\`) cannot be forwarded to \`$2\` by the bot. $4 Nothing was pushed and no PR was opened, and the line has no RC from this forward. Decide by hand: either the fix is applied to \`$2\` by a person, or the line keeps its current state." >/dev/null
+  echo "forward #$1 to $2: $5; no PR, an issue asks the owner"
 }
 
 # 0 when every stage of PATH in the index is a regular file (100644 or 100755), and
@@ -534,7 +568,8 @@ stage_pick_paths() { # SHA
   while IFS= read -r -d '' rec; do
     # A path that is now a directory (the target put one where the fix changed a file) is not staged recursively: a
     # stray file under it would be committed. The picked file is relocated to its own unmerged path, which is listed.
-    if [ -d "$rec" ] && [ ! -L "$rec" ]; then continue; fi
+    # The index entry must be named exactly PATH: a tracked file under it makes ls-files list that file too.
+    if [ -d "$rec" ] && [ ! -L "$rec" ] && [ "$(git --literal-pathspecs ls-files -- "$rec" | grep -cFx -- "$rec")" -eq 0 ]; then continue; fi
     # A path the target does not have and the pick drops (a note settled above) is in neither the index nor the
     # worktree: staging it would fail, and staging its removal is a no-op.
     if ! git --literal-pathspecs add -A -- "$rec" 2>/dev/null; then
@@ -614,6 +649,8 @@ forward() {
       # The pick stays as it applied, that note not put back, so no file of the fix is dropped. Never an empty
       # commit (see the conflict branch below): the PR carries the fix, and a person settles the notes in the way.
       collision="$NOTES_COLLISION" picked_clean=yes
+      # The reset puts the notes back on the branch: they are not left out there. The body says so (below), rather than
+      # claiming they are left out (review on #1575).
       git reset -q --hard HEAD
       git commit -q --amend --no-verify -m "chore(release): forward #$pr to $target needs a person" \
         -m "The release notes of another version cannot be left out of $target without dropping a change of $sha. The pick is committed as it applied, with those notes not put back. Resolve it on this branch."
@@ -651,14 +688,23 @@ forward() {
     # markers or binary without (`grep -I` reads a binary file as no match, so marker-like bytes do not make it text).
     # Any other unmerged kind is a modify/delete: git keeps the side that still has the file, with no markers.
     text_paths="" binary_paths="" one_side_paths=""
+    classes="$(unmerged_records)" || { git cherry-pick --abort >/dev/null 2>&1 || true; exit 1; }
     while IFS= read -r -d '' rec; do
       code="${rec:0:2}"; p="${rec:3}"
       case "$code" in
         UU|AA)
-          if grep -Iq '^<<<<<<<' -- "$p" 2>/dev/null; then text_paths="$text_paths $p"; else binary_paths="$binary_paths $p"; fi ;;
-        DD|AU|UA|UD|DU) one_side_paths="$one_side_paths $p" ;;
+          if is_text_conflict "$p"; then text_paths="$text_paths $p"; else binary_paths="$binary_paths $p"; fi ;;
+        *) one_side_paths="$one_side_paths $p" ;;
       esac
-    done < <(git status --porcelain -z)
+    done <"$classes"
+    rm -f "$classes"
+    # A conflicting submodule pointer (mode 160000 on a stage) is neither a file nor a directory the bot can judge: it
+    # stays unmerged after staging. Refused before anything is staged (review on #1575).
+    if git ls-files -u | grep -q '^160000 '; then
+      owner_issue_no_pr "$pr" "$target" "$sha" "The cherry-pick conflicts on a submodule pointer, which the bot does not resolve." \
+        "the cherry-pick conflicts on a submodule pointer"
+      return 0
+    fi
     if ! stage_pick_paths "$sha"; then
       git cherry-pick --abort >/dev/null 2>&1 || true
       echo "forward #$pr to $target: could not stage the fix's paths; nothing was pushed" >&2
@@ -668,11 +714,8 @@ forward() {
     # what the index holds, so there is no staged difference). An empty commit is never pushed (decision of 2026-12-15),
     # and no marker can be written for it, so the forward opens no PR: the owner is asked for the decision instead.
     if git diff --cached --quiet; then
-      git cherry-pick --abort >/dev/null 2>&1 || true
-      gh issue create --repo "$GH_REPO" --label needs-owner \
-        --title "Forward #$pr to $target needs a decision (no PR opened)" \
-        --body "The fix from #$pr (\`$sha\`) cannot be forwarded to \`$target\` by the bot. The cherry-pick conflicts in a way that leaves no change to commit (for example, the fix deletes a file that \`$target\` has modified). Nothing was pushed and no PR was opened, and the line has no RC from this forward. Decide by hand: either the fix is applied to \`$target\` by a person, or the line keeps its current file." >/dev/null
-      echo "forward #$pr to $target: the conflict leaves nothing to commit; no PR, an issue asks the owner"
+      owner_issue_no_pr "$pr" "$target" "$sha" "The cherry-pick conflicts in a way that leaves no change to commit (for example, the fix deletes a file that \`$target\` has modified)." \
+        "the conflict leaves nothing to commit"
       return 0
     fi
     git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
@@ -711,10 +754,17 @@ forward() {
   fi
   if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
     skipped_line="$(for v in "${SKIPPED_NOTES[@]}"; do note_name "$v"; printf ', '; done)"
+    # After the reset (picked_clean) the notes are on the branch again: the body must not say they are left out.
+    left_out_text="the notes of ${skipped_line%, }, which belong to their own release line, not to \`$target\`."
+    if [ "$picked_clean" = yes ]; then
+      left_out_text="Still on \`$branch\`: $left_out_text A note of another version in the way could not be left out (below), so the reset put these back. Remove them by hand."
+    else
+      left_out_text="Left out: $left_out_text"
+    fi
     body="$body
 
-**Release notes.** Left out: the notes of ${skipped_line%, }, which belong to their own release line, not to \`$target\`."
-    if [ "$status" = "conflict" ] && [ -z "$collision" ]; then
+**Release notes.** ${left_out_text}"
+    if [ "$status" = "conflict" ] && [ -z "$collision" ] && [ -z "$picked_clean" ]; then
       body="$body When you resolve the conflict below, leave them out too: after the cherry-pick, restore those notes to \`$target\`'s state (or remove them where \`$target\` has none) before pushing."
     fi
   fi
