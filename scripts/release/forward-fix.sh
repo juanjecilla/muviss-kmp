@@ -377,11 +377,16 @@ unmerged_records() {
 # NUL byte, and holds a conflict marker. A binary file can hold a line that looks like a marker, so the marker alone
 # is not the test (review on #1575).
 is_text_conflict() {
-  local attr
+  local attr stage
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   attr="$(git check-attr merge -- "$1")" || return 1
   attr="${attr##*: }"
   case "$attr" in unset|binary) return 1 ;; esac
+  # Git merges as binary when ANY stage holds a NUL byte, and the retained target alone can hold none (review on #1575).
+  for stage in 1 2 3; do
+    git --literal-pathspecs cat-file -e ":$stage:$1" 2>/dev/null || continue
+    [ "$(git --literal-pathspecs show ":$stage:$1" | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
+  done
   [ "$(tr -dc '\000' <"$1" | wc -c)" -eq 0 ] || return 1
   grep -q '^<<<<<<<' -- "$1" 2>/dev/null
 }
@@ -590,6 +595,16 @@ stage_pick_paths() { # SHA
 # skip_other_version_notes). That is no note collision: nothing is pushed and no PR
 # is opened, and the run fails so the error is seen (review on #1558, round 23). Only
 # status 2 opens the PR a person resolves.
+# Commits a resolved pick. A commit that does not finish (a pre-commit hook refused it, say) is a failure, not a conflict:
+# the pick is aborted and the run ends with nothing pushed, rather than a fallback committing what the index holds
+# (review on #1575).
+finish_pick() { # PR TARGET
+  if GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then return 0; fi
+  git cherry-pick --abort >/dev/null 2>&1 || true
+  echo "forward #$1 to $2: the resolved cherry-pick could not be committed (a commit hook refused it?); nothing was pushed" >&2
+  exit 1
+}
+
 notes_failed() { # PR TARGET
   git cherry-pick --abort >/dev/null 2>&1 || true
   echo "forward #$1 to $2: a git command failed while leaving out other versions' notes; nothing was pushed" >&2
@@ -657,13 +672,14 @@ forward() {
       status="conflict"
     fi
   elif { skip_other_version_notes "$target" "$sha" || skip_rc=$?; [ "$skip_rc" != 1 ] || notes_failed "$pr" "$target"
-         [ "$skip_rc" = 0 ]; } && [ -z "$(git ls-files -u)" ] \
-    && ! git diff --cached --quiet && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
-    # The only conflicts were release notes, now settled above: the pick went on.
-    :
-  elif [ "$skip_rc" != 2 ] && resolve_release_notes && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
+         [ "$skip_rc" = 0 ]; } && [ -z "$(git ls-files -u)" ] && ! git diff --cached --quiet; then
+    # The only conflicts were release notes, now settled above: the pick goes on.
+    finish_pick "$pr" "$target"
+  elif [ "$skip_rc" != 2 ] && resolve_release_notes; then
+    finish_pick "$pr" "$target"
     notes="yes"
-  elif [ "$skip_rc" != 2 ] && resolve_docs_union && GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1; then
+  elif [ "$skip_rc" != 2 ] && resolve_docs_union; then
+    finish_pick "$pr" "$target"
     docs_union="yes"
   elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && git diff --quiet; then
     # Nothing conflicts and nothing changed: the target already has the fix
@@ -700,7 +716,8 @@ forward() {
     rm -f "$classes"
     # A conflicting submodule pointer (mode 160000 on a stage) is neither a file nor a directory the bot can judge: it
     # stays unmerged after staging. Refused before anything is staged (review on #1575).
-    if git ls-files -u | grep -q '^160000 '; then
+    stages="$(git ls-files -u)" || { git cherry-pick --abort >/dev/null 2>&1 || true; echo "forward #$pr to $target: could not list the unmerged entries; nothing was pushed" >&2; exit 1; }
+    if [[ $'\n'"$stages" == *$'\n160000 '* ]]; then
       owner_issue_no_pr "$pr" "$target" "$sha" "The cherry-pick conflicts on a submodule pointer, which the bot does not resolve." \
         "the cherry-pick conflicts on a submodule pointer"
       return 0

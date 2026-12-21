@@ -557,6 +557,46 @@ expect_eq "a -merge file with a marker-like line opens for a person" "$(tail -n 
 expect_eq "its body names it as binary" "$(grep -c 'Binary conflicts.* marker.dat have no markers' "$FAKE_GH_LOG")" "1"
 expect_eq "and does not list it among the text conflicts" "$(grep -c 'markers in:.*marker.dat' "$FAKE_GH_LOG")" "0"
 
+# Round 8 of #1575: a pick that cannot be committed ends the run (no fallback commit), a gitlink is found in a long
+# listing without SIGPIPE, and a binary stage on the incoming side is binary even when the target has no NUL byte.
+# (a) A commit hook refuses the resolved ADR union: the run ends, pushes nothing, and opens no PR.
+hk="$(new_repo)"; mkdir -p "$hk/scripts/release" "$hk/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$hk/scripts/release/"
+printf 'Title\n\nbody\n' >"$hk/docs/adr/0030.md"; git -C "$hk" add -A; commit "$hk" "chore: init"; hko="$(mktemp -d)"; git -C "$hk" init -q --bare -b develop "$hko" 2>/dev/null; git -C "$hk" remote add origin "$hko"; git -C "$hk" push -q origin develop
+must git -C "$hk" switch -q -c release/3.4.0 develop; printf '\n## Amendment B\n\nthe line\n' >>"$hk/docs/adr/0030.md"; must git -C "$hk" commit -q -am "docs: amendment B"; must git -C "$hk" push -q origin release/3.4.0
+must git -C "$hk" switch -q develop; must git -C "$hk" switch -q -c hk-fix develop; printf '\n## Amendment A\n\nthe fix\n' >>"$hk/docs/adr/0030.md"; must git -C "$hk" commit -q -am "fix: amendment A"
+HK_FIX="$(git -C "$hk" rev-parse HEAD)"; must git -C "$hk" push -q origin hk-fix; must git -C "$hk" switch -q develop
+printf '#!/bin/sh\n[ -e "$(git rev-parse --show-toplevel)/.refuse-commit" ] && exit 1\nexit 0\n' >"$hk/.git/hooks/pre-commit"; chmod +x "$hk/.git/hooks/pre-commit"; printf 'x\n' >"$hk/.refuse-commit"
+: >"$FAKE_GH_LOG"; hk_out="$(cd "$hk" && PATH="$ffbin:$PATH" "$hk/scripts/release/forward-fix.sh" forward 35 hk-fix "$HK_FIX" release/3.4.0 2>&1)"; hk_rc=$?
+expect_eq "a refused commit of a resolved union ends the run, and says so" "$(grep -c 'could not be committed' <<<"$hk_out")" "1"
+expect_eq "and the run exits non-zero" "$([ "$hk_rc" -ne 0 ] && echo yes)" "yes"
+expect_eq "no PR is opened and nothing is pushed for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$hko" rev-parse --verify -q forward/pr-35-to-release-3.4.0 >/dev/null && echo pushed)" "0"
+rm -f "$hk/.refuse-commit"; git -C "$hk" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$hk" reset -q --hard; git -C "$hk" switch -q develop; rm -f "$hk/.git/hooks/pre-commit"
+
+# (b) A conflicting submodule pointer beside a long conflict listing: the owner issue is still filed (no SIGPIPE).
+lg="$(new_repo)"; mkdir -p "$lg/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$lg/scripts/release/"; git -C "$lg" add -A; commit "$lg" "chore: init"
+lgo="$(mktemp -d)"; git -C "$lgo" init -q --bare -b develop; git -C "$lg" remote add origin "$lgo"; git -C "$lg" push -q origin develop
+must git -C "$lg" switch -q -c release/3.5.0 develop
+for i in $(seq 1 300); do printf 'target %s\n' "$i" >"$lg/a-long-file-name-for-the-listing-$(printf '%03d' "$i")-with-padding-to-fill-a-pipe-buffer.txt"; done
+must git -C "$lg" add -A; must git -C "$lg" update-index --add --cacheinfo 160000,3333333333333333333333333333333333333333,sub
+must git -C "$lg" commit -q -m "chore: the line's files and pointer"; must git -C "$lg" push -q origin release/3.5.0; must git -C "$lg" switch -q develop
+must git -C "$lg" switch -q -c lg-fix develop
+for i in $(seq 1 300); do printf 'fix %s\n' "$i" >"$lg/a-long-file-name-for-the-listing-$(printf '%03d' "$i")-with-padding-to-fill-a-pipe-buffer.txt"; done
+must git -C "$lg" add -A; must git -C "$lg" update-index --add --cacheinfo 160000,4444444444444444444444444444444444444444,sub
+must git -C "$lg" commit -q -m "fix: the files and pointer"; LG_FIX="$(git -C "$lg" rev-parse HEAD)"; must git -C "$lg" push -q origin lg-fix; must git -C "$lg" switch -q develop
+: >"$FAKE_GH_LOG"; lg_out="$(cd "$lg" && PATH="$ffbin:$PATH" "$lg/scripts/release/forward-fix.sh" forward 36 lg-fix "$LG_FIX" release/3.5.0 2>&1)"
+expect_eq "a long listing with a submodule pointer still refers it to the owner" "$(tail -n 1 <<<"$lg_out")" "forward #36 to release/3.5.0: the cherry-pick conflicts on a submodule pointer; no PR, an issue asks the owner"
+expect_eq "and files its owner issue" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
+
+# (c) The target has no NUL byte, but the incoming side is binary: git keeps the target's bytes, so no markers, and
+# the PR names it as binary (review on #1575).
+bn="$(new_repo)"; mkdir -p "$bn/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$bn/scripts/release/"; git -C "$bn" add -A; commit "$bn" "chore: init"
+bno="$(mktemp -d)"; git -C "$bno" init -q --bare -b develop; git -C "$bn" remote add origin "$bno"; git -C "$bn" push -q origin develop
+must git -C "$bn" switch -q -c release/3.6.0 develop; must eval 'printf "target <<<<<<< marker\n" >"$bn/mixed.dat"'; must git -C "$bn" add -A; must git -C "$bn" commit -q -m "chore: the line's file"; must git -C "$bn" push -q origin release/3.6.0; must git -C "$bn" switch -q develop
+must git -C "$bn" switch -q -c bn-fix develop; must eval 'printf "picked\0\n" >"$bn/mixed.dat"'; must eval 'printf "x\n" >"$bn/text.txt"'; must git -C "$bn" add -A; must git -C "$bn" commit -q -m "fix: a binary file and a text"; BN_FIX="$(git -C "$bn" rev-parse HEAD)"; must git -C "$bn" push -q origin bn-fix; must git -C "$bn" switch -q develop
+: >"$FAKE_GH_LOG"; bn_out="$(cd "$bn" && PATH="$ffbin:$PATH" "$bn/scripts/release/forward-fix.sh" forward 37 bn-fix "$BN_FIX" release/3.6.0 2>&1)"
+expect_eq "a binary incoming side is named as binary" "$(grep -c 'Binary conflicts.* mixed.dat have no markers' "$FAKE_GH_LOG")" "1"
+expect_eq "and is not listed among the text conflicts" "$(grep -c 'markers in:.*mixed.dat' "$FAKE_GH_LOG")" "0"
+
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
 git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop

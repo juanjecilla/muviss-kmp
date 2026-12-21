@@ -1045,10 +1045,14 @@ checks the beta track before it waits, so the missed promotion fails early.
   It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
   posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
-  The one conflict that opens no PR is a fix whose cherry-pick leaves nothing to commit
-  (a deletion of a file the line modified, for example). No branch is pushed and no PR is
-  opened, so no PR holds promotion; the only signal is the `needs-owner` issue the bot
-  opens (`Forward #N to TARGET needs a decision`). Close it once a person has decided.
+  Two conflicts open no PR. The first is a fix whose cherry-pick leaves nothing to commit
+  (a deletion of a file the line modified, for example). The second is a conflicting
+  submodule pointer (a `160000` stage), even when other changes of the fix would make the
+  forward nonempty: the bot refuses it before it stages anything. In both, no branch is
+  pushed and no PR is opened, so no PR holds promotion; the only signal is the
+  `needs-owner` issue the bot opens (`Forward #N to TARGET needs a decision`). Close it
+  once a person has decided. A resolved pick whose commit a hook refuses is a failed run,
+  not a conflict: nothing is pushed and the run exits non-zero.
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
   forward resolves by itself: it takes the notes as the release branch wrote
@@ -1107,7 +1111,8 @@ checks the beta track before it waits, so the missed promotion fails early.
     version, as under "Not present".
   - Not present: the forward opens unless its cherry-pick comes out empty (below). A
     code conflict still opens it, with its markers in place (a binary file has none, and
-    the PR names it), for a person. The merged
+    the PR names it), for a person. A conflicting submodule pointer opens no PR at all, as
+    above. The merged
     forward is a push to the release branch, so it is a new RC on that
     line's own track. Unless that line's version is already tagged: a release branch
     can outlive its shipping, because its delete is best-effort (`release.yml`
