@@ -1036,12 +1036,12 @@ checks the beta track before it waits, so the missed promotion fails early.
   with the original fix and applies its change by hand; it is never an empty commit, and nothing closes it as empty
   (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
   Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
-  both sides' lines (a union). The approver (`forward-auto.yml`) never approves such a
-  forward, so a person judges the union and the PR carries `needs-owner`. The release
-  judge (`release_approval.rb`) does not hold a union itself: it counts only an approval
-  the approver gave, so a union without one has no approval to count. Holding it there
-  as well is the follow-up in #1656. A code conflict, or a file the line lacks, is a
-  person's too. A forward PR that conflicts stays open for a person.
+  both sides' lines (a union). The PR carries `needs-owner`, and a person must judge the
+  union before it merges. The auto-merge (`forward-auto.yml`) never merges it, but the
+  App's approval workflow (`release-pr-approve.yml`, judged by `release_approval.rb`) can
+  still approve it, because that judge does not refuse unions yet (#1656). A code
+  conflict, or a file the line lacks, is a person's too. A forward PR that conflicts
+  stays open for a person.
   It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
   posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.

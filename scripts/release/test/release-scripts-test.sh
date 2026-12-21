@@ -433,7 +433,7 @@ acf() { (cd "$ac" && PATH="$ffbin:$PATH" "$ac/scripts/release/forward-fix.sh" "$
 : >"$FAKE_GH_LOG"; expect_eq "a non-ASCII ADR changed on both sides is resolved as a union" "$(acf forward 21 hotfix/1.0.1 "$ACC_FIX" release/1.1.0)" "forward #21 to release/1.1.0: opened (clean)"
 expect_eq "and carries no marker" "$(git -C "$aco" show 'forward/pr-21-to-release-1.1.0:docs/adr/café.md' | grep -c '^<<<<<<<')" "0"
 expect_eq "a union the approver holds takes needs-owner, as a conflict does" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
-expect_eq "and its body says a person judges the union" "$(grep -c 'A person judges the union' "$FAKE_GH_LOG")" "1"
+expect_eq "and its body says a person judges the union" "$(grep -c 'A person must judge the union' "$FAKE_GH_LOG")" "1"
 
 # A symlink on the target's side of an ADR conflict: never written through, the forward waits for a person.
 git -C "$ac" switch -q -c release/1.5.0 develop; git -C "$ac" rm -q docs/adr/café.md; mkdir -p "$ac/docs/adr"; ln -s ../../victim.txt "$ac/docs/adr/café.md"
@@ -488,6 +488,38 @@ git -C "$ac" push -q origin bin-fix; git -C "$ac" switch -q develop
 expect_eq "its body names the binary path and says it has no markers" "$(grep -c 'img.bin.* have no markers' "$FAKE_GH_LOG")" "1"
 expect_eq "and the body does not claim markers for it" "$(grep -c 'conflict markers in: img.bin' "$FAKE_GH_LOG")" "0"
 expect_eq "the branch holds the target's bytes for the binary, not markers" "$(git -C "$aco" show forward/pr-27-to-release-1.9.0:img.bin | head -c 12 | tr -d '\0')" "target bytes"
+
+# Round 5 of #1575: a conflict is classified by its kind, a partial ADR union is never committed, and a directory the
+# target put where the fix changed a file is not staged recursively.
+# (a) The target deleted a text file the fix modified: a modify/delete with no markers is not called a binary conflict.
+git -C "$ac" switch -q -c del-fix develop; printf 'fixed\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "fix: code, which the line deletes"; DM_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin del-fix; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c release/2.0.0 develop; git -C "$ac" rm -q code.txt; git -C "$ac" commit -q -m "chore: the line deletes code.txt"; git -C "$ac" push -q origin release/2.0.0; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a modify/delete on a text file opens for a person" "$(acf forward 28 del-fix "$DM_FIX" release/2.0.0)" "forward #28 to release/2.0.0: opened (conflict)"
+expect_eq "its body says it is changed on one side only" "$(grep -c 'Changed on one side only' "$FAKE_GH_LOG")" "1"
+expect_eq "and does not call it binary" "$(grep -c 'Binary conflicts' "$FAKE_GH_LOG")" "0"
+
+# (b) Two ADRs: a.md-style union first in path order is staged, then a second ADR with no base stage refuses. The partial union must not
+# be committed: the first ADR keeps its markers, and the body names it.
+git -C "$ac" switch -q -c pu-fix develop; printf '\n## Amendment E\n\nthe fix\n' >>"$ac/docs/adr/café.md"; printf 'new one\n' >"$ac/docs/adr/zz.md"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "fix: amendment E and a new ADR"; PU_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin pu-fix; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c release/2.1.0 develop; printf '\n## Amendment F\n\nthe line\n' >>"$ac/docs/adr/café.md"; printf 'other one\n' >"$ac/docs/adr/zz.md"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: the line amends the ADR and adds its own zz"; git -C "$ac" push -q origin release/2.1.0; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "an ADR union that cannot finish opens for a person" "$(acf forward 29 pu-fix "$PU_FIX" release/2.1.0)" "forward #29 to release/2.1.0: opened (conflict)"
+expect_eq "the first ADR is not committed as a union: it keeps its markers" "$(git -C "$aco" show 'forward/pr-29-to-release-2.1.0:docs/adr/café.md' | grep -c '^<<<<<<<')" "1"
+expect_eq "and its body names it" "$(grep -c 'docs/adr/café.md' "$FAKE_GH_LOG")" "1"
+
+# (c) The target replaced the fixed file with a directory, and the checkout has a stray file in it: the stray is not published.
+git -C "$ac" switch -q -c dir-base develop; printf 'base\n' >"$ac/dirfile.txt"; git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: a file the lines share"
+git -C "$ac" push -q origin dir-base
+git -C "$ac" switch -q -c dir-fix dir-base; printf 'fixed\n' >"$ac/dirfile.txt"; git -C "$ac" commit -q -am "fix: the file"; DIR_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin dir-fix
+git -C "$ac" switch -q -c release/2.2.0 dir-base; git -C "$ac" rm -q dirfile.txt; mkdir -p "$ac/dirfile.txt"; printf 'tracked\n' >"$ac/dirfile.txt/tracked"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: the line made it a directory"; git -C "$ac" push -q origin release/2.2.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c dir-tmp develop; git -C "$ac" branch -q -D dir-tmp; git -C "$ac" switch -q develop
+mkdir -p "$ac/dirfile.txt"; printf 'stray\n' >"$ac/dirfile.txt/stray"
+: >"$FAKE_GH_LOG"; expect_eq "a fix onto a line that made the file a directory opens for a person" "$(acf forward 30 dir-fix "$DIR_FIX" release/2.2.0)" "forward #30 to release/2.2.0: opened (conflict)"
+expect_eq "and the stray file under the directory is not published" "$(git -C "$aco" ls-tree -r --name-only forward/pr-30-to-release-2.2.0 | grep -c '^dirfile.txt/stray$')" "0"
+rm -rf "$ac/dirfile.txt"
 
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop

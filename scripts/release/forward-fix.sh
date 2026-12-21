@@ -9,7 +9,8 @@
 # conflict markers in place (never an empty commit), with the conflicting paths named in
 # its body, and it stays open for a person. A docs/ADR conflict that both sides changed is
 # resolved as a union (both sides' lines), and the forward PR is labelled needs-owner: a person
-# judges the union, and forward-approve.sh holds it (it does not approve a union). A
+# judges the union before it merges. forward-approve.sh holds it from auto-merge; the App's approval
+# workflow can still approve it (#1656). A
 # forward PR into a release/* branch is a fix in flight, so it holds that
 # version's promotion (release-promote.yml) until it merges.
 #
@@ -415,42 +416,42 @@ resolve_release_notes() {
 # conflict returns non-zero and leaves the index for the caller.
 docs_union_re='^docs/adr/[^/]+\.md$'
 resolve_docs_union() {
-  local list rec code path tmp n=0
+  local list rec code path tmp n=0 i=0 rc=0
   list="$(unmerged_records)" || return 1
+  tmp="$(mktemp -d)" || { rm -f "$list"; return 1; }
+  # Phase 1: every entry is checked and every union computed into $tmp. The index is not touched here, so a refusal
+  # on any path leaves no union staged beside the conflict (review on #1575). Stage 1 must exist: the union's base.
   while IFS= read -r -d '' rec; do
     code="${rec:0:2}"; path="${rec:3}"
     case "$code" in UU|AA|DD|AU|UA|UD|DU) ;; *) continue ;; esac
     n=$((n + 1))
-    case "$code" in UU|AA) ;; *) rm -f "$list"; return 1 ;; esac
-    if ! [[ "$path" =~ $docs_union_re ]] || [ -L "$path" ] || ! regular_stages "$path"; then
-      rm -f "$list"
-      return 1
+    if [ "$code" != UU ] && [ "$code" != AA ] || ! [[ "$path" =~ $docs_union_re ]] || [ -L "$path" ] \
+      || ! regular_stages "$path" || ! git --literal-pathspecs cat-file -e ":1:$path" 2>/dev/null; then
+      rc=1; break
+    fi
+    if ! { git --literal-pathspecs show ":2:$path" >"$tmp/ours" && git --literal-pathspecs show ":1:$path" >"$tmp/base" \
+      && git --literal-pathspecs show ":3:$path" >"$tmp/theirs" && git merge-file -p --union "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/$n" 2>/dev/null; }; then
+      rc=1; break
     fi
   done <"$list"
-  if [ "$n" -eq 0 ]; then
-    rm -f "$list"
+  if [ "$rc" != 0 ] || [ "$n" -eq 0 ]; then
+    rm -rf "$tmp"; rm -f "$list"
     return 1
   fi
+  # Phase 2: the writes. Past the first write there is no way back to a conflict, so a failed write ends the run:
+  # the pick is aborted and nothing is pushed, rather than a partial union going on as a commit.
   while IFS= read -r -d '' rec; do
     code="${rec:0:2}"; path="${rec:3}"
     case "$code" in UU|AA) ;; *) continue ;; esac
-    tmp="$(mktemp -d)" || { rm -f "$list"; return 1; }
-    if git --literal-pathspecs cat-file -e ":1:$path" 2>/dev/null \
-      && git --literal-pathspecs show ":2:$path" >"$tmp/ours" 2>/dev/null \
-      && git --literal-pathspecs show ":1:$path" >"$tmp/base" 2>/dev/null \
-      && git --literal-pathspecs show ":3:$path" >"$tmp/theirs" 2>/dev/null \
-      && git merge-file -p --union "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/out" 2>/dev/null; then
-      if ! cp "$tmp/out" "$path" || ! git --literal-pathspecs add -- "$path"; then
-        rm -rf "$tmp"; rm -f "$list"
-        return 1
-      fi
-    else
+    i=$((i + 1))
+    if ! cp "$tmp/$i" "$path" || ! git --literal-pathspecs add -- "$path"; then
       rm -rf "$tmp"; rm -f "$list"
-      return 1
+      git cherry-pick --abort >/dev/null 2>&1 || true
+      echo "forward: could not write the ADR union for $path; nothing was pushed" >&2
+      exit 1
     fi
-    rm -rf "$tmp"
   done <"$list"
-  rm -f "$list"
+  rm -rf "$tmp"; rm -f "$list"
 }
 
 # The cherry-pick of a merge commit needs its first parent as the base.
@@ -531,6 +532,9 @@ stage_pick_paths() { # SHA
     return 1
   fi
   while IFS= read -r -d '' rec; do
+    # A path that is now a directory (the target put one where the fix changed a file) is not staged recursively: a
+    # stray file under it would be committed. The picked file is relocated to its own unmerged path, which is listed.
+    if [ -d "$rec" ] && [ ! -L "$rec" ]; then continue; fi
     # A path the target does not have and the pick drops (a note settled above) is in neither the index nor the
     # worktree: staging it would fail, and staging its removal is a no-op.
     if ! git --literal-pathspecs add -A -- "$rec" 2>/dev/null; then
@@ -560,7 +564,7 @@ notes_failed() { # PR TARGET
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
-  local existing body title status="clean" flags notes="" skipped_line="" docs_union="" text_paths="" binary_paths=""
+  local existing body title status="clean" flags notes="" skipped_line="" docs_union="" text_paths="" binary_paths="" one_side_paths="" rec="" code="" p=""
   local skip_rc=0 collision="" picked_clean="" labels
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=()
@@ -643,10 +647,18 @@ forward() {
     [ "$skip_rc" != 2 ] || collision="$NOTES_COLLISION"
     # A binary conflict has no markers: git leaves the target's bytes in the file. The PR must not say it carries markers
     # for those paths (review on #1575). Read before staging, while the worktree still holds what git wrote.
-    text_paths="" binary_paths=""
-    while IFS= read -r -d '' p; do
-      if grep -q '^<<<<<<<' -- "$p" 2>/dev/null; then text_paths="$text_paths $p"; else binary_paths="$binary_paths $p"; fi
-    done < <(git diff -z --name-only --diff-filter=U)
+    # Classified by the conflict's kind, not by what the file looks like: UU/AA is a content conflict, text with
+    # markers or binary without (`grep -I` reads a binary file as no match, so marker-like bytes do not make it text).
+    # Any other unmerged kind is a modify/delete: git keeps the side that still has the file, with no markers.
+    text_paths="" binary_paths="" one_side_paths=""
+    while IFS= read -r -d '' rec; do
+      code="${rec:0:2}"; p="${rec:3}"
+      case "$code" in
+        UU|AA)
+          if grep -Iq '^<<<<<<<' -- "$p" 2>/dev/null; then text_paths="$text_paths $p"; else binary_paths="$binary_paths $p"; fi ;;
+        DD|AU|UA|UD|DU) one_side_paths="$one_side_paths $p" ;;
+      esac
+    done < <(git status --porcelain -z)
     if ! stage_pick_paths "$sha"; then
       git cherry-pick --abort >/dev/null 2>&1 || true
       echo "forward #$pr to $target: could not stage the fix's paths; nothing was pushed" >&2
@@ -695,7 +707,7 @@ forward() {
   if [ -n "$docs_union" ]; then
     body="$body
 
-**Docs.** Both sides changed an ADR in this fix's range, and the lines of both are kept (a union), in the order git's merge puts them. A person judges the union: the approval check holds the forward, so it is not approved or merged automatically, and it carries the needs-owner label."
+**Docs.** Both sides changed an ADR in this fix's range, and the lines of both are kept (a union), in the order git's merge puts them. A person must judge the union before it merges, and it carries the needs-owner label. The bot's auto-merge (forward-auto.yml, forward-approve.sh) does not merge it; the App's approval workflow (release-pr-approve.yml) can still approve it, because its judge does not refuse unions yet (#1656)."
   fi
   if [ "${#SKIPPED_NOTES[@]}" -gt 0 ]; then
     skipped_line="$(for v in "${SKIPPED_NOTES[@]}"; do note_name "$v"; printf ', '; done)"
@@ -731,6 +743,11 @@ forward() {
       body="$body
 
 **Binary conflicts.** ${binary_paths# } have no markers: git keeps the target's bytes there, so they show no change in this PR. Before merging, compare each of those paths with the original fix and apply its change by hand on \`$branch\`."
+    fi
+    if [ -n "$one_side_paths" ]; then
+      body="$body
+
+**Changed on one side only.** ${one_side_paths# } conflict as a modify/delete (or add/delete): git keeps the side that still has the file, with no markers. Before merging, compare each with the original fix and decide whether the file belongs on \`$target\`; apply that decision by hand on \`$branch\`."
     fi
   fi
   # A conflict forward waits for a person, so it takes needs-owner (AGENTS.md). The
