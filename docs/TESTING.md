@@ -23,7 +23,8 @@ Kotlin warnings are errors in **main** source (`muviss.kmp.library`, #485), on e
 concrete target of the library and Compose modules and, since #493, on their shared
 metadata compilations (`commonMain`, `webMain`, …) too. The host modules apply neither
 convention and still only warn: `:app:androidApp`, `:app:desktopApp`, `:app:webApp` and
-`:app:baselineprofile`. Test source still warns (`runComposeUiTest` v2, #492). The
+`:app:baselineprofile`. Test source is held to the same bar (#492: Compose UI tests use the
+v2 entry point, and the test-compilation exclusion is gone). The
 `iosMain` metadata compilation is exempt from warnings-as-errors, not skipped: it still
 compiles (CI's `allMetadataJar` runs it), but its warnings stay warnings, because its
 KLIB loader warnings come from libraries, not our code (#493, #670). Two causes: version skew between Compose's and Google's
