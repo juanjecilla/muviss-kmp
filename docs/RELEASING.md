@@ -1039,8 +1039,10 @@ checks the beta track before it waits, so the missed promotion fails early.
   forward resolves by itself: it takes the notes as the release branch wrote
   them and continues, so the PR carries them (#529) and nobody has to step in.
   A notes file that both branches changed still opens as a conflict when the
-  target may receive it (develop, or that version's own line). Another version's
-  notes never conflict: the target keeps its copy and nothing is forwarded (below).
+  target may receive it (develop, or that version's own line). On a release line,
+  another version's notes are left out of the forward instead: the target keeps its
+  copy, and the script resolves the conflict by itself (below). Only a note whose
+  leaving-out would drop a change of the fix stays a conflict for a person.
   **CodeRabbit does not review a forward PR** (the App authored it, and it skips
   App-authored PRs). `forward-auto.yml` approves and merges one only when it is
   provably the fix already merged (see **Forward PRs** below). Every other forward
@@ -1050,7 +1052,9 @@ checks the beta track before it waits, so the missed promotion fails early.
   (`main-source-guard` in `pr-guards.yml`, ADR 0025), so a PR into `main` from any
   other head cannot merge and nothing is forwarded from one. A release or hotfix merged
   into `main` from this repository is skipped: its own merge already forwarded its fix.
-  One from a fork is forwarded like any other fix.
+  One from a fork is forwarded like any other fix, and its forwards are held for a
+  person: `forward-approve.sh` approves only originals merged into a release or hotfix
+  branch (#1559).
 - **Present or not (the one rule).** `forward-fix.sh` decides per target, before
   it cherry-picks anything. A fix is **present** on a target when every path the
   fix changes, outside the release-only notes and the changelog, holds the same
@@ -1068,10 +1072,52 @@ checks the beta track before it waits, so the missed promotion fails early.
   it meanwhile opens no PR; this narrows the window in which two forwards of one fix can
   both open, it does not close it (#1561).
   - Present: no PR, no branch, **no new RC**. The line's existing RC is the
-    carrier. An open forward PR for that line is closed with a comment.
-  - Not present: the forward opens (a conflict still opens it, empty, for a
-    person), and the merged forward is a push to the release branch, so it is a
-    new RC on that line's own track.
+    carrier. An open forward PR for that line is closed with a comment. Present
+    means the line has the fix's code, not that a candidate built from it was
+    published. Check the carrier even when the line's latest RC run succeeded: a
+    successful run can predate a fix pushed afterwards, and the presence check reads
+    the branch, so it still says present and opens nothing. Find the commit the
+    candidate was built from (the run's head SHA, or the tag's commit) and check that it
+    contains the fix. If the latest run failed before it published, the line has no
+    carrier: rerun that run only while its commit is still the branch head. A rerun
+    builds the commit that run used (and reuses that run's tag when its tag job had
+    succeeded), so it lacks a fix pushed after that run. When the branch has moved past
+    the run's commit, or the candidate lacks the fix, push a new commit with no skip
+    marker in its message, pushed with the release App's token. That push starts a new
+    RC run from the branch head. A push made with `GITHUB_TOKEN` starts no RC run (the
+    header of `release-rc.yml` says so), and a commit whose message quotes a skip marker
+    starts no push or pull request run at all.
+    If the line's version is already tagged, that push fails the RC tag job and builds
+    no candidate. A person deletes the leftover branch, and the fix ships in a new
+    version, as under "Not present".
+  - Not present: the forward opens unless its cherry-pick comes out empty (below), and
+    the merged forward is a push to the release branch, so it is a new RC on that
+    line's own track. Unless that line's version is already tagged: a release branch
+    can outlive its shipping, because its delete is best-effort (`release.yml`
+    logs a notice and goes on). Its next push then fails the RC tag job before it
+    builds anything (`release-rc.yml` refuses `v<version> is already released`), so
+    no pre-release exists and the fix reaches only that branch. The fix ships in a
+    new version; a person deletes the leftover branch so later forwards stop
+    targeting it.
+  - Not present, but the cherry-pick is empty: the presence check compares blobs, so
+    a later commit on the target that edited the same file reads as not present, yet
+    the pick can still come out empty because the target already holds the change.
+    Then the forward opens no PR, pushes nothing and starts no RC; it logs
+    `already there, skipped`, or `nothing left once the other version's release notes
+    are skipped` when the fix also carried another version's notes (the bullet below).
+    Check the line's candidate for the fix, as under "Present": when the candidate's
+    commit contains the fix, that RC is the carrier. When it lacks the fix, push a new
+    commit with no skip marker, using the release App's token, as described there.
+  - A fix whose only changes are another version's release notes or changelog: the
+    forward opens no PR, pushes nothing and starts no RC, and it logs `nothing left once
+    the other version's release notes are skipped`, not `already there, skipped`. The
+    line needs no new RC for that, because the candidate never contains those notes.
+    The same log line also appears when the fix changes code as well and the target
+    already holds that code under a different blob. Before you skip the RC, list the
+    fix commit's paths (`git show --stat <sha>`, or the PR's file list). If any path
+    is not another version's release notes or changelog, the fix is mixed: check the
+    line's candidate for the code change, as under "Present", and push a new commit
+    with no skip marker when the candidate lacks it, as described there.
   - Scope: this is checked on the fix commit's paths only. A line can differ on
     other files for unrelated reasons and still be present for this fix.
 - **The marker is written by several workflows.** The release RC job's TestFlight
@@ -1493,6 +1539,22 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   waits for a person. Not yet run on a real bump.
 - **Forward PRs are covered only when they are the same change.** See
   **Forward PRs** below (#573).
+
+### Who does what (propagation, #1493)
+
+The routine flow is automatic. The one human gate is the `production` approval on
+`release.yml`. Everything else below is automatic, or a person is needed only
+where the table says so.
+
+| Event | Automatic | A person |
+|---|---|---|
+| A release or hotfix merged into `main` | `release.yml` ships a manual merge; its promotion waits on the `production` environment. The Sunday step's merge (labelled `auto-release`) is promoted by `release-promote.yml` with no environment, on the stage gates | Approves the `production` deployment for a manual merge, the only approval the routine flow needs; the Sunday path asks for none |
+| A push to `release/*` or `hotfix/*` | `release-rc.yml` builds the RC. A release still in internal or beta uploads it to **its own track** (beta stays beta, internal stays internal), refusing a candidate below its track's or production's newest by name. A hotfix, or a release already in production, gets a pre-release with no Play upload (track `none`). A branch whose version is already tagged builds nothing, because its tag job refuses the version (see "Present or not") | Nothing |
+| A fix merged into `release/*` or `hotfix/*` | `release-forward.yml` forwards it; a line that already has it gets no PR and no RC; a clean forward that meets every criterion (see Forward PRs below) is approved and merged by `forward-auto.yml`, and its merge is a new RC on a release line (none on `develop`) | Nothing for a clean forward that meets the criteria; a person approves or resolves the rest |
+| A fork's release or hotfix PR merged into `main` (the guard admits no other head) | `release-forward.yml` forwards it to every open `release/*` line and `develop`, by the same presence rule (this repository's own merges are skipped). `forward-auto.yml` does not approve these: it approves only originals merged into a release or hotfix branch (#1559) | Approves and merges each clean forward |
+| A forward that conflicts | Opened and held (a forward into a release line holds its promotion). A conflict that is only deleted-by-us release notes or changelog files is resolved by `forward-fix.sh`, so that forward opens with its change and is approved or held like a clean one | Resolve it on its branch and merge it, unless the script already resolved its only conflicts (release notes or changelog files). A notes file that both sides changed is still a conflict for a person, except another version's notes on a release line: the script leaves those out unless that would drop a change of the fix, and then the forward needs a person |
+| The back-merge of a shipped release | `release.yml` opens it; `back-merge-auto.yml` approves and merges it when it is untouched | Any conflict with `develop`, notes-only included, is resolved by a person on its `back-merge/vX.Y.Z` branch (`ship-release.yml` refuses a dirty back-merge; the notes resolver applies to forwards only). Then it merges as step 6 of the release checklist says. Resolving the release-already-on-develop case is #1550 |
+| The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was replaced before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
 
 ### Forward PRs (#573)
 
