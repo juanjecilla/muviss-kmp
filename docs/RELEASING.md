@@ -1034,12 +1034,19 @@ checks the beta track before it waits, so the missed promotion fails early.
   resolves it there; it is never an empty commit, and nothing closes it as empty
   (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
   Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
-  both sides' lines (a union); the approver does not approve that union, so a person
-  judges it and the PR carries `needs-owner`. A code conflict, or a file the line
-  lacks, is a person's too. A forward PR that conflicts stays open for a person.
+  both sides' lines (a union). The approver (`forward-auto.yml`) never approves such a
+  forward, so a person judges the union and the PR carries `needs-owner`. The release
+  judge (`release_approval.rb`) does not hold a union itself: it counts only an approval
+  the approver gave, so a union without one has no approval to count. Holding it there
+  as well is the follow-up in #1656. A code conflict, or a file the line lacks, is a
+  person's too. A forward PR that conflicts stays open for a person.
   It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
   posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
+  The one conflict that opens no PR is a fix whose cherry-pick leaves nothing to commit
+  (a deletion of a file the line modified, for example). No branch is pushed and no PR is
+  opened, so no PR holds promotion; the only signal is the `needs-owner` issue the bot
+  opens (`Forward #N to TARGET needs a decision`). Close it once a person has decided.
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
   forward resolves by itself: it takes the notes as the release branch wrote
