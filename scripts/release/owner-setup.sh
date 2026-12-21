@@ -35,8 +35,18 @@ say() { printf '    %s\n' "$*"; }
 open_url() { say "→ $1"; command -v open >/dev/null && open "$1" 2>/dev/null; }
 confirm() { read -r -p "    $1 [y/N] " a; [[ "$a" =~ ^[Yy] ]]; }
 wait_enter() { read -r -p "    Press Enter when done (or type 'skip')... " a; [ "$a" != skip ]; }
+# The record's status, grep's: 0 the mark is there, 1 it is not, 2 the record cannot be read. Only 1 may count as clear;
+# an unreadable record can hide an unfinished repair, so it is never read as "absent" (#1574 round 8).
 marked() { grep -qx "$1" "$DONE_FILE"; }
-mark() { marked "$1" || echo "$1" >>"$DONE_FILE"; }
+# Adds the mark unless it is there. An unreadable record fails here too, so nothing is written past it.
+mark() {
+  marked "$1"
+  case $? in
+    0) return 0 ;;
+    1) echo "$1" >>"$DONE_FILE" ;;
+    *) return 1 ;;
+  esac
+}
 has_secret() { gh secret list --repo "$REPO" --json name --jq '.[].name' | grep -qx "$1"; }
 has_var() { gh variable list --repo "$REPO" --json name --jq '.[].name' | grep -qx "$1"; }
 
@@ -83,9 +93,13 @@ do_coderabbit() {
 # The App's three writes (ID secret, key secret, ID variable) are one setup. A run that stops part-way leaves some of them
 # set, so the setup is done only with all three present and no record of an unfinished run (#1574 round 7).
 RELEASE_APP_REPAIR_MARK=release-app-repair-pending
-release_app_repair_pending() { marked "$RELEASE_APP_REPAIR_MARK"; }
-check_app() { has_secret RELEASE_APP_ID && has_secret RELEASE_APP_PRIVATE_KEY && has_var RELEASE_APP_ID && ! release_app_repair_pending; }
+# Clear only when the record is readable and has no mark (status 1).
+release_app_repair_clear() { marked "$RELEASE_APP_REPAIR_MARK"; [ $? -eq 1 ]; }
+check_app() { has_secret RELEASE_APP_ID && has_secret RELEASE_APP_PRIVATE_KEY && has_var RELEASE_APP_ID && release_app_repair_clear; }
 do_app() {
+  # An unreadable record cannot rule out an unfinished setup: refuse before any prompt (#1574 round 8).
+  marked "$RELEASE_APP_REPAIR_MARK"; [ $? -eq 2 ] \
+    && { say "cannot read $DONE_FILE, so an unfinished App setup cannot be ruled out. Fix that file, then run the wizard again."; return 1; }
   say "The train, RC tags and back-merge PRs need an identity whose pushes start"
   say "workflows (GITHUB_TOKEN's do not). Create a private GitHub App:"
   say "  name: muviss-release   homepage: https://github.com/$REPO   webhook: off"
@@ -100,7 +114,7 @@ do_app() {
   [ -n "$app_id" ] && [ -f "$pem" ] || { say "need both"; return 1; }
   # Recorded before the first write and cleared after the last. A failed write leaves the record, so the rerun is not
   # treated as done; each write stops the run on failure.
-  mark "$RELEASE_APP_REPAIR_MARK" || { say "could not record the unfinished App setup in $DONE_FILE; nothing was stored. Fix that file, then run the wizard again."; return 1; }
+  mark "$RELEASE_APP_REPAIR_MARK" || { say "cannot read or write $DONE_FILE, so the App setup cannot be recorded; nothing was stored. Fix that file, then run the wizard again."; return 1; }
   gh secret set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || { say "could not set RELEASE_APP_ID; the App setup stays unfinished. Run the wizard again."; return 1; }
   gh secret set RELEASE_APP_PRIVATE_KEY --repo "$REPO" <"$pem" || { say "could not set RELEASE_APP_PRIVATE_KEY; the App setup stays unfinished. Run the wizard again."; return 1; }
   gh variable set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || { say "could not set the RELEASE_APP_ID variable; the App setup stays unfinished. Run the wizard again."; return 1; }   # the rulesets need it unmasked
@@ -193,6 +207,8 @@ approver_env_diagnosis() {
 # approver is not ready, and the rerun goes through do_approver with --allow-different-app.
 APPROVER_REPAIR_MARK=approver-repair-pending
 approver_repair_pending() { marked "$APPROVER_REPAIR_MARK"; }
+# Clear only when the record is readable and has no mark (status 1); an unreadable record is not clear.
+approver_repair_clear() { marked "$APPROVER_REPAIR_MARK"; [ $? -eq 1 ]; }
 approver_repair_begin() { mark "$APPROVER_REPAIR_MARK"; }
 # Removes one record line. Each step's status is checked: a record that cannot be cleared must not be reported as cleared
 # (grep's 1 is "no line kept", which is fine).
@@ -207,12 +223,15 @@ record_clear() {
 approver_repair_end() { record_clear "$APPROVER_REPAIR_MARK"; }
 check_approver() {
   local env
-  approver_repair_pending && return 1
+  approver_repair_clear || return 1
   # The flag makes the step run the repair even when the environments look ready (another machine has no record).
   [ "$ALLOW_DIFFERENT_APP" -eq 1 ] && [ "$APPROVER_REPAIR_RAN" -eq 0 ] && return 1
   for env in "${APPROVER_ENVS[@]}"; do approver_env_ready "$env" || return 1; done
 }
 do_approver() {
+  # An unreadable record cannot rule out an unfinished repair: refuse before any prompt (#1574 round 8).
+  approver_repair_pending; [ $? -eq 2 ] \
+    && { say "cannot read $DONE_FILE, so an unfinished repair cannot be ruled out. Fix that file, then run the wizard again."; return 1; }
   say "The back-merge PR (main into develop, after every release), the forward PRs (a fix"
   say "carried into develop or a newer release line) and the release PRs are approved by a"
   say "workflow, and only when they are untouched or provably the same change. Create a second"
@@ -291,7 +310,7 @@ do_approver() {
       || { say "could not read the secret names of $env; nothing more was stored. Run the wizard again."; return 1; }
     # Recorded before the first write and cleared only after both environments succeed (approver_repair_pending). If the
     # record cannot be written, no credential is written: a failed write later would otherwise leave no record.
-    approver_repair_begin || { say "could not record the unfinished repair in $DONE_FILE; nothing was stored. Fix that file, then run the wizard again."; return 1; }
+    approver_repair_begin || { say "cannot read or write $DONE_FILE, so an unfinished repair cannot be ruled out; nothing was stored. Fix that file, then run the wizard again."; return 1; }
     if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
       && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null; then
       continue

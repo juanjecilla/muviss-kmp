@@ -1286,8 +1286,8 @@ STUB
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^marked()/p;/^mark()/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^approver_repair_pending()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^marked()/p;/^mark()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_repair_pending()/p;/^approver_repair_clear()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^record_clear()/,/^}/p;/^approver_repair_end()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^check_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
@@ -1295,7 +1295,7 @@ STUB
     echo 'wait_enter() { read -r a || true; return 0; }'
     echo 'open_url() { :; }'
     echo 'ALLOW_DIFFERENT_APP="$1"'
-    echo 'DONE_FILE="$AP_STATE/done"; APPROVER_REPAIR_RAN=0; APPROVER_REPAIR_MARK=approver-repair-pending'
+    echo 'DONE_FILE="$AP_STATE/done"; touch "$DONE_FILE"; APPROVER_REPAIR_RAN=0; APPROVER_REPAIR_MARK=approver-repair-pending'
     echo 'check_approver; echo "pre=$?"'
     echo 'do_approver; echo "exit=$?"'
     echo 'check_approver; echo "post=$?"'
@@ -1364,9 +1364,11 @@ INPUT
   # the record cannot be written (#1574 round 6): nothing is stored, so no credential is left without a record
   mkdir "$ap/state/done"
   out="$(run_approver 1)"
-  expect_eq "an unwritable repair record stops the repair before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
-  expect_eq "and says the record could not be written" "$(grep -c 'could not record the unfinished repair' <<<"$out")" "1"
+  expect_eq "an unreadable repair record stops the repair before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record cannot be read or written" "$(grep -c 'cannot read' <<<"$out")" "1"
   expect_eq "and nothing is written to either environment" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  out="$(run_approver 0)"
+  expect_eq "an unreadable record is not ready, even when both environments look ready (not read as absent)" "$(grep -c 'pre=1' <<<"$out")" "1"
   rm -rf "$ap/state/done"
   # the record cannot be cleared after both writes succeed: the approver is reported not ready, not repaired
   mkdir "$ap/state/done.tmp"
@@ -1488,8 +1490,8 @@ STUB
   must chmod +x "$da/bin/gh"
   {
     echo 'REPO=muviss/app'
-    echo 'DONE_FILE="$AP_STATE/done"; RELEASE_APP_REPAIR_MARK=release-app-repair-pending'
-    sed -n '/^marked()/p;/^mark()/p;/^has_secret()/p;/^has_var()/p;/^release_app_repair_pending()/p;/^check_app()/p' "$SCRIPTS/owner-setup.sh"
+    echo 'DONE_FILE="$AP_STATE/done"; touch "$DONE_FILE"; RELEASE_APP_REPAIR_MARK=release-app-repair-pending'
+    sed -n '/^marked()/p;/^mark()/,/^}/p;/^has_secret()/p;/^has_var()/p;/^release_app_repair_clear()/p;/^check_app()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^record_clear()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_app()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
@@ -1551,8 +1553,13 @@ INPUT
 
   mkdir "$da/state/done"
   out="$(run_app)"
-  expect_eq "an unwritable record stops the App setup before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "an unreadable record stops the App setup before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record cannot be read" "$(grep -c 'cannot read' <<<"$out")" "1"
   expect_eq "and nothing is written" "$(grep -c 'secret set\|variable set' "$da/state/argv.log")" "0"
+  mkdir "$da/state/done"
+  out="$(run_app check)"
+  expect_eq "an unreadable record is not done, even with all three present (not read as absent)" "$(grep -c 'ready=1' <<<"$out")" "1"
+  rm -rf "$da/state/done"
   reset_app
 
   mkdir "$da/state/done.tmp"
