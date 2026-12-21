@@ -13,7 +13,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
-REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || { echo "gh is not authenticated"; exit 1; }
+# The repository is this checkout's own, resolved after the cd above: `gh repo view` reads the working directory, and the
+# App ID and key are sent to whatever it names.
+gh auth status >/dev/null 2>&1 || { echo "gh is not authenticated"; exit 1; }
+REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" && [ -n "$REPO" ] \
+  || { echo "gh could not resolve the GitHub repository of this checkout (no GitHub remote, or no access to it)"; exit 1; }
 DONE_FILE="$(git rev-parse --git-dir)/owner-setup.done"
 touch "$DONE_FILE"
 LIST_ONLY="${1:-}"
@@ -89,9 +93,10 @@ do_app() {
   read -r -p "    App ID (numeric, on the App's page): " app_id
   read -r -p "    Path to the downloaded .pem: " pem
   [ -n "$app_id" ] && [ -f "$pem" ] || { say "need both"; return 1; }
-  gh secret set RELEASE_APP_ID --repo "$REPO" --body "$app_id"
-  gh secret set RELEASE_APP_PRIVATE_KEY --repo "$REPO" <"$pem"
-  gh variable set RELEASE_APP_ID --repo "$REPO" --body "$app_id"   # the rulesets need it unmasked
+  # The pair is one credential: the key is not written after a failed ID write, nor the variable after a failed key.
+  gh secret set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || { say "could not set RELEASE_APP_ID; nothing more was written."; return 1; }
+  gh secret set RELEASE_APP_PRIVATE_KEY --repo "$REPO" <"$pem" || { say "could not set RELEASE_APP_PRIVATE_KEY; the variable was not set."; return 1; }
+  gh variable set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || return 1   # the rulesets need it unmasked
   say "Delete the .pem from your downloads once it is in a password manager."
 }
 
@@ -181,9 +186,14 @@ approver_env_diagnosis() {
 APPROVER_REPAIR_MARK=approver-repair-pending
 approver_repair_pending() { marked "$APPROVER_REPAIR_MARK"; }
 approver_repair_begin() { mark "$APPROVER_REPAIR_MARK"; }
+# Each step's status is checked: a record that cannot be cleared must not be reported as cleared (grep's 1 is "no line kept").
 approver_repair_end() {
-  grep -vx "$APPROVER_REPAIR_MARK" "$DONE_FILE" >"$DONE_FILE.tmp"
-  mv "$DONE_FILE.tmp" "$DONE_FILE"
+  local kept="$DONE_FILE.tmp" rc
+  : >"$kept" || return 1
+  grep -vx "$APPROVER_REPAIR_MARK" "$DONE_FILE" >>"$kept"
+  rc=$?
+  [ "$rc" -le 1 ] || return 1
+  mv "$kept" "$DONE_FILE"
 }
 check_approver() {
   local env
@@ -269,8 +279,9 @@ do_approver() {
   for env in "${APPROVER_ENVS[@]}"; do
     prior="$(approver_secret_names "$env")" \
       || { say "could not read the secret names of $env; nothing more was stored. Run the wizard again."; return 1; }
-    # Recorded before the first write and cleared only after both environments succeed (approver_repair_pending).
-    approver_repair_begin
+    # Recorded before the first write and cleared only after both environments succeed (approver_repair_pending). If the
+    # record cannot be written, no credential is written: a failed write later would otherwise leave no record.
+    approver_repair_begin || { say "could not record the unfinished repair in $DONE_FILE; nothing was stored. Fix that file, then run the wizard again."; return 1; }
     if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
       && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null; then
       continue
@@ -284,7 +295,7 @@ do_approver() {
     say "--allow-different-app and the same App's current .pem. On another machine, which has no record, run that too."
     return 1
   done
-  approver_repair_end
+  approver_repair_end || { say "both environments were written, but the repair record in $DONE_FILE could not be cleared; the approver stays not ready. Fix that file, then run the wizard again with --allow-different-app."; return 1; }
   APPROVER_REPAIR_RAN=1
   say "Delete the .pem from your downloads once it is in a password manager."
   say "To replace the key later: scripts/release/rotate-approver-key.sh --app-id $app_id --pem <new .pem>"
@@ -440,10 +451,11 @@ do_keystore() {
     key_opens "$kp" || { unset MUVISS_KS_PASS; say "that key password does not open '$alias'"; return 1; }
   fi
   unset MUVISS_KS_PASS
-  base64 <"$ks" | tr -d '\n' | gh secret set KEYSTORE_BASE64 --repo "$REPO"
-  gh secret set RELEASE_STORE_PASSWORD --repo "$REPO" --body "$sp"
-  gh secret set RELEASE_KEY_ALIAS --repo "$REPO" --body "$alias"
-  gh secret set RELEASE_KEY_PASSWORD --repo "$REPO" --body "$kp"
+  # One release signing set: the passwords are not written after a failed keystore write, and each later write stops on a failure.
+  base64 <"$ks" | tr -d '\n' | gh secret set KEYSTORE_BASE64 --repo "$REPO" || { say "could not set KEYSTORE_BASE64; nothing more was written."; return 1; }
+  gh secret set RELEASE_STORE_PASSWORD --repo "$REPO" --body "$sp" || return 1
+  gh secret set RELEASE_KEY_ALIAS --repo "$REPO" --body "$alias" || return 1
+  gh secret set RELEASE_KEY_PASSWORD --repo "$REPO" --body "$kp" || return 1
   say "For local release builds, put RELEASE_STORE_FILE=$ks and the three values in local.properties."
 }
 

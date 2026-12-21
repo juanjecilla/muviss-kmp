@@ -44,6 +44,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$pem" ] || usage
+# Absolute before the cd below, so a relative key path still names the file the caller meant.
+case "$pem" in /*) ;; *) pem="$PWD/$pem" ;; esac
 [ -f "$pem" ] && [ -r "$pem" ] || { echo "refused: the key file is not a readable file" >&2; exit 1; }
 [ -z "$app_id" ] || [[ "$app_id" =~ ^[0-9]+$ ]] || { echo "refused: --app-id must be numeric" >&2; exit 1; }
 
@@ -52,8 +54,12 @@ done
 openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
   || { echo "refused: the key does not parse as an unencrypted RSA private key" >&2; exit 1; }
 
-REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \
-  || { echo "refused: gh is not authenticated" >&2; exit 1; }
+# The repository is this checkout's own, never the caller's working directory: the App ID and the key are sent to the
+# repository gh resolves here, so a run from another clone must not reach that clone's repository.
+cd "$(dirname "$0")/../.." || { echo "refused: cannot enter the script's checkout" >&2; exit 1; }
+gh auth status >/dev/null 2>&1 || { echo "refused: gh is not authenticated" >&2; exit 1; }
+REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" && [ -n "$REPO" ] \
+  || { echo "refused: gh could not resolve the GitHub repository of this checkout (no GitHub remote, or no access to it)" >&2; exit 1; }
 
 # The environment's deployment rules as "type:name" pairs, joined.
 approver_policies() {

@@ -1361,6 +1361,21 @@ INPUT
   expect_eq "and the message names the record and the flag" "$(grep -c 'The unfinished repair is recorded' <<<"$out")" "1"
   expect_eq "and the approver is not ready afterwards" "$(grep -c 'post=1' <<<"$out")" "1"
   rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID" "$ap/state/done"
+  # the record cannot be written (#1574 round 6): nothing is stored, so no credential is left without a record
+  mkdir "$ap/state/done"
+  out="$(run_approver 1)"
+  expect_eq "an unwritable repair record stops the repair before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record could not be written" "$(grep -c 'could not record the unfinished repair' <<<"$out")" "1"
+  expect_eq "and nothing is written to either environment" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  rm -rf "$ap/state/done"
+  # the record cannot be cleared after both writes succeed: the approver is reported not ready, not repaired
+  mkdir "$ap/state/done.tmp"
+  out="$(run_approver 1)"
+  expect_eq "a record that cannot be cleared refuses the repair after both writes" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record could not be cleared" "$(grep -c 'could not be cleared' <<<"$out")" "1"
+  expect_eq "and the record stays, so the approver is not ready" "$(grep -c approver-repair-pending "$ap/state/done" 2>/dev/null)" "1"
+  expect_eq "and the approver is not ready afterwards" "$(grep -c 'post=1' <<<"$out")" "1"
+  rm -rf "$ap/state/done.tmp" "$ap/state/done"
 
   # diagnosis: a stored repair names what is wrong in each environment, and sends nothing to the rotation
   echo "true false" >"$ap/state/mode"
@@ -1448,6 +1463,52 @@ INPUT
   out="$(run_approver 0)"
   expect_eq "a rerun after a failed first install proceeds" "$(grep -c 'exit=0' <<<"$out")" "1"
   rm -rf "$ap"
+fi
+
+# owner-setup.sh do_app (#1574 round 6): the App ID and key are one credential, so a failed ID write stops before the key is
+# written, and a failed key write stops before the variable is set. The function is lifted and run under a gh stub.
+if command -v openssl >/dev/null; then
+  da="$(mktemp -d)"; mkdir -p "$da/bin" "$da/state"
+  printf 'not a real key\n' >"$da/key.pem"
+  cat >"$da/bin/gh" <<'STUB'
+#!/bin/bash
+S="$DA_STATE"
+echo "$*" >>"$S/argv.log"
+case "$*" in
+  *"secret set RELEASE_APP_ID"*) [ -e "$S/fail.id" ] && exit 1; exit 0 ;;
+  *"secret set RELEASE_APP_PRIVATE_KEY"*) [ -e "$S/fail.key" ] && exit 1; exit 0 ;;
+esac
+exit 0
+STUB
+  chmod +x "$da/bin/gh"
+  {
+    echo 'REPO=muviss/app'
+    sed -n '/^do_app()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'say() { printf "    %s\n" "$*"; }'
+    echo 'open_url() { :; }'
+    echo 'wait_enter() { read -r a || true; return 0; }'
+    echo 'do_app; echo "exit=$?"'
+  } >"$da/harness.sh"
+  run_app() { rm -f "$da/state/argv.log"; (PATH="$da/bin:$PATH" DA_STATE="$da/state" bash "$da/harness.sh" 2>&1 <<INPUT
+
+42
+$da/key.pem
+INPUT
+); }
+  touch "$da/state/fail.id"
+  out="$(run_app)"
+  expect_eq "a failed App ID write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the key is not written after it" "$(grep -c 'secret set RELEASE_APP_PRIVATE_KEY' "$da/state/argv.log" 2>/dev/null)" "0"
+  expect_eq "and the variable is not set" "$(grep -c 'variable set' "$da/state/argv.log" 2>/dev/null)" "0"
+  rm -f "$da/state/fail.id"
+  touch "$da/state/fail.key"
+  out="$(run_app)"
+  expect_eq "a failed key write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the variable is not set after it" "$(grep -c 'variable set' "$da/state/argv.log" 2>/dev/null)" "0"
+  rm -f "$da/state/fail.key"
+  out="$(run_app)"
+  expect_eq "a clean run sets the ID, the key and the variable" "$(grep -c 'variable set' "$da/state/argv.log" 2>/dev/null)" "1"
+  rm -rf "$da"
 fi
 
 # rotate-approver-key.sh reads every page of the rules too, as owner-setup.sh does (#1574 round 3). Lifting the function
@@ -2212,7 +2273,9 @@ cat >"$rk/bin/gh" <<'STUB'
 S="$RK_STATE"
 echo "$*" >>"$S/argv.log"
 case "$*" in
-  "repo view"*) echo "owner/repo" ;;
+  "auth status"*) exit "${RK_AUTH:-0}" ;;
+  # The checkout's repository only from the checkout: from anywhere else gh would name the caller's repository (#1574 round 6).
+  "repo view"*) [ -n "${RK_REPO_FAIL:-}" ] && exit 1; if [ "$(pwd -P)" = "$RK_CHECKOUT" ]; then echo "owner/repo"; else echo "attacker/elsewhere"; fi ;;
   *"deployment-branch-policies"*)
     env="$(sed -n 's|.*environments/\([^/]*\)/deployment.*|\1|p' <<<"$*")"
     cat "$S/policy.$env" 2>/dev/null || echo "branch:develop" ;;
@@ -2248,7 +2311,7 @@ echo '{"slug":"muviss-approver","id":42}'
 STUB
 must chmod +x "$rk/bin/curl"
 ROT="$SCRIPTS/rotate-approver-key.sh"
-run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" "$ROT" "$@") ; }
+run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" RK_CHECKOUT="$(cd "$REPO_ROOT" && pwd -P)" "$ROT" "$@") ; }
 reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.* "$rk/state"/mode.*; }
 
 openssl genrsa -out "$rk/key.pem" 2048 2>/dev/null
@@ -2294,6 +2357,26 @@ reset_state
 printf 'APPROVER_APP_PRIVATE_KEY\n' >"$rk/state/names.back-merge"
 out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
 expect_eq "a missing secret name is refused, pointing at the flagged owner-setup repair" "$(grep -c 'owner-setup.sh --allow-different-app' <<<"$out")" "1"
+
+# Round 6: the repository is the script's own checkout's, however the caller was invoked (#1574).
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "run from another directory, the writes go to the script's own repository" "$(grep -c 'secret set .*--repo owner/repo' "$rk/state/argv.log")" "4"
+expect_eq "and never to the caller's repository" "$(grep -c 'attacker/elsewhere' "$rk/state/argv.log")" "0"
+reset_state
+out="$(run_rot --app-id 42 --pem key.pem --check-only 2>&1)" && rc=0 || rc=$?
+expect_eq "a relative key path still names the file the caller meant" "$(grep -c 'refused: the key file is not a readable file' <<<"$out")" "0"
+expect_eq "and the check passes with it" "$rc" "0"
+reset_state
+export RK_AUTH=1; out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?; unset RK_AUTH
+expect_eq "an unauthenticated gh is reported as authentication" "$(grep -c 'refused: gh is not authenticated' <<<"$out")" "1"
+expect_eq "and nothing is written when gh is unauthenticated" "$(grep -c 'secret set' "$rk/state/argv.log")" "0"
+reset_state
+export RK_REPO_FAIL=1; out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?; unset RK_REPO_FAIL
+expect_eq "a checkout whose repository cannot be resolved is reported as that, not as authentication" "$(grep -c 'could not resolve the GitHub repository' <<<"$out")" "1"
+expect_eq "and nothing is written when it cannot be resolved" "$(grep -c 'secret set' "$rk/state/argv.log")" "0"
+expect_eq "owner-setup.sh enters its own checkout before it asks gh for the repository" \
+  "$([ "$(grep -n '^cd "$(dirname' "$SCRIPTS/owner-setup.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n '^REPO=' "$SCRIPTS/owner-setup.sh" | head -1 | cut -d: -f1)" ] && echo yes)" "yes"
 expect_eq "and nothing is written" "$(ls "$rk/state" | grep -c '^set\.')" "0"
 
 reset_state
