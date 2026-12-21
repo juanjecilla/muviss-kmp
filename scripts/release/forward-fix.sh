@@ -560,7 +560,7 @@ notes_failed() { # PR TARGET
 forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
-  local existing body title status="clean" flags notes="" skipped_line="" docs_union="" conflict_paths=""
+  local existing body title status="clean" flags notes="" skipped_line="" docs_union="" text_paths="" binary_paths=""
   local skip_rc=0 collision="" picked_clean="" labels
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=()
@@ -641,7 +641,12 @@ forward() {
     # the PR shows the change and a person resolves it there. Never an empty commit: a forward with nothing in it is
     # the placeholder that was closed as nothing to do (2026-12-13), which left the line without the fix.
     [ "$skip_rc" != 2 ] || collision="$NOTES_COLLISION"
-    conflict_paths="$(git -c core.quotepath=off diff --name-only --diff-filter=U | tr '\n' ' ')"
+    # A binary conflict has no markers: git leaves the target's bytes in the file. The PR must not say it carries markers
+    # for those paths (review on #1575). Read before staging, while the worktree still holds what git wrote.
+    text_paths="" binary_paths=""
+    while IFS= read -r -d '' p; do
+      if grep -q '^<<<<<<<' -- "$p" 2>/dev/null; then text_paths="$text_paths $p"; else binary_paths="$binary_paths $p"; fi
+    done < <(git diff -z --name-only --diff-filter=U)
     if ! stage_pick_paths "$sha"; then
       git cherry-pick --abort >/dev/null 2>&1 || true
       echo "forward #$pr to $target: could not stage the fix's paths; nothing was pushed" >&2
@@ -659,7 +664,7 @@ forward() {
       return 0
     fi
     git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
-      -m "The cherry-pick of $sha does not apply cleanly to $target. Its conflict markers are committed as they are, in: ${conflict_paths:-(none named)}. Resolve them on this branch."
+      -m "The cherry-pick of $sha does not apply cleanly to $target. Its conflict markers are committed as they are, in:${text_paths:- (none: binary only)}. Resolve them on this branch."
     status="conflict"
   fi
   if [ "$status" = clean ] && git diff --quiet "origin/$target" HEAD; then
@@ -721,7 +726,12 @@ forward() {
   elif [ "$status" = "conflict" ]; then
     body="$body
 
-**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`. This PR carries the pick with its conflict markers in: ${conflict_paths:-(none named)}. A person resolves them on \`$branch\` and merges it. Until it merges, a forward PR into a release branch holds that version's promotion."
+**Conflicts.** The cherry-pick of \`$sha\` does not apply cleanly to \`$target\`. ${text_paths:+This PR carries the pick with its conflict markers in:${text_paths}. }A person resolves them on \`$branch\` and merges it. Until it merges, a forward PR into a release branch holds that version's promotion."
+    if [ -n "$binary_paths" ]; then
+      body="$body
+
+**Binary conflicts.** ${binary_paths# } have no markers: git keeps the target's bytes there, so they show no change in this PR. Before merging, compare each of those paths with the original fix and apply its change by hand on \`$branch\`."
+    fi
   fi
   # A conflict forward waits for a person, so it takes needs-owner (AGENTS.md). The
   # release App's token adds it, and a label from an App token raises `labeled`, so

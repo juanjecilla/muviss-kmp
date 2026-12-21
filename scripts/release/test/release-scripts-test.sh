@@ -480,6 +480,15 @@ expect_eq "and the forward exits non-zero" "$([ "$stg_rc" -ne 0 ] && echo yes)" 
 expect_eq "and nothing is pushed or opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$aco" rev-parse --verify -q forward/pr-26-to-release-1.7.0 >/dev/null && echo pushed)" "0"
 git -C "$ac" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$ac" reset -q --hard; git -C "$ac" switch -q develop; rm -rf "$stg"
 
+# A binary conflict has no markers: its body says so, and does not claim them (review on #1575).
+git -C "$ac" switch -q -c release/1.9.0 develop; printf 'target bytes\0\n' >"$ac/img.bin"; git -C "$ac" add img.bin; git -C "$ac" commit -q -m "feat: the line's image"; git -C "$ac" push -q origin release/1.9.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c bin-fix develop; printf 'fix bytes\0\n' >"$ac/img.bin"; printf 'text\n' >"$ac/text.txt"; git -C "$ac" add -A; git -C "$ac" commit -q -m "fix: image and text"; BIN_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin bin-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a binary conflict with a text change opens for a person" "$(acf forward 27 bin-fix "$BIN_FIX" release/1.9.0)" "forward #27 to release/1.9.0: opened (conflict)"
+expect_eq "its body names the binary path and says it has no markers" "$(grep -c 'img.bin.* have no markers' "$FAKE_GH_LOG")" "1"
+expect_eq "and the body does not claim markers for it" "$(grep -c 'conflict markers in: img.bin' "$FAKE_GH_LOG")" "0"
+expect_eq "the branch holds the target's bytes for the binary, not markers" "$(git -C "$aco" show forward/pr-27-to-release-1.9.0:img.bin | head -c 12 | tr -d '\0')" "target bytes"
+
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
 git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop

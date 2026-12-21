@@ -1031,7 +1031,9 @@ checks the beta track before it waits, so the missed promotion fails early.
   release App, into every newer open `release/*` branch and into `develop`, each
   linking the original. A forward PR that conflicts is still opened, and it carries
   the pick with its conflict markers in place, so the change is visible and a person
-  resolves it there; it is never an empty commit, and nothing closes it as empty
+  resolves it there. A binary file has no markers: git keeps the target's bytes, the PR
+  says so under "Binary conflicts", and before merging a person compares each such path
+  with the original fix and applies its change by hand; it is never an empty commit, and nothing closes it as empty
   (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
   Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
   both sides' lines (a union). The approver (`forward-auto.yml`) never approves such a
@@ -1104,7 +1106,8 @@ checks the beta track before it waits, so the missed promotion fails early.
     no candidate. A person deletes the leftover branch, and the fix ships in a new
     version, as under "Not present".
   - Not present: the forward opens unless its cherry-pick comes out empty (below). A
-    code conflict still opens it, with its markers in place, for a person. The merged
+    code conflict still opens it, with its markers in place (a binary file has none, and
+    the PR names it), for a person. The merged
     forward is a push to the release branch, so it is a new RC on that
     line's own track. Unless that line's version is already tagged: a release branch
     can outlive its shipping, because its delete is best-effort (`release.yml`
