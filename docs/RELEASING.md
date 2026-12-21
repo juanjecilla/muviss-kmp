@@ -1039,8 +1039,10 @@ checks the beta track before it waits, so the missed promotion fails early.
   forward resolves by itself: it takes the notes as the release branch wrote
   them and continues, so the PR carries them (#529) and nobody has to step in.
   A notes file that both branches changed still opens as a conflict when the
-  target may receive it (develop, or that version's own line). Another version's
-  notes never conflict: the target keeps its copy and nothing is forwarded (below).
+  target may receive it (develop, or that version's own line). On a release line,
+  another version's notes are left out of the forward instead: the target keeps its
+  copy, and the script resolves the conflict by itself (below). Only a note whose
+  leaving-out would drop a change of the fix stays a conflict for a person.
   **CodeRabbit does not review a forward PR** (the App authored it, and it skips
   App-authored PRs). `forward-auto.yml` approves and merges one only when it is
   provably the fix already merged (see **Forward PRs** below). Every other forward
@@ -1550,7 +1552,7 @@ where the table says so.
 | A push to `release/*` or `hotfix/*` | `release-rc.yml` builds the RC. A release still in internal or beta uploads it to **its own track** (beta stays beta, internal stays internal), refusing a candidate below its track's or production's newest by name. A hotfix, or a release already in production, gets a pre-release with no Play upload (track `none`). A branch whose version is already tagged builds nothing, because its tag job refuses the version (see "Present or not") | Nothing |
 | A fix merged into `release/*` or `hotfix/*` | `release-forward.yml` forwards it; a line that already has it gets no PR and no RC; a clean forward that meets every criterion (see Forward PRs below) is approved and merged by `forward-auto.yml`, and its merge is a new RC on a release line (none on `develop`) | Nothing for a clean forward that meets the criteria; a person approves or resolves the rest |
 | A fork's release or hotfix PR merged into `main` (the guard admits no other head) | `release-forward.yml` forwards it to every open `release/*` line and `develop`, by the same presence rule (this repository's own merges are skipped). `forward-auto.yml` does not approve these: it approves only originals merged into a release or hotfix branch (#1559) | Approves and merges each clean forward |
-| A forward that conflicts | Opened and held (a forward into a release line holds its promotion). A conflict that is only deleted-by-us release notes or changelog files is resolved by `forward-fix.sh`, so that forward opens with its change and is approved or held like a clean one | Resolve it on its branch and merge it, unless the script already resolved its only conflicts (release notes or changelog files). A notes file that both sides changed is still a conflict for a person |
+| A forward that conflicts | Opened and held (a forward into a release line holds its promotion). A conflict that is only deleted-by-us release notes or changelog files is resolved by `forward-fix.sh`, so that forward opens with its change and is approved or held like a clean one | Resolve it on its branch and merge it, unless the script already resolved its only conflicts (release notes or changelog files). A notes file that both sides changed is still a conflict for a person, except another version's notes on a release line: the script leaves those out unless that would drop a change of the fix, and then the forward needs a person |
 | The back-merge of a shipped release | `release.yml` opens it; `back-merge-auto.yml` approves and merges it when it is untouched | Any conflict with `develop`, notes-only included, is resolved by a person on its `back-merge/vX.Y.Z` branch (`ship-release.yml` refuses a dirty back-merge; the notes resolver applies to forwards only). Then it merges as step 6 of the release checklist says. Resolving the release-already-on-develop case is #1550 |
 | The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was replaced before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
 
