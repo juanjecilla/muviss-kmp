@@ -1441,11 +1441,40 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   (`back-merge.sh stale`).
 - **The approver is a second App, and its key is fenced.** The release App is
   the PR's author and GitHub does not count an author's approval. The approver
-  App holds Pull requests write and nothing else. Its key is a secret of the
-  `back-merge` environment, which is restricted to `develop`: a `workflow_run`
-  job runs on the default branch and can read it, a workflow on a pushed branch
-  cannot. `owner-setup.sh` creates the environment. Without the App the
-  workflow fails at its first step and says why; the PR stays open.
+  App holds Pull requests write and nothing else. Its key is a secret of two
+  environments, `back-merge` (the back-merge and forward approvals) and
+  `release-approval` (the release PR approval, #1532). Each is restricted to
+  `develop`: a `workflow_run` job runs on the default branch and can read it, a
+  workflow on a pushed branch cannot. `owner-setup.sh` creates and checks both
+  environments' rules and secret names. To replace the key, run
+  `scripts/release/rotate-approver-key.sh --app-id N --pem <new .pem>`: it checks
+  the .pem parses, checks both environments (custom deployment policies on, develop
+  only, both names present), writes the key to both, and proves the new key with a
+  short-lived token sent as a Bearer header to `GET /app`, printing only the App's
+  slug and id. `--check-only` verifies without
+  writing. The App ID is required for a live write: the stored IDs cannot be read back, so a key
+  without the ID cannot be checked against GitHub, and the script refuses to write it. A key the
+  owner cannot prove may still be written with `--pem <new .pem> --unproven`, which states the
+  risk and asks for the word UNPROVEN to be typed; nothing else about it is checked. The
+  rotation replaces the key only: the stored `APPROVER_APP_ID` is written only with
+  `--allow-different-app`, the same handoff the wizard requires, and then the previous App's
+  approvals must be dismissed by hand. Before the OLD key is revoked, let the approval jobs
+  that started before the rotation finish (or cancel and rerun them after it): a running job
+  keeps the secrets it started with, and one about to mint its token fails once the old key
+  is revoked. Then revoke the OLD key in the App's settings and delete the .pem; the script
+  says so in this order and cannot do either.
+  Without the App the workflow fails at its first step and says why; the PR stays open.
+
+  The approver is one App, and its key is rotated, not replaced by another App. The setup
+  wizard refuses to store a different App's ID over a stored one, because a stored ID cannot
+  be read back to tell the two apart; it stores nothing and says so. Running it with
+  `--allow-different-app` is the rare repair case. A repair that fails part-way is recorded in
+  this clone's `.git/owner-setup.done`: until it completes the wizard reports the approver not
+  ready, and a rerun with `--allow-different-app` finishes it (on another machine, run that too,
+  since it has no record). Then the previous App's approvals must be
+  dismissed by hand: revoking its key does not remove reviews it already posted, and the
+  approval workflow only dismisses the approver App's own login. Revoke the previous App's
+  key and dismiss its approvals on each open release and forward PR, or they stand.
 - **Actions is not allowed to approve pull requests, on purpose.** That setting
   covers the whole repository: any workflow on any pushed branch that asks for
   `pull-requests: write` could approve its own PR, which makes `develop`'s one
@@ -1470,7 +1499,8 @@ requires the approval and the checks, and GitHub refuses the merge without them.
 `release-forward.yml` opens `forward/pr-N-to-TARGET` as the release App, the
 fix #N cherry-picked into `develop` or a newer `release/X.Y.Z`. `forward-auto.yml`
 approves and merges one as the approver App and the release App, under the same
-`back-merge` environment (`develop` only) and the same approver key as the back-merge.
+`back-merge` environment (`develop` only) and the same approver key as the back-merge
+(the `release-approval` environment holds a copy for the release PR approval, rotated with it).
 It approves a forward PR only when all of these hold
 (`scripts/release/forward-approve.sh decide`, checked against git objects, never
 the PR's title, body or commit messages):
