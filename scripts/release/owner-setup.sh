@@ -452,8 +452,16 @@ do_env() {
 }
 
 # --- 7. release keystore -----------------------------------------------------------
-check_keystore() { has_secret KEYSTORE_BASE64 && has_secret RELEASE_STORE_PASSWORD && has_secret RELEASE_KEY_ALIAS && has_secret RELEASE_KEY_PASSWORD; }
+# The four signing secrets are one set. A run that stops part-way leaves some of them, possibly with a stale key password, so
+# the set is done only with all four present and no record of an unfinished run (#1574 round 10). An unreadable record is
+# not clear, as for the App and approver records.
+KEYSTORE_REPAIR_MARK=keystore-repair-pending
+release_keystore_repair_clear() { marked "$KEYSTORE_REPAIR_MARK"; [ $? -eq 1 ]; }
+check_keystore() { has_secret KEYSTORE_BASE64 && has_secret RELEASE_STORE_PASSWORD && has_secret RELEASE_KEY_ALIAS && has_secret RELEASE_KEY_PASSWORD && release_keystore_repair_clear; }
 do_keystore() {
+  # An unreadable record cannot rule out an unfinished set: refuse before any prompt.
+  marked "$KEYSTORE_REPAIR_MARK"; [ $? -eq 2 ] \
+    && { say "cannot read $DONE_FILE, so an unfinished signing set cannot be ruled out. Fix that file, then run the wizard again."; return 1; }
   say "The upload key Play App Signing will trust (docs/RELEASING.md §1). Keep the"
   say "file and passwords in a password manager — losing them means a key reset request."
   local ks
@@ -487,11 +495,14 @@ do_keystore() {
     key_opens "$kp" || { unset MUVISS_KS_PASS; say "that key password does not open '$alias'"; return 1; }
   fi
   unset MUVISS_KS_PASS
-  # One release signing set: the passwords are not written after a failed keystore write, and each later write stops on a failure.
-  base64 <"$ks" | tr -d '\n' | gh secret set KEYSTORE_BASE64 --repo "$REPO" || { say "could not set KEYSTORE_BASE64; nothing more was written."; return 1; }
-  gh secret set RELEASE_STORE_PASSWORD --repo "$REPO" --body "$sp" || return 1
-  gh secret set RELEASE_KEY_ALIAS --repo "$REPO" --body "$alias" || return 1
-  gh secret set RELEASE_KEY_PASSWORD --repo "$REPO" --body "$kp" || return 1
+  # The four writes are one set: recorded before the first, cleared after the last. A failed write leaves the record, so the
+  # step stays open and a retry rewrites all four. Each later write stops the run on failure.
+  mark "$KEYSTORE_REPAIR_MARK" || { say "cannot read or write $DONE_FILE, so the signing set cannot be recorded as unfinished; nothing was stored. Fix that file, then run the wizard again."; return 1; }
+  base64 <"$ks" | tr -d '\n' | gh secret set KEYSTORE_BASE64 --repo "$REPO" || { say "could not set KEYSTORE_BASE64; the signing set stays unfinished. Run the wizard again."; return 1; }
+  gh secret set RELEASE_STORE_PASSWORD --repo "$REPO" --body "$sp" || { say "could not set RELEASE_STORE_PASSWORD; the signing set stays unfinished. Run the wizard again."; return 1; }
+  gh secret set RELEASE_KEY_ALIAS --repo "$REPO" --body "$alias" || { say "could not set RELEASE_KEY_ALIAS; the signing set stays unfinished. Run the wizard again."; return 1; }
+  gh secret set RELEASE_KEY_PASSWORD --repo "$REPO" --body "$kp" || { say "could not set RELEASE_KEY_PASSWORD; the signing set stays unfinished. Run the wizard again."; return 1; }
+  record_clear "$KEYSTORE_REPAIR_MARK" || { say "all four secrets are set, but the record in $DONE_FILE could not be cleared; the step stays open. Run the wizard again."; return 1; }
   say "For local release builds, put RELEASE_STORE_FILE=$ks and the three values in local.properties."
 }
 

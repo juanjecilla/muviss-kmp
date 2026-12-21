@@ -1578,6 +1578,108 @@ INPUT
   rm -rf "$da"
 fi
 
+# owner-setup.sh do_keystore (#1574 round 10): the four signing secrets are one set. A failed write leaves the record, so the set
+# is not done while a secret is missing, a key password is stale, or a record is left; a retry rewrites all four. The function
+# is lifted and run under gh and keytool stubs; keytool answers the two calls the wizard makes from state/storepass and keypass.
+if command -v base64 >/dev/null; then
+  dk="$(mktemp -d)"; mkdir -p "$dk/bin"
+  : >"$dk/upload.jks"
+  cat >"$dk/bin/gh" <<'STUB'
+#!/bin/bash
+S="$DK_STATE"
+echo "$*" >>"$S/argv.log"
+name="$(awk '{print $3}' <<<"$*")"
+case "$*" in
+  "secret list"*) cat "$S/secrets" 2>/dev/null; exit 0 ;;
+  "secret set"*) cat >/dev/null; [ -e "$S/fail.$name" ] && exit 1; grep -qx "$name" "$S/secrets" 2>/dev/null || echo "$name" >>"$S/secrets"; exit 0 ;;
+esac
+exit 0
+STUB
+  cat >"$dk/bin/keytool" <<'STUB'
+#!/bin/bash
+S="$DK_STATE"
+case " $* " in
+  *" -list "*) [ "$(cat "$S/storepass")" = "${MUVISS_KS_PASS:-}" ] || exit 1; echo "upload, Jan 1, 2026, PrivateKeyEntry,"; exit 0 ;;
+  *" -certreq "*) [ "$(cat "$S/keypass")" = "${MUVISS_KEY_PASS:-}" ] && exit 0; exit 1 ;;
+esac
+exit 1
+STUB
+  must chmod +x "$dk/bin/gh" "$dk/bin/keytool"
+  {
+    echo 'REPO=muviss/app'
+    echo 'DONE_FILE="$DK_STATE/done"; touch "$DONE_FILE"; KEYSTORE_REPAIR_MARK=keystore-repair-pending'
+    sed -n '/^marked()/p;/^mark()/,/^}/p;/^has_secret()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_clear()/,/^}/p;/^release_keystore_repair_clear()/p;/^check_keystore()/p;/^do_keystore()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'say() { printf "    %s\n" "$*"; }'
+    echo 'if [ "${1:-}" != check ]; then do_keystore; echo "exit=$?"; fi'
+    echo 'check_keystore; echo "ready=$?"'
+  } >"$dk/harness.sh"
+  run_ks() { # $1 = "check" to only ask whether the set is done
+    (PATH="$dk/bin:$PATH" DK_STATE="$dk/state" bash "$dk/harness.sh" "$@" 2>&1 <<INPUT
+$dk/upload.jks
+good
+good
+INPUT
+)
+  }
+  reset_ks() {
+    rm -rf "$dk/state"; mkdir -p "$dk/state"
+    printf 'good' >"$dk/state/storepass"; printf 'good' >"$dk/state/keypass"
+  }
+  all_four() { printf 'KEYSTORE_BASE64\nRELEASE_STORE_PASSWORD\nRELEASE_KEY_ALIAS\nRELEASE_KEY_PASSWORD\n' >"$dk/state/secrets"; }
+
+  reset_ks
+  out="$(run_ks)"
+  expect_eq "a clean signing set is written and then done" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the set is done afterwards" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and all four secrets are stored" "$(wc -l <"$dk/state/secrets" | tr -d ' ')" "4"
+  expect_eq "and no record is left behind" "$(cat "$dk/state/done" | grep -c keystore-repair-pending)" "0"
+
+  # the Major: the alias write fails after the store password, with all four names already present (a stale key password)
+  reset_ks; all_four
+  out="$(run_ks check)"
+  expect_eq "all four names with no record are done (the baseline the stale-record case must differ from)" "$(grep -c 'ready=0' <<<"$out")" "1"
+  printf 'keystore-repair-pending\n' >"$dk/state/done"
+  out="$(run_ks check)"
+  expect_eq "a stale record keeps the set not done even with all four names present" "$(grep -c 'ready=1' <<<"$out")" "1"
+  reset_ks; all_four
+  touch "$dk/state/fail.RELEASE_KEY_ALIAS"
+  out="$(run_ks)"
+  expect_eq "a failed alias write refuses the set" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the set is not done after the partial write, though all four names are present" "$(grep -c 'ready=1' <<<"$out")" "1"
+  expect_eq "and the record is kept for the rerun" "$(cat "$dk/state/done" | grep -c keystore-repair-pending)" "1"
+  expect_eq "and the key password is not rewritten by the failed run" "$(grep -c 'secret set RELEASE_KEY_PASSWORD' "$dk/state/argv.log")" "0"
+  rm -f "$dk/state/fail.RELEASE_KEY_ALIAS"
+  out="$(run_ks)"
+  expect_eq "a retry after the partial write rewrites the set" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the retry leaves it done, with the record cleared" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and the retry rewrites the key password" "$(grep -c 'secret set RELEASE_KEY_PASSWORD' "$dk/state/argv.log")" "1"
+
+  reset_ks
+  mkdir "$dk/state/done"
+  all_four
+  out="$(run_ks check)"
+  expect_eq "an unreadable record is not done, even with all four present (not read as absent)" "$(grep -c 'ready=1' <<<"$out")" "1"
+  out="$(run_ks)"
+  expect_eq "an unreadable record stops the set before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record cannot be read" "$(grep -c 'cannot read' <<<"$out")" "1"
+  expect_eq "and nothing is written" "$(grep -c 'secret set' "$dk/state/argv.log")" "0"
+
+  reset_ks
+  touch "$dk/state/fail.KEYSTORE_BASE64"
+  out="$(run_ks)"
+  expect_eq "a failed first write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the record is kept" "$(cat "$dk/state/done" | grep -c keystore-repair-pending)" "1"
+  expect_eq "and no later secret is written" "$(grep -c 'secret set RELEASE_STORE_PASSWORD' "$dk/state/argv.log")" "0"
+
+  reset_ks
+  mkdir "$dk/state/done.tmp"
+  out="$(run_ks)"
+  expect_eq "a record that cannot be cleared after the writes stays open" "$(grep -c 'could not be cleared' <<<"$out")" "1"
+  expect_eq "and the set is not done while the record stays" "$(grep -c 'ready=1' <<<"$out")" "1"
+  rm -rf "$dk"
+fi
+
 # rotate-approver-key.sh reads every page of the rules too, as owner-setup.sh does (#1574 round 3). Lifting the function
 # shows the call, not a stub's answer: a one-page read would let a develop rule on page one hide an extra rule on page two.
 expect_eq "rotate-approver-key.sh reads every page of the deployment rules" \
