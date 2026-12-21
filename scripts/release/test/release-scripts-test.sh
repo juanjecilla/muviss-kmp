@@ -1460,6 +1460,14 @@ INPUT
   expect_eq "a failed first write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and the secrets it created are removed" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP')" "2"
   rm -f "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
+  # the ID write itself fails: the key write is never reached, so the key is not cleaned up (#1574 round 9)
+  rm -f "$ap/state/deleted" "$ap/state"/names.*
+  touch "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  out="$(run_approver 0)"
+  expect_eq "a failed ID write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the ID, which was attempted, is cleaned up" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP_ID$')" "1"
+  expect_eq "and the key, which was never attempted, is not deleted" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP_PRIVATE_KEY$')" "0"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID"
   # a fresh install after that: the environments exist only once the PUT creates them
   rm -f "$ap/state/envs"
   out="$(run_approver 0)"
@@ -1556,7 +1564,8 @@ INPUT
   expect_eq "an unreadable record stops the App setup before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
   expect_eq "and says the record cannot be read" "$(grep -c 'cannot read' <<<"$out")" "1"
   expect_eq "and nothing is written" "$(grep -c 'secret set\|variable set' "$da/state/argv.log")" "0"
-  mkdir "$da/state/done"
+  printf 'RELEASE_APP_ID\nRELEASE_APP_PRIVATE_KEY\n' >"$da/state/secrets"
+  echo RELEASE_APP_ID >"$da/state/vars"
   out="$(run_app check)"
   expect_eq "an unreadable record is not done, even with all three present (not read as absent)" "$(grep -c 'ready=1' <<<"$out")" "1"
   rm -rf "$da/state/done"
@@ -2377,7 +2386,14 @@ echo "not a key" >"$rk/junk.pem"
 
 reset_state
 out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
-expect_eq "a good key with --app-id is stored in both environments" "$rc" "0"
+expect_eq "a rotation without the handoff flag stores the key only (exit 0)" "$rc" "0"
+expect_eq "and no APPROVER_APP_ID is written without --allow-different-app" "$(find "$rk/state" -maxdepth 1 -name 'set.*APPROVER_APP_ID' | wc -l | tr -d ' ')" "0"
+expect_eq "and the output says the stored App ID is unchanged" "$(grep -c 'APPROVER_APP_ID is not changed' <<<"$out")" "1"
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" --allow-different-app 2>&1)" && rc=0 || rc=$?
+expect_eq "a good key with --app-id and the handoff flag is stored in both environments" "$rc" "0"
+expect_eq "the handoff output names the approval dismissal" "$(grep -c "dismiss the previous App's approvals" <<<"$out")" "1"
+expect_eq "the completion lists the drain before revoking the old key" "$(grep -c 'Let the approval jobs' <<<"$out")" "1"
 expect_eq "back-merge receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.back-merge.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
 expect_eq "release-approval receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.release-approval.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
 expect_eq "the app id is written to both environments" "$(cat "$rk/state/set.back-merge.APPROVER_APP_ID")$(cat "$rk/state/set.release-approval.APPROVER_APP_ID")" "4242"
@@ -2386,7 +2402,7 @@ expect_eq "the proof token is never an argument of curl" "$(grep -c 'eyJ' "$rk/s
 pem_line="$(sed -n 2p "$rk/key.pem")"
 expect_eq "no line of the key appears in the output" "$(grep -cF "$pem_line" <<<"$out")" "0"
 expect_eq "no line of the key appears in any gh argument" "$(grep -cF "$pem_line" "$rk/state/argv.log")" "0"
-expect_eq "the output says the old key still needs revoking" "$(grep -c 'revoke the OLD key' <<<"$out")" "1"
+expect_eq "the output says the old key still needs revoking" "$(grep -c 'Revoke the OLD key' <<<"$out")" "1"
 out2="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc2=0 || rc2=$?
 expect_eq "a rerun is idempotent" "$rc2" "0"
 
@@ -2418,7 +2434,7 @@ expect_eq "a missing secret name is refused, pointing at the flagged owner-setup
 
 # Round 6: the repository is the script's own checkout's, however the caller was invoked (#1574).
 reset_state
-out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" --allow-different-app 2>&1)" && rc=0 || rc=$?
 expect_eq "run from another directory, the writes go to the script's own repository" "$(grep -c 'secret set .*--repo owner/repo' "$rk/state/argv.log")" "4"
 expect_eq "and never to the caller's repository" "$(grep -c 'attacker/elsewhere' "$rk/state/argv.log")" "0"
 reset_state

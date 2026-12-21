@@ -1455,8 +1455,14 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   writing. The App ID is required for a live write: the stored IDs cannot be read back, so a key
   without the ID cannot be checked against GitHub, and the script refuses to write it. A key the
   owner cannot prove may still be written with `--pem <new .pem> --unproven`, which states the
-  risk and asks for the word UNPROVEN to be typed; nothing else about it is checked. A rotation is not finished until the OLD key is revoked in the App's
-  settings, and the .pem is deleted: the script says so and cannot do either.
+  risk and asks for the word UNPROVEN to be typed; nothing else about it is checked. The
+  rotation replaces the key only: the stored `APPROVER_APP_ID` is written only with
+  `--allow-different-app`, the same handoff the wizard requires, and then the previous App's
+  approvals must be dismissed by hand. Before the OLD key is revoked, let the approval jobs
+  that started before the rotation finish (or cancel and rerun them after it): a running job
+  keeps the secrets it started with, and one about to mint its token fails once the old key
+  is revoked. Then revoke the OLD key in the App's settings and delete the .pem; the script
+  says so in this order and cannot do either.
   Without the App the workflow fails at its first step and says why; the PR stays open.
 
   The approver is one App, and its key is rotated, not replaced by another App. The setup

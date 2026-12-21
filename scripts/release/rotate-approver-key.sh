@@ -25,7 +25,7 @@ APPROVER_ENVS=(back-merge release-approval)
 APPROVER_BRANCH=develop
 
 usage() {
-  echo "usage: rotate-approver-key.sh --app-id N --pem /path/key.pem [--check-only] | --pem /path/key.pem --unproven" >&2
+  echo "usage: rotate-approver-key.sh --app-id N --pem /path/key.pem [--check-only] [--allow-different-app] | --pem /path/key.pem --unproven" >&2
   exit 2
 }
 
@@ -33,12 +33,16 @@ app_id=""
 pem=""
 check_only=0
 unproven=0
+# Without this flag the stored APPROVER_APP_ID is never written: a key that proves as another App would otherwise
+# replace the consumer identity with no handoff (#1604; the same guard owner-setup.sh applies). With it, the App changes.
+allow_new_app=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --app-id) app_id="${2:-}"; shift 2 ;;
     --pem) pem="${2:-}"; shift 2 ;;
     --check-only) check_only=1; shift ;;
     --unproven) unproven=1; shift ;;
+    --allow-different-app) allow_new_app=1; shift ;;
     -h | --help) usage ;;
     *) usage ;;
   esac
@@ -147,10 +151,14 @@ if [ "$check_only" -eq 1 ]; then
   exit 0
 fi
 
+if [ -n "$app_id" ] && [ "$allow_new_app" -eq 0 ]; then
+  echo "APPROVER_APP_ID is not changed: this run replaces the key only, and the proof shows the key is App $app_id." >&2
+  echo "If the environments hold a different App, the approval consumers stop; that App's own handoff is the flagged run." >&2
+fi
 # Both environments get the key. On a failure, the environments already written
 # are named; a rerun writes the same values again.
 for env in "${APPROVER_ENVS[@]}"; do
-  if [ -n "$app_id" ]; then
+  if [ -n "$app_id" ] && [ "$allow_new_app" -eq 1 ]; then
     printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
       || { echo "failed: could not set APPROVER_APP_ID in $env; nothing more was written. Rerun this script." >&2; exit 1; }
   fi
@@ -164,6 +172,12 @@ for env in "${APPROVER_ENVS[@]}"; do
 done
 echo "after: both environments hold the new key and allow only $APPROVER_BRANCH"
 echo
-echo "Still to do, by hand: revoke the OLD key in the approver App's settings"
-echo "(https://github.com/settings/apps), then delete the .pem from wherever you kept it."
+echo "Still to do, by hand, in this order:"
+echo "  1. Let the approval jobs that started before this rotation finish, or cancel and rerun them now:"
+echo "     a running job keeps the secrets it started with, and one about to mint a token fails once the old key is revoked."
+echo "  2. Revoke the OLD key in the approver App's settings (https://github.com/settings/apps)."
+echo "  3. Delete the .pem from wherever you kept it."
 echo "The rotation is not finished until the old key is revoked."
+if [ "$allow_new_app" -eq 1 ] && [ -n "$app_id" ]; then
+  echo "A different App was handed off: dismiss the previous App's approvals on each open release and forward PR, by hand (docs/RELEASING.md, approver App)."
+fi

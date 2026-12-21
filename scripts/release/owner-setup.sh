@@ -311,14 +311,21 @@ do_approver() {
     # Recorded before the first write and cleared only after both environments succeed (approver_repair_pending). If the
     # record cannot be written, no credential is written: a failed write later would otherwise leave no record.
     approver_repair_begin || { say "cannot read or write $DONE_FILE, so an unfinished repair cannot be ruled out; nothing was stored. Fix that file, then run the wizard again."; return 1; }
-    if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
-      && gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null; then
-      continue
+    # What this attempt reached: the ID is always attempted first; the key only after the ID write succeeded. Only those
+    # are cleaned up, and only when they were absent before this attempt (round 9: a key that was never written is not
+    # deleted, even if another run stored one after the snapshot).
+    attempted_key=0
+    if printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null; then
+      attempted_key=1
+      gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null && continue
     fi
     say "Storing the approver's secrets in $env failed."
-    for name in APPROVER_APP_ID APPROVER_APP_PRIVATE_KEY; do
-      grep -qx "$name" <<<"$prior" || gh secret delete "$name" --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
-    done
+    if ! grep -qx APPROVER_APP_ID <<<"$prior"; then
+      gh secret delete APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+    fi
+    if [ "$attempted_key" -eq 1 ] && ! grep -qx APPROVER_APP_PRIVATE_KEY <<<"$prior"; then
+      gh secret delete APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+    fi
     say "Secrets already stored in $env were left in place and may have been replaced. The unfinished repair is recorded"
     say "in $DONE_FILE, so the wizard will not report the approver ready until it completes. Run the wizard again with"
     say "--allow-different-app and the same App's current .pem. On another machine, which has no record, run that too."
