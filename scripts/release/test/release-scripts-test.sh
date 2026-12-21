@@ -1288,7 +1288,7 @@ STUB
     sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^marked()/p;/^mark()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_repair_pending()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^approver_repair_end()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_clear()/,/^}/p;/^approver_repair_end()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^check_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
@@ -1465,8 +1465,10 @@ INPUT
   rm -rf "$ap"
 fi
 
-# owner-setup.sh do_app (#1574 round 6): the App ID and key are one credential, so a failed ID write stops before the key is
-# written, and a failed key write stops before the variable is set. The function is lifted and run under a gh stub.
+
+# owner-setup.sh do_app (#1574 rounds 6-7): the App's ID secret, key secret and ID variable are one setup. A failed write leaves
+# the record, the App is not reported done while any of them is missing or a record is left, and a retry completes it.
+# The stub keeps the secrets and variables in state files; fail.NAME makes that write fail.
 if command -v openssl >/dev/null; then
   da="$(mktemp -d)"; mkdir -p "$da/bin" "$da/state"
   printf 'not a real key\n' >"$da/key.pem"
@@ -1474,40 +1476,89 @@ if command -v openssl >/dev/null; then
 #!/bin/bash
 S="$DA_STATE"
 echo "$*" >>"$S/argv.log"
+name="$(awk '{print $3}' <<<"$*")"
 case "$*" in
-  *"secret set RELEASE_APP_ID"*) [ -e "$S/fail.id" ] && exit 1; exit 0 ;;
-  *"secret set RELEASE_APP_PRIVATE_KEY"*) [ -e "$S/fail.key" ] && exit 1; exit 0 ;;
+  "secret list"*) cat "$S/secrets" 2>/dev/null; exit 0 ;;
+  "variable list"*) cat "$S/vars" 2>/dev/null; exit 0 ;;
+  "secret set"*) cat >/dev/null; [ -e "$S/fail.$name" ] && exit 1; grep -qx "$name" "$S/secrets" 2>/dev/null || echo "$name" >>"$S/secrets"; exit 0 ;;
+  "variable set"*) [ -e "$S/fail.$name" ] && exit 1; grep -qx "$name" "$S/vars" 2>/dev/null || echo "$name" >>"$S/vars"; exit 0 ;;
 esac
 exit 0
 STUB
-  chmod +x "$da/bin/gh"
+  must chmod +x "$da/bin/gh"
   {
     echo 'REPO=muviss/app'
+    echo 'DONE_FILE="$AP_STATE/done"; RELEASE_APP_REPAIR_MARK=release-app-repair-pending'
+    sed -n '/^marked()/p;/^mark()/p;/^has_secret()/p;/^has_var()/p;/^release_app_repair_pending()/p;/^check_app()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_clear()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_app()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'open_url() { :; }'
     echo 'wait_enter() { read -r a || true; return 0; }'
-    echo 'do_app; echo "exit=$?"'
+    echo 'if [ "${1:-}" != check ]; then do_app; echo "exit=$?"; fi'
+    echo 'check_app; echo "ready=$?"'
   } >"$da/harness.sh"
-  run_app() { rm -f "$da/state/argv.log"; (PATH="$da/bin:$PATH" DA_STATE="$da/state" bash "$da/harness.sh" 2>&1 <<INPUT
+  run_app() { # $1 = "check" to only ask whether the setup is done
+    (PATH="$da/bin:$PATH" DA_STATE="$da/state" AP_STATE="$da/state" bash "$da/harness.sh" "$@" 2>&1 <<INPUT
 
 42
 $da/key.pem
 INPUT
-); }
-  touch "$da/state/fail.id"
+)
+  }
+  reset_app() { rm -rf "$da/state"; mkdir -p "$da/state"; }
+  reset_app
   out="$(run_app)"
-  expect_eq "a failed App ID write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
-  expect_eq "and the key is not written after it" "$(grep -c 'secret set RELEASE_APP_PRIVATE_KEY' "$da/state/argv.log" 2>/dev/null)" "0"
-  expect_eq "and the variable is not set" "$(grep -c 'variable set' "$da/state/argv.log" 2>/dev/null)" "0"
-  rm -f "$da/state/fail.id"
-  touch "$da/state/fail.key"
+  expect_eq "a clean App setup completes and is then done" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and the variable is set with the ID" "$(grep -c '^RELEASE_APP_ID$' "$da/state/vars")" "1"
+  expect_eq "and no record is left behind" "$(cat "$da/state/done" 2>/dev/null | grep -c release-app-repair-pending)" "0"
+
+  reset_app
+  echo RELEASE_APP_PRIVATE_KEY >"$da/state/secrets"
+  out="$(run_app check)"
+  expect_eq "the key secret alone, with no ID or variable, is not done" "$(grep -c 'ready=1' <<<"$out")" "1"
+  reset_app
+  printf 'RELEASE_APP_ID\nRELEASE_APP_PRIVATE_KEY\n' >"$da/state/secrets"
+  out="$(run_app check)"
+  expect_eq "both secrets without the ID variable are not done (the rulesets need it)" "$(grep -c 'ready=1' <<<"$out")" "1"
+  printf 'release-app-repair-pending\n' >"$da/state/done"
+  printf 'RELEASE_APP_ID\n' >"$da/state/vars"
+  out="$(run_app check)"
+  expect_eq "a left record keeps the App not done even when all three are present" "$(grep -c 'ready=1' <<<"$out")" "1"
+  reset_app
+
+  # the partial write (#1574 round 7): the ID and key secrets exist from an earlier run, the key write now fails
+  echo RELEASE_APP_PRIVATE_KEY >"$da/state/secrets"
+  touch "$da/state/fail.RELEASE_APP_PRIVATE_KEY"
   out="$(run_app)"
-  expect_eq "a failed key write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
-  expect_eq "and the variable is not set after it" "$(grep -c 'variable set' "$da/state/argv.log" 2>/dev/null)" "0"
-  rm -f "$da/state/fail.key"
+  expect_eq "a failed key write refuses the setup" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the App is not reported done after the partial write" "$(grep -c 'ready=1' <<<"$out")" "1"
+  expect_eq "and the variable is not set after it" "$(cat "$da/state/vars" 2>/dev/null | grep -c '^RELEASE_APP_ID$')" "0"
+  expect_eq "and the record is kept for the rerun" "$(cat "$da/state/done" | grep -c release-app-repair-pending)" "1"
+  rm -f "$da/state/fail.RELEASE_APP_PRIVATE_KEY"
   out="$(run_app)"
-  expect_eq "a clean run sets the ID, the key and the variable" "$(grep -c 'variable set' "$da/state/argv.log" 2>/dev/null)" "1"
+  expect_eq "a retry after the partial write completes the setup" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the retry leaves the App done" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and the record is cleared" "$(cat "$da/state/done" 2>/dev/null | grep -c release-app-repair-pending)" "0"
+  reset_app
+
+  touch "$da/state/fail.RELEASE_APP_ID"
+  out="$(run_app)"
+  expect_eq "a failed ID write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the key is not written after it" "$(grep -c 'secret set RELEASE_APP_PRIVATE_KEY' "$da/state/argv.log")" "0"
+  expect_eq "and the variable is not set" "$(grep -c 'variable set' "$da/state/argv.log")" "0"
+  reset_app
+
+  mkdir "$da/state/done"
+  out="$(run_app)"
+  expect_eq "an unwritable record stops the App setup before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and nothing is written" "$(grep -c 'secret set\|variable set' "$da/state/argv.log")" "0"
+  reset_app
+
+  mkdir "$da/state/done.tmp"
+  out="$(run_app)"
+  expect_eq "a record that cannot be cleared after the writes stops the step open" "$(grep -c 'could not be cleared' <<<"$out")" "1"
+  expect_eq "and the App is not done while the record stays" "$(grep -c 'ready=1' <<<"$out")" "1"
   rm -rf "$da"
 fi
 
@@ -2311,7 +2362,7 @@ echo '{"slug":"muviss-approver","id":42}'
 STUB
 must chmod +x "$rk/bin/curl"
 ROT="$SCRIPTS/rotate-approver-key.sh"
-run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" RK_CHECKOUT="$(cd "$REPO_ROOT" && pwd -P)" "$ROT" "$@") ; }
+run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && unset GH_REPO && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" RK_CHECKOUT="$(cd "$REPO_ROOT" && pwd -P)" "$ROT" "$@") ; }
 reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.* "$rk/state"/mode.*; }
 
 openssl genrsa -out "$rk/key.pem" 2048 2>/dev/null
@@ -2375,6 +2426,20 @@ reset_state
 export RK_REPO_FAIL=1; out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?; unset RK_REPO_FAIL
 expect_eq "a checkout whose repository cannot be resolved is reported as that, not as authentication" "$(grep -c 'could not resolve the GitHub repository' <<<"$out")" "1"
 expect_eq "and nothing is written when it cannot be resolved" "$(grep -c 'secret set' "$rk/state/argv.log")" "0"
+# GH_REPO names another repository to gh: both scripts refuse before any gh call, so nothing is read or written (#1574 round 7).
+reset_state
+: >"$rk/state/argv.log"
+out="$(cd "$rk" && GH_REPO=attacker/elsewhere PATH="$rk/bin:$PATH" RK_STATE="$rk/state" RK_CHECKOUT="$(cd "$REPO_ROOT" && pwd -P)" "$ROT" --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "rotation refuses when GH_REPO is set" "$(grep -c 'refused: GH_REPO is set' <<<"$out")" "1"
+expect_eq "and the refusal runs before any gh call" "$(cat "$rk/state/argv.log" 2>/dev/null | grep -c .)" "0"
+expect_eq "and exits nonzero" "$rc" "1"
+gh_stub_dir="$(mktemp -d)"; gh_stub_log="$gh_stub_dir/argv.log"
+printf '#!/bin/bash\necho "$*" >>"%s"\nexit 0\n' "$gh_stub_log" >"$gh_stub_dir/gh"; must chmod +x "$gh_stub_dir/gh"
+out="$(cd "$REPO_ROOT" && GH_REPO=attacker/elsewhere PATH="$gh_stub_dir:$PATH" bash "$SCRIPTS/owner-setup.sh" --list 2>&1)" && rc=0 || rc=$?
+expect_eq "owner-setup refuses when GH_REPO is set" "$(grep -c 'refused: GH_REPO is set' <<<"$out")" "1"
+expect_eq "and owner-setup makes no gh call before the refusal" "$(cat "$gh_stub_log" 2>/dev/null | grep -c .)" "0"
+expect_eq "and owner-setup exits nonzero on it" "$rc" "1"
+rm -rf "$gh_stub_dir"
 expect_eq "owner-setup.sh enters its own checkout before it asks gh for the repository" \
   "$([ "$(grep -n '^cd "$(dirname' "$SCRIPTS/owner-setup.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n '^REPO=' "$SCRIPTS/owner-setup.sh" | head -1 | cut -d: -f1)" ] && echo yes)" "yes"
 expect_eq "and nothing is written" "$(ls "$rk/state" | grep -c '^set\.')" "0"

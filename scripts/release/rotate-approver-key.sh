@@ -54,6 +54,9 @@ case "$pem" in /*) ;; *) pem="$PWD/$pem" ;; esac
 openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
   || { echo "refused: the key does not parse as an unencrypted RSA private key" >&2; exit 1; }
 
+# GH_REPO makes gh name another repository; the App ID and key would then be written to it, and its environments read.
+# Refused before any gh call. The key itself is never printed: the output names no path or key content (#1574 round 7).
+[ -z "${GH_REPO:-}" ] || { echo "refused: GH_REPO is set in the environment; unset it, so the repository is this checkout's" >&2; exit 1; }
 # The repository is this checkout's own, never the caller's working directory: the App ID and the key are sent to the
 # repository gh resolves here, so a run from another clone must not reach that clone's repository.
 cd "$(dirname "$0")/../.." || { echo "refused: cannot enter the script's checkout" >&2; exit 1; }

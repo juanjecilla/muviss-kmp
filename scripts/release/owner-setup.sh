@@ -13,8 +13,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
-# The repository is this checkout's own, resolved after the cd above: `gh repo view` reads the working directory, and the
-# App ID and key are sent to whatever it names.
+# GH_REPO makes gh name another repository, and every write below goes to the repository named here, so it is refused
+# before any gh call (#1574 round 7). The repository is this checkout's own, resolved after the cd above.
+[ -z "${GH_REPO:-}" ] || { echo "refused: GH_REPO is set in the environment; unset it, so the repository is this checkout's"; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "gh is not authenticated"; exit 1; }
 REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" && [ -n "$REPO" ] \
   || { echo "gh could not resolve the GitHub repository of this checkout (no GitHub remote, or no access to it)"; exit 1; }
@@ -79,7 +80,11 @@ do_coderabbit() {
 }
 
 # --- 4. the release GitHub App -------------------------------------------------
-check_app() { has_secret RELEASE_APP_ID && has_secret RELEASE_APP_PRIVATE_KEY; }
+# The App's three writes (ID secret, key secret, ID variable) are one setup. A run that stops part-way leaves some of them
+# set, so the setup is done only with all three present and no record of an unfinished run (#1574 round 7).
+RELEASE_APP_REPAIR_MARK=release-app-repair-pending
+release_app_repair_pending() { marked "$RELEASE_APP_REPAIR_MARK"; }
+check_app() { has_secret RELEASE_APP_ID && has_secret RELEASE_APP_PRIVATE_KEY && has_var RELEASE_APP_ID && ! release_app_repair_pending; }
 do_app() {
   say "The train, RC tags and back-merge PRs need an identity whose pushes start"
   say "workflows (GITHUB_TOKEN's do not). Create a private GitHub App:"
@@ -93,10 +98,13 @@ do_app() {
   read -r -p "    App ID (numeric, on the App's page): " app_id
   read -r -p "    Path to the downloaded .pem: " pem
   [ -n "$app_id" ] && [ -f "$pem" ] || { say "need both"; return 1; }
-  # The pair is one credential: the key is not written after a failed ID write, nor the variable after a failed key.
-  gh secret set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || { say "could not set RELEASE_APP_ID; nothing more was written."; return 1; }
-  gh secret set RELEASE_APP_PRIVATE_KEY --repo "$REPO" <"$pem" || { say "could not set RELEASE_APP_PRIVATE_KEY; the variable was not set."; return 1; }
-  gh variable set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || return 1   # the rulesets need it unmasked
+  # Recorded before the first write and cleared after the last. A failed write leaves the record, so the rerun is not
+  # treated as done; each write stops the run on failure.
+  mark "$RELEASE_APP_REPAIR_MARK" || { say "could not record the unfinished App setup in $DONE_FILE; nothing was stored. Fix that file, then run the wizard again."; return 1; }
+  gh secret set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || { say "could not set RELEASE_APP_ID; the App setup stays unfinished. Run the wizard again."; return 1; }
+  gh secret set RELEASE_APP_PRIVATE_KEY --repo "$REPO" <"$pem" || { say "could not set RELEASE_APP_PRIVATE_KEY; the App setup stays unfinished. Run the wizard again."; return 1; }
+  gh variable set RELEASE_APP_ID --repo "$REPO" --body "$app_id" || { say "could not set the RELEASE_APP_ID variable; the App setup stays unfinished. Run the wizard again."; return 1; }   # the rulesets need it unmasked
+  record_clear "$RELEASE_APP_REPAIR_MARK" || { say "the App is set, but the record in $DONE_FILE could not be cleared; the step stays open. Run the wizard again."; return 1; }
   say "Delete the .pem from your downloads once it is in a password manager."
 }
 
@@ -186,15 +194,17 @@ approver_env_diagnosis() {
 APPROVER_REPAIR_MARK=approver-repair-pending
 approver_repair_pending() { marked "$APPROVER_REPAIR_MARK"; }
 approver_repair_begin() { mark "$APPROVER_REPAIR_MARK"; }
-# Each step's status is checked: a record that cannot be cleared must not be reported as cleared (grep's 1 is "no line kept").
-approver_repair_end() {
+# Removes one record line. Each step's status is checked: a record that cannot be cleared must not be reported as cleared
+# (grep's 1 is "no line kept", which is fine).
+record_clear() {
   local kept="$DONE_FILE.tmp" rc
   : >"$kept" || return 1
-  grep -vx "$APPROVER_REPAIR_MARK" "$DONE_FILE" >>"$kept"
+  grep -vx "$1" "$DONE_FILE" >>"$kept"
   rc=$?
   [ "$rc" -le 1 ] || return 1
   mv "$kept" "$DONE_FILE"
 }
+approver_repair_end() { record_clear "$APPROVER_REPAIR_MARK"; }
 check_approver() {
   local env
   approver_repair_pending && return 1
