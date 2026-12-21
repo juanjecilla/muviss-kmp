@@ -217,6 +217,20 @@ build_expected() { # PARENT BASE PICK WANT
   [ "$rc" = 1 ] || conflicted=()
 
   index_git read-tree "$tree" || { WHY="could not read the merged tree"; return 1; }
+  # forward-fix.sh settles a set of conflicts wholly as a union of ADRs or wholly as taken notes, never a mix: a set with
+  # both is left with its markers for a person, so it is not the original's change (review on #1575). Another version's
+  # note is settled first by both, so it does not count here.
+  local has_adr=0 has_other=0
+  for path in ${conflicted[@]+"${conflicted[@]}"}; do
+    [ -n "$path" ] || continue
+    is_other_version_note "$path" "$want" && continue
+    if [[ "$path" =~ ^docs/adr/[^/]+\.md$ ]]; then has_adr=1; else has_other=1; fi
+  done
+  if [ "$has_adr" = 1 ] && [ "$has_other" = 1 ]; then
+    WHY="the original's conflicts mix an ADR union with another path, which forward-fix.sh does not settle together"
+    return 1
+  fi
+
   # A conflict is settled as forward-fix.sh settles it: another version's note
   # is the parent's (skip_other_version_notes), a note the target deleted and the
   # pick changed takes the picked side (resolve_release_notes, a DU conflict).

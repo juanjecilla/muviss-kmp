@@ -346,54 +346,110 @@ skip_other_version_notes() {
   return 0
 }
 
+# The unmerged entries of the index, as NUL-separated `git status --porcelain -z`
+# records in a temporary file (its name is printed). A name is read as the bytes it
+# is: line output C-quotes a non-ASCII name, so `docs/adr/café.md` never matched
+# (review on #1575). The file is read twice, so a resolution cannot change the list.
+unmerged_records() {
+  local f
+  f="$(mktemp)" || return 1
+  if ! git status --porcelain -z >"$f"; then
+    rm -f "$f"
+    return 1
+  fi
+  echo "$f"
+}
+
+# 0 when every stage of PATH in the index is a regular file (100644 or 100755), and
+# there is at least one. A symlink or gitlink stage is not a file to resolve: the
+# union would write through the link (review on #1575).
+regular_stages() {
+  local rec mode n=0
+  while IFS= read -r -d '' rec; do
+    mode="${rec%% *}"
+    case "$mode" in
+      100644|100755) n=$((n + 1)) ;;
+      *) return 1 ;;
+    esac
+  done < <(git --literal-pathspecs ls-files -s -z -- "$1")
+  [ "$n" -gt 0 ]
+}
+
 # Resolves a cherry-pick whose only conflicts are release-only notes or changelog
 # files that the target does not have (DU: deleted by us, modified by them),
 # taking the picked side. Any other conflict, including a notes file both sides
 # changed, returns non-zero and leaves the index for the caller to abort.
 resolve_release_notes() {
-  local unmerged code path
-  unmerged="$(git status --porcelain | grep -E '^(UU|AA|DD|AU|UA|UD|DU) ' || true)"
-  [ -n "$unmerged" ] || return 1
-  while read -r code path; do
+  local list rec code path n=0
+  list="$(unmerged_records)" || return 1
+  while IFS= read -r -d '' rec; do
+    code="${rec:0:2}"; path="${rec:3}"
+    case "$code" in UU|AA|DD|AU|UA|UD|DU) ;; *) continue ;; esac
+    n=$((n + 1))
     if [ "$code" != DU ] || { [[ "$path" != fastlane/release-notes/* ]] && [[ "$path" != docs/changelog/*.md ]]; }; then
+      rm -f "$list"
       return 1
     fi
-  done <<<"$unmerged"
-  while read -r code path; do
-    git --literal-pathspecs checkout --theirs -- "$path" || return 1
-    git --literal-pathspecs add -- "$path" || return 1
-  done <<<"$unmerged"
+  done <"$list"
+  if [ "$n" -eq 0 ]; then
+    rm -f "$list"
+    return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    code="${rec:0:2}"; path="${rec:3}"
+    case "$code" in UU|AA|DD|AU|UA|UD|DU) ;; *) continue ;; esac
+    if ! git --literal-pathspecs checkout --theirs -- "$path" || ! git --literal-pathspecs add -- "$path"; then
+      rm -f "$list"
+      return 1
+    fi
+  done <"$list"
+  rm -f "$list"
 }
 
 # Resolves a cherry-pick whose only conflicts are docs/adr/*.md files that BOTH sides changed, typically two dated
 # amendments appended at the end of an ADR (#1569). The union keeps both sides' lines, which is what the approver
-# recomputes (forward-approve.sh, union_into_index), so the bot's commit and its check agree. Any other conflict
-# returns non-zero and leaves the index for the caller.
+# recomputes (forward-approve.sh, union_into_index), so the bot's commit and its check agree. Every unmerged entry
+# must be such a regular ADR in UU or AA: a mix with another conflict (a release note the target deleted, say) is
+# not settled here, and nor is a symlink, which the union would write through (review on #1575). Any other
+# conflict returns non-zero and leaves the index for the caller.
 docs_union_re='^docs/adr/[^/]+\.md$'
 resolve_docs_union() {
-  local unmerged code path tmp
-  unmerged="$(git status --porcelain | grep -E '^(UU|AA) ' || true)"
-  [ -n "$unmerged" ] || return 1
-  while read -r code path; do
-    [[ "$path" =~ $docs_union_re ]] || return 1
-  done <<<"$unmerged"
-  while read -r code path; do
-    tmp="$(mktemp -d)"
+  local list rec code path tmp n=0
+  list="$(unmerged_records)" || return 1
+  while IFS= read -r -d '' rec; do
+    code="${rec:0:2}"; path="${rec:3}"
+    case "$code" in UU|AA|DD|AU|UA|UD|DU) ;; *) continue ;; esac
+    n=$((n + 1))
+    case "$code" in UU|AA) ;; *) rm -f "$list"; return 1 ;; esac
+    if ! [[ "$path" =~ $docs_union_re ]] || [ -L "$path" ] || ! regular_stages "$path"; then
+      rm -f "$list"
+      return 1
+    fi
+  done <"$list"
+  if [ "$n" -eq 0 ]; then
+    rm -f "$list"
+    return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    code="${rec:0:2}"; path="${rec:3}"
+    case "$code" in UU|AA) ;; *) continue ;; esac
+    tmp="$(mktemp -d)" || { rm -f "$list"; return 1; }
     if git --literal-pathspecs cat-file -e ":1:$path" 2>/dev/null \
       && git --literal-pathspecs show ":2:$path" >"$tmp/ours" 2>/dev/null \
       && git --literal-pathspecs show ":1:$path" >"$tmp/base" 2>/dev/null \
       && git --literal-pathspecs show ":3:$path" >"$tmp/theirs" 2>/dev/null \
       && git merge-file -p --union "$tmp/ours" "$tmp/base" "$tmp/theirs" >"$tmp/out" 2>/dev/null; then
       if ! cp "$tmp/out" "$path" || ! git --literal-pathspecs add -- "$path"; then
-        rm -rf "$tmp"
+        rm -rf "$tmp"; rm -f "$list"
         return 1
       fi
     else
-      rm -rf "$tmp"
+      rm -rf "$tmp"; rm -f "$list"
       return 1
     fi
     rm -rf "$tmp"
-  done <<<"$unmerged"
+  done <"$list"
+  rm -f "$list"
 }
 
 # The cherry-pick of a merge commit needs its first parent as the base.
@@ -461,6 +517,27 @@ fix_present() {
   done <"$records"
   rm -f "$records"
   [ "$counted" -gt 0 ] && [ "$present" -eq 1 ]
+}
+
+# Stages the paths the pick changed and the unmerged ones, and no other path of the checkout: `git add -A` would
+# commit whatever else sat in the worktree, to a PR that a person reviews as the fix (review on #1575). NUL-separated,
+# so a non-ASCII name is staged as the bytes it is.
+stage_pick_paths() { # SHA
+  local list rec rc=0
+  list="$(mktemp)" || return 1
+  if ! { git diff -z --no-renames --name-only "$1^1" "$1"; git diff -z --name-only --diff-filter=U; } >"$list"; then
+    rm -f "$list"
+    return 1
+  fi
+  while IFS= read -r -d '' rec; do
+    # A path the target does not have and the pick drops (a note settled above) is in neither the index nor the
+    # worktree: staging it would fail, and staging its removal is a no-op.
+    if ! git --literal-pathspecs add -A -- "$rec" 2>/dev/null; then
+      git --literal-pathspecs rm -q --cached --ignore-unmatch -- "$rec" 2>/dev/null || rc=1
+    fi
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
 }
 
 # A git command failed while the other versions' notes were left out (status 1 of
@@ -557,8 +634,12 @@ forward() {
     # the PR shows the change and a person resolves it there. Never an empty commit: a forward with nothing in it is
     # the placeholder that was closed as nothing to do (2026-12-13), which left the line without the fix.
     [ "$skip_rc" != 2 ] || collision="$NOTES_COLLISION"
-    conflict_paths="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"
-    git add -A
+    conflict_paths="$(git -c core.quotepath=off diff --name-only --diff-filter=U | tr '\n' ' ')"
+    if ! stage_pick_paths "$sha"; then
+      git cherry-pick --abort >/dev/null 2>&1 || true
+      echo "forward #$pr to $target: could not stage the fix's paths; nothing was pushed" >&2
+      exit 1
+    fi
     git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
       -m "The cherry-pick of $sha does not apply cleanly to $target. Its conflict markers are committed as they are, in: ${conflict_paths:-(none named)}. Resolve them on this branch."
     status="conflict"

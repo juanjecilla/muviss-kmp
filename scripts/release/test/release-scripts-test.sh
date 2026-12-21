@@ -417,6 +417,49 @@ expect_eq "the committed ADR is the union of the three versions (what the approv
   "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | cmp -s - "$ub/union" && echo same)" "same"
 expect_eq "the body says the union was taken" "$(grep -c 'a union' "$FAKE_GH_LOG")" "1"
 
+# Review on #1575: a non-ASCII ADR name is read literally (line output C-quotes it), a symlink or a mix with a note is
+# never resolved as a union, and the conflict commit stages the fix's paths and nothing else in the checkout.
+# The targets are release lines, so a note of their own version is kept, not left out.
+ac="$(new_repo)"; mkdir -p "$ac/scripts/release" "$ac/docs/adr" "$ac/fastlane/release-notes/v1.6.0"; cp "$SCRIPTS/forward-fix.sh" "$ac/scripts/release/"
+printf 'Title\n\nbody\n' >"$ac/docs/adr/café.md"; printf 'the note\n' >"$ac/fastlane/release-notes/v1.6.0/notes.txt"
+printf 'victim\n' >"$ac/victim.txt"; printf 'x\n' >"$ac/code.txt"; git -C "$ac" add -A; commit "$ac" "chore: init"
+aco="$(mktemp -d)"; git -C "$aco" init -q --bare -b develop; git -C "$ac" remote add origin "$aco"; git -C "$ac" push -q origin develop
+git -C "$ac" switch -q -c hotfix/1.0.1 develop; printf '\n## Amendment A\n\nfrom the fix\n' >>"$ac/docs/adr/café.md"
+git -C "$ac" commit -q -am "fix: amendment A (accented name)"; ACC_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin hotfix/1.0.1
+git -C "$ac" switch -q develop; git -C "$ac" switch -q -c release/1.1.0 develop
+printf '\n## Amendment B\n\nfrom the release\n' >>"$ac/docs/adr/café.md"; git -C "$ac" commit -q -am "docs: amendment B (accented name)"; git -C "$ac" push -q origin release/1.1.0
+git -C "$ac" switch -q develop
+acf() { (cd "$ac" && PATH="$ffbin:$PATH" "$ac/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII ADR changed on both sides is resolved as a union" "$(acf forward 21 hotfix/1.0.1 "$ACC_FIX" release/1.1.0)" "forward #21 to release/1.1.0: opened (clean)"
+expect_eq "and carries no marker" "$(git -C "$aco" show 'forward/pr-21-to-release-1.1.0:docs/adr/café.md' | grep -c '^<<<<<<<')" "0"
+
+# A symlink on the target's side of an ADR conflict: never written through, the forward waits for a person.
+git -C "$ac" switch -q -c release/1.5.0 develop; git -C "$ac" rm -q docs/adr/café.md; mkdir -p "$ac/docs/adr"; ln -s ../../victim.txt "$ac/docs/adr/café.md"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: the line has a symlink where the ADR is"; git -C "$ac" push -q origin release/1.5.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c link-fix hotfix/1.0.1; printf '\n## Amendment C\n\nthe fix\n' >>"$ac/docs/adr/café.md"; git -C "$ac" commit -q -am "fix: amendment C"; LINK_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin link-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a symlink ADR is not unioned: the forward opens for a person" "$(acf forward 22 link-fix "$LINK_FIX" release/1.5.0)" "forward #22 to release/1.5.0: opened (conflict)"
+expect_eq "and victim.txt is untouched on its branch" "$(git -C "$aco" show forward/pr-22-to-release-1.5.0:victim.txt)" "victim"
+
+# A mix: the ADR changed on both sides, and the target deleted a note of its own version that the fix changed. Neither
+# resolver settles the set alone, so the forward carries the markers for a person.
+git -C "$ac" switch -q -c release/1.6.0 develop; git -C "$ac" rm -q fastlane/release-notes/v1.6.0/notes.txt
+printf '\n## Amendment B2\n\nfrom the line\n' >>"$ac/docs/adr/café.md"; git -C "$ac" commit -q -am "chore: the line deleted the note and amended the ADR"
+git -C "$ac" push -q origin release/1.6.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c mixed-fix hotfix/1.0.1; printf 'fixed note\n' >"$ac/fastlane/release-notes/v1.6.0/notes.txt" 2>/dev/null || { mkdir -p "$ac/fastlane/release-notes/v1.6.0"; printf 'fixed note\n' >"$ac/fastlane/release-notes/v1.6.0/notes.txt"; }
+printf '\n## Amendment D\n\nthe fix too\n' >>"$ac/docs/adr/café.md"; git -C "$ac" add -A; git -C "$ac" commit -q -m "fix: note and amendment"
+MIX_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin mixed-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "an ADR union mixed with a note the target deleted is not settled: the forward opens for a person" "$(acf forward 23 mixed-fix "$MIX_FIX" release/1.6.0)" "forward #23 to release/1.6.0: opened (conflict)"
+expect_eq "and its body names both conflicting paths" "$(grep -c -e 'café.md' "$FAKE_GH_LOG")" "1"
+
+# A stray file in the checkout is not published with the conflict: only the fix's paths and the unmerged ones are.
+git -C "$ac" switch -q -c release/1.7.0 develop; printf 'mine\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "feat: a line of its own"; git -C "$ac" push -q origin release/1.7.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c stray-fix hotfix/1.0.1; printf 'fixed\n' >"$ac/code.txt"; git -C "$ac" add code.txt; git -C "$ac" commit -q -m "fix: code"; STRAY_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin stray-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a code conflict opens for a person with a stray file in the checkout" "$(printf 'stray\n' >"$ac/stray.txt"; acf forward 24 stray-fix "$STRAY_FIX" release/1.7.0)" "forward #24 to release/1.7.0: opened (conflict)"
+expect_eq "and the stray file is not on its branch" "$(git -C "$aco" ls-tree --name-only forward/pr-24-to-release-1.7.0 | grep -c '^stray.txt$')" "0"
+expect_eq "while the fix's own file is" "$(git -C "$aco" show forward/pr-24-to-release-1.7.0:code.txt | grep -c '^<<<<<<<')" "1"
+
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
 git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop
