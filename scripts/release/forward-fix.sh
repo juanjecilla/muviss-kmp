@@ -640,6 +640,17 @@ forward() {
       echo "forward #$pr to $target: could not stage the fix's paths; nothing was pushed" >&2
       exit 1
     fi
+    # A conflict that leaves nothing to commit (a deletion of a file the target modified: the target's content is
+    # what the index holds, so there is no staged difference). An empty commit is never pushed (decision of 2026-12-15),
+    # and no marker can be written for it, so the forward opens no PR: the owner is asked for the decision instead.
+    if git diff --cached --quiet; then
+      git cherry-pick --abort >/dev/null 2>&1 || true
+      gh issue create --repo "$GH_REPO" --label needs-owner \
+        --title "Forward #$pr to $target needs a decision (no PR opened)" \
+        --body "The fix from #$pr (\`$sha\`) cannot be forwarded to \`$target\` by the bot. The cherry-pick conflicts in a way that leaves no change to commit (for example, the fix deletes a file that \`$target\` has modified). Nothing was pushed and no PR was opened, and the line has no RC from this forward. Decide by hand: either the fix is applied to \`$target\` by a person, or the line keeps its current file." >/dev/null
+      echo "forward #$pr to $target: the conflict leaves nothing to commit; no PR, an issue asks the owner"
+      return 0
+    fi
     git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
       -m "The cherry-pick of $sha does not apply cleanly to $target. Its conflict markers are committed as they are, in: ${conflict_paths:-(none named)}. Resolve them on this branch."
     status="conflict"

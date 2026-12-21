@@ -460,6 +460,15 @@ git -C "$ac" push -q origin stray-fix; git -C "$ac" switch -q develop
 expect_eq "and the stray file is not on its branch" "$(git -C "$aco" ls-tree --name-only forward/pr-24-to-release-1.7.0 | grep -c '^stray.txt$')" "0"
 expect_eq "while the fix's own file is" "$(git -C "$aco" show forward/pr-24-to-release-1.7.0:code.txt | grep -c '^<<<<<<<')" "1"
 
+# A fix that deletes a file the line modified: the cherry-pick leaves nothing to commit, so no PR and no push; an issue asks the owner.
+git -C "$ac" switch -q -c release/1.8.0 develop; printf 'line edit\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "feat: the line edits code.txt"; git -C "$ac" push -q origin release/1.8.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c del-fix hotfix/1.0.1; git -C "$ac" rm -q code.txt; git -C "$ac" commit -q -m "fix: remove code.txt"; DEL_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin del-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a conflict that leaves nothing to commit opens no PR" "$(acf forward 25 del-fix "$DEL_FIX" release/1.8.0)" "forward #25 to release/1.8.0: the conflict leaves nothing to commit; no PR, an issue asks the owner"
+expect_eq "and no pr create runs" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+expect_eq "but an owner issue with needs-owner does" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
+expect_eq "and nothing is pushed for it" "$(git -C "$aco" rev-parse --verify -q forward/pr-25-to-release-1.8.0 >/dev/null && echo pushed || echo none)" "none"
+
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
 git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop
@@ -2283,6 +2292,38 @@ expect_eq "a successful read with no retained entry still restores and merges" \
   "$(ndecide_failing ':' forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
+
+# An ADR both sides amended is a union forward-fix.sh writes, and the approver does not approve it (decision 2026-12-21):
+# the release check judges a union differently, so the forward waits for a person even when the union is exact.
+au="$(mktemp -d)"; git -C "$au" init -q -b develop; git -C "$au" config user.email t@t; git -C "$au" config user.name t
+mkdir -p "$au/docs/adr"; printf 'Title\n\nbody\n' >"$au/docs/adr/0030.md"; git -C "$au" add -A; git -C "$au" commit -q -m "chore: init"; AD0="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q -c side "$AD0"; printf '\n## Amendment A\n\nthe fix\n' >>"$au/docs/adr/0030.md"; git -C "$au" commit -q -am "fix: amendment A"; AS="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q -c release/1.0.0 "$AD0"; git -C "$au" merge -q --no-ff side -m "Merge side"; AM="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q -c develop-tip "$AD0"; printf '\n## Amendment B\n\nthe target\n' >>"$au/docs/adr/0030.md"; git -C "$au" commit -q -am "docs: amendment B"; AD1="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q --detach "$AD1"; git -C "$au" cherry-pick -m 1 "$AM" >/dev/null 2>&1 || true
+printf 'Title\n\nbody\n\n## Amendment B\n\nthe target\n\n## Amendment A\n\nthe fix\n' >"$au/docs/adr/0030.md"
+git -C "$au" add -A; git -C "$au" -c user.email="$APP_EMAIL" -c user.name=app commit -q -m "forward: the union"; AU_FWD="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" update-ref refs/remotes/origin/develop "$AD1"
+aubin="$(mktemp -d)"
+cat >"$aubin/gh" <<'FAKEGH'
+#!/bin/bash
+case "$*" in
+  *"/reviews"*)
+    expr=""; prev=""
+    for a in "$@"; do [ "$prev" = --jq ] && expr="$a"; prev="$a"; done
+    printf '%s' "${FA_REVIEWS:-[]}" | jq -r "$expr" ;;
+  "api "*) printf '%s' "${FA_ORIG:-}" ;;
+esac
+exit 0
+FAKEGH
+chmod +x "$aubin/gh"
+au_decide() {
+  (cd "$au" && HEAD_REF=forward/pr-7-to-develop BASE_REF=develop AUTHOR=app/release-app SAME_REPO=true HEAD_SHA="$AU_FWD" TESTED_SHA="$AU_FWD" \
+    APP_LOGIN=app/release-app APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$(orig_json "$AM")" FA_REVIEWS="$R_OK" \
+    PATH="$aubin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
+}
+expect_eq "an exact ADR union of both amendments is held for a person, not merged" "$(au_decide | cut -d: -f1)" "hold"
+expect_eq "and the hold names the ADR" "$(au_decide | grep -c 'docs/adr/0030.md')" "1"
 
 echo "release-forward.yml runs the script from the base revision (ci hardening)"
 fwd="$REPO_ROOT/.github/workflows/release-forward.yml"
