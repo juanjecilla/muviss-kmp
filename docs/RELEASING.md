@@ -1101,15 +1101,21 @@ checks the beta track before it waits, so the missed promotion fails early.
     a later commit on the target that edited the same file reads as not present, yet
     the pick can still come out empty because the target already holds the change.
     Then the forward opens no PR, pushes nothing and starts no RC; it logs
-    `already there, skipped`. Check the line's candidate for the fix, as under
-    "Present": when the candidate's commit contains the fix, that RC is the carrier.
-    When it lacks the fix, push a new commit with no skip marker, using the release
-    App's token, as described there.
-  - A fix whose only changes are another version's release notes: the line needs no
-    new RC. The candidate never contains those notes, so the push described above
-    would start an RC that cannot carry the fix. The forward opens no PR, pushes
-    nothing and starts no RC; it logs `nothing left once the other version's release
-    notes are skipped`, not `already there, skipped`.
+    `already there, skipped`, or `nothing left once the other version's release notes
+    are skipped` when the fix also carried another version's notes (the bullet below).
+    Check the line's candidate for the fix, as under "Present": when the candidate's
+    commit contains the fix, that RC is the carrier. When it lacks the fix, push a new
+    commit with no skip marker, using the release App's token, as described there.
+  - A fix whose only changes are another version's release notes or changelog: the
+    forward opens no PR, pushes nothing and starts no RC, and it logs `nothing left once
+    the other version's release notes are skipped`, not `already there, skipped`. The
+    line needs no new RC for that, because the candidate never contains those notes.
+    The same log line also appears when the fix changes code as well and the target
+    already holds that code under a different blob. Before you skip the RC, list the
+    fix commit's paths (`git show --stat <sha>`, or the PR's file list). If any path
+    is not another version's release notes or changelog, the fix is mixed: check the
+    line's candidate for the code change, as under "Present", and push a new commit
+    with no skip marker when the candidate lacks it, as described there.
   - Scope: this is checked on the fix commit's paths only. A line can differ on
     other files for unrelated reasons and still be present for this fix.
 - **The marker is written by several workflows.** The release RC job's TestFlight
