@@ -37,6 +37,7 @@ import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
@@ -180,6 +181,55 @@ class TriageCollectionProgressIntegrationTest {
         val expected = details.seasons + season(2)
         assertEquals(expected, store.load(listOf(id))[id], "S1 replaced, S2 kept through its 404, S3 dropped")
         assertEquals(expected, catalog.catalogs.value[id])
+    }
+
+    // #1781: the library counts a season that answered 404 from the stored catalog, so the ticks must cover it too.
+    @Test
+    fun `caught up ticks the stored aired episodes of a season the source could not serve`() = runTest {
+        val id = MediaId.tmdbTv("1403")
+        val details = showDetails(id = "1403", airedCount = 3, productionStatus = ProductionStatus.RETURNING).copy(unavailableSeasons = setOf(2))
+        val verdict = verdictOverStoredSeason(id, details, UnconfinedTestDispatcher(testScheduler))
+
+        verdict(details.summary, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertEquals(WatchStatus.WATCHED, statusOf(details))
+        val seen = seenIds(id)
+        assertTrue(EpisodeId(id, 2, 1).toString() in seen, "the stored aired episode is ticked")
+        assertTrue(EpisodeId(id, 2, 2).toString() !in seen, "the stored unaired episode is not")
+        assertEquals(4, seen.size)
+    }
+
+    // #1781: with season 1 out, the first aired episode is the stored S1E1, not the first of the season that did load.
+    @Test
+    fun `watching ticks the stored first episode when the source could not serve season 1`() = runTest {
+        val id = MediaId.tmdbTv("1404")
+        val served = Season(2, "S2", listOf(Episode(EpisodeId(id, 2, 1), 2, 1, "S2E1", airDateEpochDay = TODAY_EPOCH_DAY - 1)))
+        val details = showDetails(id = "1404", airedCount = 1).copy(seasons = listOf(served), unavailableSeasons = setOf(1))
+        val verdict = verdictOverStoredSeason(id, details, UnconfinedTestDispatcher(testScheduler), number = 1)
+
+        verdict(details.summary, TriageVerdict.WATCHING).getOrThrow()
+
+        assertEquals(listOf(EpisodeId(id, 1, 1).toString()), seenIds(id))
+        assertEquals(WatchStatus.WATCHING, statusOf(details))
+    }
+
+    private fun seenIds(id: MediaId): List<String> = database.episodeProgressQueries.selectForMedia(id.toString()).executeAsList().filter { it.seen }.map { it.episodeId }
+
+    /** The verdict over a real stored catalog that holds season [number]: one aired episode and one unaired. */
+    private suspend fun verdictOverStoredSeason(id: MediaId, details: MediaDetails, dispatcher: TestDispatcher, number: Int = 2): RecordDecisionUseCase {
+        val dispatchers = ImmediateDispatchers(dispatcher)
+        val clock = FakeClock(NOW_EPOCH_MS)
+        val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, dispatchers, clock)
+        fun episode(n: Int, airDate: Long) = Episode(EpisodeId(id, number, n), number, n, "S${number}E$n", airDateEpochDay = airDate)
+        store.save(id, listOf(Season(number, "S$number", listOf(episode(1, TODAY_EPOCH_DAY - 1), episode(2, TODAY_EPOCH_DAY + 7)))))
+        val noFetch = object : EpisodeCatalogSource {
+            override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = error("a verdict publishes what it already fetched")
+        }
+        val progress = RealProgressApi(
+            SqlDelightProgressRepository(database.episodeProgressQueries, database.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher),
+            EpisodeCatalogCache(FetchEpisodeCatalogUseCase(noFetch), store, DataEraseFence()),
+        )
+        return RecordDecisionUseCase(triageRepository, collectionApi, progress, CountingDetailsSource(mapOf(id to details)), clock)
     }
 
     @Test

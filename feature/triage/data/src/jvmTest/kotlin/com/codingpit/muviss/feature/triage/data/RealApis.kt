@@ -94,6 +94,8 @@ internal class RealProgressApi(
 
     override fun catalogToken(mediaId: MediaId): CatalogToken = catalog?.token(mediaId) ?: super.catalogToken(mediaId)
 
+    override suspend fun storedSeasons(mediaId: MediaId): List<Season>? = catalog?.stored(mediaId)
+
     override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken) {
         catalog?.publish(mediaId, seasons, unavailableSeasons, token)
     }
