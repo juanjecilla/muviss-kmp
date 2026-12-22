@@ -1259,10 +1259,15 @@ TestFlight, for you to expire in App Store Connect, or refuses while TestFlight 
 `ios_never_built` when the run skipped its iOS job). This also means that a rerun after a failed close needs
 `ios_never_built` again when the first attempt needed it.
 
-What stays open: Release RC uploads when it cannot read the marker (`ios-retired` answers `false` then); a rerun of only
-the failed jobs of a run whose tag job decided before the retirement does not ask again; and a whole-body marker write
-from Release RC after the close can still overwrite the retirement (#1618). So still avoid retiring a version while a
-release candidate for it is being built.
+What stays open:
+
+- a release branch whose `release-rc.yml` predates the `ios-retired` check never reads the marker, so a candidate tagged
+  there after the retirement is still uploaded;
+- Release RC uploads when it cannot read the marker (`ios-retired` answers `false` then);
+- a rerun of only the failed jobs, when the tag job decided before the retirement, does not ask again;
+- a whole-body marker write from Release RC after the close can still overwrite the retirement (#1618).
+
+So still avoid retiring a version while a release candidate for it is being built.
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
