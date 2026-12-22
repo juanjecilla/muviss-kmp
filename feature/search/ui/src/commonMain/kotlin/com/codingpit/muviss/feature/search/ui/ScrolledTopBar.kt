@@ -19,14 +19,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -71,13 +68,13 @@ internal fun BoxScope.ScrolledTopBar(
     DisposableEffect(artwork) { onDispose { artwork.reportBandOpaque(false) } }
     AnimatedVisibility(
         visibleState = visibleState,
-        modifier = modifier.align(Alignment.TopCenter).consumeBandTaps(LocalViewConfiguration.current.touchSlop),
+        modifier = modifier.align(Alignment.TopCenter).consumeBandPresses(),
         enter = fadeIn(),
         exit = fadeOut(),
     ) {
         // A plain Box, not a Surface: Surface installs a pointer-consuming input that swallows a drag starting on the band, so
         // the list beneath never scrolls from there (review of #1224). The Box takes no pointer input itself; the band's taps
-        // are handled by the modifier on the AnimatedVisibility above (consumeBandTaps), which is where the sibling sharing
+        // are handled by the modifier on the AnimatedVisibility above (consumeBandPresses), which is where the sibling sharing
         // that lets a drag reach the list has to sit (#1388).
         Box(
             modifier = Modifier
@@ -92,60 +89,32 @@ internal fun BoxScope.ScrolledTopBar(
 }
 
 /**
- * Takes a press on the band, so nothing beneath it is tapped (#1388) or long-pressed (#1468), and leaves drags alone. The
- * down is consumed, and so is the up of a gesture that did not move past [touchSlop]. Moves are never consumed, so a drag
- * that starts on the band still reaches the list.
+ * Takes a press on the band, so nothing beneath it is tapped (#1388) or long-pressed (#1468), and leaves drags alone. Only
+ * the down is consumed. Moves are not, so a drag that starts on the band still reaches the list.
  *
  * Both of these are required:
  * - [sharePointerInputWithSiblings] is true, and the node sits on the AnimatedVisibility, not the Box inside it. With the
  *   node on the Box the drag test failed and the list received nothing; on the AnimatedVisibility the drag reaches the list.
- * - The consumption happens in the **Initial** pass. Consuming the up in the Main pass left the row beneath pressing, and so
- *   did consuming only the down. The likely reason, not separately verified: the Initial pass reaches the whole hit path
- *   before any Main handler runs, so the handlers beneath read the event as already consumed. The down is what a long
- *   press needs, since a held finger sends no further event to consume
- *   (`a_long_press_on_the_scrolled_band_does_not_reach_the_content_beneath`).
+ * - The consumption happens in the **Initial** pass. The likely reason, not separately verified: the Initial pass reaches
+ *   the whole hit path before any Main handler runs, so the handlers beneath read the down as already consumed.
  */
-private fun Modifier.consumeBandTaps(touchSlop: Float): Modifier = this then BandTapElement(touchSlop)
+private fun Modifier.consumeBandPresses(): Modifier = this then BandPressElement
 
-private data class BandTapElement(val touchSlop: Float) : ModifierNodeElement<BandTapNode>() {
-    override fun create(): BandTapNode = BandTapNode(touchSlop)
+private data object BandPressElement : ModifierNodeElement<BandPressNode>() {
+    override fun create(): BandPressNode = BandPressNode()
 
-    override fun update(node: BandTapNode) {
-        node.touchSlop = touchSlop
-    }
+    override fun update(node: BandPressNode) = Unit
 }
 
-private class BandTapNode(var touchSlop: Float) :
+private class BandPressNode :
     Modifier.Node(),
     PointerInputModifierNode {
-    private var downId: PointerId? = null
-    private var downPosition = Offset.Zero
-    private var moved = false
-
     override fun sharePointerInputWithSiblings(): Boolean = true
 
     override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
         if (pass != PointerEventPass.Initial) return
-        val tracked = downId
-        if (tracked == null) {
-            val down = pointerEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: return
-            downId = down.id
-            downPosition = down.position
-            moved = false
-            down.consume()
-            return
-        }
-        val change = pointerEvent.changes.firstOrNull { it.id == tracked } ?: return
-        if (!change.pressed && change.previousPressed) {
-            if (!moved) change.consume()
-            downId = null
-            return
-        }
-        if (!moved && (change.position - downPosition).getDistance() > touchSlop) moved = true
+        pointerEvent.changes.forEach { if (it.pressed && !it.previousPressed) it.consume() }
     }
 
-    override fun onCancelPointerInput() {
-        downId = null
-        moved = false
-    }
+    override fun onCancelPointerInput() = Unit
 }
