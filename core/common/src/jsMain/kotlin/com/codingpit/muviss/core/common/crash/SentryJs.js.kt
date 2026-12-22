@@ -88,15 +88,21 @@ private fun sentryInit(
     """(function () {
         function scrubText(v) { return (typeof v === "string") ? scrub(v) : v; }
         // Returns a scrubbed copy and never writes into `v`: breadcrumb data holds the
-        // caller's own console arguments. `ancestors` breaks cycles ("[Circular]").
+        // caller's own console arguments, including class instances, which are copied
+        // into plain objects. `ancestors` breaks cycles ("[Circular]").
         function scrubCopy(v, skippedKey, ancestors) {
             if (typeof v === "string") return scrubText(v);
             if (!v || typeof v !== "object") return v;
             if (ancestors.indexOf(v) >= 0) return "[Circular]";
-            var proto = Object.getPrototypeOf(v);
-            if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return v;
+            if (v instanceof Date || v instanceof RegExp) return v;
             ancestors.push(v);
             var out = Array.isArray(v) ? [] : {};
+            // An Error keeps its message and stack outside Object.keys, so copy them explicitly.
+            if (v instanceof Error) {
+                out.name = scrubText(v.name);
+                out.message = scrubText(v.message);
+                out.stack = scrubText(v.stack);
+            }
             Object.keys(v).forEach(function (k) {
                 out[k] = (k === skippedKey) ? v[k] : scrubCopy(v[k], undefined, ancestors);
             });
@@ -113,7 +119,12 @@ private fun sentryInit(
             }
             delete event.request;
             if (event.breadcrumbs) {
-                event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); });
+                // Retained breadcrumbs were scrubbed in beforeBreadcrumb; scrub again as a backstop.
+                event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); }).map(function (b) {
+                    if (b.message) b.message = scrubText(b.message);
+                    if (b.data) b.data = scrubCopy(b.data, undefined, []);
+                    return b;
+                });
             }
             if (event.tags) event.tags = scrubCopy(event.tags, undefined, []);
             if (event.contexts) event.contexts = scrubCopy(event.contexts, "trace", []);
