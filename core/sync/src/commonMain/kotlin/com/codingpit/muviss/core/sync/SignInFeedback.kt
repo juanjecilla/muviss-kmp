@@ -42,7 +42,7 @@ class SignInFeedback {
         pending.value = true
     }
 
-    /** The pending sign-in ended with nothing to report. */
+    /** The pending sign-in is no longer waiting for a redirect. */
     fun attemptFinished() {
         pending.value = false
     }
