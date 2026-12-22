@@ -73,7 +73,7 @@ kotlin {
         // (see `muviss.kmp.library.gradle.kts`) does not register its source set
         // in time for `withAndroidTarget()` to attach it here, so `extend {}`
         // alone leaves `androidMain dependsOn [commonMain]` with no route to
-        // `sentryMain` — confirmed by printing `sourceSets.forEach { it.name to
+        // `sentryJvmMain` — confirmed by printing `sourceSets.forEach { it.name to
         // it.dependsOn }`. Unlike the manual-`dependsOn`-only approach this
         // module tried first, adding *this one* edge on top of an already
         // -`applyHierarchyTemplate`-templated tree does not trigger the
@@ -90,9 +90,14 @@ kotlin {
             KotlinHierarchyTemplate.Templates.default.extend {
                 common {
                     group("sentry") {
-                        withAndroidTarget()
-                        withJvm()
-                        withIos()
+                        // Both run the Java SDK, so they share its option mapping.
+                        group("sentryJvm") {
+                            withAndroidTarget()
+                            withJvm()
+                        }
+                        // Its own source set rather than `iosMain`, which does not
+                        // depend on `sentryMain` and so cannot see the SDK.
+                        group("sentryIos") { withIos() }
                     }
                 }
             },
@@ -100,7 +105,7 @@ kotlin {
         sourceSets.getByName("sentryMain") {
             dependencies { implementation(libs.sentry.kotlinMultiplatform) }
         }
-        androidMain.get().dependsOn(sourceSets.getByName("sentryMain"))
+        androidMain.get().dependsOn(sourceSets.getByName("sentryJvmMain"))
 
         // SystemLocale's web actual (`navigator.language`) lives in `webMain`,
         // the shared js+wasmJs source set the default hierarchy template

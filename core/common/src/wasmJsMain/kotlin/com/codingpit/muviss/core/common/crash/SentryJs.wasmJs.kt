@@ -39,7 +39,7 @@ internal actual object SentryJs {
         isEnabled: () -> Boolean,
         scrub: (String) -> String,
     ) {
-        sentryInit(dsn, environment, release, dist, isEnabled, scrub)
+        sentryInit(dsn, environment, release, dist, isEnabled, scrub) { type, category -> isNetworkBreadcrumb(type, category) }
     }
 
     actual fun captureException(type: String, message: String, stack: String) {
@@ -70,9 +70,18 @@ private fun injectScript(url: String, onLoad: () -> Unit): Unit = js(
  *
  * `event`/`breadcrumb` fields scrubbed below mirror `SentryBackend.scrubbed()`
  * (`SentryBackend.kt`) field-for-field — `message`, `exception[].value`,
- * `tags`, string-valued `contexts`, plus `request.url` and string-valued
- * `extra`, which that file's KDoc notes the Kotlin Multiplatform SDK's event
- * type does not even expose; this SDK's does, so they are covered too.
+ * `tags`, `contexts` and `extra`, at any depth. The `trace` context is skipped
+ * for the reason `CrashScrubber.scrubContexts` gives.
+ *
+ * The SDK records no requests by itself (#1668): fetch/XHR breadcrumbs are
+ * switched off at the integration and refused again in `beforeBreadcrumb`,
+ * `event.request` is dropped whole, and `httpClientIntegration` (failed-request
+ * capture) is not one of this SDK's defaults, so it is simply never added.
+ *
+ * No sessions either (#1692): `BrowserSession` is a default, and a `session`
+ * envelope does not pass through `beforeSend`, so the consent switch cannot
+ * stop it. An `integrations` array is merged with the defaults; only the
+ * function form can remove one.
  */
 @Suppress("UnusedParameter", "LongParameterList")
 private fun sentryInit(
@@ -82,15 +91,19 @@ private fun sentryInit(
     dist: String,
     isEnabled: () -> Boolean,
     scrub: (String) -> String,
+    isNetwork: (String, String) -> Boolean,
 ): Unit = js(
     """(function () {
         function scrubText(v) { return (typeof v === "string") ? scrub(v) : v; }
-        function scrubStringValues(o) {
+        function scrubStringValues(o, skippedKey) {
             if (!o) return;
             Object.keys(o).forEach(function (k) {
+                if (k === skippedKey) return;
                 if (typeof o[k] === "string") o[k] = scrubText(o[k]);
+                else if (typeof o[k] === "object") scrubStringValues(o[k]);
             });
         }
+        function isNetworkCrumb(b) { return isNetwork(b.type || "", b.category || ""); }
         function scrubEvent(event) {
             if (event.message) event.message = scrubText(event.message);
             if (event.exception && event.exception.values) {
@@ -98,9 +111,12 @@ private fun sentryInit(
                     if (ex.value) ex.value = scrubText(ex.value);
                 });
             }
-            if (event.request && event.request.url) event.request.url = scrubText(event.request.url);
+            delete event.request;
+            if (event.breadcrumbs) {
+                event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); });
+            }
             scrubStringValues(event.tags);
-            scrubStringValues(event.contexts);
+            scrubStringValues(event.contexts, "trace");
             scrubStringValues(event.extra);
             return event;
         }
@@ -110,10 +126,16 @@ private fun sentryInit(
             release: release,
             dist: dist,
             dataCollection: { userInfo: false, cookies: false, httpHeaders: false, urlQueryParams: false },
+            integrations: function (defaults) {
+                return defaults
+                    .filter(function (i) { return i.name !== "BrowserSession" && i.name !== "Breadcrumbs"; })
+                    .concat([window.Sentry.breadcrumbsIntegration({ fetch: false, xhr: false })]);
+            },
             beforeSend: function (event) {
                 return isEnabled() ? scrubEvent(event) : null;
             },
             beforeBreadcrumb: function (breadcrumb) {
+                if (isNetworkCrumb(breadcrumb)) return null;
                 if (breadcrumb.message) breadcrumb.message = scrubText(breadcrumb.message);
                 scrubStringValues(breadcrumb.data);
                 return breadcrumb;
