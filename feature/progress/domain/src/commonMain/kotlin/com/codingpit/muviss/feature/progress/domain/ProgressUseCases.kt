@@ -157,8 +157,11 @@ class UndoBulkMarkUseCase(private val repository: ProgressRepository) {
  * Returns whether the viewing was written.
  */
 class RecordPlayUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
+    /** Whether [invoke] would write nothing. Safe inside [ProgressRepository.inTransaction]. */
+    suspend fun refuses(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean = episodeId !in shown && coverage.knowsUnaired(episodeId) && !repository.hasPlay(episodeId)
+
     suspend operator fun invoke(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean {
-        if (episodeId !in shown && coverage.knowsUnaired(episodeId) && !repository.hasPlay(episodeId)) return false
+        if (refuses(episodeId, shown)) return false
         repository.recordPlay(episodeId, coverage.of(episodeId.show, listOf(episodeId)))
         return true
     }

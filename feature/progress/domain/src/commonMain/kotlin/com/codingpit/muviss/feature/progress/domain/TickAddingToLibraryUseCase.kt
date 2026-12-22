@@ -66,25 +66,13 @@ class TickAddingToLibraryUseCase(
         val shown = EpisodeOrdering.airedBy(seasons, writes.clock.todayEpochDay())
         var written = emptyList<EpisodeId>()
         var added = false
-        val write: suspend () -> Unit = {
+        val write: suspend () -> Unit = write@{
             val result = repository.inTransaction {
-                // Read again inside the transaction: the answer decides the write, so it must be the one the write sees.
-                added = when (library.presence(mediaId).state) {
-                    LibraryState.ABSENT -> {
-                        checkNotNull(details) { "$mediaId is not in the library and no details were given to add it" }
-                        library.add(details)
-                        true
-                    }
-
-                    LibraryState.REMOVED -> {
-                        library.restore(mediaId)
-                        true
-                    }
-
-                    LibraryState.SAVED -> false
-                }
+                // Asked before the title is brought in: a refused tick adds and restores nothing (#1776).
+                if (tick is LibraryTick.Rewatch && writes.recordPlay.refuses(tick.episodeId, shown)) return@inTransaction null
+                added = bringIntoLibrary(library, mediaId, details)
                 apply(mediaId, tick, shown)
-            }
+            } ?: return@write
             written = result
             // The catalog the screen displayed is what What's next reads too (ADR 0037): publish it once the tick has
             // committed, to the stored copy and the in-memory one. Only a TV title has episodes to publish.
@@ -105,6 +93,22 @@ class TickAddingToLibraryUseCase(
             else -> write()
         }
         return LibraryTickResult(addedEntry = added, written = written)
+    }
+
+    /** Reads presence inside the transaction: the answer decides the write, so it must be the one the write sees. */
+    private suspend fun bringIntoLibrary(library: CollectionApi, mediaId: MediaId, details: MediaDetails?): Boolean = when (library.presence(mediaId).state) {
+        LibraryState.ABSENT -> {
+            checkNotNull(details) { "$mediaId is not in the library and no details were given to add it" }
+            library.add(details)
+            true
+        }
+
+        LibraryState.REMOVED -> {
+            library.restore(mediaId)
+            true
+        }
+
+        LibraryState.SAVED -> false
     }
 
     private suspend fun apply(mediaId: MediaId, tick: LibraryTick, shown: List<EpisodeId>): List<EpisodeId> = when (tick) {

@@ -213,6 +213,50 @@ class TickAddingToLibraryCatalogTest {
     }
 
     @Test
+    fun a_refused_rewatch_neither_adds_nor_restores_the_title() = runTest {
+        for (state in listOf(LibraryState.ABSENT, LibraryState.REMOVED)) {
+            val library = StubLibrary(state)
+            val rig = Rig(library, NoNetwork)
+            rig.store.save(show, listOf(mixed))
+
+            val result = checkNotNull(rig.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(2))))
+
+            assertTrue(library.added.isEmpty(), "$state: added")
+            assertEquals(0, library.restores, "$state: restored")
+            assertEquals(state, library.state)
+            assertTrue(!result.addedEntry, "$state: reported as added")
+            assertEquals(emptyList(), result.written)
+            assertEquals(0, rig.playsOf(id(2)))
+        }
+    }
+
+    @Test
+    fun a_rewatch_that_is_written_still_adds_or_restores_the_title() = runTest {
+        val absent = StubLibrary(LibraryState.ABSENT)
+        val adding = Rig(absent, NoNetwork)
+        adding.store.save(show, listOf(mixed))
+
+        val added = checkNotNull(adding.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(1))))
+
+        assertTrue(added.addedEntry)
+        assertEquals(listOf(show), absent.added)
+        assertEquals(listOf(id(1)), added.written)
+
+        // Already watched, so the stored date that says unaired does not refuse it.
+        val removed = StubLibrary(LibraryState.REMOVED)
+        val restoring = Rig(removed, NoNetwork)
+        restoring.recordPlay(id(3))
+        restoring.store.save(show, listOf(mixed))
+        clock.advanceBy(1)
+
+        val restored = checkNotNull(restoring.tick(show, null, LibraryTick.Rewatch(id(3))))
+
+        assertTrue(restored.addedEntry)
+        assertEquals(1, removed.restores)
+        assertEquals(2, restoring.playsOf(id(3)))
+    }
+
+    @Test
     fun a_rewatch_the_screen_shows_as_aired_beats_an_older_stored_date() = runTest {
         val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
         rig.store.save(show, listOf(mixed))
