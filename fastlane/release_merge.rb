@@ -317,7 +317,12 @@ module ReleaseMerge
                  reason: "#{unresolved.join(', ')} conflict, and only docs/adr, release notes, docs/changelog and CHANGELOG.md resolve here" }
       end
 
-      tree = conflicts.empty? ? merged[:tree] : sync_resolved_tree(merged[:tree], release, main, bases.first, conflicts)
+      begin
+        tree = conflicts.empty? ? merged[:tree] : sync_resolved_tree(merged[:tree], release, main, bases.first, conflicts)
+      rescue Unresolvable => e
+        # A refused resolution is a reason, as the other refusals above are: verify_sync reads it the same way (review on #1576).
+        return { conflicts: conflicts, commit: nil, reason: e.message }
+      end
       { conflicts: conflicts, commit: commit_tree(tree, [release, main], message), reason: nil }
     end
 
@@ -337,16 +342,37 @@ module ReleaseMerge
 
     private
 
-    # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts; the
-    # first line of its output is the tree either way, then one conflicted path
-    # per line up to a blank line.
+    # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts. With -z the first record is the tree, then one
+    # conflicted path per NUL-terminated record, and a path is never C-quoted (review on #1576: a quote in a name made
+    # sync_rule refuse an allowed ADR path).
     def merge_tree(main, branch)
-      out, _err, status = run("git", "merge-tree", "--write-tree", "--name-only", "--no-messages", main, branch)
+      out, _err, status = run("git", "merge-tree", "-z", "--write-tree", "--name-only", "--no-messages", main, branch)
       raise "git merge-tree exited #{status.exitstatus}" unless [0, 1].include?(status.exitstatus)
 
-      lines = out.split("\n")
-      tree = lines.shift
-      { tree: tree, conflicts: lines.take_while { |line| !line.empty? } }
+      records = out.split("\0", -1)
+      tree = records.shift
+      { tree: tree, conflicts: records.take_while { |record| !record.empty? } }
+    end
+
+    # The file mode of PATH at REV, read NUL-separated so a quoted name is the name it is; nil when REV lacks the path.
+    def mode_of(rev, path)
+      out, _err, status = run("git", "ls-tree", "-z", rev, "--", path)
+      return nil unless status.success?
+
+      out.split("\0").each do |record|
+        meta, name = record.split("\t", 2)
+        return meta.split(" ").first if name == path
+      end
+      nil
+    end
+
+    # The mode a resolved path is written with: the mode the resolution takes from (the release's entry, else main's), so
+    # a 100755 note stays executable. A mode other than a regular file's is refused, not converted (review on #1576).
+    def resolution_mode(release, main, path)
+      mode = mode_of(release, path) || mode_of(main, path) || "100644"
+      raise Unresolvable, "#{path} is mode #{mode}, which the resolution does not write" unless %w[100644 100755].include?(mode)
+
+      mode
     end
 
     # The merge tree with each conflicted path replaced by its resolution. The
@@ -359,7 +385,7 @@ module ReleaseMerge
           resolver = RESOLVERS.fetch(path) { raise Unresolvable, "no resolution for #{path}" }
           text = resolver.call(show(main, path), show(branch, path))
           blob = git("hash-object", "-w", "--stdin", stdin: text)
-          git("update-index", "--add", "--cacheinfo", "100644,#{blob},#{path}", env: env)
+          git("update-index", "--add", "--cacheinfo", "#{resolution_mode(branch, main, path)},#{blob},#{path}", env: env)
         end
         git("write-tree", env: env)
       end
@@ -386,7 +412,7 @@ module ReleaseMerge
             git("update-index", "--force-remove", "--", path, env: env)
           else
             blob = git("hash-object", "-w", "--stdin", stdin: resolution)
-            git("update-index", "--add", "--cacheinfo", "100644,#{blob},#{path}", env: env)
+            git("update-index", "--add", "--cacheinfo", "#{resolution_mode(release, main, path)},#{blob},#{path}", env: env)
           end
         end
         git("write-tree", env: env)
@@ -396,7 +422,8 @@ module ReleaseMerge
     # The text a conflicted path takes in a sync merge, or :absent. Raises Unresolvable for a path no rule names.
     def sync_resolution(path, release, main, base)
       case sync_rule(path)
-      when :changelog then ChangelogUnion.merge(show(release, path), show(main, path))
+      # Main first: the header is main's unless the frozen-history rule names the release's (ChangelogUnion.header).
+      when :changelog then ChangelogUnion.merge(show(main, path), show(release, path))
       when :notes then entry_exists?(release, path) ? show(release, path) : :absent
       when :adr then union_text(show(release, path), show(base, path), show(main, path))
       else raise Unresolvable, "no sync resolution for #{path}"

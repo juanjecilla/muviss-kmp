@@ -1299,6 +1299,52 @@ class SyncMergeTest < Minitest::Test
     assert_equal %w[1.4.0 1.3.0 1.2.0], git("show", "#{result[:commit]}:CHANGELOG.md").scan(/^## (\d+\.\d+\.\d+)/).flatten
   end
 
+  # Round 1 of #1576: a quoted path is read as its name, a refused resolution is a reason, the mode is kept, and the
+  # changelog header is main's unless the frozen-history rule names the release's.
+  # Puts a file on the base (under the release branch, so the diverge helper starts from it), and moves @base to it.
+  def base_with(path, text, mode: "100644")
+    git("switch", "-q", "release")
+    write(path, text)
+    File.chmod(0o755, File.join(@dir, path)) if mode == "100755"
+    git("add", "-A")
+    git("commit", "-q", "-m", "base #{path}")
+    @base = git("rev-parse", "HEAD")
+  end
+
+  def test_an_adr_whose_name_needs_quoting_still_resolves_to_the_union
+    quoted = "docs/adr/quote\".md"
+    base_with(quoted, "# Q\n\nbase\n")
+    release, main = diverge({ quoted => "# Q\n\nbase\n\nrelease amendment\n" },
+                            { quoted => "# Q\n\nbase\n\nmain amendment\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_includes git("show", "#{result[:commit]}:#{quoted}"), "main amendment"
+  end
+
+  def test_a_changelog_section_both_sides_changed_differently_is_a_reason_not_an_exception
+    release, main = diverge({ "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.3.0 — x\n\nrelease text\n\n## 1.2.0 — x\n\nold\n" },
+                            { "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.3.0 — x\n\nmain text\n\n## 1.2.0 — x\n\nold\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:commit]
+    assert_match(/1\.3\.0/, result[:reason])
+  end
+
+  def test_a_note_both_sides_edit_keeps_its_executable_mode
+    base_with(NOTES, "base notes\n", mode: "100755")
+    release, main = diverge({ NOTES => "release notes\n" }, { NOTES => "main notes\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_equal "100755", git("ls-tree", result[:commit], NOTES).split.first
+  end
+
+  def test_the_changelog_keeps_the_frozen_history_header_the_release_names
+    release, main = diverge({ "CHANGELOG.md" => "# Changelog\n\nFrozen history: see docs/changelog/.\n\n## 1.4.0 — z\n\nbranch\n\n## 1.2.0 — x\n\nold\n" },
+                            { "CHANGELOG.md" => "# Changelog\n\nold header\n\n## 1.3.0 — y\n\nmain\n\n## 1.2.0 — x\n\nold\n" })
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:reason]
+    assert_match(/docs\/changelog/, git("show", "#{result[:commit]}:CHANGELOG.md").lines.first(4).join)
+  end
+
   def test_two_merge_bases_are_refused
     release, main = diverge({ "feature.txt" => "x\n" }, { "other.txt" => "y\n" })
     repo.define_singleton_method(:merge_bases) { |*_args| [@base, "deadbeef"] }
