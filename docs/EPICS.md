@@ -493,6 +493,123 @@ runs standing in where they could. What that did and did not buy:
 - **Triage undo takes back exactly what its verdict wrote** (#902, #790, #791, #792, `docs/adr/0010-triage-decision-log.md`). Schema claim: `32.sqm` (fixture `33.db`), which takes a v32 database to v33 (renumbered from `30.sqm` when #853 and #785 took 30 and 31 on develop). Adds `triageDecision.entryAddedAtEpochMs` (the added-at stamp of the entry the verdict created; undo removes the entry only while it still matches) and `tickedEpisodeIds` (the viewing ids the verdict wrote, `episodeId@watchedAtEpochMs`; undo removes only those viewings through `ProgressApi.removePlay`, so a later rewatch survives and the episode stays seen while one remains). Both sync (`entry_added_at_epoch_ms`, `ticked_episode_ids`, `supabase/migrations/20261117000000_triage_undo_stamp.sql`) and are carried by backups with defaults. A re-add of a removed title now takes a new `addedAtEpochMs`, which is what makes the stamp mean "this add". Undo and a verdict's apply serialise per title, with the network fetch outside the lock. Test-only follow-ups to #795 and #769 are #904 and #889. Residual tick gaps (the ticked set is inferred from the pre-verdict state; near-duplicate play merge on sync can tombstone a verdict's viewing first): #919.
 
 - **Sentry MUVISS-4 (`InvisibleActionTrampolineActivity`, "List adapter activity trampoline invoked without specifying target intent") has no trigger in the current home-screen widget** — #630 (no fix PR: Glance 1.1.1 and 1.2.0 both throw the same guard, and the non-lazy `MuvissWidget` never builds that intent). Root cause and the release it came from are open in #635; the device and Sentry check is #636.
+### 2026-12-22
+
+Open issues filed on 2026-12-22 that are not yet in a section above, grouped by area. Each is a tracked gap, not a plan: `bug` issues are defects in shipped behaviour, `follow-up` issues finish an earlier change.
+
+#### Sync and accounts
+
+- **First sign-in can erase ratings and notes already in the account** (#1677, bug).
+- **Replace with this account keeps the previous account's companions** (#1679, bug).
+- **Muting a show's notifications can overwrite another device's edits or revive a removed title** (#1678, bug).
+- **An edit from a device with a slower clock is silently discarded** (#1681, bug).
+- **Editing the same row during a push does not trigger another sync** (#1682, bug).
+- **A rewatch logged within 5 minutes of the first tick is deleted after sync** (#1680, bug). The fix is in draft #1709.
+- **A For you fetch in flight can write the old account's copy back after Replace** (#1774, bug).
+- **Replace keeps the Triage cursor and For you cache; manual Sync now skips the pending recheck** (#1707, follow-up).
+- **Two edge cases after #1686: a deleted-session retry and a clock offset after a clock change** (#1687, follow-up).
+- **Three coverage gaps around the newer sync tables** (#1698, follow-up).
+- **Gaps left after #1740, #1743 and #1744 in sync and co-watch** (#1752, follow-up).
+
+#### Co-watch
+
+- **One row addressed to a deleted account blocks co-watch with everyone** (#1741, bug).
+- **A Companion known to be deleted is still shown as active** (#1775, bug).
+- **Smaller cowatch and web gaps left after #1739 and #1740** (#1742, follow-up).
+
+#### Import
+
+- **A CSV with a byte-order mark is rejected or loses every row** (#1671, bug).
+- **Rating 0 aborts the apply halfway, and a blank watched cell marks a movie watched** (#1670, bug).
+- **TV Time movies import as watched even when only rated** (#1780, follow-up; needs owner input).
+- **Two decisions left after #1699 and #1701** (#1702, follow-up).
+
+#### Library, progress and refresh
+
+- **A refused Rewatch still adds the title to the library** (#1776, bug).
+- **Library pull-to-refresh says nothing when offline** (#1675, bug).
+- **Pull-to-refresh never retries a show whose episode catalog failed to load** (#1672, bug).
+- **A 404 on one season makes the whole show look removed** (#1781, bug).
+
+#### Discover and search
+
+- **Discover can stay empty after typing or picking a genre during its first load** (#1673, bug).
+- **A failed next page replaces the loaded search or genre results with an error page** (#1674, bug).
+- **A first offline launch shows the error screen, not the bundled Lineup the spec promises** (#1777, bug).
+- **ShelfScreen duplicates the paged poster grid in SearchScreen** (#1778, follow-up).
+
+#### Triage
+
+- **A failure for an undone verdict shows a retry that records it again** (#1676, bug).
+
+#### Localization
+
+- **Background refresh can fetch TMDB in the default language before the stored language applies** (#1762, bug).
+- **JustWatch attribution is English in the Spanish UI** (#1658, bug).
+
+#### Data export and Delete all data
+
+- **Temporary export file survives Delete all data on iOS; narrow write/clear race on Android** (#1693, bug).
+- **Delete all data reports success when a retained export file could not be deleted** (#1769, bug).
+- **IosExportedFiles treats a failed listing of the temporary directory as no legacy exports** (#1770).
+
+#### Widgets and iOS
+
+- **Every iOS widget row sets widgetURL, so tapping a row can open the wrong title** (#1661, bug).
+- **The running iOS app does not show a tick made from the widget** (#1660, bug).
+- **Widget row limits are too high, so rows clip on medium iOS and probably Android** (#1718, bug).
+- **Leftovers from the widget and Triage accessibility fixes** (#1719, follow-up).
+- **A declined iOS sign-in is silent on the Safari fallback** (#1771, bug).
+
+#### Desktop
+
+- **Desktop closed-app episode check: remaining gaps (Windows, notification name, opt-in, uninstall)** (#1779, follow-up).
+
+#### Privacy and crash reporting
+
+- **Crash reports may include HTTP data that PRIVACY.md says they do not** (#1668, bug).
+- **Web crash reporting sends session envelopes that the consent switch does not cover** (#1692, bug).
+- **Web crash breadcrumbs drop the contents of Map, Set and Promise console arguments** (#1794, bug).
+
+#### Docs
+
+- **PRIVACY.md, AGENTS.md, CLAUDE.md, CONTEXT.md, SYNC.md, EPICS.md and README state things the code does not do** (#1669, bug). Draft #1683 addresses it.
+
+#### Accessibility
+
+- **Triage card cannot open the title detail without a pointer** (#1657, bug).
+- **Snooze date picker shows the selected day by colour only** (#1659, bug).
+- **Widget Seen and Undo pills are below the minimum touch target** (#1662, bug).
+
+#### Release tooling
+
+- **A failed latest-RC read can record a merged release with an empty rc_tag** (#1787, follow-up).
+- **Drop the unused build_id and the real 3 s retry sleep in the release tests** (#1773, follow-up).
+- **merged_on_main? reports a failed GitHub read as not merged** (#1772, bug).
+- **Release approval: verify_sync needs a git identity that release-pr-approve.yml does not set** (#1753).
+- **A sync PR merged by squash can lose the ancestry the sync is meant to establish** (#1750).
+- **The release-to-main judge reuses a sync review that was issued for a different head or base** (#1749).
+- **Nightly sync: closing an unapproved sync PR can release the Sunday hold without a resolution** (#1748).
+- **The Sunday union's merge_commit raises on unrelated histories instead of returning a reason** (#1735).
+- **Sync merge: a merge driver can bypass the path allowlist; verify_sync does not authenticate the producer** (#1726).
+- **update-verification.sh exits 1 on macOS in write mode** (#1717, bug).
+- **Conflict paths in the marker commit message are not encoded** (#1697).
+- **A genuinely empty cherry-pick with an unrelated untracked file is reported as refused** (#1696).
+- **An ADR union that equals the target leaves nothing to commit and ends the run without an owner issue** (#1695).
+- **Forward conflict classification reads the post-pick attributes, not the merge-time ones** (#1694).
+
+#### Build, CI and tests
+
+- **sentryCocoa pin is behind the version sentry-kotlin-multiplatform 0.30.0 is built against** (#1756, bug).
+- **Warnings-as-errors and web bundle licence check gaps left after #1714 and #1728** (#1738, follow-up).
+- **StoreShotTest hangs with -Pstoreshot; other snackbar tests may share the #1689 flake; badge sampler reads high** (#1736, follow-up).
+- **ListsSnackbarTest large-font undo snackbar case fails on Linux CI** (#1689, bug).
+- **Four script tests are never run** (#1667, bug).
+- **Build and desktop checks are skipped, not failed, when the lane filter job fails** (#1666, bug).
+- **Lane filter misses detekt-rules/ and kotlin-js-store/** (#1664, bug).
+- **Website build does not type-check translations** (#1665, bug).
+- **No job runs verifyComposeStringEscapes** (#1663, bug).
+
 ### 2026-11-16
 - **Back-merge PRs never got an approval** — #890: `back-merge-auto.yml` approves an untouched `back-merge/vX.Y.Z` PR as a second App (its key fenced in a `develop`-only environment) and merges it with a merge commit as the release App; the nightly train run flags one open for more than a day (ADR 0030, amendment of 2026-11-16). First live run is the 1.5.0 back-merge.
 - **The tag job warned that a deleted release branch moved after its RC** — #891: `scripts/release/rc-is-branch-head.sh`, with `git rev-parse --verify -q`. A release branch cut before the fix still prints it.
