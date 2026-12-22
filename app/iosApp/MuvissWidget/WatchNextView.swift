@@ -156,7 +156,7 @@ private struct WatchNextRowView: View {
 
     /// How far the 44 pt tap target reaches past the two lines of text into the row's own padding, so that
     /// the row does not grow.
-    private var pillOverhang: CGFloat { 3 }
+    private var pillOverhang: CGFloat { 5 }
 
     /// A small capsule inside a 44 pt tap target, so a near miss ticks rather than opens the app.
     private func pill(_ label: LocalizedStringKey) -> some View {
