@@ -307,8 +307,8 @@ private fun GalleryPage(
     LaunchedEffect(zoom) {
         snapshotFlow { zoom.userZoom() }.collect { zoomedDeep.value = wantsOriginal(it, zoomedDeep.value) }
     }
-    // Decoded at its own size: the default request decodes at the size the picture is drawn, which is the viewport, so
-    // a zoom would only magnify a viewport-sized bitmap. The original is the one load that asks for its full size.
+    // Decoded at its own size, so a zoom has the pixels. Coil 3.6's painter already does that for a request with no
+    // size; [originalRequest] says so itself, so it does not depend on that default.
     val original = rememberAsyncImagePainter(model = originalRequest(originalUrlOf(image.url).takeIf { zoomedDeep.value }), contentScale = ContentScale.Fit)
     // Collecting the states is what recomposes this page when a load finishes; the sizes are read from the same loads.
     val replacementState = replacement.state.collectAsState().value
