@@ -11,6 +11,14 @@ plugins {
     id("muviss.licensee")
 }
 
+// Warnings are errors, as in muviss.kmp.library (#485, #1630), main and test compilations
+// alike. `-PallowWarnings` switches it off for a local experiment, never for CI.
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = !providers.gradleProperty("allowWarnings").isPresent
+    }
+}
+
 // About > Licenses (#615). `compose.desktop.currentOs` puts only this host's Skiko runtime on the classpath, so
 // licensee's report would name a different Skiko artifact on each OS and the list would depend on the machine
 // that generated it. licensee therefore checks a configuration that is the runtime classpath plus every desktop
