@@ -63,6 +63,19 @@ class SentryJsInitTest {
             sent,
         )
     }
+
+    @Test
+    fun a_breadcrumb_scrub_leaves_the_callers_own_console_argument_unchanged() {
+        assertEquals(
+            """{"arg":{"v":{"s":"token=x"}},"data":{"arguments":[{"v":{"s":"token=[redacted]"}}]}}""",
+            scrubbedCrumbWithCallerArgument(),
+        )
+    }
+
+    @Test
+    fun a_circular_console_argument_is_scrubbed_without_throwing() {
+        assertEquals("""{"s":"token=[redacted]","self":"[Circular]"}""", scrubbedCircularArgument())
+    }
 }
 
 private fun installFakeSentry(): Unit = js(
@@ -84,3 +97,22 @@ private fun keepsBreadcrumb(json: String): Boolean = js("window.muvissSentryOpti
 
 @Suppress("UnusedParameter")
 private fun eventSentFor(json: String): String = js("JSON.stringify(window.muvissSentryOptions.beforeSend(JSON.parse(json)))")
+
+@Suppress("UnusedParameter")
+private fun scrubbedCrumbWithCallerArgument(): String = js(
+    """(function () {
+        var arg = { v: { s: "token=x" } };
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [arg] } });
+        return JSON.stringify({ arg: arg, data: r.data });
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun scrubbedCircularArgument(): String = js(
+    """(function () {
+        var o = { s: "token=x" };
+        o.self = o;
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [o] } });
+        return JSON.stringify(r.data.arguments[0]);
+    })()""",
+)

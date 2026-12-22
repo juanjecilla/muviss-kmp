@@ -95,13 +95,21 @@ private fun sentryInit(
 ): Unit = js(
     """(function () {
         function scrubText(v) { return (typeof v === "string") ? scrub(v) : v; }
-        function scrubStringValues(o, skippedKey) {
-            if (!o) return;
-            Object.keys(o).forEach(function (k) {
-                if (k === skippedKey) return;
-                if (typeof o[k] === "string") o[k] = scrubText(o[k]);
-                else if (typeof o[k] === "object") scrubStringValues(o[k]);
+        // Returns a scrubbed copy and never writes into `v`: breadcrumb data holds the
+        // caller's own console arguments. `ancestors` breaks cycles ("[Circular]").
+        function scrubCopy(v, skippedKey, ancestors) {
+            if (typeof v === "string") return scrubText(v);
+            if (!v || typeof v !== "object") return v;
+            if (ancestors.indexOf(v) >= 0) return "[Circular]";
+            var proto = Object.getPrototypeOf(v);
+            if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return v;
+            ancestors.push(v);
+            var out = Array.isArray(v) ? [] : {};
+            Object.keys(v).forEach(function (k) {
+                out[k] = (k === skippedKey) ? v[k] : scrubCopy(v[k], undefined, ancestors);
             });
+            ancestors.pop();
+            return out;
         }
         function isNetworkCrumb(b) { return isNetwork(b.type || "", b.category || ""); }
         function scrubEvent(event) {
@@ -115,9 +123,9 @@ private fun sentryInit(
             if (event.breadcrumbs) {
                 event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); });
             }
-            scrubStringValues(event.tags);
-            scrubStringValues(event.contexts, "trace");
-            scrubStringValues(event.extra);
+            if (event.tags) event.tags = scrubCopy(event.tags, undefined, []);
+            if (event.contexts) event.contexts = scrubCopy(event.contexts, "trace", []);
+            if (event.extra) event.extra = scrubCopy(event.extra, undefined, []);
             return event;
         }
         window.Sentry.init({
@@ -137,7 +145,7 @@ private fun sentryInit(
             beforeBreadcrumb: function (breadcrumb) {
                 if (isNetworkCrumb(breadcrumb)) return null;
                 if (breadcrumb.message) breadcrumb.message = scrubText(breadcrumb.message);
-                scrubStringValues(breadcrumb.data);
+                if (breadcrumb.data) breadcrumb.data = scrubCopy(breadcrumb.data, undefined, []);
                 return breadcrumb;
             },
         });
