@@ -1,0 +1,336 @@
+name: Approve a release PR
+
+# Approves, as the approver App, the PRs the release App opens (#1521, fastlane/release_approval.rb):
+#   - release/* or hotfix/* into main: when every commit on it is an approved fix merged into the branch or a bot
+#     notes commit, and every check on the head has finished and passed;
+#   - back-merge/vX.Y.Z into develop: when it touches only the release notes of its own version and its checks
+#     are green (the develop merge that resolves it is judged by its diff, not its author);
+#   - forward/pr-N-to-TARGET into develop or release/*: when it is a clean cherry-pick of the merged PR #N (the
+#     same changed lines, in the same order, and the same file operations) and its checks are green. An empty
+#     forward is never approved; it is commented on.
+# Anything else is left open for a person, and the refusals are named in the job summary. A refusal is a
+# successful run; a judgement that could not be made fails the job.
+#
+# Who runs what, and why it is trusted (the approver App's key is an environment secret):
+#   - It runs only from a completed CI or PR guards run, through workflow_run. GitHub runs a workflow_run's
+#     definition from the DEFAULT branch, so a pull request cannot change what runs here or read the key: no
+#     pull_request trigger exists in this file, and the release-approval environment only allows the default
+#     branch (docs/RELEASING.md "Release PR approval").
+#   - The rule script is checked out from the default branch too. Nothing from a PR is executed; the PR is read
+#     through the API only.
+#   - Each run judges the CURRENT head of the PRs on the completed run's commit. A head that has moved on is left
+#     to the run for its own head. The approval names the head it judged and is refused if the head moved.
+#   - Unfinished or red checks are a refusal. The run that completes last (CI or PR guards) judges again.
+#
+# The approval is for the head SHA only. GitHub still asks for the required checks before any merge. The release
+# App cannot approve its own PR, which is why the approver App does it, as back-merge-auto.yml does for develop.
+#
+# Invalidation (#1521): main's ruleset does not dismiss stale approvals on a push (docs/RELEASING.md "Release PR
+# approval"), so this workflow does it. Before judging, every approval the approver holds on a release PR for an
+# earlier head is dismissed. A release-shaped head on a base this rule does not judge (a retargeted PR) is not judged,
+# but loses every approval its live target does not stand behind. A refused, held or moved head dismisses every approval the approver holds on the PR. A
+# dismissal that fails fails the job.
+on:
+  workflow_run:
+    workflows: [CI, PR guards]
+    types: [completed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    # Same-repository heads only: a fork's branch is never a release PR this rule approves.
+    if: github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The approver App's key is an environment secret, restricted to this environment and to the default branch
+    # (scripts/release/owner-setup.sh, docs/RELEASING.md "Release PR approval").
+    environment: release-approval
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check for the approver App
+        id: ready
+        env:
+          APPROVER_ID: ${{ secrets.APPROVER_APP_ID }}
+        run: |
+          if [ -z "$APPROVER_ID" ]; then
+            echo "::notice title=Not approved::The release-approval environment has no APPROVER_APP_ID; the PR stays open for a person."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint an approver App token
+        id: approver
+        if: steps.ready.outputs.ok == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.APPROVER_APP_ID }}
+          private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+
+      # The default branch, never the PR: the script that judges is the trusted one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ready.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Judge and approve the release PRs on this head
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+        run: |
+          set -euo pipefail
+          # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head
+          # itself: $2 is the head this run judged, $3 the base commit it judged, $4 the base branch it judged, and $5 is
+          # `refused` or `clean`). A dismissal that fails fails the job: a stale approval must never be left standing
+          # silently (#1521).
+          dismiss() {
+            ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" "$5" >/dev/null || {
+              echo "::error::Could not dismiss the approver's approvals on #$1; the job fails rather than leave one standing."
+              exit 1
+            }
+          }
+          # The open PRs whose head is this commit, from this repository. A draft is listed too, but never judged: a
+          # release-shaped draft gets the clean dismissal only (below).
+          # Without the variable no PR is recognised as owned by back-merge-auto, so the judge handles every PR as before
+          # the ownership rule (#1558). Its cleanup still keeps an unmarked approval on an untouched tagged back-merge's head,
+          # which may be back-merge-auto's (dismiss_approvals, review on #1558, round 14). Say so in the run, not silently.
+          if [ -z "$RELEASE_APP_SLUG" ]; then
+            echo "::notice title=Back-merge ownership::RELEASE_APP_SLUG is empty; no back-merge is recognised as owned by back-merge-auto, so each is judged as before, and an unmarked approval on a back-merge head at its release tag is kept."
+          fi
+          prs="$(gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
+            --jq '.[] | select(.state == "open" and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref, .base.sha, .draft] | @tsv')"
+          if [ -z "$prs" ]; then
+            echo "No open release PR has head $HEAD_SHA; nothing to judge." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          while IFS=$'\t' read -r number ref base base_sha draft; do
+            [ -n "$number" ] || continue
+            # A draft is never judged or approved here. One with a release-shaped head gets the clean dismissal: an approval
+            # its live head and base do not stand behind (an older head's, one judged against an older base) goes, and one
+            # that matches the live target stays. Without it a draft whose base moved kept the old base's approval until it
+            # was judged again, which no run does while it is a draft (review on #1558, round 29; #1636). Any other draft is
+            # not this rule's.
+            if [ "$draft" != false ]; then
+              case "$ref" in
+                release/*|hotfix/*|back-merge/*|forward/pr-*)
+                  dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                  echo "- #$number (\`$ref\` into \`$base\`): a draft, not judged; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY" ;;
+              esac
+              continue
+            fi
+            case "$base:$ref" in
+              main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*) ;;
+              # A release-shaped head on another base was retargeted (its head may be unchanged). Nothing judges it here,
+              # but an approval judged against its old base must not stay standing: the clean dismissal reads the live
+              # head, base and ref itself, and leaves an owned PR (and an approval the live target stands behind) alone
+              # (review on #1558, round 17).
+              *:release/*|*:hotfix/*|*:back-merge/*)
+                dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                echo "- #$number (\`$ref\` into \`$base\`): not a target this rule judges; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              *) echo "- #$number (\`$ref\` into \`$base\`): not a release PR this rule judges." >> "$GITHUB_STEP_SUMMARY"; continue ;;
+            esac
+            # The back-merge workflow owns an untouched tagged back-merge (back-merge.sh decide merges it). Nothing here
+            # judges, refuses or dismisses it: a refusal would dismiss the approval that its merge needs (#1558).
+            owned_status=0
+            ruby fastlane/release_approval.rb owned "$number" "$HEAD_SHA" >/dev/null || owned_status=$?
+            case "$owned_status" in
+              0)
+                echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              1) ;;
+              *)
+                echo "::error::Could not tell whether the back-merge workflow owns #$number (exit $owned_status); nothing was approved for it."
+                exit 1 ;;
+            esac
+            # The head must still be this commit before judging. A push after this run is judged by its own run.
+            live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
+            if [ "$live" != "$HEAD_SHA" ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+              echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            # An approval for any other head is stale the moment this run starts (the head is the one judged here). The
+            # dismissal reads ownership again on its own live read and leaves an owned PR alone: a retarget away and back
+            # since the read above makes that answer stale (review on #1558, round 11).
+            dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+            set +e
+            ruby fastlane/release_approval.rb check "$number" "$HEAD_SHA" "$base" "$base_sha" 2> refusals.txt
+            status=$?
+            set -e
+            # Exit 3 is "not mine" (the same predicate as above, read on this head): no refusal, no dismissal, no comment.
+            if [ "$status" -eq 3 ]; then
+              echo "- #$number: the back-merge workflow owns this untouched tagged back-merge; it is not judged here." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            # Exit 6 is a pending mergeability: GitHub had still not computed it on the final read of the same target, and
+            # nothing else held the PR. It is no policy verdict, so nothing is withdrawn for it. Nothing starts a run when
+            # GitHub finishes, so the summary says how to have it judged (review on #1558, round 23). The clean sweep above ran
+            # before the judgement and may already have removed an approval the live target does not stand behind (an
+            # unmarked one, say): the summary says only the pending verdict withdrew nothing (review on #1558, round 24).
+            if [ "$status" -eq 6 ]; then
+              {
+                echo "- #$number: GitHub had not computed whether it merges cleanly yet, so it was not approved. The pending verdict withdrew no approval; the cleanup before judging still removed any approval the live target does not stand behind, as on every judged PR."
+                echo "  Rerun its checks to have it judged again."
+              } >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            # Exit 5 is a stale target: the base, or the head with no policy reason against the judged commit, moved before
+            # or during the judgement, so this run judged nothing on the live target. It is a clean dismissal (an approval the
+            # live target does not stand behind goes), never a refusal: a refusal would clean up an approval this run never
+            # judged against (review on #1558, rounds 9 and 11). The rule's stderr says which moved.
+            if [ "$status" -eq 5 ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+              {
+                echo "- #$number: its target moved during judging, so it was not approved:"
+                sed 's/^/  - /' refusals.txt
+                # A head move brings its own CI run, which judges it. A base move brings none: rerunning its checks (or
+                # pushing to it) is what gets it judged (review on #1558, round 10).
+                if grep -q '^stale target: the base' refusals.txt; then
+                  echo "  Nothing was judged on the new base. Rerun its checks, or push to it, to have it judged."
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            # Exit 7 is a draft that nothing on the PR object refuses: a lifecycle state, not a verdict, so nothing was judged.
+            # Its cleanup is the clean one: an approval the live target stands behind is kept (a PR made a draft during the
+            # judgement and ready again by now keeps it), and one for another head or base goes. A draft and a real refusal
+            # exits 1 and takes the refusal cleanup below (review on #1558, round 32).
+            if [ "$status" -eq 7 ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+              {
+                echo "- #$number: it was a draft when judged, so nothing was judged or approved; the approver's approvals the live target does not stand behind were dismissed."
+                echo "  Once it is ready, rerun its checks, or push to it, to have it judged."
+              } >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if [ "$status" -gt 1 ]; then
+              # The reason goes out before the cleanup, so a dismissal that fails cannot hide it. The rule's stderr names a
+              # failed empty-forward notice or the error class only, never a URL or a response body (review on #1558, round 15).
+              # The cleanup is clean, not a refusal: no verdict was reached, so an approval that still stands behind the live
+              # target is kept and only one for another head or base goes. The job still fails. Only a policy refusal
+              # (status 1) withdraws the approval on the judged target (review on #1558, round 25).
+              echo "::error::Release PR #$number could not be judged (exit $status); nothing was approved for it."
+              sed 's/^/  /' refusals.txt
+              {
+                echo "- #$number: could not be judged (exit $status); nothing was approved:"
+                sed 's/^/  - /' refusals.txt
+              } >> "$GITHUB_STEP_SUMMARY"
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+              exit 1
+            fi
+            {
+              echo "### Release PR #$number on \`${HEAD_SHA:0:12}\`"
+              if [ "$status" -eq 0 ]; then
+                echo "Approvable under the rule for this PR (see fastlane/release_approval.rb)."
+              else
+                echo "Not approved (the run succeeded; the refusal is the result). A person judges these:"
+                echo
+                sed 's/^/- /' refusals.txt
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            # A refusal (exit 1) dismisses the approval on the refused head and any approval judged against another base
+            # (the rule in fastlane/release_approval.rb dismiss_approvals); an approval that still stands behind the live
+            # target is kept.
+            if [ "$status" -ne 0 ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
+              continue
+            fi
+            # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
+            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
+                 --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA and (.body | contains(env.BASE_MARKER))) | .id')"
+            # The approval names only the head and the base commit that passed (#1558): a push or a retarget during the
+            # judgement leaves it unapproved. A base change dismisses the approvals judged against a base other than the live
+            # one (each names its base in its body); a head change dismisses the approvals the new head does not stand behind.
+            # The gate runs after the paginated review read, so a move during that read is caught too (review on #1558,
+            # round 15). The interval between this last read and the POST below remains (#1599, #1613). A reused approval
+            # is read again after it (below).
+            still=0
+            ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?
+            case "$still" in
+              0) ;;
+              1)
+                dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                echo "- #$number: its head moved during judging; not approved." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              4)
+                # Like the moved-head and moved-base branches, the skip goes to the summary: the check above already wrote
+                # "Approvable" there (review on #1558, round 13). An open draft had the approvals its live head and base
+                # do not stand behind dismissed by the gate itself (review on #1558, rounds 28 and 29).
+                echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              3)
+                # As with exit 5's base move: the new base brings no run for this head, so the operator starts one (review on
+                # #1558, round 12).
+                {
+                  echo "- #$number: its base changed during judging; not approved, and the approvals judged against the old base are dismissed."
+                  echo "  Nothing was judged on the new base. Rerun its checks, or push to it, to have it judged."
+                } >> "$GITHUB_STEP_SUMMARY"
+                continue ;;
+              *)
+                echo "::error::Could not re-read #$number before approving (exit $still); nothing was approved for it."
+                exit 1 ;;
+            esac
+            if [ -n "$existing" ]; then
+              # The saved review is read again after the gate: one dismissed during the final read is not reported as
+              # current, and it is not approved again here, since that would overrule the dismissal on an older read (review
+              # on #1558, round 18). A dismissal starts no run: as with a base move, the operator reruns the PR's checks, or
+              # pushes to its head, to have it judged again. The interval after this read remains (#1599, #1613).
+              standing=""
+              for id in $existing; do
+                state="$(gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state)" || {
+                  echo "::error::Could not re-read the approval on #$number (review $id); nothing was approved for it."
+                  exit 1
+                }
+                if [ "$state" = "APPROVED" ]; then
+                  standing="$id"
+                  break
+                fi
+              done
+              if [ -n "$standing" ]; then
+                # The review's state is not its target: the base can move while the saved reviews are read, and the gate
+                # above saw the old one. The target is read again before the reuse is reported, through the same gate and
+                # cleanup; a base move dismisses the approvals judged against the old base, and nothing is approved in
+                # their place in this run (review on #1558, round 23).
+                still=0
+                ruby fastlane/release_approval.rb still "$number" "$HEAD_SHA" "$base" "$base_sha" >/dev/null || still=$?
+                case "$still" in
+                  0) echo "#$number is already approved on $HEAD_SHA" ;;
+                  1)
+                    dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
+                    echo "- #$number: its head moved while its approval was read; not approved." >> "$GITHUB_STEP_SUMMARY" ;;
+                  4) echo "- #$number: it is closed or a draft now; not approved." >> "$GITHUB_STEP_SUMMARY" ;;
+                  3)
+                    {
+                      echo "- #$number: its base changed while its approval was read; the approvals judged against the old base are dismissed, and none is made in their place."
+                      echo "  Nothing was judged on the new base. Rerun its checks, or push to it, to have it judged."
+                    } >> "$GITHUB_STEP_SUMMARY" ;;
+                  *)
+                    echo "::error::Could not re-read #$number after reading its approval (exit $still); nothing was approved for it."
+                    exit 1 ;;
+                esac
+              else
+                {
+                  echo "- #$number: its approval on this head was dismissed during judging; not approved again."
+                  echo "  A dismissal starts no run. Rerun its checks, or push to its head, to have it judged again."
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+              continue
+            fi
+            gh api -X POST "repos/$GH_REPO/pulls/$number/reviews" \
+              -f commit_id="$HEAD_SHA" -f event=APPROVE \
+              -f body="Approved by the release-approval rule for this PR (#1521). <!-- release-approval: base=$base_sha ref=$base -->"
+          done <<<"$prs"
