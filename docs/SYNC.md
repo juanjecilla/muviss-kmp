@@ -624,6 +624,11 @@ answer. The row's `source_event_at` is that read's `request_date_ms`, so the
 trigger also discards a slower, older read that finishes after a newer one
 (two reads in the same millisecond are taken as the same instant).
 
+RevenueCat has no read that covers two users, so a purchase that moves between the
+reads of a `TRANSFER` would show on both sides, or on neither. Its users are read
+until two passes in a row agree, up to three passes; if they never do, the event is
+answered 500 like any failed read.
+
 All reads happen before any write: a failed, timed-out (10 s) or malformed
 read answers 500, RevenueCat retries, and nothing is written. The read
 **creates** a RevenueCat customer it does not know, which is why only uids an

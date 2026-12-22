@@ -1,7 +1,7 @@
 // The request half of the RevenueCat webhook. Storage and RevenueCat are
 // injected so the tests can drive it without a database or a network;
 // `index.ts` binds them to PostgREST (service role) and RevenueCat's REST API.
-import { allowedEnvironments, authorized, type EntitlementRow, plan, rowFromCustomerInfo } from "./logic.ts";
+import { allowedEnvironments, authorized, type EntitlementRow, plan, rowFromCustomerInfo, sameAccess, type Snapshot } from "./logic.ts";
 
 export interface EntitlementStore {
   /**
@@ -66,24 +66,46 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     case "refresh": {
       // Every read before any write: if one fails, the whole event is
       // answered 500 (RevenueCat retries it) and nothing is written.
-      const revenueCat = deps.revenueCat;
-      const infos = await Promise.all(p.userIds.map((u) => revenueCat.customerInfo(u)));
+      const snapshots = await settledSnapshots(deps.revenueCat, p.userIds, p.sourceEvent, envs.has("SANDBOX"));
       const rows: EntitlementRow[] = [];
       const skipped: string[] = [];
-      p.userIds.forEach((u, i) => {
-        const s = rowFromCustomerInfo(u, infos[i], p.sourceEvent, envs.has("SANDBOX"));
+      for (const s of snapshots) {
         if (s.kind === "row") rows.push(s.row);
         else {
           // Fixed text and the event id only, so a systematic skip shows up.
           console.warn(`skipped a user for ${p.sourceEvent}: ${s.reason}`);
           skipped.push(s.reason);
         }
-      });
+      }
       if (rows.length === 0) return json(200, { ignored: skipped[0] ?? "nothing to write" });
       const applied = await upsertEach(deps.store, rows);
       return json(200, applied > 0 ? { applied } : { ignored: "user no longer exists" });
     }
   }
+}
+
+/** Passes over a transfer's users before giving up; RevenueCat then retries the event. */
+const MAX_PASSES = 3;
+
+/**
+ * Each user's current entitlement. RevenueCat has no read that covers two
+ * users, so a purchase that moves between the reads of a TRANSFER would show
+ * on both sides, or on neither (#1232). Several users are therefore read until
+ * two passes in a row agree, which means the answers held at the same moment.
+ */
+async function settledSnapshots(rc: RevenueCat, userIds: string[], sourceEvent: string, allowSandbox: boolean): Promise<Snapshot[]> {
+  const pass = async () => {
+    const infos = await Promise.all(userIds.map((u) => rc.customerInfo(u)));
+    return userIds.map((u, i) => rowFromCustomerInfo(u, infos[i], sourceEvent, allowSandbox));
+  };
+  let last = await pass();
+  if (userIds.length === 1) return last;
+  for (let n = 2; n <= MAX_PASSES; n++) {
+    const next = await pass();
+    if (next.every((s, i) => sameAccess(s, last[i]))) return next;
+    last = next;
+  }
+  throw new Error("RevenueCat's answer for a transfer kept changing");
 }
 
 /**
