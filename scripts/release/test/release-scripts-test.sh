@@ -632,6 +632,20 @@ must eval 'printf "stray\n" >"$rp/old.txt"'
 expect_eq "a refused pick says so, and the run fails" "$(grep -c 'the cherry-pick was refused' <<<"$rp_out")$([ "$rp_rc" -ne 0 ] && echo +fail)" "1+fail"
 expect_eq "no PR is opened and nothing is pushed for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$rpo" rev-parse --verify -q forward/pr-41-to-release-4.2.0 >/dev/null && echo pushed)" "0"
 
+# Round 10 of #1575: an ADR marked -merge is binary to git, so it is never resolved as a union; and the marker commit names
+# each kind of conflict.
+ng="$(new_repo)"; mkdir -p "$ng/scripts/release" "$ng/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$ng/scripts/release/"
+printf 'docs/adr/0030.md -merge\n' >"$ng/.gitattributes"; printf 'Title\n\nbody\n' >"$ng/docs/adr/0030.md"; git -C "$ng" add -A; commit "$ng" "chore: init"
+ngo="$(mktemp -d)"; git -C "$ngo" init -q --bare -b develop; git -C "$ng" remote add origin "$ngo"; git -C "$ng" push -q origin develop
+must git -C "$ng" switch -q -c release/4.4.0 develop; printf '\n## Amendment B\n\nthe line\n' >>"$ng/docs/adr/0030.md"; must git -C "$ng" commit -q -am "docs: amendment B"; must git -C "$ng" push -q origin release/4.4.0
+must git -C "$ng" switch -q develop; must git -C "$ng" switch -q -c ng-fix develop; printf '\n## Amendment A\n\nthe fix\n' >>"$ng/docs/adr/0030.md"; must eval 'printf "x\n" >"$ng/text.txt"'; must git -C "$ng" add -A; must git -C "$ng" commit -q -m "fix: amendment A and a text file"
+NG_FIX="$(git -C "$ng" rev-parse HEAD)"; must git -C "$ng" push -q origin ng-fix; must git -C "$ng" switch -q develop
+: >"$FAKE_GH_LOG"; ng_out="$(cd "$ng" && PATH="$ffbin:$PATH" "$ng/scripts/release/forward-fix.sh" forward 43 ng-fix "$NG_FIX" release/4.4.0 2>&1)"
+expect_eq "an ADR marked -merge is not unioned: the forward opens for a person" "$(tail -n 1 <<<"$ng_out")" "forward #43 to release/4.4.0: opened (conflict)"
+expect_eq "and the ADR is named as binary, with no union notice" "$(grep -c 'Binary conflicts.*0030.md' "$FAKE_GH_LOG")$(grep -c 'Docs.\*\*' "$FAKE_GH_LOG")" "10"
+expect_eq "the commit describes each kind of conflict" "$(git -C "$ngo" log -1 --format=%B forward/pr-43-to-release-4.4.0 | grep -c 'binary, with the target')" "1"
+expect_eq "and the file that is binary is named there" "$(git -C "$ngo" log -1 --format=%B forward/pr-43-to-release-4.4.0 | grep -c 'binary, with the target.*0030.md')" "1"
+
 # A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
 git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
 git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop

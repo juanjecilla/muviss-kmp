@@ -389,10 +389,10 @@ is_text_conflict() {
     [ "$(git --literal-pathspecs show ":$stage:$1" | head -c 8000 | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
   done
   [ "$(head -c 8000 <"$1" | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
-  # The marker is as long as conflict-marker-size says (an attribute, then the config; 7 by default), so `>>>` is read too.
+  # The marker is as long as the conflict-marker-size attribute says (7 by default), so `>>>` is read too.
   size="$(git check-attr conflict-marker-size -- "$1")" || size=""
   size="${size##*: }"
-  case "$size" in unspecified|"") size="$(git config --get conflict.marker-size 2>/dev/null)" || size="" ;; esac
+  # Only the attribute sets it: git 2.56 ignores conflict.marker-size for cherry-pick markers (review on #1575).
   [[ "$size" =~ ^[0-9]+$ ]] || size=7
   marker="$(printf '%*s' "$size" '' | tr ' ' '<')"
   grep -q "^$marker" -- "$1" 2>/dev/null
@@ -471,8 +471,10 @@ resolve_docs_union() {
     code="${rec:0:2}"; path="${rec:3}"
     case "$code" in UU|AA|DD|AU|UA|UD|DU) ;; *) continue ;; esac
     n=$((n + 1))
+    # A `-merge` or `merge=binary` ADR is binary to git: git keeps the target's bytes, and the union would merge them anyway
+    # (is_text_conflict is the test, as for every conflict; review on #1575).
     if [ "$code" != UU ] && [ "$code" != AA ] || ! [[ "$path" =~ $docs_union_re ]] || [ -L "$path" ] \
-      || ! regular_stages "$path" || ! git --literal-pathspecs cat-file -e ":1:$path" 2>/dev/null; then
+      || ! is_text_conflict "$path" || ! regular_stages "$path" || ! git --literal-pathspecs cat-file -e ":1:$path" 2>/dev/null; then
       rc=1; break
     fi
     if ! { git --literal-pathspecs show ":2:$path" >"$tmp/ours" && git --literal-pathspecs show ":1:$path" >"$tmp/base" \
@@ -762,7 +764,7 @@ forward() {
       return 0
     fi
     git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
-      -m "The cherry-pick of $sha does not apply cleanly to $target. Its conflict markers are committed as they are, in:${text_paths:- (none: binary only)}. Resolve them on this branch."
+      -m "The cherry-pick of $sha does not apply cleanly to $target. Each conflict is committed as it is: markers in${text_paths:- (none)}; binary, with the target's bytes and no markers${binary_paths:- (none)}; changed on one side only, with the side that has the file${one_side_paths:- (none)}. Resolve them on this branch."
     status="conflict"
   fi
   if [ "$status" = clean ] && git diff --quiet "origin/$target" HEAD; then
