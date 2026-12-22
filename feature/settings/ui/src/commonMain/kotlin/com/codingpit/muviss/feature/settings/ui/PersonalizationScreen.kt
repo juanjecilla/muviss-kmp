@@ -82,10 +82,10 @@ fun PersonalizationScreen(
                 .padding(bottom = MuvissSpacing.bottomContent),
             verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s),
         ) {
-            ActionRow(
+            SubmenuRow(
                 icon = MuvissIcons.SearchOff,
                 label = stringResource(Res.string.muted_genres_title),
-                value = pluralStringResource(Res.plurals.muted_genres_count, state.mutedGenreCount, state.mutedGenreCount),
+                description = pluralStringResource(Res.plurals.muted_genres_count, state.mutedGenreCount, state.mutedGenreCount),
                 onClick = onOpenMutedGenres,
             )
             RowDivider()
@@ -122,10 +122,10 @@ fun PersonalizationScreen(
                 onSelect = { name -> nextPick.onResultModeSelected(ResultMode.fromStored(name)) },
             )
             RowDivider()
-            ActionRow(
+            SubmenuRow(
                 icon = MuvissIcons.Favorite,
                 label = stringResource(Res.string.taste_profile_title),
-                value = stringResource(Res.string.taste_profile_row_hint),
+                description = stringResource(Res.string.taste_profile_row_hint),
                 onClick = onOpenTasteProfile,
                 modifier = Modifier.testTag(TASTE_PROFILE_ROW_TAG),
             )

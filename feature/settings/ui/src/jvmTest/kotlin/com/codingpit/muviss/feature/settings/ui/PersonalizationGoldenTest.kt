@@ -8,7 +8,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -66,6 +68,22 @@ class PersonalizationGoldenTest {
     fun your_taste_label_stays_on_one_line_at_double_font_scale() = runComposeUiTest {
         show(darkTheme = false, fontScale = 2f)
         assertLabelOnOneLine("Your taste")
+    }
+
+    /** The Settings row that leads here, in the longer language at 200%: its description wraps by words. */
+    @Test
+    fun settings_row_at_double_font_scale_in_spanish() = runComposeUiTest {
+        Locale.setDefault(Locale.forLanguageTag("es-ES"))
+        val settings = settingsViewModel(FakeRepository())
+        setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                MuvissTheme(darkTheme = false) { GoldenSurface { SettingsScreen(settings, {}, {}, {}) } }
+            }
+        }
+        onNodeWithTag(PERSONALIZATION_ROW_TAG).performScrollTo()
+        waitForIdle()
+        assertMatchesGolden("settings-personalization-row-font-200-es", tolerance = PERSONALIZATION_TOLERANCE)
     }
 
     /** One text layout, so the label has not wrapped: a second line would make the count two. */

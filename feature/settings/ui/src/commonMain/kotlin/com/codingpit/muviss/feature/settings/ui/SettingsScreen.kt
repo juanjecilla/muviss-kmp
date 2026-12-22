@@ -213,10 +213,10 @@ fun SettingsScreen(
             onSelect = viewModel::onRegionSelected,
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        ActionRow(
+        SubmenuRow(
             icon = MuvissIcons.Filter,
             label = stringResource(Res.string.personalization_title),
-            value = stringResource(Res.string.personalization_row_hint),
+            description = stringResource(Res.string.personalization_row_hint),
             onClick = onOpenPersonalization,
             modifier = Modifier.testTag(PERSONALIZATION_ROW_TAG),
         )
@@ -527,7 +527,7 @@ internal fun PickerRow(
 
 /** Icon + label row with an amber value hint, for Import/Export style actions. */
 @Composable
-internal fun ActionRow(
+private fun ActionRow(
     icon: ImageVector,
     label: String,
     value: String,
@@ -550,6 +550,37 @@ internal fun ActionRow(
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
         )
+        Icon(
+            MuvissIcons.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+/**
+ * Icon, label over description, chevron: a row that opens another screen. The description is a list of what is in
+ * there, too long to sit beside the label as [ActionRow]'s value does: at a large font scale it broke letter by letter.
+ */
+@Composable
+internal fun SubmenuRow(
+    icon: ImageVector,
+    label: String,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = MuvissSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Icon(
             MuvissIcons.ChevronRight,
             contentDescription = null,
