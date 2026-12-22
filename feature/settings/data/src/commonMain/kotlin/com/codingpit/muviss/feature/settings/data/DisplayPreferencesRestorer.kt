@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.data
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.sync.MutedGenreChoiceOrder
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 
 /**
@@ -88,13 +89,14 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
     }
 
     /**
-     * The Muted Genres choice marker (ADR 0036). Takes the backup's marker when the device has none, and
-     * otherwise keeps whichever stamp is newer. Written dirty with the backup's stamp, never the clock.
+     * The Muted Genres choice marker (ADR 0036, #813). Takes the backup's marker when the device has none, and
+     * otherwise keeps whichever choice is earlier, the same order sync merges by. Written dirty with the backup's
+     * stamp, never the clock.
      */
     suspend fun restoreChoice(row: MutedGenreChoiceExport) {
         val queries = database.mutedGenreChoiceQueries
         val local = queries.select().awaitAsOneOrNull()
-        if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return
+        if (local != null && !MutedGenreChoiceOrder.isEarlier(row.updatedAtEpochMs, row.defaultsAtChoice, local.updatedAtEpochMs, local.defaultsAtChoice)) return
         queries.upsert(defaultsAtChoice = row.defaultsAtChoice, updatedAtEpochMs = row.updatedAtEpochMs, isDirty = true)
     }
 
