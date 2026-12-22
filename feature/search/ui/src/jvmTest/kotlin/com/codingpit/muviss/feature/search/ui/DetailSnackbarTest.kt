@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.GoldenSurface
+import com.codingpit.muviss.core.testing.awaitText
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.MoreLikeThisUseCase
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
@@ -62,8 +63,7 @@ class DetailSnackbarTest {
 
         // "Mark whole show seen" offers the undo snackbar; it stays until its timeout.
         viewModel.markShowSeen()
-        mainClock.advanceTimeBy(100)
-        onNodeWithText("Undo").assertExists()
+        awaitText("Undo")
 
         onNodeWithTag(DETAIL_LIST_TAG).performScrollToKey("end")
         mainClock.advanceTimeBy(500)

@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.layout.ScreenInsets
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.TestSafeAreaInsets
+import com.codingpit.muviss.core.testing.awaitTag
+import com.codingpit.muviss.core.testing.awaitText
 import com.codingpit.muviss.feature.cowatch.api.CompanionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -53,10 +55,9 @@ class CompanionsSnackbarTest {
         waitForIdle()
 
         onNodeWithText("Create a code").performClick()
-        mainClock.advanceTimeBy(100)
+        awaitText("Copy")
         onNodeWithText("Copy").performClick()
-        mainClock.advanceTimeBy(500)
-        onNodeWithTag(COMPANIONS_SNACKBAR_TAG).assertExists()
+        awaitTag(COMPANIONS_SNACKBAR_TAG)
 
         assertLastRowClearsSnackbar()
     }
