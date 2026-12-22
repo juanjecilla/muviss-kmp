@@ -70,6 +70,8 @@ Not available from TMDB: awards, box office, "born this week".
   `forYou`, `genres`, `popular`. People switch categories off, not shelves.
 - **See all:** a shelf header opens `ShelfRoute(shelfId)`, a paged grid. A person
   shelf's header opens the existing `PersonRoute`.
+- **People shelf** (`trendingPeople`, #1138): a row of faces. No "See all",
+  Muted Genres do not apply, and the answer is held in memory only.
 - **Person shelf** is drawn from a Person's Filmography via `FilmographyOrganizer`,
   and Muted Genres narrow it like any Shelf, lifted by the Show-muted chip like any
   other; the Filmography it opens is not muted (see CONTEXT.md). Nothing about a Person is stored and there is no following.
@@ -154,5 +156,4 @@ Wikidata, queried 2026-11-28:
 - Depends on EPIC 54 (`titles`, `setRef`, `ShelfRoute`).
 
 ## Later
-"On my services"; Snooze cards via `summary(id)`; a people row
-(`trending/person`); studio and network pages; a Supabase-hosted Lineup.
+"On my services"; Snooze cards via `summary(id)`; studio and network pages; a Supabase-hosted Lineup.
