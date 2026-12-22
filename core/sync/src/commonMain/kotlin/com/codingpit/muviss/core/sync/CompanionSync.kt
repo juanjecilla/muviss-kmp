@@ -8,10 +8,11 @@ import kotlinx.coroutines.flow.flowOf
  * triggers as the library (#1437). `:core:sync` cannot depend on the feature, so the feature implements this and
  * [SyncEngine] calls it.
  *
- * The engine calls [afterLibraryCycle] from [SyncEngine.syncNow] only once a library cycle has succeeded, and
+ * The engine calls [afterLibraryCycle] from [SyncEngine.syncNow] once a library cycle has succeeded or failed, and
  * only after the engine's lock is released: the feature takes [SyncIdleLock] itself, which is the same mutex, so
  * calling it from inside a cycle would deadlock. The feature keeps its own gates (its switch, its grant); the
  * engine keeps the build, automatic-sync, session and entitlement gates, and a trigger it refuses never gets here.
+ * A failed cycle may not have read the library's owner, so the feature checks that itself before it sends or reads.
  */
 interface CompanionSync {
     /** Local rows still waiting to be sent. A local write here is a change, so it wakes the change trigger. */
