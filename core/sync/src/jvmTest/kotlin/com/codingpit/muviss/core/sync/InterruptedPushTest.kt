@@ -1,6 +1,7 @@
 package com.codingpit.muviss.core.sync
 
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
+import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonPrimitive
@@ -95,5 +96,147 @@ class InterruptedPushTest {
         settle()
 
         assertViewings(20)
+    }
+
+    /** #1800: the tick takes a new stamp and nothing was watched, so the viewing it stands for has to follow it. */
+    @Test
+    fun ticking_an_episode_already_seen_leaves_one_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.progress.setSeen(episode, seen = true)
+        ahead.at(45 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind)
+        settle()
+
+        assertViewings(30)
+    }
+
+    @Test
+    fun ticking_seen_episodes_in_bulk_leaves_one_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.progress.setSeen(episode, seen = true)
+        ahead.at(45 * MINUTE)
+        ahead.progress.setSeenBulk(listOf(episode), seen = true)
+        interruptedPush(ahead, other = behind)
+        settle()
+
+        assertViewings(30)
+    }
+
+    @Test
+    fun removing_the_latest_of_several_viewings_leaves_the_others() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        listOf(10, 20, 30).forEach { minute ->
+            ahead.at(minute * MINUTE)
+            ahead.progress.recordPlay(episode)
+        }
+        ahead.at(45 * MINUTE)
+        ahead.progress.removeLatestPlay(episode)
+        interruptedPush(ahead, other = behind)
+        settle()
+
+        assertViewings(10, 20)
+    }
+
+    @Test
+    fun removing_one_viewing_by_id_leaves_the_others() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(10 * MINUTE)
+        ahead.progress.recordPlay(episode)
+        ahead.at(30 * MINUTE)
+        ahead.progress.recordPlay(episode)
+        ahead.at(45 * MINUTE)
+        ahead.progress.removePlay(EpisodePlay.idOf(episode, START + 10 * MINUTE))
+        interruptedPush(ahead, other = behind)
+        settle()
+
+        assertViewings(30)
+    }
+
+    @Test
+    fun removing_the_latest_viewing_on_the_slower_device_leaves_the_others() = runTest {
+        unTickedOnBoth()
+        behind.progress.recordPlay(episode)
+        behind.at(28 * MINUTE)
+        behind.progress.recordPlay(episode)
+        behind.at(29 * MINUTE)
+        behind.progress.removeLatestPlay(episode)
+        interruptedPush(behind, other = ahead)
+        settle()
+
+        assertViewings(20)
+    }
+
+    /** The stand-in is dated at the tick that was sent, so an edit made before the next sync must not lose that date. */
+    @Test
+    fun ticking_again_after_the_interruption_leaves_one_viewing() = runTest {
+        unTickedOnBoth()
+        behind.progress.setSeen(episode, seen = true)
+        interruptedPush(behind, other = ahead)
+        behind.at(45 * MINUTE)
+        behind.progress.setSeen(episode, seen = true)
+        settle()
+
+        assertViewings(20)
+    }
+
+    @Test
+    fun removing_the_latest_viewing_after_the_interruption_leaves_the_others() = runTest {
+        unTickedOnBoth()
+        behind.progress.recordPlay(episode)
+        behind.at(28 * MINUTE)
+        behind.progress.recordPlay(episode)
+        interruptedPush(behind, other = ahead)
+        behind.at(45 * MINUTE)
+        behind.progress.removeLatestPlay(episode)
+        settle()
+
+        assertViewings(20)
+    }
+
+    @Test
+    fun ticking_twice_after_the_interruption_leaves_one_viewing() = runTest {
+        unTickedOnBoth()
+        behind.progress.setSeen(episode, seen = true)
+        interruptedPush(behind, other = ahead)
+        listOf(45, 46).forEach { minute ->
+            behind.at(minute * MINUTE)
+            behind.progress.setSeen(episode, seen = true)
+        }
+        settle()
+
+        assertViewings(20)
+    }
+
+    @Test
+    fun removing_two_viewings_after_the_interruption_leaves_the_first() = runTest {
+        unTickedOnBoth()
+        listOf(10, 16, 22).forEach { minute ->
+            behind.at(minute * MINUTE)
+            behind.progress.recordPlay(episode)
+        }
+        interruptedPush(behind, other = ahead)
+        listOf(45, 46).forEach { minute ->
+            behind.at(minute * MINUTE)
+            behind.progress.removeLatestPlay(episode)
+        }
+        settle()
+
+        assertViewings(10)
+    }
+
+    /** The other device already has a viewing that was sent, so no stand-in is written and nothing needs to follow the tick. */
+    @Test
+    fun a_viewing_already_sent_is_not_sent_again_by_a_new_tick() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.progress.setSeen(episode, seen = true)
+        ahead.sync()
+        val sent = ahead.device.livePlays(SHOW.toString()).single()
+        ahead.at(45 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+
+        assertEquals(sent, ahead.device.livePlays(SHOW.toString()).single())
+        settle()
+        assertViewings(30)
     }
 }
