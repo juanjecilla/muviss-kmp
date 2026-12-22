@@ -75,6 +75,12 @@ SELECT *
 FROM companionPoolOut
 WHERE companionUserId = :companionUserId AND deleted = 0;
 
+-- The stamp each published title holds, tombstones included: publishing one again writes over its tombstone (#1752).
+selectOutStamps:
+SELECT mediaId, updatedAtEpochMs
+FROM companionPoolOut
+WHERE companionUserId = :companionUserId;
+
 upsertOut:
 INSERT OR REPLACE INTO companionPoolOut(
     companionUserId, mediaId, mediaType, title, posterUrl, genres,
@@ -86,14 +92,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- A title that left the pool. Soft, and dirty, so the tombstone is pushed.
 softDeleteOut:
 UPDATE companionPoolOut
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE companionUserId = :companionUserId AND mediaId = :mediaId;
 
 -- Unlinking: everything we ever published to them becomes a tombstone, which
 -- is what makes the server copy actually go away on the next push.
 softDeleteAllOutForCompanion:
 UPDATE companionPoolOut
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE companionUserId = :companionUserId AND deleted = 0;
 
 selectDirtyOut:
