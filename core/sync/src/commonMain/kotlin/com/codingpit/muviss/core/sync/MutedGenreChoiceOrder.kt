@@ -12,6 +12,9 @@ package com.codingpit.muviss.core.sync
  * A stamp of `0` is a legacy conversion (ADR 0036): a choice made before sync, so it is older than any dated choice
  * and sorts first. Equal stamps are broken by the snapshot itself, compared as UTF-8 bytes. Postgres compares the
  * same bytes under the `"C"` collation, so the server and the devices agree on a tie too, whatever the locale.
+ *
+ * `discard_later_choice()` and `FakeSupabaseServer` hold their own copies of this order. `MutedGenreChoiceOrderTest`
+ * and `muted_genre_choice_order.test.sql` run one list of pairs through all three (#1489).
  */
 object MutedGenreChoiceOrder {
 
