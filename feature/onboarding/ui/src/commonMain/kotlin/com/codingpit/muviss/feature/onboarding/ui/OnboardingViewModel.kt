@@ -82,8 +82,11 @@ data class OnboardingUiState(
     val likedTaste: Set<String> = emptySet(),
     /** [TasteItem.id]s whose write is still in flight; their chips are disabled until it lands, so a second tap cannot race it. */
     val tastePending: Set<String> = emptySet(),
-    /** The services the Taste page offers: the device region's list (#1298), fixed at construction. */
+    /** The services the Taste page offers first: the device region's curated list (#1298), fixed at construction. */
     val services: List<TasteItem> = emptyList(),
+    /** TMDB's full catalogue minus [services], shown behind "More services" (#1286). Empty until asked. */
+    val moreServices: List<TasteItem> = emptyList(),
+    val moreServicesOpen: Boolean = false,
 ) {
     val page: OnboardingPage? get() = pages.getOrNull(index)
     val isFirst: Boolean get() = index == 0
@@ -107,7 +110,10 @@ class OnboardingViewModel(
     private val canBackUp: Boolean = platformCanBackUp,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(OnboardingUiState(services = TasteChoices.servicesFor(settings.deviceServiceRegion())))
+    /** The region the Taste page is for, read once: the device's, or the fallback (#1298). */
+    private val serviceRegion: String = settings.deviceServiceRegion()
+
+    private val _state = MutableStateFlow(OnboardingUiState(services = TasteChoices.servicesFor(serviceRegion)))
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
 
     /**
@@ -144,6 +150,16 @@ class OnboardingViewModel(
             .onEach { items -> _state.update { it.copy(likedTaste = items.mapTo(linkedSetOf()) { item -> item.id }) } }
             .launchInReporting(viewModelScope)
         loadGenrePosters()
+    }
+
+    /** The "More services" action (#1286): TMDB's live catalogue for the region, minus what the page already offers. */
+    fun onMoreServices() {
+        if (finishing) return
+        viewModelScope.launchReporting {
+            val shown = _state.value.services.mapTo(hashSetOf()) { it.id }
+            val more = tasteProfile.catalogueServices(serviceRegion).filter { it.id !in shown }
+            _state.update { it.copy(moreServices = more, moreServicesOpen = true) }
+        }
     }
 
     /**

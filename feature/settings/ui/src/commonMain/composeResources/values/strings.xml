@@ -187,6 +187,8 @@
     <string name="taste_muted_hint">Genres you muted in Content are off here: a genre is liked or muted, never both.</string>
     <string name="taste_section_formats">What you watch</string>
     <string name="taste_section_services">Services you use</string>
+    <string name="taste_more_services">More services</string>
+    <string name="taste_section_more_services">All services</string>
     <string name="taste_section_languages">Languages you like</string>
     <string name="taste_section_company">Usually watching with</string>
     <string name="taste_format_movie">Movies</string>
