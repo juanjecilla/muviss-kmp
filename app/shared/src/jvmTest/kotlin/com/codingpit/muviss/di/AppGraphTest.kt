@@ -29,6 +29,9 @@ import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.onboarding.ui.OnboardingViewModel
 import com.codingpit.muviss.feature.profile.api.ProfileApi
 import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.feature.search.domain.ShelfSource
+import com.codingpit.muviss.feature.search.ui.ChipSearchViewModel
+import com.codingpit.muviss.feature.search.ui.NamedTitlesViewModel
 import com.codingpit.muviss.feature.search.ui.ShelvesViewModel
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
@@ -45,6 +48,7 @@ import kotlinx.coroutines.test.setMain
 import org.koin.core.Koin
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
+import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
@@ -162,6 +166,15 @@ class AppGraphTest {
     @Test
     fun `the discover shelves view model resolves from the assembled graph`() {
         assertNotNull(startGraph().get<ShelvesViewModel>())
+    }
+
+    /** EPIC 55: Search asks for the chips' view model as it opens, and a collection's page for one that takes its source. */
+    @Test
+    fun `the chip search view models resolve from the assembled graph`() {
+        val koin = startGraph()
+
+        assertNotNull(koin.get<ChipSearchViewModel>())
+        assertNotNull(koin.get<NamedTitlesViewModel> { parametersOf(ShelfSource.TmdbCollection(10), "Star Wars Collection") })
     }
 
     /** The Next Pick section of Settings (#403): its view model takes two contracts, so it resolves from the real graph. */
