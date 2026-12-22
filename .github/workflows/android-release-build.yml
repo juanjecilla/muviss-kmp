@@ -15,10 +15,14 @@ on:
         description: 'vX.Y.Z-rcN — names the artifact and selects the release notes'
         type: string
         required: true
-      upload_internal:
-        description: 'Upload the AAB to the Play internal track'
-        type: boolean
-        default: false
+      upload_track:
+        description: "The Play track to upload the AAB to: internal, beta or production; 'none' to skip (#1519)"
+        type: string
+        default: 'none'
+    outputs:
+      uploaded:
+        description: "'true' once the AAB is on the track named by upload_track"
+        value: ${{ jobs.build.outputs.uploaded }}
 
 permissions:
   contents: read
@@ -27,6 +31,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      uploaded: ${{ steps.play.outputs.uploaded }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +57,7 @@ jobs:
           java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Decode release keystore
         env:
@@ -68,14 +74,17 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           # Optional: both features degrade gracefully to no-op when their
           # secret isn't configured (see ADR 0007 / docs/RELEASING.md).
-          #
-          # SYNC_ENABLED, SYNC_ENTITLEMENT_OVERRIDE, SUPABASE_URL and
-          # SUPABASE_ANON_KEY are deliberately absent, and that absence IS the
-          # production gate (ADR 0018): without them `SyncAvailability` reports
-          # unconfigured, `NoOpSyncBackend` is bound, and the profile screen
-          # renders no sync row at all. Do not add them here until sync has
-          # been verified against a live project and the privacy/data-safety
-          # docs describe library data leaving the device.
+          # Sync (#1158). The build carries it, dark: Remote Config's `syncEnabled` and
+          # `coWatchEnabled` are what switch it on, and their compiled defaults are off
+          # because SYNC_FLAG_DEFAULT / COWATCH_FLAG_DEFAULT are never set here.
+          # SYNC_ENTITLEMENT_OVERRIDE is never set in a release build (ADR 0019).
+          # Without the two secrets the build stays unconfigured, as before. Add them
+          # only once the privacy and data-safety docs describe library data leaving
+          # the device (ADR 0018).
+          SYNC_ENABLED: 'true'
+          SYNC_BACKGROUND_ENABLED: 'true'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           # The v4 read token keeps the credential out of request URLs and wins
           # when set; the v3 key is the fallback (CLAUDE.md, #91, #197).
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
@@ -127,16 +136,21 @@ jobs:
       # Skipped while the service-account secret is missing, so the job stays
       # green before the owner has created it (scripts/release/owner-setup.sh).
       - name: Set up Ruby
-        if: inputs.upload_internal
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        if: inputs.upload_track != 'none'
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
-      - name: Upload to Google Play (internal track)
-        if: inputs.upload_internal
+      # The track is the one release_promote.rb rc-track chose (#1519); the lane checks
+      # it with PlayTarget before uploading. Listing and screenshots go only with the
+      # internal track, the one the store listing is read from.
+      - name: Upload to Google Play (${{ inputs.upload_track }} track)
+        id: play
+        if: inputs.upload_track != 'none'
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          TRACK: ${{ inputs.upload_track }}
           # `draft` until the app's first production release exists; Play
           # refuses any other status on a never-published app. Set the repo
           # variable to `completed` after that.
@@ -146,4 +160,9 @@ jobs:
             echo "::notice::PLAY_SERVICE_ACCOUNT_JSON is not set; skipping the Play upload."
             exit 0
           fi
-          bundle exec fastlane android internal
+          aabs=("$PWD"/app/androidApp/build/outputs/bundle/release/*.aab)
+          [ "${#aabs[@]}" -eq 1 ] || { echo "::error::expected one release AAB, found ${#aabs[@]}"; exit 1; }
+          listing=false
+          [ "$TRACK" = internal ] && listing=true
+          bundle exec fastlane android upload track:"$TRACK" aab:"${aabs[0]}" listing:"$listing"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"

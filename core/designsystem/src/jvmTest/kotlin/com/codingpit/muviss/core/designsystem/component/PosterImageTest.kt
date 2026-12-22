@@ -4,11 +4,12 @@ package com.codingpit.muviss.core.designsystem.component
 
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.Uri
+import coil3.annotation.DelicateCoilApi
 import coil3.fetch.Fetcher
 import coil3.request.Options
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
@@ -40,6 +41,7 @@ class PosterImageTest {
         onNodeWithText("Dune").assertExists()
     }
 
+    @OptIn(DelicateCoilApi::class)
     @Test
     fun a_failed_load_falls_back_to_the_title_and_asks_for_the_size_class_width() = runComposeUiTest {
         val requested = mutableListOf<String>()
