@@ -146,6 +146,11 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * account switch is about.
      */
     suspend fun deleteAllUserData() {
+        // Co-watch's links and both halves of its pools hang off the account being left (#1679). "Delete all
+        // data" clears the same three (`SqlDelightLocalDataEraser`).
+        database.companionLinkQueries.deleteAll()
+        database.companionPoolQueries.deleteAllOut()
+        database.companionPoolQueries.deleteAllIn()
         database.collectionEntryQueries.deleteAll()
         database.episodeProgressQueries.deleteAll()
         database.mediaListQueries.deleteAllLists()
