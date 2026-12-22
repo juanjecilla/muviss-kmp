@@ -5,4 +5,4 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.notification
 import org.jetbrains.compose.resources.StringResource
 
 /** Real background work behind it, so no caveat to give. */
-actual val notificationsSupportNote: StringResource = Res.string.notifications_note
+actual fun notificationsSupportNote(ownTmdbKey: Boolean): StringResource = Res.string.notifications_note

@@ -9,4 +9,4 @@ import org.jetbrains.compose.resources.StringResource
  * copy says so: the two switches a person can flip that stop it are Low Power
  * Mode and Background App Refresh for Muviss, and the row names both.
  */
-actual val notificationsSupportNote: StringResource = Res.string.notifications_note_ios
+actual fun notificationsSupportNote(ownTmdbKey: Boolean): StringResource = Res.string.notifications_note_ios

@@ -61,7 +61,8 @@ person's requests.
 ## Known gaps
 
 - No schedule on Windows until the installer is signed (#179).
-- Someone using an Own TMDB Key gets no check while Muviss is closed.
+- Someone using an Own TMDB Key gets no check while Muviss is closed. The notifications
+  row in Settings says so to them (#1803).
 - macOS shows an `osascript` notification under Script Editor, not Muviss.
 - People who already had notifications on must turn them off and on once.
 - A schedule the OS refuses (a Linux without systemd) is not reported in the app.
