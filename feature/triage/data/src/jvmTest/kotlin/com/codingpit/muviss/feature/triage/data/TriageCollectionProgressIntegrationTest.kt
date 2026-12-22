@@ -155,6 +155,33 @@ class TriageCollectionProgressIntegrationTest {
         assertEquals(details.seasons, store.load(listOf(id))[id])
     }
 
+    // #1781: a season that answered 404 when the verdict fetched keeps its stored episodes (ADR 0015); the rest is replaced.
+    @Test
+    fun `caught up keeps the stored episodes of a season the source could not serve`() = runTest {
+        val id = MediaId.tmdbTv("1402")
+        fun season(number: Int) = Season(number, "S$number", listOf(Episode(EpisodeId(id, number, 1), number, 1, "S${number}E1", airDateEpochDay = TODAY_EPOCH_DAY - 1)))
+        val details = showDetails(id = "1402", airedCount = 3).copy(unavailableSeasons = setOf(2))
+        val dispatchers = ImmediateDispatchers(UnconfinedTestDispatcher(testScheduler))
+        val clock = FakeClock(NOW_EPOCH_MS)
+        val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, dispatchers, clock)
+        store.save(id, listOf(season(1), season(2), season(3)))
+        val noFetch = object : EpisodeCatalogSource {
+            override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = error("a verdict publishes what it already fetched")
+        }
+        val catalog = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(noFetch), store, DataEraseFence())
+        val progress = RealProgressApi(
+            SqlDelightProgressRepository(database.episodeProgressQueries, database.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher),
+            catalog,
+        )
+        val verdict = RecordDecisionUseCase(triageRepository, collectionApi, progress, CountingDetailsSource(mapOf(id to details)), clock, countSpecials = flowOf(true))
+
+        verdict(details.summary, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        val expected = details.seasons + season(2)
+        assertEquals(expected, store.load(listOf(id))[id], "S1 replaced, S2 kept through its 404, S3 dropped")
+        assertEquals(expected, catalog.catalogs.value[id])
+    }
+
     @Test
     fun `watching ticks one episode and derives Watching`() = runTest {
         record(ongoing.summary, TriageVerdict.WATCHING).getOrThrow()
