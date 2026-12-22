@@ -54,6 +54,12 @@ internal fun JvmSentryEvent.applyScrubbed(scrubbed: SentryEvent): JvmSentryEvent
         device.bootTime = null
     }
     contexts.app?.deviceAppHash = null
+    debugMeta?.images?.forEach { image ->
+        image.codeFile = CrashScrubber.scrubInstallPath(image.codeFile)
+        image.debugFile = CrashScrubber.scrubInstallPath(image.debugFile)
+    }
+    val stacktraces = exceptions.orEmpty().map { it.stacktrace } + threads.orEmpty().map { it.stacktrace }
+    stacktraces.flatMap { it?.frames.orEmpty() }.forEach { it.`package` = CrashScrubber.scrubInstallPath(it.`package`) }
     extras = extras?.let(::scrubMap)
     request = null
     user = null

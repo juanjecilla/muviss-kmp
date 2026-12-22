@@ -7,8 +7,13 @@ import io.sentry.Hint
 import io.sentry.Sentry
 import io.sentry.SentryEvent
 import io.sentry.protocol.App
+import io.sentry.protocol.DebugImage
+import io.sentry.protocol.DebugMeta
 import io.sentry.protocol.Device
 import io.sentry.protocol.OperatingSystem
+import io.sentry.protocol.SentryStackFrame
+import io.sentry.protocol.SentryStackTrace
+import io.sentry.protocol.SentryThread
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -96,7 +101,14 @@ class SentryForcedEventTest {
         Sentry.configureScope { scope ->
             scope.addEventProcessor(
                 object : EventProcessor {
-                    override fun process(event: SentryEvent, hint: Hint) = event.apply { serverName = "marker-host" }
+                    override fun process(event: SentryEvent, hint: Hint) = event.apply {
+                        serverName = "marker-host"
+                        val path = "/data/app/~~marker-a==/com.example.app-marker-b==/lib/kept.so"
+                        debugMeta = DebugMeta().apply { images = listOf(DebugImage().apply { codeFile = path }) }
+                        threads = listOf(
+                            SentryThread().apply { stacktrace = SentryStackTrace(listOf(SentryStackFrame().apply { `package` = path })) },
+                        )
+                    }
                 },
             )
             scope.contexts.setDevice(
@@ -114,7 +126,7 @@ class SentryForcedEventTest {
 
         val report = reportWith("forced")
         listOf("marker-", "server_name", "boot_time").forEach { assertFalse(it in report, "$it was sent: $report") }
-        listOf("kept-model", "kept-version").forEach { assertTrue(it in report, "$it is kept: $report") }
+        listOf("kept-model", "kept-version", "/data/app/com.example.app/lib/kept.so").forEach { assertTrue(it in report, "$it is kept: $report") }
     }
 
     @Test

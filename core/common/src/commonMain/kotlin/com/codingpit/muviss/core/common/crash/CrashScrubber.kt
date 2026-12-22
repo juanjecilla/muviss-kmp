@@ -32,6 +32,13 @@ object CrashScrubber {
     private val jwt = Regex("""\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
     private val hex32 = Regex("""\b[0-9a-fA-F]{32}\b""")
 
+    // Where an app is installed, a directory the OS names differently on every device.
+    private val appleInstall = Regex("""(/containers/(?:Bundle|Data)/Application/)[^/]+""", RegexOption.IGNORE_CASE)
+    private val androidInstall = Regex("""(/app/)(?:~~[^/]+/)?([A-Za-z0-9_.]+)-[^/]+""")
+
+    /** A code file's path without the part that is particular to one installation of the app. */
+    fun scrubInstallPath(path: String?): String? = path?.let { androidInstall.replace(appleInstall.replace(it, "$1-"), "$1$2") }
+
     fun scrub(text: String): String {
         val named = bearer
             .replace(keyed.replace(text) { m -> m.groupValues[1] + m.groupValues[2] + REDACTED }) { "Bearer $REDACTED" }

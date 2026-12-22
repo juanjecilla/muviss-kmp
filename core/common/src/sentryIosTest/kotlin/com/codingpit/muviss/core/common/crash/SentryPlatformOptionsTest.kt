@@ -1,11 +1,15 @@
 package com.codingpit.muviss.core.common.crash
 
 import cocoapods.Sentry.SentryBreadcrumb
+import cocoapods.Sentry.SentryDebugMeta
 import cocoapods.Sentry.SentryEvent
 import cocoapods.Sentry.SentryException
+import cocoapods.Sentry.SentryFrame
 import cocoapods.Sentry.SentryMechanism
 import cocoapods.Sentry.SentryMessage
 import cocoapods.Sentry.SentryRequest
+import cocoapods.Sentry.SentryStacktrace
+import cocoapods.Sentry.SentryThread
 import cocoapods.Sentry.SentryUser
 import io.sentry.kotlin.multiplatform.SentryOptions
 import io.sentry.kotlin.multiplatform.SentryPlatformOptions
@@ -109,7 +113,7 @@ class SentryPlatformOptionsTest {
     @Test
     fun an_event_still_encodes_to_json_with_its_value_types() {
         // Parsed, so that the values are the ones Foundation makes and not Kotlin's.
-        val context = NSString.create(string = """{"app":{"flag":true,"count":3,"ratio":0.5,"device_app_hash":"marker-hash"},"other":{"detail":"$text"}}""")
+        val context = NSString.create(string = """{"app":{"flag":true,"count":3,"ratio":0.5,"device_app_hash":"0123456789abcdef0123456789abcdef01234567"},"other":{"detail":"$text"}}""")
             .dataUsingEncoding(NSUTF8StringEncoding)
             ?.let { NSJSONSerialization.JSONObjectWithData(it, 0u, null) } as Map<*, *>
         val event = event().apply {
@@ -120,9 +124,26 @@ class SentryPlatformOptionsTest {
         val fields = assertNotNull(assertNotNull(options.beforeSend()).invoke(event)).serialize()
 
         assertFalse("marker-h" in fields.toString(), "$fields")
+        assertFalse("device_app_hash" in fields.toString(), "$fields")
         assertTrue(NSJSONSerialization.isValidJSONObject(fields))
         val json = assertNotNull(NSJSONSerialization.dataWithJSONObject(fields, 0u, null)).let { NSString.create(it, NSUTF8StringEncoding) }.toString()
         listOf("\"flag\":true", "\"count\":3", "\"ratio\":0.5", "[redacted]").forEach { assertTrue(it in json, "$it is kept: $json") }
+    }
+
+    @Test
+    fun an_event_names_its_code_files_without_the_install_directory() {
+        val path = "/private/var/containers/Bundle/Application/marker-install/Muviss.app/Muviss"
+        fun stack() = SentryStacktrace(frames = listOf(SentryFrame().apply { setPackage(path) }), registers = emptyMap<Any?, Any>())
+        val event = event().apply {
+            setDebugMeta(listOf(SentryDebugMeta().apply { setCodeFile(path) }))
+            setStacktrace(stack())
+            setThreads(listOf(SentryThread(threadId = null).apply { setStacktrace(stack()) }))
+        }
+
+        val fields = assertNotNull(assertNotNull(options.beforeSend()).invoke(event)).serialize().toString()
+
+        assertFalse("marker-install" in fields, fields)
+        assertTrue("/Application/-/Muviss.app/Muviss" in fields, fields)
     }
 
     @Test

@@ -94,4 +94,15 @@ class CrashScrubberTest {
 
         assertEquals(mapOf("trace" to ids, "other" to mapOf("trace_id" to "[redacted]")), CrashScrubber.scrubContexts(mapOf("trace" to ids, "other" to ids)))
     }
+
+    @Test
+    fun an_install_path_keeps_only_what_every_device_shares() {
+        mapOf(
+            "/private/var/containers/Bundle/Application/0A1B-2C3D/Muviss.app/Frameworks/Shared.framework/Shared" to
+                "/private/var/containers/Bundle/Application/-/Muviss.app/Frameworks/Shared.framework/Shared",
+            "/data/app/~~aB3_x==/com.codingpit.muviss-Qz9-k==/lib/arm64/lib.so" to "/data/app/com.codingpit.muviss/lib/arm64/lib.so",
+            "/data/app/com.codingpit.muviss-1/base.apk" to "/data/app/com.codingpit.muviss/base.apk",
+            "/system/lib64/libc.so" to "/system/lib64/libc.so",
+        ).forEach { (path, sent) -> assertEquals(sent, CrashScrubber.scrubInstallPath(path)) }
+    }
 }

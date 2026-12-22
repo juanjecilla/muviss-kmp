@@ -1,7 +1,10 @@
 package com.codingpit.muviss.core.common.crash
 
+import cocoapods.Sentry.SentryDebugMeta
 import cocoapods.Sentry.SentryException
+import cocoapods.Sentry.SentryFrame
 import cocoapods.Sentry.SentryMessage
+import cocoapods.Sentry.SentryThread
 import io.sentry.kotlin.multiplatform.Sentry
 import io.sentry.kotlin.multiplatform.SentryEvent
 import io.sentry.kotlin.multiplatform.SentryOptions
@@ -66,6 +69,11 @@ internal fun CocoaSentryEvent.applyScrubbed(scrubbed: SentryEvent): CocoaSentryE
         },
     )
     setServerName(null)
+    debugMeta?.filterIsInstance<SentryDebugMeta>()?.forEach { it.setCodeFile(CrashScrubber.scrubInstallPath(it.codeFile)) }
+    val stacktraces = listOf(stacktrace) +
+        exceptions?.filterIsInstance<SentryException>().orEmpty().map { it.stacktrace } +
+        threads?.filterIsInstance<SentryThread>().orEmpty().map { it.stacktrace }
+    stacktraces.flatMap { it?.frames?.filterIsInstance<SentryFrame>().orEmpty() }.forEach { it.setPackage(CrashScrubber.scrubInstallPath(it.`package`)) }
     setExtra(extra?.let(::scrubMap))
     setRequest(null)
     setUser(null)
@@ -73,7 +81,7 @@ internal fun CocoaSentryEvent.applyScrubbed(scrubbed: SentryEvent): CocoaSentryE
 }
 
 /** Removed in Foundation: a Kotlin copy of the map would turn its booleans into numbers. */
-@Suppress("UNCHECKED_CAST") // Only its keys are read here.
+@Suppress("UNCHECKED_CAST") // Passed to Foundation as it is.
 private fun Map<*, *>.without(key: String): Any = NSMutableDictionary().also {
     it.addEntriesFromDictionary(this as Map<Any?, *>)
     it.removeObjectForKey(key)
