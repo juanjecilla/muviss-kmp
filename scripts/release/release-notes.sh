@@ -90,12 +90,14 @@ kept_subjects() {
       }'
 }
 
+# References are stripped as whole groups: `(#1095, #1164) (#1485)` is a list and then the squash number, and removing
+# only single ones left `(#1095,)` in the 1.7.1 notes (#1580).
 items() { # <feat|fix> -> one user-facing line per change
   kept_subjects \
     | grep -E "^$1(\([^)]*\))?!?: " \
     | grep -vE "^$1\(($HIDDEN_SCOPES)\)" \
     | grep -viE "$HIDDEN_WORDS" \
-    | sed -E "s/^$1(\([^)]*\))?!?: //; s/( \((#[0-9]+|(EPIC|ADR|WS|Wave) [^)]*)\))+$//; s/^#[0-9]+[[:space:]]*//; s/ #[0-9]+([^0-9]|$)/\1/g" \
+    | sed -E "s/^$1(\([^)]*\))?!?: //; s/ \((#[0-9]+[[:space:],;]*)+\)//g; s/( \((EPIC|ADR|WS|Wave) [^)]*\))+$//; s/^#[0-9]+[[:space:]]*//; s/ #[0-9]+([^0-9]|$)/\1/g" \
     | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }' \
     | awk '!seen[$0]++' || true
 }

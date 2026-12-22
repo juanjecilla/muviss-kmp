@@ -158,12 +158,15 @@ fi
 # Both environments get the key. On a failure, the environments already written
 # are named; a rerun writes the same values again.
 for env in "${APPROVER_ENVS[@]}"; do
+  # What a failed key write leaves in this environment: the App ID may already be the new one (#1651).
+  left="$env was not updated"
   if [ -n "$app_id" ] && [ "$allow_new_app" -eq 1 ]; then
     printf '%s' "$app_id" | gh secret set APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null \
       || { echo "failed: could not set APPROVER_APP_ID in $env; nothing more was written. Rerun this script." >&2; exit 1; }
+    left="APPROVER_APP_ID in $env was already replaced and is now $app_id, so $env holds the new App ID with the old key"
   fi
   gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null \
-    || { echo "failed: could not set APPROVER_APP_PRIVATE_KEY in $env; $env was not updated. Rerun this script." >&2; exit 1; }
+    || { echo "failed: could not set APPROVER_APP_PRIVATE_KEY in $env; $left. Rerun this script with the same arguments." >&2; exit 1; }
   echo "written: $env"
 done
 
