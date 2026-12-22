@@ -41,11 +41,16 @@ object CrashScrubber {
     /** For the SDK's nullable fields. */
     fun scrubOrNull(text: String?): String? = text?.let(::scrub)
 
-    /** [scrub] for a field that holds any value: text at any depth of maps and lists is scrubbed, the rest is kept as is. */
+    /**
+     * [scrub] for a field that holds any value: text at any depth of maps and lists is scrubbed, the rest is kept as is.
+     *
+     * A map or list with nothing to scrub is returned itself, not a copy: on Apple platforms a copy turns the
+     * dictionary's booleans into numbers.
+     */
     fun scrubValue(value: Any?): Any? = when (value) {
         is String -> scrub(value)
-        is Map<*, *> -> value.mapValues { (_, nested) -> scrubValue(nested) }
-        is List<*> -> value.map(::scrubValue)
+        is Map<*, *> -> value.mapValues { (_, nested) -> scrubValue(nested) }.takeIf { it != value } ?: value
+        is List<*> -> value.map(::scrubValue).takeIf { it != value } ?: value
         else -> value
     }
 

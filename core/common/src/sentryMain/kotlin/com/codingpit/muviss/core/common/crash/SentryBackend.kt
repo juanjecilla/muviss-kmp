@@ -70,8 +70,8 @@ internal fun SentryOptions.configure(config: CrashReportingConfig, gate: CrashRe
     sendDefaultPii = false
     // Apple only, and on by default there: the SDK watches every NSURLSession
     // request and turns a 5xx answer into an event carrying the request URL.
-    // SentryEvent does not expose that `request`, so [beforeSend] could not
-    // take it out; the capture itself has to be off (#1668).
+    // [startSentry] drops an event's `request`, but the app has no use for the
+    // event either, so the capture itself is off (#1668).
     enableCaptureFailedRequests = false
     // The gate is what makes the Settings switch live: it covers
     // captureException *and* the SDK's own uncaught-exception handler.

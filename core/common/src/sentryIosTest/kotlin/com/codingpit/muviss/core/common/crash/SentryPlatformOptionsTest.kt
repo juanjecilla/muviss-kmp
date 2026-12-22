@@ -9,7 +9,13 @@ import cocoapods.Sentry.SentryRequest
 import cocoapods.Sentry.SentryUser
 import io.sentry.kotlin.multiplatform.SentryOptions
 import io.sentry.kotlin.multiplatform.SentryPlatformOptions
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSJSONSerialization
+import platform.Foundation.NSString
+import platform.Foundation.NSUTF8StringEncoding
+import platform.Foundation.create
+import platform.Foundation.dataUsingEncoding
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -18,7 +24,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** What [applyFrom] sets on real Cocoa options, and what its callbacks do to a real Cocoa event. */
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 class SentryPlatformOptionsTest {
 
     private val gate = CrashReportGate()
@@ -98,6 +104,21 @@ class SentryPlatformOptionsTest {
         )
         assertNull(sent.request)
         assertNull(sent.user)
+    }
+
+    @Test
+    fun an_event_still_encodes_to_json_with_its_value_types() {
+        // Parsed, so that the values are the ones Foundation makes and not Kotlin's.
+        val context = NSString.create(string = """{"app":{"flag":true,"count":3,"ratio":0.5},"other":{"detail":"$text"}}""")
+            .dataUsingEncoding(NSUTF8StringEncoding)
+            ?.let { NSJSONSerialization.JSONObjectWithData(it, 0u, null) } as Map<*, *>
+        val event = event().apply { setContext(context.toMap()) }
+
+        val fields = assertNotNull(assertNotNull(options.beforeSend()).invoke(event)).serialize()
+
+        assertTrue(NSJSONSerialization.isValidJSONObject(fields))
+        val json = assertNotNull(NSJSONSerialization.dataWithJSONObject(fields, 0u, null)).let { NSString.create(it, NSUTF8StringEncoding) }.toString()
+        listOf("\"flag\":true", "\"count\":3", "\"ratio\":0.5", "[redacted]").forEach { assertTrue(it in json, "$it is kept: $json") }
     }
 
     @Test

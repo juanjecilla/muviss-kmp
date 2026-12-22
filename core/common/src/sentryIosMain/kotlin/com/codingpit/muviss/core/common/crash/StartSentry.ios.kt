@@ -74,8 +74,9 @@ private fun CocoaBreadcrumb.toKmp(): KmpBreadcrumb {
 @OptIn(ExperimentalForeignApi::class)
 private fun CocoaBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): CocoaBreadcrumb {
     setMessage(scrubbed.message)
-    setData(scrubbed.getData()?.toMap())
+    val clean = scrubbed.getData()?.toMap<Any?, Any?>()
+    if (data != null && data != clean) setData(clean)
     return this
 }
 
-private fun scrubMap(map: Map<Any?, *>): Map<Any?, *> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }
+private fun scrubMap(map: Map<Any?, *>): Map<Any?, *> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }.takeIf { it != map } ?: map
