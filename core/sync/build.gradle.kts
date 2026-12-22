@@ -125,3 +125,13 @@ kotlin {
         }
     }
 }
+
+// `MutedGenreChoiceOrderTest` reads its pairs from the pgTAP suite that runs the same pairs through Postgres (#1489).
+// Declared as an input so an edit to the pairs alone re-runs the test.
+val mutedGenreChoiceOrder: File = rootDir.resolve("supabase/tests/database/muted_genre_choice_order.test.sql")
+tasks.withType<Test>().configureEach {
+    systemProperty("muviss.muted.genre.choice.order", mutedGenreChoiceOrder.absolutePath)
+    inputs.file(mutedGenreChoiceOrder)
+        .withPropertyName("mutedGenreChoiceOrder")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
