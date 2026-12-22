@@ -15,6 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private const val MINUTE = 60_000L
+
 /**
  * Two devices, each with its own real database and the app's real repositories,
  * and one [FakeSupabaseServer] between them. What is asserted is what a person
@@ -340,6 +342,75 @@ class SyncIntegrationTest {
         val expected = listOf(10_000L, 130_000L).map { TODAY_EPOCH_DAY * 86_400_000L + it }
         listOf(a, b).forEach { device -> assertEquals(expected, device.device.livePlays(SHOW.toString()).map { it.watchedAtEpochMs }.sorted()) }
     }
+
+    /** A ticks at 30:00; B has pulled that tick, but its clock is three minutes slow when it logs "watched again". */
+    private suspend fun rewatchDatedBeforeTheTick(a: AppDevice, b: AppDevice) {
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.at(30 * MINUTE)
+        a.progress.setSeen(episode, true)
+        a.sync()
+        b.at(26 * MINUTE)
+        b.sync()
+        b.at(27 * MINUTE)
+        b.progress.recordPlay(episode)
+    }
+
+    @Test
+    fun a_rewatch_from_a_slow_device_does_not_remove_the_viewing_it_repeats() = runTest {
+        val (server, a, b) = newSetup()
+        rewatchDatedBeforeTheTick(a, b)
+        repeat(2) {
+            b.sync()
+            a.sync()
+        }
+        val c = AppDevice(server).apply { at(40 * MINUTE) }
+        c.sync()
+        a.sync()
+
+        listOf(a, b, c).forEach { assertViewings(it, 27 * MINUTE, 30 * MINUTE) }
+    }
+
+    @Test
+    fun another_devices_tick_still_merges_when_the_rewatch_is_dated_first() = runTest {
+        val (server, a, b) = newSetup()
+        rewatchDatedBeforeTheTick(a, b)
+        val c = AppDevice(server).apply { at(31 * MINUTE) }
+        c.collection.upsertSnapshot(showDetails(aired = 1))
+        c.progress.setSeen(episodeIds(1).single(), true)
+        repeat(2) { listOf(b, c, a).forEach { it.sync() } }
+
+        listOf(a, b, c).forEach { assertViewings(it, 27 * MINUTE, 30 * MINUTE) }
+    }
+
+    @Test
+    fun another_devices_tick_just_after_a_rewatch_merges_into_it() = runTest {
+        val (_, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.sync()
+        b.sync()
+
+        a.at(MINUTE)
+        a.progress.setSeen(episode, true)
+        a.at(5 * MINUTE)
+        a.progress.recordPlay(episode)
+        b.at(8 * MINUTE) // outside the first viewing's window, inside the rewatch's
+        b.progress.setSeen(episode, true)
+        repeat(2) {
+            a.sync()
+            b.sync()
+        }
+
+        listOf(a, b).forEach { assertViewings(it, MINUTE, 5 * MINUTE) }
+    }
+
+    private fun assertViewings(device: AppDevice, vararg watchedAt: Long) = assertEquals(
+        watchedAt.map { TODAY_EPOCH_DAY * 86_400_000L + it },
+        device.device.livePlays(SHOW.toString()).map { it.watchedAtEpochMs }.sorted(),
+    )
 
     @Test
     fun a_first_viewing_logged_as_watched_again_still_merges_with_another_devices_tick() = runTest {

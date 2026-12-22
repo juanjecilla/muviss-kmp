@@ -219,9 +219,15 @@ of the first tick, on one device, was deleted on the next pull, on every device.
 `recordPlay` ("watched again") sets it when the episode already has a live
 viewing on that device; a tick never does. A marked play always starts its own
 anchor in `mergeDuplicatePlays`, so it is never tombstoned as a duplicate, and an
-unmarked play within the window after it still merges into it. The five-minute
-rule is otherwise unchanged: two devices ticking the same episode still end with
-one viewing.
+unmarked play within the window after it still merges into it, unless no unmarked
+play comes before that one. The five-minute rule is otherwise unchanged: two
+devices ticking the same episode still end with one viewing.
+
+That exception is for a slow clock. A rewatch logged on a device three minutes
+behind can be dated before the tick it repeats and sort first, and the merge would
+then delete the original. The earliest unmarked play is therefore always kept. The
+cost: if the original was removed by hand and only the rewatch is left, another
+device's unsent tick just after it stays as a second viewing.
 
 - **The mark is only ever set.** A device that pulls a tick before its plays
   rebuilds the viewing from the tick, with the same id and the same stamp and no

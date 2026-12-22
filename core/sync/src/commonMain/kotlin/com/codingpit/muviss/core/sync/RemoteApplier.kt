@@ -119,6 +119,10 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * marked `rewatch` always starts its own anchor, however close it is to
      * the one before: the person said it was another viewing (#1680).
      *
+     * The earliest unmarked play is never merged away either. A marked play
+     * repeats an earlier viewing, so one that sorts first was dated by a slow
+     * clock, and the first unmarked play after it is the viewing it repeats.
+     *
      * Both devices sort the same live rows the same way, so they tombstone
      * the same duplicates independently. Convergence comes from that
      * determinism, not from a race over whose stamp is newer — see
@@ -130,11 +134,13 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         live.groupBy { it.episodeId }.values.forEach { plays ->
             val sorted = plays.sortedWith(compareBy({ it.watchedAtEpochMs }, { it.id }))
             var anchorTime = sorted.first().watchedAtEpochMs
+            var unmarkedKept = !sorted.first().rewatch
             sorted.drop(1).forEach { play ->
-                if (!play.rewatch && play.watchedAtEpochMs - anchorTime <= MERGE_WINDOW_MS) {
+                if (!play.rewatch && unmarkedKept && play.watchedAtEpochMs - anchorTime <= MERGE_WINDOW_MS) {
                     database.episodePlayQueries.tombstoneDuplicatePlay(id = play.id, updatedAtEpochMs = now)
                 } else {
                     anchorTime = play.watchedAtEpochMs
+                    unmarkedKept = unmarkedKept || !play.rewatch
                 }
             }
         }
