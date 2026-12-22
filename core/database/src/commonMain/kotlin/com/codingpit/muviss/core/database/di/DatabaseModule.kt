@@ -1,6 +1,7 @@
 package com.codingpit.muviss.core.database.di
 
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.database.NewRowRegionSource
 import com.codingpit.muviss.core.database.PersistenceStatus
 import com.codingpit.muviss.core.database.createDatabase
 import org.koin.core.module.Module
@@ -15,7 +16,7 @@ import org.koin.dsl.module
  * `rememberDatabaseDriverFactory()`.
  */
 val databaseModule: Module = module {
-    single { createDatabase(get()) }
+    single { createDatabase(get(), getOrNull<NewRowRegionSource>()) }
 
     // Whether this session's writes survive (issue #53). Bound here rather than
     // beside the `DatabaseDriverFactory` in `MuvissApp`'s own module, because

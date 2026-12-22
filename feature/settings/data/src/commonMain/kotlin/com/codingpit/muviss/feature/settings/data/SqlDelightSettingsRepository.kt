@@ -26,6 +26,7 @@ import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.models.GenreKey
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -64,6 +65,7 @@ import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
  * `executeAsList()` because the latter assumes a synchronous driver and
  * throws on web's async one — see `DatabaseFactory.web.kt`.
  */
+@Suppress("LongParameterList") // the seventh is the device region a new row starts on (#1304); every other parameter is a seam the tests fake
 class SqlDelightSettingsRepository(
     private val settingsQueries: AppSettingsQueries,
     private val exportQueries: ExportQueries,
@@ -71,6 +73,8 @@ class SqlDelightSettingsRepository(
     private val clock: AppClock,
     private val appVersion: AppVersion,
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
+    /** The region a row this repository creates starts on (#1304); the default is what an unsupported device gets. */
+    private val newRowRegion: () -> String = { SupportedLocales.DEFAULT_REGION },
 ) : SettingsRepository {
 
     private val json = Json { prettyPrint = true }
@@ -183,7 +187,7 @@ class SqlDelightSettingsRepository(
 
     // `observeSettings()` calls this from `onStart`, which runs in the collector's context. A main-dispatcher
     // collector therefore needs the IO boundary here, not only on the upstream query.
-    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
+    private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRowForRegion(newRowRegion()) }
 
     // A restored backup from a newer build can store a theme this one does not know; it is kept
     // as is (a later build reads it again) and shown as the system theme meanwhile, never thrown.

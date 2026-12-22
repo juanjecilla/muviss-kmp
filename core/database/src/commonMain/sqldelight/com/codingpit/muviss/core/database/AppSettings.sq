@@ -198,6 +198,13 @@ ensureRow:
 INSERT OR IGNORE INTO appSettings(id, theme, language, region, notificationsEnabled)
 VALUES (0, 'SYSTEM', '', 'US', 0);
 
+-- The same row, seeded with the region a brand-new install should start on (#1304). Only a row that does not
+-- exist yet takes `:region`; an existing row is never touched. The stamp and dirty columns are left alone, so the
+-- seeded value is not a Display Preference choice and cannot beat another device's real one in a sync or restore.
+ensureRowForRegion:
+INSERT OR IGNORE INTO appSettings(id, theme, language, region, notificationsEnabled)
+VALUES (0, 'SYSTEM', '', :region, 0);
+
 updateTheme:
 UPDATE appSettings SET theme = :theme WHERE id = 0;
 
