@@ -55,6 +55,23 @@ class MutedGenresStoreTest {
         database,
     )
 
+    /** #1752: a pull can write a decision stamped ahead of this clock, and the server drops an older write without saying so. */
+    @Test
+    fun `a choice over a decision stamped ahead of this clock is stamped after it`() = runTest {
+        val database = database()
+        val store = MutedGenresStore(database)
+        store.choose(horror.key, horror.name, muted = true, nowEpochMs = 5_000L)
+        val marker = database.mutedGenreChoiceQueries.select().executeAsOne()
+
+        store.choose(horror.key, horror.name, muted = false, nowEpochMs = 1_000L)
+
+        assertEquals(5_001L, database.mutedGenreQueries.selectAll().executeAsList().single().updatedAtEpochMs)
+        assertEquals(marker, database.mutedGenreChoiceQueries.select().executeAsOne(), "the marker keeps the first choice")
+
+        store.choose(horror.key, horror.name, muted = true, nowEpochMs = 9_000L)
+        assertEquals(9_000L, database.mutedGenreQueries.selectAll().executeAsList().single().updatedAtEpochMs)
+    }
+
     @Test
     fun `a device that never chose keeps the code defaults and gets no marker`() = runTest {
         val database = database()
