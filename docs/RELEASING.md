@@ -1242,7 +1242,8 @@ from the default branch with `version` and `by` (both X.Y.Z). `dry_run` is ticke
 the command checks and prints what it would do in the job summary; it saves and closes nothing. To retire, dispatch again
 with `dry_run` unticked and approve the `production` environment deployment, as for a production promotion. Set
 `ios_never_built` only when TestFlight truly lists no build for the version's release candidates; the command refuses
-otherwise, and says why. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
+otherwise, and says why. With no App Store Connect key set, TestFlight cannot be asked, and `ios_never_built` is
+the only record that the retirement rests on. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
 ramp change rather than editing production beside it. It joins that group only after the approval, which is a job of
 its own outside the group (as in `play-promote.yml`), so a retirement waiting for approval never holds back a Play halt or
 resume. The dry run takes no group: it only reads, and a preview queued in
