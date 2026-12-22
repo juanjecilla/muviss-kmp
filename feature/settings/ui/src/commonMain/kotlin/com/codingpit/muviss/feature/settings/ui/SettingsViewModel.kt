@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.core.common.crash.reportFailure
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
@@ -35,7 +36,7 @@ data class SettingsUiState(
     val error: UiText? = null,
     val appVersion: AppVersion = AppVersion(versionName = "", versionCode = 0),
     /** One-shot: non-null while an export is ready for the platform sharer to hand off; cleared by [SettingsViewModel.exportHandled]. */
-    val exportJson: String? = null,
+    val export: DataEraseFence.Guarded<String>? = null,
     /** The name the export is offered under, dated so successive backups do not overwrite each other (EPIC 29, #72). */
     val exportFileName: String = "",
     val exportError: UiText? = null,
@@ -60,7 +61,9 @@ data class SettingsUiState(
     val featureRequestUrl: String? = null,
     /** Where the Bug Report row opens (ADR 0035, #449); null hides the row. */
     val bugReportUrl: String? = null,
-)
+) {
+    val exportJson: String? get() = export?.value
+}
 
 /**
  * Drives the Settings screen: observes [AppSettings] (theme/locale/notifications),
@@ -201,18 +204,18 @@ class SettingsViewModel(
     fun exportData() {
         viewModelScope.launchReporting {
             runCatching { actions.exportData() }.reportFailure().fold(
-                onSuccess = { json ->
-                    _state.update { it.copy(exportJson = json, exportFileName = backupFileName(clock), exportError = null) }
+                onSuccess = { export ->
+                    _state.update { it.copy(export = export, exportFileName = backupFileName(clock), exportError = null) }
                 },
                 onFailure = { e -> _state.update { it.copy(exportError = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
             )
         }
     }
 
-    /** Called once the platform sharer is done with [SettingsUiState.exportJson]: clears it, and shows [result]'s failure if it had one. */
+    /** Called once the platform sharer is done with [SettingsUiState.export]: clears it, and shows [result]'s failure if it had one. */
     fun exportHandled(result: Result<Unit>) {
         val failure = result.reportFailure().exceptionOrNull()
-        _state.update { it.copy(exportJson = null, exportError = failure?.toUiText(UiText.Resource(Res.string.error_generic))) }
+        _state.update { it.copy(export = null, exportError = failure?.toUiText(UiText.Resource(Res.string.error_generic))) }
     }
 
     fun onDeleteAllRequested() {

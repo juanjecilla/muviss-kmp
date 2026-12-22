@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -16,7 +17,8 @@ import java.io.File
  * deadlocking the caller).
  */
 private class JvmDataExporter : DataExporter {
-    override suspend fun export(json: String, fileName: String) {
+    override suspend fun export(export: DataEraseFence.Guarded<String>, fileName: String) {
+        val json = export.value
         val dialog = FileDialog(null as Frame?, "Export Muviss data", FileDialog.SAVE)
         dialog.file = fileName
         dialog.isVisible = true

@@ -17,10 +17,17 @@ import java.io.IOException
 class AndroidExportedFiles(cacheDir: File, private val io: CoroutineDispatcher = Dispatchers.IO) : ExportedFiles {
     private val directory = File(cacheDir, DIRECTORY)
 
-    suspend fun write(content: String, fileName: String): File = withContext(io) {
-        deleteAll()
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not create the export directory")
-        File(directory, fileName).apply { writeText(content) }
+    /** The written file, or null when Delete all data ran after [export] was requested. */
+    suspend fun write(export: DataEraseFence.Guarded<String>, fileName: String): File? {
+        var file: File? = null
+        export.write {
+            withContext(io) {
+                deleteAll()
+                if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not create the export directory")
+                file = File(directory, fileName).apply { writeText(export.value) }
+            }
+        }
+        return file
     }
 
     override suspend fun clear() = withContext(io) { deleteAll() }

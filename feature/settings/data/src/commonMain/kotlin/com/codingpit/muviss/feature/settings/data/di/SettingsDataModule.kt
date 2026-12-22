@@ -123,7 +123,7 @@ val settingsDataModule: Module = module {
     factory { SetCrashReportsEnabledUseCase(get()) }
     factory { SetDeviceBackupEnabledUseCase(get()) }
     factory { MutedGenresActions(get()) }
-    factory { ExportDataUseCase(get()) }
+    factory { ExportDataUseCase(get(), get()) }
     factory { ObserveTmdbDataSourceUseCase(get()) }
     factory { SaveTmdbKeyUseCase(get()) }
     factory { ClearTmdbKeyUseCase(get()) }

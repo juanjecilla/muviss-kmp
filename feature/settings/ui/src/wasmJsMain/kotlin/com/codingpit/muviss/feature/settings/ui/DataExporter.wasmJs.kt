@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.settings.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import kotlinx.browser.document
 import org.w3c.dom.HTMLAnchorElement
 import org.w3c.dom.url.URL
@@ -16,7 +17,8 @@ import org.w3c.files.BlobPropertyBag
  */
 @OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
 private class WebDataExporter : DataExporter {
-    override suspend fun export(json: String, fileName: String) {
+    override suspend fun export(export: DataEraseFence.Guarded<String>, fileName: String) {
+        val json = export.value
         val parts = JsArray<JsString>()
         parts[0] = json.toJsString()
 

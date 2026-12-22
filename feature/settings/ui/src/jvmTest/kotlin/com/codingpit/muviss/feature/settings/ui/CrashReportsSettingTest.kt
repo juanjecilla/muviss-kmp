@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
@@ -251,7 +252,7 @@ internal fun settingsActions(repository: FakeRepository, permission: Notificatio
     SetNotificationsEnabledUseCase(repository, permission),
     SetCrashReportsEnabledUseCase(repository),
     MutedGenresActions(repository),
-    ExportDataUseCase(repository),
+    ExportDataUseCase(repository, DataEraseFence()),
     SetDeviceBackupEnabledUseCase(repository),
 )
 
@@ -270,7 +271,7 @@ internal fun settingsViewModel(
         SetNotificationsEnabledUseCase(repository, permission),
         SetCrashReportsEnabledUseCase(repository),
         MutedGenresActions(repository),
-        ExportDataUseCase(repository),
+        ExportDataUseCase(repository, DataEraseFence()),
         SetDeviceBackupEnabledUseCase(repository),
     ),
     AppVersion(versionName = "1.0.0", versionCode = 1),
