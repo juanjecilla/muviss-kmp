@@ -80,6 +80,7 @@ elif [[ "$args" == *"-X DELETE"* ]]; then route=rest-delete; code=${CURL_DELETE:
 elif [[ "$args" == *"-X POST"* && "$args" == *Authorization* ]]; then route=rls-probe-write; code=${CURL_PROBE_WRITE:-${CURL_WRITE:-201}}; body=''
 elif [[ "$args" == *"-X POST"* ]]; then route=rls-anon-write; code=${CURL_ANON_WRITE:-401}; body='{"code":"42501","message":"new row violates row-level security policy"}'
 elif [[ "$args" == *"rls-probe"* && "$args" == *Authorization* ]]; then route=rls-probe-read; code=${CURL_PROBE_READ_CODE:-200}; body=${CURL_PROBE_READ-'[{"id":"rls-probe"}]'}
+elif [[ "$args" == *"select=user_id"* ]]; then route=rls-own-row-read; code=${CURL_OWN_ROW_CODE:-200}; body=${CURL_OWN_ROW-'[{"user_id":"me"}]'}
 elif [[ "$args" == *"select=title,rating"* ]]; then route=rest-row; code=${CURL_ROW_CODE:-200}; body=${CURL_ROW:-'[{"title":"seed","rating":8}]'}
 elif [[ "$args" == *"select=*"* && "$args" != *Authorization* ]]; then route=rls-anon-read; code=${CURL_ANON_READ_CODE:-200}; body=${CURL_ANON_READ-'[]'}
 elif [[ "$args" == *"select=*"* ]]; then route=rest-read; code=${CURL_READ_CODE:-200}; body=${CURL_READ:-[]}
@@ -283,13 +284,24 @@ else fail "reserved row only: rc=$RC out=$OUT"; fi
 
 echo "verify-rls checks each table against a row the owner wrote (#1024)"
 
-# Ten tables, each with an owner probe row. The cowatch pair needs a peer, which
+# Every table a migration creates, but entitlement, which no client may write (#1698).
+rls_tables="$(sed -n '/^TABLES="/,/"$/p' "$SYNC/verify-rls.sh" | sed 's/^TABLES=//' | tr -d '"')"
+unlisted=""
+created="$(grep -hoiE 'create table (if not exists )?public\.[a-z_]+' "$REPO_ROOT"/supabase/migrations/*.sql | sed 's/.*public\.//' | sort -u)"
+for t in $created; do
+  [ "$t" = entitlement ] && continue
+  case " $(echo $rls_tables) " in *" $t "*) ;; *) unlisted="$unlisted $t" ;; esac
+done
+if [ -n "$created" ] && [ -z "$unlisted" ]; then pass "every table the migrations create is in verify-rls's list"
+else fail "verify-rls does not check:$unlisted"; fi
+
+# Thirteen tables, each with an owner probe row on the local stack. The cowatch pair needs a peer, which
 # the local stack creates through the admin API. Hosted needs RLS_PEER_USER_ID.
 run local verify-rls.sh
 if [ "$RC" -eq 0 ] && grep -q "RLS looks correct." <<<"$OUT" \
-    && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 10 ] \
-    && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 10 ] \
-    && [ "$(grep -c 'cleaned up: ' <<<"$OUT")" -eq 10 ]; then
+    && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 13 ] \
+    && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 13 ] \
+    && [ "$(grep -c 'cleaned up: ' <<<"$OUT")" -eq 13 ]; then
   pass "local: every table's probe row is written, seen by its owner, cleaned up, and the anon reads are empty"
 else fail "local verify-rls happy path: rc=$RC out=$OUT"; fi
 
@@ -320,15 +332,22 @@ else fail "no session: rc=$RC calls=$(cat "$CALLS")"; fi
 
 RLS_PEER_USER_ID= FAKE_DEVICE_DB="$DEVICE_DB" run "" verify-rls.sh
 if [ "$RC" -ne 0 ] && grep -q "RLS_PEER_USER_ID" <<<"$OUT" \
-    && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 8 ] \
+    && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 9 ] \
     && ! grep -q "^curl auth-admin$" "$CALLS"; then
-  pass "hosted without a peer: the eight other tables are verified, the cowatch pair is reported, and no account is created"
+  pass "hosted without a peer: the other tables are verified, the cowatch pair is reported, and no account is created"
 else fail "hosted without peer: rc=$RC out=$OUT"; fi
 
 RLS_PEER_USER_ID=peer-1 FAKE_DEVICE_DB="$DEVICE_DB" run "" verify-rls.sh
-if [ "$RC" -eq 0 ] && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 10 ]; then
-  pass "hosted with a peer: all ten tables are verified"
-else fail "hosted with peer: rc=$RC out=$OUT"; fi
+if [ "$RC" -eq 0 ] && [ "$(grep -c 'owner sees its probe row' <<<"$OUT")" -eq 11 ] \
+    && [ "$(grep -c 'owner sees its own row (nothing written)' <<<"$OUT")" -eq 2 ] \
+    && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 11 ] && [ "$(grep -c '^curl rest-delete$' "$CALLS")" -eq 11 ]; then
+  pass "hosted with a peer: all thirteen tables are verified, and the two with one row per account are only read"
+else fail "hosted with peer: rc=$RC out=$OUT calls=$(cat "$CALLS")"; fi
+
+CURL_OWN_ROW='[]' RLS_PEER_USER_ID=peer-1 FAKE_DEVICE_DB="$DEVICE_DB" run "" verify-rls.sh
+if [ "$RC" -ne 0 ] && [ "$(grep -c 'the account has no row here' <<<"$OUT")" -eq 2 ] && [ "$(grep -c '^curl rls-probe-write$' "$CALLS")" -eq 11 ]; then
+  pass "hosted, an account with no display preferences or marker: both are reported as not verified, and neither is written"
+else fail "hosted without own rows: rc=$RC out=$OUT"; fi
 
 echo "adb with two devices and no MUVISS_DEVICE stops the script"
 MUVISS_DEVICE= FAKE_TWO_DEVICES=1 lib "adb_ shell true; echo after-adb"

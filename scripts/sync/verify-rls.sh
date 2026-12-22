@@ -21,6 +21,10 @@
 # one, so a pair that already has one is refused with 409 and reported as a failed
 # write. Nothing is upserted, and cleanup deletes only this run's marker rows.
 #
+# The tables with one row per account (display_preferences, muted_genre_choice) are
+# checked against the row the device user already has, and nothing is written to them
+# on a hosted project: see one_row_per_account below.
+#
 # Since EPIC 32 (migration 20261126000100) anon holds no table privilege at all,
 # so the expected anon read answer is a 401 with PostgREST code 42501
 # ("permission denied for table"). A project that has not applied that migration
@@ -54,12 +58,22 @@ ANON=$(anon_key) || { echo "could not read the anon key"; exit 1; }
 
 fail=0
 MARK="rls-probe-$(python3 -c 'import secrets;print(secrets.token_hex(6))')"
+PROBE_GENRE=$(python3 -c 'import secrets;print(10**12 + secrets.randbelow(10**12))')
 
 # Every table the app syncs. The pgTAP suite (supabase/tests/database/
 # sync_rls.test.sql) checks the same policies from inside, with several real
 # accounts, on every PR; this is the check that the *hosted* project matches.
 TABLES="collection_entry episode_progress media_list list_entry triage_decision episode_play
-triage_snooze taste_profile cowatch_link cowatch_pool_entry"
+triage_snooze taste_profile cowatch_link cowatch_pool_entry muted_genre
+display_preferences muted_genre_choice"
+
+# One row per account, so a probe row would take the place of the person's own, and
+# the app could pull it before it is deleted: a muted_genre_choice marker is kept for
+# good once a device has it. These are checked against the row the account already
+# has, and a probe row is written only for the local stack's throwaway account.
+one_row_per_account() {
+  case $1 in display_preferences|muted_genre_choice) return 0 ;; *) return 1 ;; esac
+}
 
 # The column that selects a table's probe row. Every probe row carries $MARK in it.
 probe_column() {
@@ -69,6 +83,9 @@ probe_column() {
     media_list|episode_play|taste_profile) echo id ;;
     list_entry) echo list_id ;;
     cowatch_link) echo nonce ;;
+    muted_genre) echo name ;;
+    display_preferences) echo language ;;
+    muted_genre_choice) echo defaults_at_choice ;;
   esac
 }
 
@@ -84,6 +101,10 @@ probe_row() {
     episode_play) printf '{"id":"%s","episode_id":"%s","media_id":"%s","watched_at_epoch_ms":1,"updated_at_epoch_ms":1}' "$m" "$m" "$m" ;;
     triage_snooze) printf '{"media_id":"%s","media_type":"MOVIE","title":"%s","snoozed_at_epoch_ms":1,"due_at_epoch_day":1,"updated_at_epoch_ms":1}' "$m" "$m" ;;
     taste_profile) printf '{"id":"%s","kind":"genre","value":"%s","label":"%s","updated_at_epoch_ms":1}' "$m" "$m" "$m" ;;
+    # A genre id no TMDB genre has, and a new one each run, so it is never a genre the person decided about.
+    muted_genre) printf '{"media_type":"movie","genre_id":%s,"name":"%s","deleted":true,"updated_at_epoch_ms":1}' "$PROBE_GENRE" "$m" ;;
+    display_preferences) printf '{"theme":"SYSTEM","language":"%s","region":"","animations_enabled":true,"triage_deck_animations":true,"tick_animations":true,"triage_control_scheme":"FOUR_WAY","triage_snooze_period":"ONE_WEEK","triage_snooze_placement":"MIXED_IN","muted_genres_in_search":false,"updated_at_epoch_ms":1}' "$m" ;;
+    muted_genre_choice) printf '{"defaults_at_choice":"%s","updated_at_epoch_ms":1}' "$m" ;;
     cowatch_link) [ -n "$p" ] && printf '{"recipient_id":"%s","state":"LINKED","nonce":"%s","created_at_epoch_ms":1,"updated_at_epoch_ms":1}' "$p" "$m" ;;
     cowatch_pool_entry) [ -n "$p" ] && printf '{"recipient_id":"%s","media_id":"%s","media_type":"MOVIE","title":"%s","updated_at_epoch_ms":1}' "$p" "$m" "$m" ;;
   esac
@@ -130,6 +151,17 @@ anon_read() {
 
 echo "=== per table: anon read (expect: [] or no privilege), owner read (expect: its probe row) ==="
 for t in $TABLES; do
+  if one_row_per_account "$t" && ! local_target; then
+    anon_read "$t"
+    if ! http_call "$REST/$t?select=user_id" -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN"; then
+      printf '%-18s <-- the owner read failed (HTTP %s), so this table is not verified\n' "$t" "$HTTP_CODE"; fail=1
+    elif [ "$HTTP_BODY" = "[]" ]; then
+      printf '%-18s <-- the account has no row here, so the anon result above proves nothing: change a display setting and the muted genres on the device, sync, and run again\n' "$t"; fail=1
+    else
+      printf '%-18s owner sees its own row (nothing written)\n' "$t"
+    fi
+    continue
+  fi
   col=$(probe_column "$t")
   filter="$col=eq.$MARK"
   wrote=0
@@ -200,6 +232,12 @@ probe_write collection_entry \
   '{"media_id":"rls-probe","media_type":"MOVIE","title":"probe","production_status":"RELEASED","added_at_epoch_ms":1,"updated_at_epoch_ms":1}'
 probe_write cowatch_pool_entry \
   '{"user_id":"00000000-0000-0000-0000-000000000000","recipient_id":"00000000-0000-0000-0000-000000000000","media_id":"rls-probe","media_type":"MOVIE","title":"probe","updated_at_epoch_ms":1}'
+probe_write display_preferences \
+  '{"user_id":"00000000-0000-0000-0000-000000000000","theme":"SYSTEM","language":"","region":"","animations_enabled":true,"triage_deck_animations":true,"tick_animations":true,"triage_control_scheme":"FOUR_WAY","triage_snooze_period":"ONE_WEEK","triage_snooze_placement":"MIXED_IN","muted_genres_in_search":false,"updated_at_epoch_ms":1}'
+probe_write muted_genre_choice \
+  '{"user_id":"00000000-0000-0000-0000-000000000000","defaults_at_choice":"rls-probe","updated_at_epoch_ms":1}'
+probe_write muted_genre \
+  '{"user_id":"00000000-0000-0000-0000-000000000000","media_type":"movie","genre_id":1,"name":"rls-probe","updated_at_epoch_ms":1}'
 
 # Only the revenuecat-webhook Edge Function (service role) may write this.
 probe_write entitlement \

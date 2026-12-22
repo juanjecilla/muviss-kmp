@@ -29,14 +29,16 @@ insert into public.display_preferences (theme, language, region, animations_enab
 values ('DARK', 'fr', 'FR', true, true, true, 'FOUR_WAY', 'ONE_WEEK', 'MIXED_IN', false, 1000);
 reset role;
 
+-- Read as postgres, which sees every account's rows, and this suite also runs on a database that has some
+-- (supabase-dev.yml): a read out here names the account it means (#1698).
 select is(
-  (select user_id from public.display_preferences),
-  '00000000-0000-0000-0000-0000000000a2'::uuid,
+  (select count(*)::int from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  1,
   'the group is stored under the authenticated account, without the client sending user_id'
 );
 
 select ok(
-  (select server_seq is not null from public.display_preferences),
+  (select server_seq is not null from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
   'the insert is given a server_seq, so the pull can page to it'
 );
 
