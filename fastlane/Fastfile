@@ -411,6 +411,12 @@ platform :android do
     true
   end
 
+  desc "Finish a pending supersede mark against the codes production lists (read-only on Play)"
+  lane :finish_superseded do
+    listed = google_play_track_version_codes(track: "production", json_key_data: json_key_data)
+    release_promote("finalize-superseded", listed.join(","))
+  end
+
   desc "Raise the production rollout along the ramp, from its release tag's age"
   lane :ramp do
     newest = sh("git tag -l 'v[0-9]*' | grep -v -- '-' | sort -V | tail -1", log: false).strip

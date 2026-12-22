@@ -75,6 +75,21 @@ jobs:
           rm -f "$RAMP_RESULT_FILE"
           bundle exec fastlane android ramp
 
+      # #1544: a supersede mark whose change confirmed but whose post-change read failed is finished here too, against
+      # the codes production lists, so it does not wait for the next production change. Read-only on Play. A failure
+      # warns and the rest of the ramp (the close at 100%) still runs; the next day's run finishes the mark.
+      - name: Finish a pending supersede mark
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::notice::PLAY_SERVICE_ACCOUNT_JSON is not set; no supersede mark to finish."
+            exit 0
+          fi
+          bundle exec fastlane android finish_superseded || echo "::warning::a pending supersede mark could not be finished today; the next ramp run tries again"
+
       # ADR 0030: a version whose rollout reached 100% is finished, so its
       # "Release X.Y.Z" issue closes. The ramp writes which version that was,
       # from the versionCode Play has in production: it need not be the newest
