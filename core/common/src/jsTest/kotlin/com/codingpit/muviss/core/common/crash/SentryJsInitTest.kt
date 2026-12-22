@@ -25,7 +25,14 @@ class SentryJsInitTest {
 
     @Test
     fun the_sdk_is_told_not_to_record_requests() {
-        assertEquals("""[{"fetch":false,"xhr":false}]""", integrationsGiven())
+        assertEquals("""[{"name":"Breadcrumbs","fetch":false,"xhr":false}]""", integrationsGiven("""[{"name":"Breadcrumbs"}]"""))
+    }
+
+    @Test
+    fun no_session_is_tracked_and_the_other_defaults_stay() {
+        val used = integrationsGiven("""[{"name":"BrowserSession"},{"name":"GlobalHandlers"},{"name":"Breadcrumbs"}]""")
+
+        assertEquals("""[{"name":"GlobalHandlers"},{"name":"Breadcrumbs","fetch":false,"xhr":false}]""", used)
     }
 
     @Test
@@ -49,7 +56,7 @@ class SentryJsInitTest {
 private fun installFakeSentry(): Unit = js(
     """(function () {
         window.Sentry = {
-            breadcrumbsIntegration: function (options) { return options; },
+            breadcrumbsIntegration: function (options) { return Object.assign({ name: "Breadcrumbs" }, options); },
             init: function (options) { window.muvissSentryOptions = options; },
         };
     })()""",
@@ -57,7 +64,8 @@ private fun installFakeSentry(): Unit = js(
 
 private fun uninstallFakeSentry(): Unit = js("(function () { delete window.Sentry; delete window.muvissSentryOptions; })()")
 
-private fun integrationsGiven(): String = js("JSON.stringify(window.muvissSentryOptions.integrations)")
+@Suppress("UnusedParameter")
+private fun integrationsGiven(defaults: String): String = js("JSON.stringify(window.muvissSentryOptions.integrations(JSON.parse(defaults)))")
 
 @Suppress("UnusedParameter")
 private fun keepsBreadcrumb(json: String): Boolean = js("window.muvissSentryOptions.beforeBreadcrumb(JSON.parse(json)) !== null")

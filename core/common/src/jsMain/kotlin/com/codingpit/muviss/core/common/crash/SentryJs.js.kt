@@ -74,6 +74,11 @@ private fun injectScript(url: String, onLoad: () -> Unit): Unit = js(
  * switched off at the integration and refused again in `beforeBreadcrumb`,
  * `event.request` is dropped whole, and `httpClientIntegration` (failed-request
  * capture) is not one of this SDK's defaults, so it is simply never added.
+ *
+ * No sessions either (#1692): `BrowserSession` is a default, and a `session`
+ * envelope does not pass through `beforeSend`, so the consent switch cannot
+ * stop it. An `integrations` array is merged with the defaults; only the
+ * function form can remove one.
  */
 @Suppress("UnusedParameter", "LongParameterList")
 private fun sentryInit(
@@ -116,7 +121,11 @@ private fun sentryInit(
             release: release,
             dist: dist,
             dataCollection: { userInfo: false, cookies: false, httpHeaders: false, urlQueryParams: false },
-            integrations: [window.Sentry.breadcrumbsIntegration({ fetch: false, xhr: false })],
+            integrations: function (defaults) {
+                return defaults
+                    .filter(function (i) { return i.name !== "BrowserSession" && i.name !== "Breadcrumbs"; })
+                    .concat([window.Sentry.breadcrumbsIntegration({ fetch: false, xhr: false })]);
+            },
             beforeSend: function (event) {
                 return isEnabled() ? scrubEvent(event) : null;
             },
