@@ -5,13 +5,16 @@ import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
+import com.codingpit.muviss.core.sync.companion.CompanionRecipientGoneException
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.sync.supabase.SupabaseSyncBackend
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -123,6 +126,33 @@ class SupabaseCompanionBackendTest {
         val result = bob.companion().push(CompanionChangeSet(links = listOf(link("alice", "bob").copy(state = "REVOKED", deleted = true))))
 
         assertIs<SyncWriteRefusedException>(result.exceptionOrNull())
+    }
+
+    @Test
+    fun a_row_addressed_to_a_deleted_account_is_refused_as_a_missing_recipient() = runTest {
+        val alice = TestDevice(server, userId = "alice")
+        TestDevice(server, userId = "bob").backend.deleteAccount("bob").getOrThrow()
+
+        val links = alice.companion().push(CompanionChangeSet(links = listOf(link("alice", "bob"), link("alice", "carol"))))
+        val pool = alice.companion().push(CompanionChangeSet(poolEntries = listOf(poolEntry("alice", "bob"))))
+
+        assertIs<CompanionRecipientGoneException>(links.exceptionOrNull())
+        assertIs<CompanionRecipientGoneException>(pool.exceptionOrNull())
+        assertTrue(server.rows("cowatch_link", "alice").isEmpty(), "one refused row refuses the whole request")
+    }
+
+    /** The same status and code, for the author's own key: every row of theirs is refused, whoever it is for. */
+    @Test
+    fun a_push_from_a_deleted_account_is_not_a_missing_recipient() = runTest {
+        val alice = TestDevice(server, userId = "alice")
+        // The session is kept: this is another device of the same account, whose token still verifies.
+        val otherDevice = TestDevice(server, userId = "alice")
+        otherDevice.backend.deleteAccount("alice").getOrThrow()
+
+        val failure = alice.companion().push(CompanionChangeSet(links = listOf(link("alice", "bob")))).exceptionOrNull()
+
+        assertNotNull(failure)
+        assertFalse(failure is CompanionRecipientGoneException, "$failure")
     }
 
     @Test

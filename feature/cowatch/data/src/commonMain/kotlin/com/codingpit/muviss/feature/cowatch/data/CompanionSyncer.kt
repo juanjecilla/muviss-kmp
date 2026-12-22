@@ -18,6 +18,7 @@ import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
+import com.codingpit.muviss.core.sync.companion.CompanionRecipientGoneException
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.sync.isSyncWriteRefusal
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.codingpit.muviss.core.database.CompanionLink as CompanionLinkRow
+import com.codingpit.muviss.core.database.CompanionPoolOut as CompanionPoolOutRow
 
 /** What one co-watch cycle came to. [NotEntitled] is the paywall, not a failure (ADR 0019). */
 sealed interface CompanionSyncResult {
@@ -154,8 +157,8 @@ internal class CompanionSyncer(
                 ensureStillSignedIn(me)
                 if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
             }
-            // The server also refuses a row addressed to an account that is gone (a foreign key), on every cycle.
-            // A complete pull is what shows that account is gone, so it runs anyway and the failure waits for it.
+            // A complete pull is what shows that a Companion is gone, so one that is due runs anyway and the failure
+            // waits for it. (A row addressed to one is not a failure: see [pushByRecipient].)
             if (!fullPull || failure.isSyncWriteRefusal() || failure is CancellationException) throw failure
         }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158). It is
@@ -198,6 +201,35 @@ internal class CompanionSyncer(
         val dirtyPool = pools.selectDirtyOut().awaitAsList()
         if (dirtyLinks.isEmpty() && dirtyPool.isEmpty()) return Result.success(Unit)
 
+        val pushed = send(me, dirtyLinks, dirtyPool)
+        return if (pushed.exceptionOrNull() is CompanionRecipientGoneException) pushByRecipient(me, dirtyLinks, dirtyPool) else pushed
+    }
+
+    /**
+     * One row addressed to an account that is gone refuses the whole request, so the same rows go again one recipient
+     * at a time and only that recipient's are refused (#1741).
+     *
+     * Those are marked sent. Deleting the account took its rows off the server, so there is nothing left to tell or
+     * withdraw, and an id is never reused, so they could only be refused again every cycle. What this device still
+     * shows of that Companion goes with the next complete pull ([reconcile]), or when they are unlinked.
+     *
+     * Any other failure stops here, as it does for a single request; the recipients already sent stay sent.
+     */
+    private suspend fun pushByRecipient(me: String, dirtyLinks: List<CompanionLinkRow>, dirtyPool: List<CompanionPoolOutRow>): Result<Unit> {
+        val linksFor = dirtyLinks.groupBy { it.companionUserId }
+        val poolFor = dirtyPool.groupBy { it.companionUserId }
+        (linksFor.keys + poolFor.keys).forEach { recipient ->
+            val theirLinks = linksFor[recipient].orEmpty()
+            val theirPool = poolFor[recipient].orEmpty()
+            send(me, theirLinks, theirPool).onFailure { failure ->
+                if (failure !is CompanionRecipientGoneException) return Result.failure(failure)
+                markSent(theirLinks, theirPool)
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    private suspend fun send(me: String, dirtyLinks: List<CompanionLinkRow>, dirtyPool: List<CompanionPoolOutRow>): Result<Unit> {
         val changes = CompanionChangeSet(
             links = dirtyLinks.map { row ->
                 CompanionLinkChange(
@@ -230,19 +262,21 @@ internal class CompanionSyncer(
             },
         )
 
-        return companionBackend.push(changes).onSuccess {
-            // Conditional on the stamp, like every other `clearDirty` since
-            // EPIC 39: the push is an awaited network call and the user can edit
-            // the same row while it is in flight. Clearing by key alone would
-            // mark that newer edit as sent and it would never go.
-            dirtyLinks.forEach { links.clearDirty(companionUserId = it.companionUserId, pushedAt = it.updatedAtEpochMs) }
-            dirtyPool.forEach {
-                pools.clearDirtyOut(
-                    companionUserId = it.companionUserId,
-                    mediaId = it.mediaId,
-                    pushedAt = it.updatedAtEpochMs,
-                )
-            }
+        return companionBackend.push(changes).onSuccess { markSent(dirtyLinks, dirtyPool) }
+    }
+
+    // Conditional on the stamp, like every other `clearDirty` since
+    // EPIC 39: the push is an awaited network call and the user can edit
+    // the same row while it is in flight. Clearing by key alone would
+    // mark that newer edit as sent and it would never go.
+    private suspend fun markSent(dirtyLinks: List<CompanionLinkRow>, dirtyPool: List<CompanionPoolOutRow>) {
+        dirtyLinks.forEach { links.clearDirty(companionUserId = it.companionUserId, pushedAt = it.updatedAtEpochMs) }
+        dirtyPool.forEach {
+            pools.clearDirtyOut(
+                companionUserId = it.companionUserId,
+                mediaId = it.mediaId,
+                pushedAt = it.updatedAtEpochMs,
+            )
         }
     }
 

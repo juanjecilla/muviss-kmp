@@ -31,10 +31,20 @@ internal class SupabaseHttpException(
      * never decide that a refusal is the paywall.
      */
     val isRowLevelSecurityRefusal: Boolean get() = status == HTTP_FORBIDDEN && postgrestCode == SQLSTATE_INSUFFICIENT_PRIVILEGE
+
+    /**
+     * A co-watch row addressed to an account that does not exist: SQLSTATE `23503` on `recipient_id`. The constraint
+     * is read as well as the code, because the author's own deleted account breaks `user_id`'s key the same way.
+     */
+    val isMissingRecipient: Boolean = postgrestCode == SQLSTATE_FOREIGN_KEY_VIOLATION && RECIPIENT_CONSTRAINT in body
 }
 
 private val POSTGREST_CODE = Regex("\"code\"\\s*:\\s*\"([^\"]+)\"")
 private const val SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
+private const val SQLSTATE_FOREIGN_KEY_VIOLATION = "23503"
+
+/** Postgres names an inline reference `<table>_<column>_fkey`; both co-watch tables have one (`20260921000000_cowatch.sql`). */
+private const val RECIPIENT_CONSTRAINT = "_recipient_id_fkey"
 
 /**
  * Ktor's `expectSuccess` is off for the shared client (`:core:network`'s

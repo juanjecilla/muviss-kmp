@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -62,7 +63,7 @@ class DeletedCompanionSyncTest {
         sync(app)
         assertEquals(1, pool.selectAllIn().executeAsList().size, "an incremental pull cannot see it")
 
-        // An edit addressed to them, which the server now refuses on every push.
+        // An edit addressed to them, which the server now refuses.
         coWatch.confirmCompanion("friend").getOrThrow()
         now += 1
         sync(app)
@@ -70,12 +71,43 @@ class DeletedCompanionSyncTest {
         assertEquals(CompanionState.INVITED, coWatch.observeCompanions().first().single().state, "no longer a link both sides hold")
     }
 
+    /** #1741: unlinking them queues a withdrawal addressed to nobody, which used to stop the cycle for everyone. */
+    @Test
+    fun unlinking_a_deleted_companion_does_not_stop_co_watch_with_the_others() = runTest {
+        val app = SyncApp(server, UnconfinedTestDispatcher(testScheduler), LambdaClock { now }).also { this@DeletedCompanionSyncTest.app = it }
+        app.signIn()
+        val friendToken = server.signUp("friend")
+        server.signUp("carol")
+        val coWatch = app.koin.get<CoWatchApi>()
+        server.seed("cowatch_link", "friend", friendsLink())
+        server.seed("cowatch_link", "carol", friendsLink(from = "carol"))
+        sync(app)
+        coWatch.confirmCompanion("friend").getOrThrow()
+        sync(app)
+        HttpClient(server.engine).post("$FAKE_PROJECT_URL/functions/v1/delete-account") { header("Authorization", "Bearer $friendToken") }
+
+        // Inside the week, so no complete pull is due.
+        now += 1_000
+        coWatch.unlink("friend")
+        coWatch.confirmCompanion("carol").getOrThrow()
+        server.seed("cowatch_pool_entry", "carol", friendsPoolEntry(from = "carol"))
+        sync(app)
+
+        assertEquals(listOf("carol"), server.rows("cowatch_link", "alice").map { it.getValue("recipient_id").jsonPrimitive.content })
+        assertEquals(listOf("carol"), app.database.companionPoolQueries.selectAllIn().executeAsList().map { it.companionUserId })
+        assertEquals(emptyList(), app.database.companionLinkQueries.selectDirty().executeAsList(), "nothing is left waiting for an account that is gone")
+
+        server.clearRecordedRequests()
+        sync(app)
+        assertEquals(0, server.requests.count { it.isUpsert }, "and it is not tried again")
+    }
+
     private suspend fun sync(app: SyncApp) {
         assertIs<SyncOutcome.Success>(app.engine.syncNow())
     }
 
-    private fun friendsLink() = buildJsonObject {
-        put("user_id", "friend")
+    private fun friendsLink(from: String = "friend") = buildJsonObject {
+        put("user_id", from)
         put("recipient_id", "alice")
         put("state", "ACCEPTED")
         put("nonce", "nonce")
@@ -84,8 +116,8 @@ class DeletedCompanionSyncTest {
         put("deleted", false)
     }
 
-    private fun friendsPoolEntry() = buildJsonObject {
-        put("user_id", "friend")
+    private fun friendsPoolEntry(from: String = "friend") = buildJsonObject {
+        put("user_id", from)
         put("recipient_id", "alice")
         put("media_id", "tmdb:movie:603")
         put("media_type", "movie")

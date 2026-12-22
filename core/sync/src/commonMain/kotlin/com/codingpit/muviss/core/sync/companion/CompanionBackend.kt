@@ -38,6 +38,9 @@ interface CompanionBackend {
      * / [CompanionPoolEntryChange.userId]. The server's `with check
      * (auth.uid() = user_id)` refuses anything else, which is what stops a
      * client forging a row as somebody else.
+     *
+     * Fails with [CompanionRecipientGoneException] when a row is addressed to an account that does not exist. The
+     * server refuses the whole request for one such row, and does not say which; rows sent before it may have landed.
      */
     suspend fun push(changes: CompanionChangeSet): Result<Unit>
 
@@ -49,6 +52,12 @@ interface CompanionBackend {
      */
     suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<Unit>
 }
+
+/**
+ * A row in the push names a recipient the server has no account for: they deleted it, or the invite code was never
+ * anybody's (#1741). An account id is never reused, so the row can never be accepted.
+ */
+class CompanionRecipientGoneException(cause: Throwable? = null) : RuntimeException("A co-watch row is addressed to an account that does not exist", cause)
 
 /** The two co-watch tables, paged independently, each with its own cursor. */
 enum class CompanionTable(val wireName: String) {

@@ -550,7 +550,10 @@ resets the cursors and pulls from the beginning. Its timestamp is the reserved
 `syncCursor` row `_lastFullPullAt`. Co-watch's own cycle does the same for its two
 tables, under `_lastCompanionFullPullAt`, and drops the cached pool rows and link
 statements the server no longer returns: deleting an account removes its rows with no
-tombstone, so only a complete pull shows that a Companion is gone (#1438).
+tombstone, so only a complete pull shows that a Companion is gone (#1438). A row still
+waiting for that account is refused by the server's foreign key, with the whole request it
+is in. The rows then go again one recipient at a time, and the refused ones are marked
+sent, since nobody can receive them; the other Companions sync as usual (#1741).
 
 **What the Profile section shows.** The switch (only when the build has it, only
 usable when signed in and entitled), a per-platform description ("in the
