@@ -66,9 +66,8 @@ private fun injectScript(url: String, onLoad: () -> Unit): Unit = js(
  *
  * `event`/`breadcrumb` fields scrubbed below mirror `SentryBackend.scrubbed()`
  * (`SentryBackend.kt`) field-for-field — `message`, `exception[].value`,
- * `tags`, string-valued `contexts`, plus string-valued `extra`, which that
- * file's KDoc notes the Kotlin Multiplatform SDK's event type does not even
- * expose; this SDK's does, so it is covered too.
+ * `tags`, `contexts` and `extra`, at any depth. The `trace` context is skipped
+ * for the reason `CrashScrubber.scrubContexts` gives.
  *
  * The SDK records no requests by itself (#1668): fetch/XHR breadcrumbs are
  * switched off at the integration and refused again in `beforeBreadcrumb`,
@@ -92,10 +91,12 @@ private fun sentryInit(
 ): Unit = js(
     """(function () {
         function scrubText(v) { return (typeof v === "string") ? scrub(v) : v; }
-        function scrubStringValues(o) {
+        function scrubStringValues(o, skippedKey) {
             if (!o) return;
             Object.keys(o).forEach(function (k) {
+                if (k === skippedKey) return;
                 if (typeof o[k] === "string") o[k] = scrubText(o[k]);
+                else if (typeof o[k] === "object") scrubStringValues(o[k]);
             });
         }
         function isNetworkCrumb(b) { return isNetwork(b.type || "", b.category || ""); }
@@ -111,7 +112,7 @@ private fun sentryInit(
                 event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); });
             }
             scrubStringValues(event.tags);
-            scrubStringValues(event.contexts);
+            scrubStringValues(event.contexts, "trace");
             scrubStringValues(event.extra);
             return event;
         }

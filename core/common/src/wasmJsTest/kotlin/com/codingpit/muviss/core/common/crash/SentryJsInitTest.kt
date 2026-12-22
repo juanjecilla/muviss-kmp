@@ -51,6 +51,18 @@ class SentryJsInitTest {
 
         assertEquals("""{"message":"boom","breadcrumbs":[{"category":"navigation"}]}""", sent)
     }
+
+    @Test
+    fun an_event_is_scrubbed_at_any_depth_and_keeps_its_trace() {
+        val id = "0123456789abcdef0123456789abcdef"
+
+        val sent = eventSentFor("""{"contexts":{"a":{"b":["token=x"],"n":3,"z":null},"trace":{"trace_id":"$id"}},"extra":{"c":{"d":"$id"}}}""")
+
+        assertEquals(
+            """{"contexts":{"a":{"b":["token=[redacted]"],"n":3,"z":null},"trace":{"trace_id":"$id"}},"extra":{"c":{"d":"[redacted]"}}}""",
+            sent,
+        )
+    }
 }
 
 private fun installFakeSentry(): Unit = js(

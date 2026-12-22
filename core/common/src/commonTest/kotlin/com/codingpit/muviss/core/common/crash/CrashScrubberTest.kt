@@ -80,4 +80,18 @@ class CrashScrubberTest {
     fun null_stays_null() {
         assertEquals(null, CrashScrubber.scrubOrNull(null))
     }
+
+    @Test
+    fun text_inside_maps_and_lists_is_scrubbed_and_other_values_are_kept() {
+        val value = mapOf("a" to listOf("token=x", 3), "b" to mapOf("c" to "token=y", "d" to null))
+
+        assertEquals(mapOf("a" to listOf("token=[redacted]", 3), "b" to mapOf("c" to "token=[redacted]", "d" to null)), CrashScrubber.scrubValue(value))
+    }
+
+    @Test
+    fun the_trace_context_is_kept() {
+        val ids = mapOf("trace_id" to "0123456789abcdef0123456789abcdef")
+
+        assertEquals(mapOf("trace" to ids, "other" to mapOf("trace_id" to "[redacted]")), CrashScrubber.scrubContexts(mapOf("trace" to ids, "other" to ids)))
+    }
 }

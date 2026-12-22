@@ -1,0 +1,81 @@
+package com.codingpit.muviss.core.common.crash
+
+import cocoapods.Sentry.SentryException
+import cocoapods.Sentry.SentryMessage
+import io.sentry.kotlin.multiplatform.Sentry
+import io.sentry.kotlin.multiplatform.SentryEvent
+import io.sentry.kotlin.multiplatform.SentryOptions
+import io.sentry.kotlin.multiplatform.SentryPlatformOptions
+import kotlinx.cinterop.ExperimentalForeignApi
+import cocoapods.Sentry.SentryBreadcrumb as CocoaBreadcrumb
+import cocoapods.Sentry.SentryEvent as CocoaSentryEvent
+import io.sentry.kotlin.multiplatform.protocol.Breadcrumb as KmpBreadcrumb
+
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun startSentry(options: SentryOptions) = Sentry.initWithPlatformOptions { it.applyFrom(options) }
+
+/** Copies [options] onto the Cocoa SDK's own. */
+@OptIn(ExperimentalForeignApi::class)
+internal fun SentryPlatformOptions.applyFrom(options: SentryOptions) {
+    setDsn(options.dsn)
+    options.environment?.let(::setEnvironment)
+    setReleaseName(options.release)
+    setDist(options.dist)
+    setSendDefaultPii(options.sendDefaultPii)
+    setEnableAutoSessionTracking(options.enableAutoSessionTracking)
+    setEnableCaptureFailedRequests(options.enableCaptureFailedRequests)
+    setBeforeSend { event ->
+        event?.let { options.beforeSend?.invoke(SentryEvent(it))?.let(it::applyScrubbed) }
+    }
+    setBeforeBreadcrumb { breadcrumb ->
+        breadcrumb?.let { options.beforeBreadcrumb?.invoke(it.toKmp())?.let(it::applyScrubbed) }
+    }
+}
+
+/** Writes [scrubbed], made from this same event, onto it. */
+@OptIn(ExperimentalForeignApi::class)
+internal fun CocoaSentryEvent.applyScrubbed(scrubbed: SentryEvent): CocoaSentryEvent {
+    setMessage(
+        scrubbed.message?.let { clean ->
+            // `formatted` is read-only, so the message is rebuilt.
+            SentryMessage(clean.formatted.orEmpty()).apply {
+                setMessage(clean.message)
+                setParams(clean.params)
+            }
+        },
+    )
+    exceptions?.filterIsInstance<SentryException>()?.zip(scrubbed.exceptions) { exception, clean ->
+        exception.setValue(clean.value)
+        exception.mechanism?.let { mechanism ->
+            mechanism.setDesc(CrashScrubber.scrubOrNull(mechanism.desc))
+            mechanism.setData(mechanism.data?.let(::scrubMap))
+        }
+    }
+    setBreadcrumbs(
+        breadcrumbs?.filterIsInstance<CocoaBreadcrumb>()
+            ?.filterNot { isNetworkBreadcrumb(it.type, it.category) }
+            ?.zip(scrubbed.breadcrumbs) { breadcrumb, clean -> breadcrumb.applyScrubbed(clean) },
+    )
+    setTags(scrubbed.tags.toMap())
+    setContext(scrubbed.contexts.toMap())
+    setExtra(extra?.let(::scrubMap))
+    setRequest(null)
+    setUser(null)
+    return this
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun CocoaBreadcrumb.toKmp(): KmpBreadcrumb {
+    val copied = mutableMapOf<String, Any>()
+    data?.forEach { (key, value) -> if (key is String && value != null) copied[key] = value }
+    return KmpBreadcrumb(type = type, message = message, category = category, data = copied)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun CocoaBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): CocoaBreadcrumb {
+    setMessage(scrubbed.message)
+    setData(scrubbed.getData()?.toMap())
+    return this
+}
+
+private fun scrubMap(map: Map<Any?, *>): Map<Any?, *> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }

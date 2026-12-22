@@ -28,7 +28,7 @@ internal actual fun platformCrashBackend(): CrashBackend = SentryBackend
  */
 internal object SentryBackend : CrashBackend {
     override fun start(config: CrashReportingConfig, gate: CrashReportGate) {
-        Sentry.init { options -> options.configure(config, gate) }
+        startSentry(SentryOptions().apply { configure(config, gate) })
     }
 
     override fun capture(throwable: Throwable) {
@@ -46,8 +46,20 @@ internal object SentryBackend : CrashBackend {
 }
 
 /**
- * Every option this app sets, separate from `Sentry.init` so a test can read
- * them back off a real [SentryOptions] without starting the SDK.
+ * Starts the platform's SDK with what [configure] set. The platform's event is
+ * the one that is sent, and it has fields [SentryEvent] does not, so each actual
+ * runs [configure]'s `beforeSend` and writes the outcome onto that event itself.
+ *
+ * An option added to [configure] has to be added to the actuals too: the SDK's
+ * own mapping from [SentryOptions] does not run on this path. The actuals set
+ * the callbacks before the SDK starts, because it can send the report of an
+ * earlier run while starting.
+ */
+internal expect fun startSentry(options: SentryOptions)
+
+/**
+ * Every option this app sets, separate from the SDK's start so a test can read
+ * them back off a real [SentryOptions] without starting it.
  */
 internal fun SentryOptions.configure(config: CrashReportingConfig, gate: CrashReportGate) {
     dsn = config.dsn
@@ -85,17 +97,17 @@ private fun Breadcrumb.isNetwork(): Boolean = isNetworkBreadcrumb(type, category
  * Runs [CrashScrubber] over every free-text field an event carries — message,
  * exception values, tags, contexts and breadcrumbs.
  *
- * This SDK's [SentryEvent] does not expose `request` or `extra` at all (checked
- * against `sentry-kotlin-multiplatform` 0.27.0's generated JVM class: neither
- * field exists on `SentryEvent`/`SentryBaseEvent`), so there is nothing to scrub
- * there — #126 found the old doc comment claiming a wider reach than the code
- * had; this one is scoped to what the type actually carries. `exceptions[].type`
- * is the exception's class name, not free text, so it is left alone.
+ * This is the one mapping all three platforms share. Each platform's
+ * [startSentry] copies the result onto the event it sends, and handles there what
+ * [SentryEvent] has no field for (`request`, `extra`, an exception's mechanism).
+ * `exceptions[].type` is the exception's class name, not free text, so it is
+ * left alone.
  */
 internal fun SentryEvent.scrubbed(): SentryEvent {
     message?.let { m ->
         m.message = CrashScrubber.scrubOrNull(m.message)
         m.formatted = CrashScrubber.scrubOrNull(m.formatted)
+        m.params = m.params?.map(CrashScrubber::scrub)
     }
     // The SDK hands these over as mutable lists; edit them in place.
     exceptions.indices.forEach { i -> exceptions[i] = exceptions[i].copy(value = CrashScrubber.scrubOrNull(exceptions[i].value)) }
@@ -105,7 +117,7 @@ internal fun SentryEvent.scrubbed(): SentryEvent {
     // tags/contexts are exposed as immutable `Map`s with a setter, not a
     // mutable map to edit in place — reassign rather than mutate.
     tags = tags.mapValues { (_, value) -> CrashScrubber.scrub(value) }.toMutableMap()
-    contexts = contexts.mapValues { (_, value) -> if (value is String) CrashScrubber.scrub(value) else value }.toMutableMap()
+    contexts = CrashScrubber.scrubContexts(contexts)
     // `sendDefaultPii = false` is not enough for "no user identifier": the
     // Android SDK still stamps a per-install `user.id`, and the first real
     // event (2026-10-07) arrived with one. Drop the whole user.
@@ -115,6 +127,6 @@ internal fun SentryEvent.scrubbed(): SentryEvent {
 
 internal fun Breadcrumb.scrubbed(): Breadcrumb {
     message = CrashScrubber.scrubOrNull(message)
-    getData()?.toMap()?.forEach { (key, value) -> if (value is String) setData(key, CrashScrubber.scrub(value)) }
+    getData()?.toMap()?.forEach { (key, value) -> CrashScrubber.scrubValue(value)?.let { setData(key, it) } }
     return this
 }

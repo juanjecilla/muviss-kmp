@@ -1,0 +1,61 @@
+package com.codingpit.muviss.core.common.crash
+
+import io.sentry.kotlin.multiplatform.SentryEvent
+import io.sentry.kotlin.multiplatform.SentryOptions
+import io.sentry.Breadcrumb as JvmBreadcrumb
+import io.sentry.SentryEvent as JvmSentryEvent
+import io.sentry.SentryOptions as JvmSentryOptions
+import io.sentry.kotlin.multiplatform.protocol.Breadcrumb as KmpBreadcrumb
+
+/** Copies [options] onto the Java SDK's own, which Android's extend. */
+internal fun JvmSentryOptions.applyFrom(options: SentryOptions) {
+    dsn = options.dsn
+    environment = options.environment
+    release = options.release
+    dist = options.dist
+    @Suppress("DEPRECATION") // its replacement, `dataCollection`, defaults to what this flag says
+    isSendDefaultPii = options.sendDefaultPii
+    isEnableAutoSessionTracking = options.enableAutoSessionTracking
+    // Off in the Java SDK by default, on in the multiplatform one.
+    isAttachThreads = options.attachThreads
+    setBeforeSend { event, _ ->
+        options.beforeSend?.invoke(SentryEvent(event))?.let(event::applyScrubbed)
+    }
+    setBeforeBreadcrumb { breadcrumb, _ ->
+        options.beforeBreadcrumb?.invoke(breadcrumb.toKmp())?.let(breadcrumb::applyScrubbed)
+    }
+}
+
+/** Writes [scrubbed], made from this same event, onto it. */
+internal fun JvmSentryEvent.applyScrubbed(scrubbed: SentryEvent): JvmSentryEvent {
+    message?.let { m ->
+        m.message = scrubbed.message?.message
+        m.formatted = scrubbed.message?.formatted
+        m.params = scrubbed.message?.params
+    }
+    exceptions?.zip(scrubbed.exceptions) { exception, clean ->
+        exception.value = clean.value
+        exception.mechanism?.let { mechanism ->
+            mechanism.description = CrashScrubber.scrubOrNull(mechanism.description)
+            mechanism.data = mechanism.data?.let(::scrubMap)
+        }
+    }
+    breadcrumbs = breadcrumbs?.filterNot { isNetworkBreadcrumb(it.type, it.category) }
+        ?.zip(scrubbed.breadcrumbs) { breadcrumb, clean -> breadcrumb.applyScrubbed(clean) }
+    tags = scrubbed.tags
+    scrubbed.contexts.forEach { (name, value) -> contexts.set(name, value) }
+    extras = extras?.let(::scrubMap)
+    request = null
+    user = null
+    return this
+}
+
+private fun JvmBreadcrumb.toKmp(): KmpBreadcrumb = KmpBreadcrumb(type = type, message = message, category = category, data = data.toMutableMap())
+
+private fun JvmBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): JvmBreadcrumb {
+    message = scrubbed.message
+    scrubbed.getData()?.forEach { (key, value) -> setData(key, value) }
+    return this
+}
+
+private fun scrubMap(map: Map<String, Any?>): Map<String, Any?> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }

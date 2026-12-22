@@ -40,4 +40,20 @@ object CrashScrubber {
 
     /** For the SDK's nullable fields. */
     fun scrubOrNull(text: String?): String? = text?.let(::scrub)
+
+    /** [scrub] for a field that holds any value: text at any depth of maps and lists is scrubbed, the rest is kept as is. */
+    fun scrubValue(value: Any?): Any? = when (value) {
+        is String -> scrub(value)
+        is Map<*, *> -> value.mapValues { (_, nested) -> scrubValue(nested) }
+        is List<*> -> value.map(::scrubValue)
+        else -> value
+    }
+
+    /**
+     * [scrubValue] over an event's contexts, except [TRACE_CONTEXT]: the SDK fills that one itself, and its
+     * `trace_id` is 32 hex characters, which [scrub] would take for a key.
+     */
+    fun scrubContexts(contexts: Map<String, Any>): Map<String, Any> = contexts.mapValues { (name, value) -> if (name == TRACE_CONTEXT) value else scrubValue(value) ?: value }
+
+    private const val TRACE_CONTEXT = "trace"
 }
