@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.search.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.feature.search.domain.SearchRepository
@@ -39,6 +40,15 @@ class TmdbSearchRepository(
     override suspend fun details(id: MediaId): Result<MediaDetails> = runOnIo { registry.forId(id).details(id) }
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): Result<PagedResult<MediaSummary>> = runOnIo { registry.require(SourceId.TMDB).discover(type, page, genreId, excludedGenreIds, fresh) }
+
+    override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = runOnIo {
+        // The same filter Next Pick's "only my services" sends (DiscoverSource): provider ids need the region.
+        registry.require(SourceId.TMDB).discoverFiltered(
+            type,
+            page,
+            DiscoverFilters(excludedGenreIds = excludedGenreIds, watchProviderIds = services, watchRegion = locale.region),
+        )
+    }
 
     override suspend fun genres(type: MediaType, fresh: Boolean): Result<List<Genre>> = runOnIo { registry.require(SourceId.TMDB).genres(type, fresh) }
 

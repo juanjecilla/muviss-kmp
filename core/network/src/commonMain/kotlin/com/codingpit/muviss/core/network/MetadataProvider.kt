@@ -12,6 +12,7 @@ import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
+import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 
 /**
@@ -33,6 +34,17 @@ interface MetadataProvider {
     suspend fun trending(): List<MediaSummary>
 
     suspend fun details(id: MediaId): MediaDetails
+
+    /**
+     * The card for [id] (title, year, poster, overview, rating, genres) and nothing else: one request for
+     * the title, with no appended seasons, credits or external ids, so it costs the same for a show as for
+     * a film. [details] is the full page; this is what a stored snapshot needs to be brought up to date
+     * (EPIC 54's Lineup, #1137's due Snoozes).
+     *
+     * Only [MetadataError][com.codingpit.muviss.models.MetadataError] is thrown, as every other call on this
+     * interface does, so a caller can keep a stored copy on any failure without special-casing.
+     */
+    suspend fun summary(id: MediaId): MediaSummary
 
     /**
      * Popularity-sorted browse for [type], optionally narrowed to one of [genres]' ids. [excludedGenreIds]
@@ -60,6 +72,14 @@ interface MetadataProvider {
 
     /** Streaming/rent/buy availability for [id] in [region] (ISO 3166-1 alpha-2). */
     suspend fun watchProviders(id: MediaId, region: String): WatchProviders = WatchProviders()
+
+    /**
+     * The streaming services the source lists for [type] in [region] (ISO 3166-1 alpha-2), in the source's
+     * own order, most common first (#585). The Taste Profile editor offers these as its service choices, so
+     * they are the services a person can actually have, not a list typed in. Defaults to empty, which a caller
+     * reads as "no catalogue here" and answers with its own fixed list.
+     */
+    suspend fun watchProviderCatalog(type: MediaType, region: String): List<WatchProvider> = emptyList()
 
     /** Titles the source recommends alongside [id] (EPIC 16's "More like this"), paged. */
     suspend fun recommendations(id: MediaId, page: Int = 1, fresh: Boolean = false): PagedResult<MediaSummary> = PagedResult(emptyList(), page = page, totalPages = page)

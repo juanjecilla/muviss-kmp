@@ -5,6 +5,7 @@ import com.codingpit.muviss.feature.nextpick.api.PickCriteria
 import com.codingpit.muviss.feature.nextpick.domain.PickHistory
 import com.codingpit.muviss.feature.nextpick.domain.PickHistoryReader
 import com.codingpit.muviss.feature.nextpick.domain.PickQuestion
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
@@ -12,13 +13,8 @@ import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.flow.first
 
-/**
- * The TMDB provider ids of the person's streaming services in the Taste Profile (#663). Services are keyed
- * by provider id, so a non-numeric value is not a service and is skipped rather than guessed at.
- */
-internal suspend fun serviceIds(taste: TasteProfileApi): Set<Int> = taste.observe().first()
-    .filter { it.kind == TasteKind.SERVICE }
-    .mapNotNullTo(linkedSetOf()) { it.value.toIntOrNull() }
+/** The provider ids of the person's streaming services, as [TasteChoices.serviceIds] reads them. */
+internal suspend fun serviceIds(taste: TasteProfileApi): Set<Int> = TasteChoices.serviceIds(taste.observe().first())
 
 /**
  * The Taste Profile's liked genres as Muted Genre keys (#584). [TasteProfileApi.observe] already drops a
