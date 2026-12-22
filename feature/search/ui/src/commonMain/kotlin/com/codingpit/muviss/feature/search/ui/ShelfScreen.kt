@@ -75,15 +75,26 @@ internal fun TitleGridPage(
             IconButton(onClick = onBack) { Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.action_back)) }
             Text(state.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = MuvissSpacing.s).semantics { heading() })
         }
-        note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = MuvissSpacing.m)) }
         val error = state.error
+        // With titles, the note is the grid's first item, so it scrolls with them; without, it sits above the message.
+        val noteHeader: (@Composable () -> Unit)? = if (note == null) {
+            null
+        } else {
+            { NoteLine(note) }
+        }
+        if (state.items.isEmpty()) note?.let { NoteLine(it) }
         when {
-            state.items.isNotEmpty() -> ShelfGrid(state, onLoadMore, onRetry, onOpenDetail)
+            state.items.isNotEmpty() -> ShelfGrid(state, onLoadMore, onRetry, onOpenDetail, header = noteHeader)
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ErrorState(error, onRetry) }
             else -> EmptyState(MuvissIcons.SearchOff, empty.title, empty.body)
         }
     }
+}
+
+@Composable
+private fun NoteLine(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = MuvissSpacing.m))
 }
 
 @Composable
