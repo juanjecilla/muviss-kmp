@@ -96,6 +96,8 @@ internal class DefaultProgressApi(
 
     override fun catalogToken(mediaId: MediaId): CatalogToken = ticks.addingToLibrary.catalogToken(mediaId)
 
+    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken) = ticks.addingToLibrary.publishCatalog(mediaId, seasons, unavailableSeasons, token)
+
     override suspend fun <T> inTransaction(block: suspend () -> T): T = ticks.repository.inTransaction(block)
 
     override suspend fun tickEpisode(episodeId: EpisodeId, seen: Boolean, displayed: List<Season>) = ticks.tickEpisode(episodeId, seen, EpisodeOrdering.airedBy(displayed, ticks.clock.todayEpochDay()))

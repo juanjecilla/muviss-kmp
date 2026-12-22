@@ -1,15 +1,18 @@
 package com.codingpit.muviss.feature.triage.domain
 
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.crash.reportFailure
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.localTodayEpochDay
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.LibraryState
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.feature.progress.api.withStoredSeasons
 import com.codingpit.muviss.feature.triage.api.SkippedTitle
 import com.codingpit.muviss.feature.triage.api.SnoozedTitle
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
@@ -106,13 +109,16 @@ class RecordDecisionUseCase(
     suspend fun retry(decision: TriageDecision): Result<Unit> = apply(decision.mediaId)
 
     private suspend fun apply(mediaId: MediaId): Result<Unit> = runSuspendCatchingUnlessCancelled {
+        // Taken before the fetch, as a screen takes it before its details load: the catalog this verdict publishes is only
+        // as new as the catalog at this point (#1273, #1408).
+        val token = progressApi.catalogToken(mediaId)
         // The fetch runs outside the lock, so an Undo that arrives while it is pending is not held up by it. That Undo
         // restores the decision at once, and the critical section below sees the decision gone and writes nothing (#792).
         val details = detailsSource.fetch(mediaId).getOrThrow()
-        TriageTitleLocks.withTitle(mediaId) { writeVerdict(mediaId, details) }
+        TriageTitleLocks.withTitle(mediaId) { writeVerdict(mediaId, details, token) }
     }
 
-    private suspend fun writeVerdict(mediaId: MediaId, details: MediaDetails) {
+    private suspend fun writeVerdict(mediaId: MediaId, details: MediaDetails, token: CatalogToken) {
         // Read live, under the lock. Gone means an Undo took the decision back, and writing anything would put the title back.
         val stored = repository.observeDecision(mediaId).first() ?: return
         // The seen set is a Flow read, so it is taken before the transaction (accepted residual, #1184). Only episodes not
@@ -122,6 +128,9 @@ class RecordDecisionUseCase(
         // makes undo remove it.
         val seenBefore = progressApi.observeSeenEpisodes(mediaId).first()
         val specialsCounted = countSpecials.first()
+        // A season that answered 404 is counted by the library from the stored catalog, so the ticks are planned over it
+        // too: otherwise a caught-up show stays Watching (#1781). A store read, so it is taken before the transaction.
+        val known = progressApi.withStoredSeasons(details)
         val now = clock.nowEpochMs()
         // The add, the claim and the ticks are one transaction (#1076, #1154): a crash or a failure at any point leaves
         // none of them, so there is no entry without its claim and no claim without its ticks. The presence read is inside
@@ -137,7 +146,7 @@ class RecordDecisionUseCase(
             val legacyClaim = stored.createdEntry && stored.entryAddedAtEpochMs == null
             val claimed = absentBeforeAdd || (stored.createdEntry && !legacyClaim)
 
-            collectionApi.add(details)
+            collectionApi.add(known)
             // #902: the stamp belongs to the entry the claim is about. This verdict's add made a new entry, so that entry's
             // stamp is read; otherwise a retry keeps the stamp the claim recorded, never a replacement's (undo then sees a
             // different stamp and leaves the replacement alone). A claim without its stamp is the pre-stamp shape #1058
@@ -155,7 +164,7 @@ class RecordDecisionUseCase(
             // SKIP and LATER plan nothing; WATCHING ticks the first aired episode, so the show derives Watching; a movie's
             // Caught up ticks the film; a show's Caught up ticks every aired episode, specials included only when the
             // setting counts them (#948). Both sets are aired-only, so no unaired episode is ever ticked.
-            val planned = plannedTicks(details, stored.verdict, seenBefore, clock.todayEpochDay(), specialsCounted)
+            val planned = plannedTicks(known, stored.verdict, seenBefore, clock.todayEpochDay(), specialsCounted)
             // The viewings the ticks will carry are named now, so the claim holds the ids the ticks write (EpisodePlay.idOf).
             repository.record(
                 stored.copy(
@@ -168,6 +177,12 @@ class RecordDecisionUseCase(
             // carry the ids recorded above.
             if (planned.isNotEmpty()) progressApi.recordFirstPlays(planned, watchedAtEpochMs = now)
             repository.markResolved(mediaId, resolved = true)
+        }
+        // The catalog this verdict fetched is saved too, after the commit, as a tick's is (ADR 0037). Without it, a special
+        // the verdict counted is missing from the catalog the library's seen count reads, until Detail is opened (#1273).
+        // The verdict has committed by now, so a failed publish is reported and dropped rather than failing the verdict.
+        if (details.type == MediaType.TV && details.seasons.isNotEmpty()) {
+            runSuspendCatchingUnlessCancelled { progressApi.publishCatalog(mediaId, details.seasons, details.unavailableSeasons, token) }.reportFailure()
         }
     }
 
