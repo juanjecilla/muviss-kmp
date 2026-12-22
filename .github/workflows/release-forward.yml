@@ -57,13 +57,34 @@ jobs:
           AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
+          # Whether the head commit is the nightly's own sync merge (#1570): two parents, the first an ancestor-or-equal
+          # of the PR base, the second of main. This mirrors the parent rule in ReleaseMergeability#own_sync? and
+          # ReleaseMerge#verify_sync (parents are [release head, main], in that order), kept in step by
+          # forward_trigger_test.rb's parity test. Unlike verify_sync this does not recompute the tree; the approver
+          # does. Any uncertainty (an API error, a missing parent) answers no, and the commit is forwarded as a fix:
+          # a forward is a PR a person reviews, a skip silently drops a fix (#1577 review).
+          is_nightly_sync() {
+            local parents p1 p2 s1 s2
+            parents="$(gh api "repos/${REPO}/commits/${HEAD_SHA}" --jq '.parents[].sha' 2>/dev/null)" || return 1
+            [[ "$(printf '%s\n' "$parents" | grep -c .)" == 2 ]] || return 1
+            p1="$(printf '%s\n' "$parents" | sed -n 1p)"
+            p2="$(printf '%s\n' "$parents" | sed -n 2p)"
+            # compare base...head reports "ahead" when head holds base, so identical or ahead means ancestor-or-equal.
+            s1="$(gh api "repos/${REPO}/compare/${p1}...${BASE_SHA}" --jq .status 2>/dev/null)" || return 1
+            s2="$(gh api "repos/${REPO}/compare/${p2}...main" --jq .status 2>/dev/null)" || return 1
+            [[ "$s1" == identical || "$s1" == ahead ]] && [[ "$s2" == identical || "$s2" == ahead ]]
+          }
+
           if [[ "$HEAD_REF" == forward/* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "A forward PR from ${SLUG}[bot]; its original was already forwarded." >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "$HEAD_REF" == sync/main-into-release-* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
+          elif [[ "$HEAD_REF" == sync/main-into-release-* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]] && is_nightly_sync; then
             # The nightly sync (#c) carries main into a release line: a merge of main, not a fix, so forwarding it
             # would copy main's changes into the other lines again (#1570).
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -75,6 +96,9 @@ jobs:
             echo "$HEAD_REF into main: its fix was forwarded from its own merge." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            if [[ "$HEAD_REF" == sync/main-into-release-* ]]; then
+              echo "$HEAD_REF is not the nightly's own sync merge; it is forwarded as a fix, for a person to review." >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
       # The base branch's revision: the script that runs below comes from here,
