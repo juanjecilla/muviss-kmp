@@ -43,8 +43,9 @@ internal class ServerClockOffset(private val clock: AppClock) {
     /**
      * Null when the token or the session does not say, or when the device's clock now reads earlier than it did when
      * the token arrived: it was set back since, so the stamp says nothing about the clock in use. A clock set
-     * forward by more than the token's lifetime makes the token read as expired, which grants nothing anyway; a
-     * smaller change leaves the offset wrong by that much until the next header or renewal.
+     * forward by more than the token's lifetime makes the token read as expired, which grants nothing anyway. A
+     * smaller change, either way, leaves the offset wrong by that much until the next header or renewal: accepted, with
+     * what it costs, in docs/SYNC.md (#1687).
      */
     private fun offsetAtMint(session: SyncSession): Long? {
         val deviceExpiry = session.expiresAtEpochMs ?: return null
