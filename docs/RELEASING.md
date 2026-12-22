@@ -2885,6 +2885,7 @@ Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing
 `website/lineup.schema.json`, `docs/samples/lineup/` has an example of each source, and CI runs
 `scripts/lineup/validate.sh`. Run `scripts/lineup/validate.sh --live` before merging: it asks TMDB whether each id
 exists and each query fills a shelf, with your own credential (the PR checks have none).
+A few titles TMDB has deleted from a set file (5%, always at least one) only warn; the app skips them.
 
 **Publishing it.** After the merge, deploy from `main`:
 
