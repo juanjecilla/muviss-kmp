@@ -26,6 +26,8 @@ import com.codingpit.muviss.core.sync.SyncTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionRequest
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionVerdict
 import com.codingpit.muviss.feature.profile.domain.SyncAccountState
 import com.codingpit.muviss.feature.profile.domain.SyncFailureKind
 import com.codingpit.muviss.feature.profile.domain.SyncOutcomeSummary
@@ -77,7 +79,12 @@ class CoreSyncRepositoryAutomaticTest {
         override suspend fun syncGrantedUntil(accountId: String): Long? = Long.MAX_VALUE
         override suspend fun refreshSession() = error("not used")
         override suspend fun fetchEntitlement(accountId: String) = error("not used")
-        override suspend fun deleteAccount(accountId: String) = error("not used")
+        val deleted = mutableListOf<String>()
+        override suspend fun deleteAccount(accountId: String): Result<Unit> {
+            deleted += accountId
+            sessionState.value = null
+            return Result.success(Unit)
+        }
     }
 
     private class Rig(scope: TestScope, backgroundAvailable: Boolean = true) {
@@ -313,5 +320,48 @@ class CoreSyncRepositoryAutomaticTest {
         val outcome = rig.repository.resyncEverything()
 
         assertEquals(SyncOutcomeSummary.Success(syncedAtEpochMs = 1_000L), outcome)
+    }
+
+    // --- Delete account (#1412) -------------------------------------------
+
+    @Test
+    fun the_deletion_request_says_whose_library_this_is() = runTest {
+        val rig = Rig(this)
+        assertEquals(AccountDeletionRequest("user-1", "person@example.com", libraryWillBeErased = true), rig.repository.accountDeletionRequest(), "a library with no owner yet goes with the account")
+
+        rig.database.syncStateQueries.ensureRow()
+        rig.database.syncStateQueries.setOwner("user-1")
+        assertEquals(true, rig.repository.accountDeletionRequest()?.libraryWillBeErased)
+
+        rig.database.syncStateQueries.setOwner("someone-else")
+        assertEquals(false, rig.repository.accountDeletionRequest()?.libraryWillBeErased)
+
+        rig.backend.sessionState.value = null
+        assertNull(rig.repository.accountDeletionRequest())
+        assertTrue(rig.backend.deleted.isEmpty(), "asking deletes nothing")
+    }
+
+    @Test
+    fun deleting_an_account_whose_library_is_another_ones_keeps_it_and_says_so() = runTest {
+        val rig = Rig(this)
+        dirtyRow(rig.database)
+        rig.database.syncStateQueries.ensureRow()
+        rig.database.syncStateQueries.setOwner("someone-else")
+
+        val verdict = rig.repository.deleteAccount(assertNotNull(rig.repository.accountDeletionRequest()))
+
+        assertEquals(AccountDeletionVerdict.DeletedLibraryKept, verdict)
+        assertEquals(listOf("user-1"), rig.backend.deleted.toList())
+        assertEquals(1, rig.database.collectionEntryQueries.selectAll().awaitAsList().size)
+    }
+
+    @Test
+    fun an_account_that_signed_in_while_the_question_was_open_is_not_deleted() = runTest {
+        val rig = Rig(this)
+        val asked = assertNotNull(rig.repository.accountDeletionRequest())
+        rig.backend.sessionState.value = SyncSession(SyncBackendId.SUPABASE, "user-2", "person@example.com", "token", null, null)
+
+        assertEquals(AccountDeletionVerdict.AccountChanged, rig.repository.deleteAccount(asked))
+        assertTrue(rig.backend.deleted.isEmpty())
     }
 }

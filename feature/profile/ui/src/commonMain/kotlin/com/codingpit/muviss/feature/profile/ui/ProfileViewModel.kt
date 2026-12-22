@@ -8,6 +8,8 @@ import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionRequest
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionVerdict
 import com.codingpit.muviss.feature.profile.domain.AutomaticSyncMode
 import com.codingpit.muviss.feature.profile.domain.LastSynced
 import com.codingpit.muviss.feature.profile.domain.LocalProfile
@@ -74,6 +76,12 @@ data class SyncUiState(
      * exactly where they were. See [choosingAccountLibrary].
      */
     val accountChoiceDeferred: Boolean = false,
+    /** Set while the "Delete account?" dialog is open: the account asked about, and what happens to this device's library. */
+    val confirmingAccountDeletion: AccountDeletionRequest? = null,
+    /** The deletion is running. Apart from [syncing] so that the sync button does not say it is syncing. */
+    val deletingAccount: Boolean = false,
+    /** How the deletion ended, in a dialog until it is closed: it is said once, about something that cannot be undone. */
+    val accountDeletionResult: AccountDeletionVerdict? = null,
     /** One-shot: a message to surface in a snackbar (sent-code confirmation, sign-in success, sync outcome, or an error). Cleared by [ProfileViewModel.syncMessageShown]. */
     val message: UiText? = null,
 )
@@ -85,6 +93,9 @@ data class SyncUiState(
  */
 val SyncUiState.automaticSyncEnabled: Boolean get() = automaticSyncAvailable && account is SyncAccountState.SignedIn
 
+/** Something is running that the section's buttons must wait for. */
+val SyncUiState.busy: Boolean get() = syncing || deletingAccount
+
 /**
  * The blocking "which library should this device keep?" dialog is up: the
  * signed-in account is not the one this device's library belongs to, and the
@@ -94,7 +105,7 @@ val SyncUiState.automaticSyncEnabled: Boolean get() = automaticSyncAvailable && 
  * sign-in, or this screen's "Sync now".
  */
 val SyncUiState.choosingAccountLibrary: Boolean
-    get() = account is SyncAccountState.SignedIn && status.accountChanged && !accountChoiceDeferred && !syncing
+    get() = account is SyncAccountState.SignedIn && status.accountChanged && !accountChoiceDeferred && !busy
 
 /** The one line worth saying under the "Synced 3m ago" label, if any. */
 val SyncUiState.statusDetail: SyncStatusDetail? get() = syncStatusDetail(status)
@@ -167,6 +178,8 @@ class ProfileViewModel(
                             automaticSyncMode = syncActions.automaticSyncMode,
                             // Once resolved, a later mismatch asks again.
                             accountChoiceDeferred = it.sync.accountChoiceDeferred && status.accountChanged,
+                            // The question was about an account that is no longer the one on screen.
+                            confirmingAccountDeletion = it.sync.confirmingAccountDeletion?.takeIf { request -> account.isSignedInAs(request.email) },
                         ),
                     )
                 }
@@ -312,6 +325,43 @@ class ProfileViewModel(
             val message = messageFor(syncActions.resolveAccountChange(choice), success = success)
             _state.update { it.copy(sync = it.sync.copy(syncing = false, message = message ?: it.sync.message)) }
         }
+    }
+
+    /** Asks before anything happens: the dialog has to say which library goes, and that is only known now. */
+    fun onDeleteAccountRequested() {
+        if (_state.value.sync.busy) return
+        viewModelScope.launchReporting {
+            val request = syncActions.accountDeletionRequest()
+            _state.update { it.copy(sync = it.sync.copy(confirmingAccountDeletion = request)) }
+        }
+    }
+
+    fun onDeleteAccountDismissed() {
+        _state.update { it.copy(sync = it.sync.copy(confirmingAccountDeletion = null)) }
+    }
+
+    fun onDeleteAccountConfirmed() {
+        // Null once confirmed or dismissed, so a second tap on a closing dialog deletes nothing.
+        val confirmed = _state.value.sync.confirmingAccountDeletion ?: return
+        _state.update { it.copy(sync = it.sync.copy(confirmingAccountDeletion = null, deletingAccount = true)) }
+        viewModelScope.launchReporting {
+            try {
+                val verdict = syncActions.deleteAccount(confirmed)
+                _state.update { it.copy(sync = it.sync.copy(accountDeletionResult = verdict)) }
+            } finally {
+                _state.update { it.copy(sync = it.sync.copy(deletingAccount = false)) }
+            }
+        }
+    }
+
+    fun onAccountDeletionResultClosed() {
+        _state.update { it.copy(sync = it.sync.copy(accountDeletionResult = null)) }
+    }
+
+    private fun SyncAccountState.isSignedInAs(email: String?): Boolean = when (this) {
+        is SyncAccountState.SignedIn -> this.email == email
+        is SyncAccountState.Locked -> this.email == email
+        SyncAccountState.Unavailable, SyncAccountState.SignedOut, SyncAccountState.SessionExpired -> false
     }
 
     fun syncMessageShown() {

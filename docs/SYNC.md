@@ -750,11 +750,16 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   library, the sync cursors and the `syncState` row, so the next sign-in is a
   first sync with nothing to ask about. The person must be told before this
   runs, and the confirmation must say whether the library on this device is
-  theirs (erased) or another account's (kept). The wording lives in
-  `feature/profile/ui`'s `AccountDeletionCopy.kt` (the outcome as
-  `AccountDeletionVerdict`, mapped in `feature/profile/data`), but no screen calls
-  `deleteAccount()` yet, so nothing shows it: the entry point and the flow are
-  the open part of #1412.
+  theirs (erased) or another account's (kept). Profile's sync section has the
+  entry, "Delete account", for any signed-in account, one without a
+  subscription (`Locked`) included (#1412). The dialog names the account and
+  says which of the two happens to the library, and a second dialog says how it
+  ended. The wording is in `feature/profile/ui`'s `AccountDeletionCopy.kt` (the
+  outcome as `AccountDeletionVerdict`, mapped in `feature/profile/data`). The
+  confirmation is for the account it named: `AccountDeletionRequest` carries its
+  id to `deleteAccount(confirmedAccountId)`, so if another one signs in while
+  the dialog is open, nothing is deleted. The call is not cancellable, so
+  leaving Profile while the request is out does not leave the library behind.
   Before the request goes out, a library that never synced is adopted by the
   account that asked (owner recorded, every row marked for upload: what its
   first sync would do), so the library has an owner on disk whatever happens

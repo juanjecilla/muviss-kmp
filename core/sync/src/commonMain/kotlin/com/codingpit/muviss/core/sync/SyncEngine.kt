@@ -467,7 +467,9 @@ class SyncEngine(
      *
      * The deletion is bound to the account signed in when this is called: if
      * another one has signed in by the time it runs, nothing is deleted and the
-     * answer is [AccountDeletionOutcome.AccountChanged].
+     * answer is [AccountDeletionOutcome.AccountChanged]. A person confirms some
+     * time after they were asked, so a caller that asked passes the account it
+     * asked about as [confirmedAccountId], and any other one is not deleted.
      *
      * Before the request goes out, a library that never synced is adopted by
      * the account that asked, as its first sync would adopt it, so the library
@@ -484,10 +486,11 @@ class SyncEngine(
      * gets [SyncOutcome.AccountChanged] and chooses, instead of adopting the
      * leftover library and uploading it unasked.
      */
-    suspend fun deleteAccount(): AccountDeletionOutcome {
+    suspend fun deleteAccount(confirmedAccountId: String? = null): AccountDeletionOutcome {
         // Bound on the caller's side, before the dispatch and the wait: the person confirmed deleting
         // *this* account, and another one can sign in while the body waits to run or a sync holds the lock.
         val requestedBy = backend.session.first()?.userId ?: return AccountDeletionOutcome.NotSignedIn
+        if (confirmedAccountId != null && confirmedAccountId != requestedBy) return AccountDeletionOutcome.AccountChanged
         return withContext(dispatchers.io) {
             syncMutex.withLock {
                 withContext(deletionHoldsLock) { deleteAccountLocked(requestedBy) }

@@ -39,6 +39,10 @@ class SyncActions(
 
     suspend fun resolveAccountChange(choice: AccountChangeChoice): SyncOutcomeSummary = repository.resolveAccountChange(choice)
 
+    suspend fun accountDeletionRequest(): AccountDeletionRequest? = repository.accountDeletionRequest()
+
+    suspend fun deleteAccount(confirmed: AccountDeletionRequest): AccountDeletionVerdict = repository.deleteAccount(confirmed)
+
     fun observeAccount(): Flow<SyncAccountState> = observeAccount.invoke()
 
     fun observeLastSyncedAt(): Flow<Long?> = observeLastSyncedAt.invoke()

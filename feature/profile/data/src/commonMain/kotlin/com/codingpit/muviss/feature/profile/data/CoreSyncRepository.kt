@@ -15,6 +15,8 @@ import com.codingpit.muviss.core.sync.SyncOutcome
 import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.belongsToAnotherAccountThan
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionRequest
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionVerdict
 import com.codingpit.muviss.feature.profile.domain.AutomaticSyncMode
 import com.codingpit.muviss.feature.profile.domain.SignInFailure
 import com.codingpit.muviss.feature.profile.domain.SyncAccountState
@@ -24,12 +26,15 @@ import com.codingpit.muviss.feature.profile.domain.SyncProvider
 import com.codingpit.muviss.feature.profile.domain.SyncRepository
 import com.codingpit.muviss.feature.profile.domain.SyncStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /**
  * [SyncRepository] over `:core:sync`'s [SyncBackend]/[SyncEngine] — this is
@@ -156,6 +161,24 @@ class CoreSyncRepository(
     override suspend fun resyncEverything(): SyncOutcomeSummary = if (isAvailable) summarise(engine.resyncEverything()) else SyncOutcomeSummary.Unavailable
 
     override suspend fun resolveAccountChange(choice: AccountChangeChoice): SyncOutcomeSummary = if (isAvailable) summarise(engine.resolveAccountChange(choice.toEngine())) else SyncOutcomeSummary.Unavailable
+
+    /** A library with no owner yet counts as this account's: the engine adopts it before it asks the server (ADR 0019). */
+    override suspend fun accountDeletionRequest(): AccountDeletionRequest? {
+        val session = if (isAvailable) backend.session.first() else null
+        return session?.let {
+            AccountDeletionRequest(
+                accountId = it.userId,
+                email = it.email,
+                libraryWillBeErased = !engine.observeStatus().first().belongsToAnotherAccountThan(it),
+            )
+        }
+    }
+
+    // Not cancellable: leaving the screen while the request is out must not leave an account the server deleted with
+    // its library still here, which is what a cancelled request that did arrive would do.
+    override suspend fun deleteAccount(confirmed: AccountDeletionRequest): AccountDeletionVerdict = withContext(NonCancellable) {
+        engine.deleteAccount(confirmedAccountId = confirmed.accountId).toVerdict()
+    }
 
     private fun AccountChangeChoice.toEngine(): AccountChangeResolution = when (this) {
         AccountChangeChoice.ReplaceWithAccountLibrary -> AccountChangeResolution.DiscardLocalData

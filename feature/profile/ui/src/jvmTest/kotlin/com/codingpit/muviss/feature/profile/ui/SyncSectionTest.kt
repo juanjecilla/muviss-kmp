@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.GoldenSurface
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionRequest
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionVerdict
 import com.codingpit.muviss.feature.profile.domain.AutomaticSyncMode
 import com.codingpit.muviss.feature.profile.domain.LastSynced
 import com.codingpit.muviss.feature.profile.domain.SyncAccountState
@@ -425,5 +428,74 @@ class SyncSectionTest {
         waitForIdle()
 
         onNodeWithTag(SYNC_RESYNC_TAG).assertDoesNotExist()
+    }
+
+    // --- Delete account (#1412) -----------------------------------------------
+
+    @Test
+    fun delete_account_is_offered_to_every_signed_in_account_paying_or_not() = runComposeUiTest {
+        var state by mutableStateOf(signedInState())
+        setContent { SyncSectionUnderTest(state) }
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_ACCOUNT_TAG).assertIsDisplayed().assertIsEnabled()
+
+        state = SyncUiState(account = SyncAccountState.Locked(email = null))
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_ACCOUNT_TAG).assertIsDisplayed().assertIsEnabled()
+
+        state = SyncUiState(account = SyncAccountState.Locked(email = null), deletingAccount = true)
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_ACCOUNT_TAG).assertIsNotEnabled()
+        onNodeWithTag(SYNC_SIGN_OUT_TAG).assertIsNotEnabled()
+
+        listOf(SyncAccountState.SignedOut, SyncAccountState.SessionExpired).forEach {
+            state = SyncUiState(account = it)
+            waitForIdle()
+            onNodeWithTag(SYNC_DELETE_ACCOUNT_TAG).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun the_deletion_question_says_whether_this_devices_library_is_erased_or_kept() = runComposeUiTest {
+        var request by mutableStateOf(AccountDeletionRequest("alice", "person@example.com", libraryWillBeErased = true))
+        val calls = mutableListOf<String>()
+        setContent {
+            SyncSectionUnderTest(
+                signedInState().copy(confirmingAccountDeletion = request),
+                SyncSectionActions(onDeleteAccountConfirmed = { calls += "confirmed" }, onDeleteAccountDismissed = { calls += "dismissed" }),
+            )
+        }
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_DIALOG_TAG).assertIsDisplayed()
+        onNodeWithTag(SYNC_DELETE_CONSEQUENCES_TAG).assertTextContains("This device's library is erased", substring = true)
+
+        request = request.copy(libraryWillBeErased = false)
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_CONSEQUENCES_TAG).assertTextContains("belongs to another account, so it stays", substring = true)
+
+        onNodeWithTag(SYNC_DELETE_CANCEL_TAG).performClick()
+        onNodeWithTag(SYNC_DELETE_CONFIRM_TAG).performClick()
+        assertEquals(listOf("dismissed", "confirmed"), calls)
+    }
+
+    @Test
+    fun the_result_says_the_library_was_kept_and_shows_once_nobody_is_signed_in() = runComposeUiTest {
+        var closed = false
+        var account: SyncAccountState by mutableStateOf(SyncAccountState.SignedOut)
+        setContent {
+            SyncSectionUnderTest(
+                SyncUiState(account = account, accountDeletionResult = AccountDeletionVerdict.DeletedLibraryKept),
+                SyncSectionActions(onAccountDeletionResultClosed = { closed = true }),
+            )
+        }
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_RESULT_TAG).assertTextContains("belongs to another account, so it was kept", substring = true)
+
+        // The remote switch can go off at any time, and it hides the section. Not this.
+        account = SyncAccountState.Unavailable
+        waitForIdle()
+        onNodeWithTag(SYNC_DELETE_RESULT_TAG).assertIsDisplayed()
+        onNodeWithTag(SYNC_DELETE_RESULT_CLOSE_TAG).performClick()
+        assertEquals(true, closed)
     }
 }

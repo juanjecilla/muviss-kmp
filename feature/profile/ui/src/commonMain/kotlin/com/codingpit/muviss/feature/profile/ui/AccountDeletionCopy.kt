@@ -11,11 +11,13 @@ import com.codingpit.muviss.feature.profile.ui.generated.resources.account_delet
 import com.codingpit.muviss.feature.profile.ui.generated.resources.account_deletion_failed
 import com.codingpit.muviss.feature.profile.ui.generated.resources.account_deletion_library_not_erased
 import com.codingpit.muviss.feature.profile.ui.generated.resources.account_deletion_not_signed_in
+import com.codingpit.muviss.feature.profile.ui.generated.resources.account_deletion_title_deleted
+import com.codingpit.muviss.feature.profile.ui.generated.resources.account_deletion_title_not_deleted
 
 /*
  * The account-deletion wording (#1412). The confirmation says whether this device's library is erased with the
  * account or kept because it belongs to another one, and the result says the same for the outcome. Only the
- * copy lives here; when the confirmation and result are shown is the calling screen's (see docs/SYNC.md).
+ * copy lives here; [SyncSection] shows it (see docs/SYNC.md).
  */
 
 /** The confirmation's last sentence: what happens to this device's library. Names the library, never the account. */
@@ -31,5 +33,13 @@ internal fun AccountDeletionVerdict.toUiText(): UiText = UiText.Resource(
         AccountDeletionVerdict.Failed -> Res.string.account_deletion_failed
         AccountDeletionVerdict.NotSignedIn -> Res.string.account_deletion_not_signed_in
         AccountDeletionVerdict.AccountChanged -> Res.string.account_deletion_account_changed
+    },
+)
+
+/** The result's heading: whether there is still an account, which is the first thing to know. */
+internal fun AccountDeletionVerdict.titleText(): UiText = UiText.Resource(
+    when (this) {
+        AccountDeletionVerdict.Deleted, AccountDeletionVerdict.DeletedLibraryKept, AccountDeletionVerdict.DeletedLibraryNotErased -> Res.string.account_deletion_title_deleted
+        AccountDeletionVerdict.Failed, AccountDeletionVerdict.NotSignedIn, AccountDeletionVerdict.AccountChanged -> Res.string.account_deletion_title_not_deleted
     },
 )

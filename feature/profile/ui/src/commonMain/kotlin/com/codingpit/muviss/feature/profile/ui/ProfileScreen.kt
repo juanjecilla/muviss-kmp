@@ -196,6 +196,10 @@ fun ProfileScreen(viewModel: ProfileViewModel, onOpenRewatch: () -> Unit, onOpen
                     onAccountChoiceMade = viewModel::onAccountChoiceMade,
                     onAccountChoiceDeferred = viewModel::onAccountChoiceDeferred,
                     onAccountChoiceRequested = viewModel::onAccountChoiceRequested,
+                    onDeleteAccountRequested = viewModel::onDeleteAccountRequested,
+                    onDeleteAccountConfirmed = viewModel::onDeleteAccountConfirmed,
+                    onDeleteAccountDismissed = viewModel::onDeleteAccountDismissed,
+                    onAccountDeletionResultClosed = viewModel::onAccountDeletionResultClosed,
                 ),
             )
             HorizontalDivider()
