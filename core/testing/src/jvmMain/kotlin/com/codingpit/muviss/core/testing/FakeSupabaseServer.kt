@@ -5,6 +5,7 @@ import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
@@ -31,6 +32,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Base64
+import java.util.Locale
 
 /**
  * A stand-in for a Supabase project, at the HTTP boundary.
@@ -169,7 +171,7 @@ class FakeSupabaseServer(
     var onRequest: (suspend (Request) -> Unit)? = null
 
     /** The mock engine to build an `HttpClient` over. */
-    val engine: MockEngine = MockEngine { request -> handle(request) }
+    val engine: MockEngine = MockEngine { request -> handle(request).withServerDate() }
 
     /** Every request received so far, oldest first. */
     val requests: List<Request> get() = synchronized(lock) { recorded.toList() }
@@ -296,6 +298,22 @@ class FakeSupabaseServer(
 
     private fun MockRequestHandleScope.json(body: String, status: HttpStatusCode = HttpStatusCode.OK): HttpResponseData = respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
 
+    /**
+     * Every answer carries the server's clock in its `Date` header, as Supabase's do (#1236): a client that reads it
+     * learns the server's time, which can run ahead of the device's.
+     */
+    private fun HttpResponseData.withServerDate(): HttpResponseData = HttpResponseData(
+        statusCode = statusCode,
+        requestTime = requestTime,
+        headers = Headers.build {
+            appendAll(headers)
+            set(HttpHeaders.Date, SERVER_DATE_FORMAT.format(Instant.ofEpochMilli(serverClock())))
+        },
+        version = version,
+        body = body,
+        callContext = callContext,
+    )
+
     private suspend fun HttpRequestData.toRecorded(): Request = Request(
         method = method.value,
         path = url.encodedPath,
@@ -365,8 +383,10 @@ class FakeSupabaseServer(
      */
     private fun MockRequestHandleScope.deleteAccount(request: Request): HttpResponseData {
         if (request.method != "POST") return json("""{"error":"method not allowed"}""", HttpStatusCode.MethodNotAllowed)
-        val userId = bearerOf(request)?.let { accessTokens[it] }?.takeUnless { it in deletedUsers }
+        val userId = bearerOf(request)?.let { accessTokens[it] }
             ?: return json("""{"error":"invalid session"}""", HttpStatusCode.Unauthorized)
+        // A live token whose user is already gone: an earlier call deleted it (#1242). 410, not 401, so the client erases.
+        if (userId in deletedUsers) return json("""{"error":"account already deleted"}""", HttpStatusCode.Gone)
         deletedUsers += userId
         entitlements.remove(userId)
         stores.values.forEach { table -> table.keys.removeAll { it.startsWith("$userId|") } }
@@ -601,6 +621,9 @@ class FakeSupabaseServer(
 
         private const val ENTITLEMENT = "entitlement"
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
+
+        /** RFC 9110 IMF-fixdate, the form of the `Date` header. */
+        private val SERVER_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC)
         private const val UPDATED_AT = "updated_at_epoch_ms"
         private const val SERVER_SEQ = "server_seq"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
