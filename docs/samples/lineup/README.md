@@ -38,7 +38,9 @@ always on.
   `YYYY-MM-DD` otherwise.
 - `source.filters`: named after `DiscoverFilters` (`genreIds`, `originalLanguage`,
   `releasedOnOrAfter`, `releasedOnOrBefore` as `YYYY-MM-DD`, `watchProviderIds`,
-  `minVoteCount`), plus `keywordIds`. `sort` is `popularity`, `rating` or
+  `minVoteCount`), plus `keywordIds`, `companyIds` (production companies)
+  and `networkIds` (`tv` only). A shelf of one company or network, with nothing
+  but `sort` and `minVoteCount` beside it, opens its studio page. `sort` is `popularity`, `rating` or
   `newest_first`. `watchRegion` is not in the file: the app uses the person's.
 - `setRef`: path relative to the Lineup file.
 - A set is `{schemaVersion, items: [{mediaType, tmdbId, spine?}]}`.

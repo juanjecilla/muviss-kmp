@@ -51,11 +51,16 @@ class LineupValidator
     when "chart"
       wrong = source["mediaType"] == "movie" ? TV_ONLY : MOVIE_ONLY
       wrong.include?(source["chart"]) ? ["TMDB has no #{source['chart']} chart for #{source['mediaType']}"] : []
-    when "discover"
-      source["filters"].values_at("releasedOnOrAfter", "releasedOnOrBefore").compact
-        .reject { |date| LineupWindow.parse(date, false) }.map { |date| "#{date.inspect} is not a real date" }
+    when "discover" then discover_errors(source)
     else []
     end
+  end
+
+  def discover_errors(source)
+    dates = source["filters"].values_at("releasedOnOrAfter", "releasedOnOrBefore").compact
+      .reject { |date| LineupWindow.parse(date, false) }.map { |date| "#{date.inspect} is not a real date" }
+    # The app skips such a shelf: TMDB ignores a film's network and would answer with any film.
+    dates + (source["filters"].key?("networkIds") && source["mediaType"] != "tv" ? ["only tv has networkIds"] : [])
   end
 
   def titles_errors(source, file)

@@ -80,6 +80,14 @@ class LineupValidatorTest < Minitest::Test
     assert_match(/unknown field "keywords"/, errors_for(shelf({ "kind" => "discover", "mediaType" => "movie", "filters" => { "keywords" => [1] } })).first)
   end
 
+  def test_a_network_is_a_tv_filter_only
+    discover = ->(type, filters) { errors_for(shelf({ "kind" => "discover", "mediaType" => type, "filters" => filters })) }
+    assert_equal [], discover.call("tv", { "networkIds" => [49] })
+    assert_equal [], discover.call("movie", { "companyIds" => [3] })
+    assert_equal ["a-shelf: only tv has networkIds"], discover.call("movie", { "networkIds" => [49] })
+    refute_empty discover.call("movie", { "companyIds" => [] })
+  end
+
   def test_titles_come_from_items_or_a_set_never_both
     both = { "kind" => "titles", "items" => films(1..6), "setRef" => "sets/x.json" }
     assert_match(/either items or setRef/, errors_for(shelf(both)).first)
@@ -164,6 +172,25 @@ class LineupLiveCheckTest < Minitest::Test
     end
     assert_equal ["a: discover/movie returns 2 titles, too few for a shelf"], found
     assert_equal({ "sort_by" => "vote_average.desc", "with_keywords" => "7" }, seen)
+  end
+end
+
+class LineupLiveStudioTest < Minitest::Test
+  def test_a_studio_shelf_is_asked_for_by_name_and_by_query
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, "v1.json")
+      source = { "kind" => "discover", "mediaType" => "tv", "filters" => { "companyIds" => [3, 4], "networkIds" => [49] } }
+      File.write(file, JSON.generate("shelves" => [{ "id" => "a", "source" => source }]))
+      asked = {}
+      found = LineupLiveCheck.new(get: lambda do |path, query|
+        asked[path] = query
+        { "results" => [1, 2, 3, 4, 5, 6] } unless path == "network/49"
+      end).errors(file)
+
+      assert_equal ["a: TMDB has no network/49"], found
+      assert_equal %w[company/3 company/4 network/49 discover/tv], asked.keys
+      assert_equal ["3|4", "49"], asked["discover/tv"].values_at("with_companies", "with_networks")
+    end
   end
 end
 
