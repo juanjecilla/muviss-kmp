@@ -561,7 +561,9 @@ beta, without the listing, when beta already carries a build of the same version
 record and the pre-release name the track it reached. What stays open is a beta
 promotion that Play takes between that read and the upload, a few seconds to minutes
 apart; the production gate still holds then, because beta does not carry the newest
-candidate. Rerunning all jobs of that Release candidate run moves it to beta.
+candidate. To move it, dispatch `play-promote.yml` with `action=upload`, `track=beta` and the
+RC tag: it takes the AAB from the pre-release. Do not rerun the whole candidate run, which
+rebuilds the AAB and replaces the one on the pre-release that Play already has.
 
 The Sunday beta step reads the record: a candidate recorded on beta is already
 where that step puts it, so the step is a no-op and the beta week starts then.
