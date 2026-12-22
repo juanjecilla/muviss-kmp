@@ -11,5 +11,6 @@ package com.codingpit.muviss.core.sync.supabase
  * of it would be a second thing to get wrong.
  */
 internal interface SupabaseTokenSource {
-    suspend fun <T> withAccessToken(block: suspend (String) -> T): T
+    /** A token for [accountId] only: fails with [com.codingpit.muviss.core.sync.SyncAccountChangedException] when another account is stored (#1313, #1415). */
+    suspend fun <T> withAccessTokenOf(accountId: String, block: suspend (String) -> T): T
 }

@@ -164,7 +164,7 @@ internal class SupabaseSyncBackend(
 
     /**
      * Parents before children, and at most [PUSH_CHUNK_ROWS] rows per request.
-     * Each request refreshes and retries on its own (see [withAccessToken]) —
+     * Each request refreshes and retries on its own (see [withAccessTokenOf]) —
      * retrying the whole push after a 401 on chunk seven would re-send the six
      * that already landed.
      */
@@ -217,9 +217,9 @@ internal class SupabaseSyncBackend(
      * The token's `sync_until` claim (ADR 0019), on this device's clock: the server's clock decides the grant, so the claim
      * is read through [serverClock] (#1236). See [syncUntilClaimEpochMs] for why reading it unverified is enough.
      */
-    override suspend fun syncGrantedUntil(): Long? {
+    override suspend fun syncGrantedUntil(accountId: String): Long? {
         ensureRestored()
-        val current = sessionState.value ?: return null
+        val current = sessionState.value?.takeIf { it.userId == accountId } ?: return null
         // A token past its expiry grants nothing, whatever its claim: the server rejects it before
         // reading the claim, and its renewal may carry none. Only actual expiry counts here, not the
         // renewal leeway: a token close to expiry is still honoured (the check after a pull relies on
@@ -237,8 +237,8 @@ internal class SupabaseSyncBackend(
         renewSession(replacing = current.accessToken)
     }
 
-    override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = runCatching {
-        val row = withAccessToken { token -> postgrest.selectEntitlement(token) } ?: return@runCatching null
+    override suspend fun fetchEntitlement(accountId: String): Result<ServerEntitlement?> = runCatching {
+        val row = withAccessTokenOf(accountId) { token -> postgrest.selectEntitlement(token) } ?: return@runCatching null
         val expiresAt = row.expiresAt?.let { raw -> parseInstantEpochMs(raw) ?: error("entitlement.expires_at is not an ISO-8601 instant") }
         ServerEntitlement(active = row.active, expiresAtEpochMs = expiresAt)
     }
@@ -334,7 +334,7 @@ internal class SupabaseSyncBackend(
     }
 
     /**
-     * Runs [block] with a live access token, refreshing first if the stored
+     * Runs [block] with a live access token **for [accountId]** (#1313, #1415), refreshing first if the stored
      * one is about to expire and once more if the server rejects it anyway.
      *
      * Both halves are needed. The proactive half is what keeps day-to-day
@@ -344,26 +344,13 @@ internal class SupabaseSyncBackend(
      * is safe because every caller is idempotent: PostgREST upserts
      * `merge-duplicates`, a pull is a read, and a second `delete-account` for a
      * user the first one already deleted is a 401 rather than a second delete.
-     */
-    override suspend fun <T> withAccessToken(block: suspend (String) -> T): T {
-        val token = requireAccessToken()
-        return try {
-            block(token)
-        } catch (e: SupabaseHttpException) {
-            if (e.status != HTTP_UNAUTHORIZED) throw e
-            block(renewSession(replacing = token).accessToken)
-        }
-    }
-
-    /**
-     * [withAccessToken] for a request that belongs to [accountId] (#1313). A
-     * cycle reaches the backend through here with the account it started for,
-     * so a sign-in in the meantime leaves the rest of that cycle unsent rather
+     *
+     * A sign-in in the meantime leaves the rest of that cycle unsent rather
      * than signed with the new account's token. Both the stored session and any
      * renewal are checked against [accountId]; a renewal is never used for a
      * different one.
      */
-    private suspend fun <T> withAccessTokenOf(accountId: String, block: suspend (String) -> T): T {
+    override suspend fun <T> withAccessTokenOf(accountId: String, block: suspend (String) -> T): T {
         val token = requireAccessTokenOf(accountId)
         return try {
             block(token)

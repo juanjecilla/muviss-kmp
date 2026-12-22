@@ -89,7 +89,7 @@ internal class CompanionSyncer(
     }
 
     private suspend fun cycle(me: String): CompanionSyncResult {
-        val accepted = serverWillAcceptSync()
+        val accepted = serverWillAcceptSync(me)
         // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
         // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
         // Checked before the verdict too, since the grant just read may be the other account's.
@@ -102,7 +102,7 @@ internal class CompanionSyncer(
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
             if (failure.isSyncWriteRefusal()) {
                 ensureStillSignedIn(me)
-                if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+                if (!credentialsGrantSync(me)) return CompanionSyncResult.NotEntitled
             }
             throw failure
         }
@@ -114,7 +114,7 @@ internal class CompanionSyncer(
         ensureStillSignedIn(me)
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
         // over a pull that could not see anything.
-        return if (credentialsGrantSync()) CompanionSyncResult.Synced else CompanionSyncResult.NotEntitled
+        return if (credentialsGrantSync(me)) CompanionSyncResult.Synced else CompanionSyncResult.NotEntitled
     }
 
     /** The grant and the session are the signed-in account's; a verdict drawn from them is this cycle's only while that is still [me]. */
@@ -123,17 +123,17 @@ internal class CompanionSyncer(
     }
 
     /** Whether the credentials carry a grant the server will still honour now. Local; no network. */
-    private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
+    private suspend fun credentialsGrantSync(me: String): Boolean = backend.syncGrantedUntil(me)?.let { it > clock.nowEpochMs() } ?: false
 
     /**
      * Whether the server will accept this cycle. Credentials keep the grant they were minted with, so a
      * purchase reaches them only through new ones: renew once, then ask again. A renewal that fails
      * propagates and is reported as a failure, since it is not a verdict on the account.
      */
-    private suspend fun serverWillAcceptSync(): Boolean {
-        if (credentialsGrantSync()) return true
+    private suspend fun serverWillAcceptSync(me: String): Boolean {
+        if (credentialsGrantSync(me)) return true
         backend.refreshSession().getOrThrow()
-        return credentialsGrantSync()
+        return credentialsGrantSync(me)
     }
 
     private suspend fun push(me: String): Result<Unit> {
@@ -173,7 +173,7 @@ internal class CompanionSyncer(
             },
         )
 
-        return companionBackend.push(changes).onSuccess {
+        return companionBackend.push(changes, accountId = me).onSuccess {
             // Conditional on the stamp, like every other `clearDirty` since
             // EPIC 39: the push is an awaited network call and the user can edit
             // the same row while it is in flight. Clearing by key alone would
@@ -195,7 +195,7 @@ internal class CompanionSyncer(
                 ?.let { table to SyncCursor(it.seq) }
         }.toMap()
 
-        return companionBackend.pull(after) { page -> applyPage(page, me) }
+        return companionBackend.pull(after, accountId = me) { page -> applyPage(page, me) }
     }
 
     private suspend fun applyPage(page: CompanionPage, me: String) {

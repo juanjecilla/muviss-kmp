@@ -103,7 +103,7 @@ class PurchaseToSyncTest {
         val confirmed = withContext(Dispatchers.Default) { provider.refreshAfterPurchase() }
 
         assertEquals(Entitlement.Active, confirmed)
-        assertNotNull(backend.syncGrantedUntil(), "the renewed token carries sync_until")
+        assertNotNull(backend.syncGrantedUntil("alice"), "the renewed token carries sync_until")
         assertIs<SyncOutcome.Success>(engine().syncNow())
     }
 

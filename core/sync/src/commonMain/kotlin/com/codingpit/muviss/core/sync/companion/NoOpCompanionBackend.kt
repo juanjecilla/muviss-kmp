@@ -11,10 +11,11 @@ import com.codingpit.muviss.core.sync.SyncCursor
  * co-watch UI at all, so nothing calls this in practice.
  */
 internal class NoOpCompanionBackend : CompanionBackend {
-    override suspend fun push(changes: CompanionChangeSet): Result<Unit> = Result.success(Unit)
+    override suspend fun push(changes: CompanionChangeSet, accountId: String): Result<Unit> = Result.success(Unit)
 
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
+        accountId: String,
         onPage: suspend (CompanionPage) -> Unit,
     ): Result<Unit> = Result.success(Unit)
 }
