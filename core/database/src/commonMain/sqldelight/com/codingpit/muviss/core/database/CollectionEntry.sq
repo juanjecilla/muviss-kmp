@@ -202,6 +202,12 @@ UPDATE collectionEntry
 SET isDirty = 0
 WHERE mediaId = :mediaId AND updatedAtEpochMs = :pushedAt;
 
+-- The cached catalog's episodes of some seasons, for a refresh whose source could not serve them (#1781).
+cachedSeasonEpisodes:
+SELECT * FROM episode
+WHERE mediaId = :mediaId AND seasonNumber IN :seasonNumbers
+ORDER BY seasonNumber, episodeNumber;
+
 -- How many episodes of a title the user has ticked. The insert path floors its counts at this
 -- (see `SqlDelightCollectionRepository.upsertSnapshot`), the same floor `updateSnapshot` applies.
 -- Regular seasons only: the snapshot's counts never include specials (ADR 0037, #938). Season 0

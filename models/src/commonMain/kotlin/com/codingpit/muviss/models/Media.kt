@@ -49,6 +49,11 @@ data class MediaDetails(
     val cast: List<Credit> = emptyList(),
     /** The whole crew (directors, creators, writers...), see [Credit.job]. Empty when the source lists nobody. */
     val crew: List<Credit> = emptyList(),
+    /**
+     * Season numbers the source lists but could not serve this time (#1781), so [seasons] lacks them. Not the
+     * same as a removed season: the stored episode catalog keeps what it has for these (ADR 0015).
+     */
+    val unavailableSeasons: Set<Int> = emptySet(),
 ) {
     val id: MediaId get() = summary.id
     val type: MediaType get() = summary.type

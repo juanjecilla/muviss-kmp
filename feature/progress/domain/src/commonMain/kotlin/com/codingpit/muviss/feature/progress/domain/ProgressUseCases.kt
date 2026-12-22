@@ -253,7 +253,7 @@ class SetMovieWatchedUseCase(private val repository: ProgressRepository) {
 
 /** Fetches a show's season/episode structure, e.g. to compute watch-next. */
 class FetchEpisodeCatalogUseCase(private val source: EpisodeCatalogSource) {
-    suspend operator fun invoke(mediaId: MediaId): Result<List<Season>> = source.fetch(mediaId)
+    suspend operator fun invoke(mediaId: MediaId): Result<FetchedCatalog> = source.fetchCatalog(mediaId)
 }
 
 /**

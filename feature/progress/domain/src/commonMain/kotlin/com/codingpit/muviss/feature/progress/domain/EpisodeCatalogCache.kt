@@ -128,6 +128,16 @@ class EpisodeCatalogCache(
     }
 
     /**
+     * [fetched] replaces the stored catalog wholesale, except that a season the source could not serve keeps its
+     * stored episodes (ADR 0015). Runs inside the fence write, so no other catalog write lands between read and save.
+     */
+    private suspend fun keepingUnavailable(mediaId: MediaId, fetched: FetchedCatalog): List<Season> {
+        if (fetched.unavailableSeasons.isEmpty()) return fetched.seasons
+        val kept = stored(mediaId).filter { it.number in fetched.unavailableSeasons }
+        return (fetched.seasons + kept).sortedBy { it.number }
+    }
+
+    /**
      * Titles are fetched a few at a time (`REFRESH_CONCURRENCY`), as the library
      * refresh does, rather than one after another.
      *
@@ -141,8 +151,9 @@ class EpisodeCatalogCache(
         val batch = erasures.batch()
         return mediaIds.mapBounded { id ->
             val fetched = batch.guardedFetch { fetchEpisodeCatalog(id) }
-            fetched.value.onSuccess { seasons ->
+            fetched.value.onSuccess { catalog ->
                 fetched.write {
+                    val seasons = keepingUnavailable(id, catalog)
                     store.save(id, seasons)
                     _catalogs.update { it + (id to seasons) }
                     bumpRevision(id)
