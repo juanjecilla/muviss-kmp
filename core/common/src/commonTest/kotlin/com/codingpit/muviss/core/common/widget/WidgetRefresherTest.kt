@@ -63,7 +63,7 @@ class WidgetRefresherTest {
         val refresher = CountingRefresher()
 
         val caller = launch {
-            refresher.refreshingAfter(EmptyCoroutineContext) {
+            refresher.refreshingAfter<String>(EmptyCoroutineContext) {
                 currentCoroutineContext().job.cancel()
                 "committed"
             }
