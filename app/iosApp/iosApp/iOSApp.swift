@@ -13,7 +13,7 @@ struct iOSApp: App {
         WindowGroup {
             ContentView()
                 // Every `muviss://` URL enters here: the widget's
-                // `.widgetURL` (muviss://title/<id>) and the OAuth redirect
+                // row links (muviss://title/<id>) and the OAuth redirect
                 // (muviss://auth-callback?code=…, ADR 0014). Parsing is
                 // Kotlin's — IosDeepLinks.handle — so this stays a single
                 // string hand-off and the routes live next to their

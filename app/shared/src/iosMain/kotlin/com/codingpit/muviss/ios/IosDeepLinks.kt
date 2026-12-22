@@ -18,8 +18,8 @@ import platform.Foundation.NSURLComponents
  *
  * Two hosts, both of which already have a consumer in common code:
  *
- * - `muviss://title/<mediaId>` — the widget's `.widgetURL`
- *   (`MuvissWidget/WatchNextView.swift`). Feeds [pendingDeepLinkMediaId],
+ * - `muviss://title/<mediaId>` — a widget row (`Link`, or `.widgetURL` on the small family,
+ *   `MuvissWidget/WatchNextView.swift`). Feeds [pendingDeepLinkMediaId],
  *   which [com.codingpit.muviss.MainViewController] passes to
  *   `MuvissApp(deepLinkMediaId)`. This is the same channel a notification tap
  *   uses — see [IosNotificationCenter], which writes here rather than keeping
