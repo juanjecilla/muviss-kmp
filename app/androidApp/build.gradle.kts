@@ -206,6 +206,9 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
         inputs.file(it.report)
     }
     dependsOn(":app:webApp:jsPackageJson", ":app:webApp:wasmJsPackageJson")
+    // The yarn lock tasks write the locks read below. They are not dependencies (the check must not rewrite a
+    // lock), but a build that runs both, as scripts/gradle/update-verification.sh does, needs the order (#1652).
+    mustRunAfter(":kotlinUpgradeYarnLock", ":kotlinStoreYarnLock", ":kotlinWasmUpgradeYarnLock", ":kotlinWasmStoreYarnLock")
     webNpmTargets.forEach {
         inputs.file(it.generatedPackageJson)
         inputs.file(it.yarnLock)
