@@ -277,20 +277,19 @@ class SearchViewModel(
         connectivity.reconnections()
             .onEach {
                 reconnections++
-                if (showsFailure()) reload() else reconnectedBeforeFailure = true
-                if (_state.value.pageError != null) retryNextPage()
+                if (!retryFailure()) reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
                 if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
             }
             .launchInReporting(viewModelScope)
         // A reconnection can land while a request is still in flight and fail
         // after it: remembered, it buys that failure one retry, no more (#249).
-        _state.map { showsFailure() }
+        _state.map { showsFailure() || it.pageError != null }
             .distinctUntilChanged()
             .filter { showing -> showing && reconnectedBeforeFailure }
             .onEach {
                 reconnectedBeforeFailure = false
-                reload()
+                retryFailure()
             }
             .launchInReporting(viewModelScope)
     }
@@ -304,6 +303,16 @@ class SearchViewModel(
         val s = _state.value
         val discoverShowing = s.mode == SearchMode.DISCOVER && s.query.isBlank()
         return s.error != null || (discoverShowing && s.discoverSaved)
+    }
+
+    /** Retries what a reconnection can fix: a failure on screen, or a next page that failed. False when neither. */
+    private fun retryFailure(): Boolean {
+        when {
+            showsFailure() -> reload()
+            _state.value.pageError != null -> retryNextPage()
+            else -> return false
+        }
+        return true
     }
 
     fun onQueryChange(query: String) {

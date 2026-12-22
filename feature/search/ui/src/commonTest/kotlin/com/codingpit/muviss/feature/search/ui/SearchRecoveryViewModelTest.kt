@@ -2,6 +2,7 @@
 
 package com.codingpit.muviss.feature.search.ui
 
+import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
@@ -16,6 +17,8 @@ import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.PagedResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -50,11 +53,23 @@ class SearchRecoveryViewModelTest {
 
     private var secondPageFails = true
 
+    /** While set, a second search page waits on it. */
+    private var holdPage: CompletableDeferred<Unit>? = null
+
+    private val online = MutableStateFlow(true)
+
+    /** Every search page asked for. */
+    private val searchedPages = mutableListOf<Int>()
+
     private fun page(page: Int): Result<PagedResult<MediaSummary>> = if (page > 1 && secondPageFails) Result.failure(MetadataError.Offline()) else Result.success(PagedResult(listOf(title(page)), page, 2))
 
     private fun viewModel(): SearchViewModel {
         val repo = FakeRepo(
-            searchResult = { page(it) },
+            searchResult = {
+                searchedPages += it
+                if (it > 1) holdPage?.await()
+                page(it)
+            },
             movieGenresResult = Result.success(listOf(genre)),
             discoverResult = { _, page, genreId -> if (genreId == null) Result.success(PagedResult(listOf(title(9)), 1, 1)) else page(page) },
             discoverGate = { _, genreId -> if (genreId == null) holdDiscover?.await() else holdGenre?.await() },
@@ -67,6 +82,9 @@ class SearchRecoveryViewModelTest {
             FakeTriageApi(),
             FakeMutingApi(),
             DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
+            connectivity = object : ConnectivityMonitor {
+                override val isOnline: Flow<Boolean> = online
+            },
         )
     }
 
@@ -159,5 +177,40 @@ class SearchRecoveryViewModelTest {
 
         assertEquals(listOf(title(1), title(2)), vm.state.value.genreResults)
         assertNull(vm.state.value.pageError)
+    }
+
+    @Test
+    fun a_reconnection_during_a_page_request_retries_its_failure_once() = runTest {
+        val vm = viewModel()
+        vm.onQueryChange("dune")
+        advanceUntilIdle()
+        val hold = CompletableDeferred<Unit>()
+        holdPage = hold
+
+        vm.loadMore()
+        online.value = false
+        online.value = true
+        holdPage = null
+        hold.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(1, 2, 2), searchedPages)
+        assertEquals(listOf(title(1)), vm.state.value.results)
+    }
+
+    @Test
+    fun a_reconnection_that_retried_a_failed_page_leaves_no_second_retry_owed() = runTest {
+        val vm = viewModel()
+        vm.onQueryChange("dune")
+        advanceUntilIdle()
+        vm.loadMore()
+        advanceUntilIdle()
+
+        online.value = false
+        online.value = true
+        advanceUntilIdle()
+
+        assertEquals(listOf(1, 2, 2), searchedPages)
+        assertNotNull(vm.state.value.pageError)
     }
 }
