@@ -21,7 +21,7 @@ import org.w3c.files.BlobPropertyBag
  * export it receives is the user's current library.
  */
 private class WebDataExporter : DataExporter {
-    override fun export(json: String, fileName: String) {
+    override suspend fun export(json: String, fileName: String) {
         val blob = Blob(arrayOf(json), BlobPropertyBag(type = "application/json"))
         val url = URL.createObjectURL(blob)
         val anchor = document.createElement("a") as HTMLAnchorElement

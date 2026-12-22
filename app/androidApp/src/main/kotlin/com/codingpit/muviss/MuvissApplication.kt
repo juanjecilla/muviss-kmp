@@ -5,6 +5,8 @@ import android.content.pm.ApplicationInfo
 import android.util.Log
 import com.codingpit.muviss.core.common.connectivity.AndroidConnectivityMonitor
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
+import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
+import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.motion.SystemMotionPreference
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
@@ -87,6 +89,8 @@ class MuvissApplication : Application() {
                             single<SystemMotionPreference> { AndroidSystemMotionPreference(this@MuvissApplication) }
                             // The store review sheet (#410) needs the foreground Activity, which MainActivity lends it.
                             single<ReviewPrompter> { AndroidReviewPrompter(this@MuvissApplication) }
+                            // Delete all data also removes the last export from the cache (#1547).
+                            single<ExportedFiles> { AndroidExportedFiles(cacheDir) }
                             // An offline error retries itself on reconnect (#249).
                             single<ConnectivityMonitor> { AndroidConnectivityMonitor(this@MuvissApplication) }
                             // Debug builds only: the class-name chain of a swallowed

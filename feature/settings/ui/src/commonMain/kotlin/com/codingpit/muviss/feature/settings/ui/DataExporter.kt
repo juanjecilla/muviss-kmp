@@ -8,7 +8,11 @@ import androidx.compose.runtime.Composable
  * no-op where even that isn't meaningful yet) — see each `DataExporter.<platform>.kt`.
  */
 interface DataExporter {
-    fun export(json: String, fileName: String)
+    /**
+     * Returns once the platform has the JSON, or the person cancelled. Throws when it could not be
+     * handed over; the screen shows that as an export error.
+     */
+    suspend fun export(json: String, fileName: String)
 }
 
 /**

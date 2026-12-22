@@ -209,9 +209,10 @@ class SettingsViewModel(
         }
     }
 
-    /** Called once the platform sharer has consumed [SettingsUiState.exportJson], to clear the one-shot value. */
-    fun exportHandled() {
-        _state.update { it.copy(exportJson = null) }
+    /** Called once the platform sharer is done with [SettingsUiState.exportJson]: clears it, and shows [result]'s failure if it had one. */
+    fun exportHandled(result: Result<Unit>) {
+        val failure = result.reportFailure().exceptionOrNull()
+        _state.update { it.copy(exportJson = null, exportError = failure?.toUiText(UiText.Resource(Res.string.error_generic))) }
     }
 
     fun onDeleteAllRequested() {

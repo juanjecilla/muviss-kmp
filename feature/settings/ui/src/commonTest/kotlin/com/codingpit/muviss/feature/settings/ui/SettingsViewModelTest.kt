@@ -298,8 +298,21 @@ class SettingsViewModelTest {
 
         assertEquals("""{"collection":[],"progress":[]}""", vm.state.value.exportJson)
 
-        vm.exportHandled()
+        vm.exportHandled(Result.success(Unit))
         assertNull(vm.state.value.exportJson)
+        assertNull(vm.state.value.exportError)
+    }
+
+    @Test
+    fun a_failed_hand_off_clears_the_json_and_surfaces_exportError() = runTest {
+        val vm = viewModel(FakeSettingsRepository())
+        vm.exportData()
+        advanceUntilIdle()
+
+        vm.exportHandled(Result.failure(IllegalStateException("no space left")))
+
+        assertNull(vm.state.value.exportJson)
+        assertEquals("Something went wrong", vm.state.value.exportError?.resolveAsync())
     }
 
     @Test

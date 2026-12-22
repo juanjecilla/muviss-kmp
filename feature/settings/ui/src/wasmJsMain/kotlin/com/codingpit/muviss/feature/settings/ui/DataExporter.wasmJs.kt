@@ -16,7 +16,7 @@ import org.w3c.files.BlobPropertyBag
  */
 @OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
 private class WebDataExporter : DataExporter {
-    override fun export(json: String, fileName: String) {
+    override suspend fun export(json: String, fileName: String) {
         val parts = JsArray<JsString>()
         parts[0] = json.toJsString()
 

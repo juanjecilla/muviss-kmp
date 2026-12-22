@@ -23,7 +23,7 @@ import platform.UIKit.UIViewController
  */
 @OptIn(ExperimentalForeignApi::class)
 private class IosDataExporter(private val host: UIViewController) : DataExporter {
-    override fun export(json: String, fileName: String) {
+    override suspend fun export(json: String, fileName: String) {
         // `NSString` is a distinct Kotlin/Native declaration from `kotlin.String`
         // even though they're ABI-compatible on Darwin, so these `NSString`
         // extension functions need an explicit (always-succeeding) cast —
@@ -39,7 +39,7 @@ private class IosDataExporter(private val host: UIViewController) : DataExporter
             encoding = NSUTF8StringEncoding,
             error = null,
         )
-        if (!written) return
+        check(written) { "Could not write the export file" }
 
         val fileUrl = NSURL.fileURLWithPath(filePath)
         // Anchored for iPad and presented from the top controller by the shared presenter.
