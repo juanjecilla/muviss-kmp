@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.CompanionSync
+import com.codingpit.muviss.core.sync.FullPullSchedule
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncIdleLock
@@ -84,6 +85,15 @@ internal class CompanionSyncer(
     private val pools = database.companionPoolQueries
     private val cursors = database.syncCursorQueries
 
+    /** What a pull from the beginning returned. Only once it is complete does it say what is gone. */
+    private class Served {
+        /** Authors of a link statement addressed to this account, a revoked one included. */
+        val links = mutableSetOf<String>()
+
+        /** Live pool rows addressed to this account, by author and media id. */
+        val pool = mutableSetOf<Pair<String, String>>()
+    }
+
     /** Dirty link statements and pool rows, counted together: the change trigger wakes on either (#1437). */
     override val pendingChanges: Flow<Long> = combine(
         links.selectDirty().asFlow().mapToList(dispatchers.io),
@@ -103,12 +113,15 @@ internal class CompanionSyncer(
     // newer edit before an earlier push of the older version lands and overwrites it on the server.
     private val cycleMutex = Mutex()
 
-    /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
+    /**
+     * One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009).
+     * Like the library, it pulls from the beginning once a week ([FullPullSchedule]); see [reconcile] for why.
+     */
     //
     // Runs under [syncIdle] as well (#1237). Delete all data and account deletion hold it, so a pull in flight
     // cannot apply companion rows after the erase has removed them. The engine calls this only after its own cycle
     // has released that same lock (see [afterLibraryCycle]), so this cannot deadlock.
-    suspend fun syncNow(fullPull: Boolean = false): Result<CompanionSyncResult> = withContext(dispatchers.io) {
+    suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
         var outcome: Result<CompanionSyncResult> = Result.success(CompanionSyncResult.Disabled)
         syncIdle.runIdle {
             outcome = cycleMutex.withLock {
@@ -116,13 +129,13 @@ internal class CompanionSyncer(
                 if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
                 val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
                 // A cancelled automatic run (the switch turned off, ADR 0021) must stop here, not come back as a failure.
-                runCatching { cycle(me, fullPull) }.onFailure { if (it is CancellationException) throw it }
+                runCatching { cycle(me) }.onFailure { if (it is CancellationException) throw it }
             }
         }
         outcome
     }
 
-    private suspend fun cycle(me: String, fullPull: Boolean): CompanionSyncResult {
+    private suspend fun cycle(me: String): CompanionSyncResult {
         val accepted = serverWillAcceptSync()
         // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
         // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
@@ -131,24 +144,34 @@ internal class CompanionSyncer(
         if (!accepted) return CompanionSyncResult.NotEntitled
         // Asked again before the push: the switch can turn off while the renewal above waits (#1158).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
-        push(me).exceptionOrNull()?.let { failure ->
+        val now = clock.nowEpochMs()
+        val fullPull = FullPullSchedule.isDue(cursors.selectByName(FULL_PULL_KEY).awaitAsOneOrNull()?.seq, now)
+        val pushed = push(me)
+        pushed.exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
             if (failure.isSyncWriteRefusal()) {
                 ensureStillSignedIn(me)
                 if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
             }
-            throw failure
+            // The server also refuses a row addressed to an account that is gone (a foreign key), on every cycle.
+            // A complete pull is what shows that account is gone, so it runs anyway and the failure waits for it.
+            if (!fullPull || failure.isSyncWriteRefusal() || failure is CancellationException) throw failure
         }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158). It is
         // not asked between pages (#1360).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
-        pull(me, fullPull).getOrThrow()
+        val served = Served()
+        pull(me, fullPull, served).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.
         ensureStillSignedIn(me)
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
-        // over a pull that could not see anything.
-        return if (credentialsGrantSync()) CompanionSyncResult.Synced else CompanionSyncResult.NotEntitled
+        // over a pull that could not see anything. Nor may a complete one be reconciled: without a grant it is
+        // `200 []`, which reads as "everything is gone".
+        if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+        if (fullPull) reconcile(served, now)
+        pushed.getOrThrow()
+        return CompanionSyncResult.Synced
     }
 
     /** The grant and the session are the signed-in account's; a verdict drawn from them is this cycle's only while that is still [me]. */
@@ -223,7 +246,7 @@ internal class CompanionSyncer(
         }
     }
 
-    private suspend fun pull(me: String, fullPull: Boolean): Result<Unit> {
+    private suspend fun pull(me: String, fullPull: Boolean, served: Served): Result<Unit> {
         val after = if (fullPull) {
             emptyMap()
         } else {
@@ -232,32 +255,44 @@ internal class CompanionSyncer(
                     ?.let { table to SyncCursor(it.seq) }
             }.toMap()
         }
-        val live = mutableSetOf<Pair<String, String>>()
-        val result = companionBackend.pull(after) { page -> applyPage(page, me, live) }
-        // Only a complete pull can say what is gone: a cascade (an account deleted) sends no tombstone, so an
-        // incremental pull never mentions its rows (#1341). Run after the whole drain, never on a partial one.
-        if (fullPull && result.isSuccess) dropCachedPoolNotIn(live)
-        return result
+        return companionBackend.pull(after) { page -> applyPage(page, me, served) }
     }
 
-    private suspend fun dropCachedPoolNotIn(live: Set<Pair<String, String>>) {
+    /**
+     * Drops what a complete pull no longer returned. Deleting an account cascades its rows with no tombstone, so an
+     * incremental pull never mentions them (#1341, #1438). Only cache is touched, so nothing here is stamped or sent:
+     *
+     * - a pool copy goes;
+     * - a link loses their statement and is as it was before they answered. Ours stays until this account unlinks;
+     * - an invitation this account never answered was nothing but their statement, so the row goes.
+     */
+    private suspend fun reconcile(served: Served, pulledAtEpochMs: Long) = database.transaction {
         pools.selectAllIn().awaitAsList()
-            .filter { (it.companionUserId to it.mediaId) !in live }
+            .filter { (it.companionUserId to it.mediaId) !in served.pool }
             .forEach { pools.deleteIn(companionUserId = it.companionUserId, mediaId = it.mediaId) }
+        links.selectAnswered().awaitAsList().filter { it.companionUserId !in served.links }.forEach { link ->
+            if (link.state == SqlDelightCoWatchRepository.STATE_INVITED) {
+                links.delete(link.companionUserId)
+            } else {
+                links.setRemoteState(remoteState = null, companionUserId = link.companionUserId)
+            }
+        }
+        cursors.upsert(tableName = FULL_PULL_KEY, seq = pulledAtEpochMs)
     }
 
-    private suspend fun applyPage(page: CompanionPage, me: String, live: MutableSet<Pair<String, String>>) {
+    private suspend fun applyPage(page: CompanionPage, me: String, served: Served) {
         // Rows are classified against `me`, and the cursor is shared: a page read under another
         // account's credentials would be filtered out here and then skipped for good.
         if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
-        page.changes.links.forEach { change -> applyLink(change, me) }
-        page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me)?.let(live::add) }
+        page.changes.links.forEach { change -> applyLink(change, me)?.let(served.links::add) }
+        page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me)?.let(served.pool::add) }
         cursors.upsert(tableName = page.table.cursorKey, seq = page.cursor.position)
     }
 
-    private suspend fun applyLink(change: CompanionLinkChange, me: String) {
-        if (change.userId == me) return // our own statement, coming back
-        if (change.recipientId != me) return // not ours to hold — see the class KDoc
+    // Returns the companion whose statement it cached, so a complete pull knows who still has one.
+    private suspend fun applyLink(change: CompanionLinkChange, me: String): String? {
+        if (change.userId == me) return null // our own statement, coming back
+        if (change.recipientId != me) return null // not ours to hold — see the class KDoc
         val companionUserId = change.userId
         val existing = links.selectById(companionUserId).awaitAsOneOrNull()
         val remoteState = if (change.deleted) SqlDelightCoWatchRepository.STATE_REVOKED else change.state
@@ -280,6 +315,7 @@ internal class CompanionSyncer(
             // Cache only. Their statement never rewrites ours.
             links.setRemoteState(remoteState = remoteState, companionUserId = companionUserId)
         }
+        return companionUserId
     }
 
     // Returns the companion and media id of a live row it cached, so a complete pull knows which copies are still served.
@@ -309,4 +345,12 @@ internal class CompanionSyncer(
     }
 
     private val CompanionTable.cursorKey: String get() = wireName
+
+    private companion object {
+        /**
+         * When this device last completed a pull from the beginning, in `syncCursor` under a reserved name. Its own, not the
+         * library's `_lastFullPullAt`, so neither stands in for the other. `resetCursors()` clears it with the cursors.
+         */
+        const val FULL_PULL_KEY = "_lastCompanionFullPullAt"
+    }
 }

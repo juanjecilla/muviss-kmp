@@ -87,7 +87,7 @@ import java.util.Base64
  * - **Co-watch's addressed rows** (`cowatch_link`, `cowatch_pool_entry`, ADR 0022, #1243): a row is written only as its
  *   author (`user_id`; anything else is `42501` / `403`) and read by its author and its `recipient_id`. Deleting an
  *   account cascades to the rows it authored and to the rows addressed to it, with no tombstone, which is what a
- *   complete pull has to reconcile (#1341). The same `sync_until` gate applies as to every synced table.
+ *   complete pull has to reconcile (#1341). A row addressed to it afterwards is `409` / `23503`. The same `sync_until` gate applies as to every synced table.
  * - **Injectable failures and latency**: [failWith], [dropConnection],
  *   [latencyMs] and the [onRequest] hook, which is how a test edits a local
  *   row *while* a push is in flight.
@@ -439,6 +439,11 @@ class FakeSupabaseServer(
             // column default, so only a row that names somebody else is refused.
             val forged = (runCatching { request.rows }.getOrDefault(emptyList())).any { row -> row["user_id"]?.let { (it as? JsonPrimitive)?.contentOrNull != userId } == true }
             if (forged) return json(pgError("42501", "new row violates row-level security policy for table \"$table\""), HttpStatusCode.Forbidden)
+            // `recipient_id references auth.users(id)`: one row addressed to a deleted account refuses the whole statement.
+            val orphaned = (runCatching { request.rows }.getOrDefault(emptyList())).any { row -> (row["recipient_id"] as? JsonPrimitive)?.contentOrNull in deletedUsers }
+            if (orphaned) {
+                return json(pgError("23503", "insert or update on table \"$table\" violates foreign key constraint \"${table}_recipient_id_fkey\""), HttpStatusCode.Conflict)
+            }
         }
         return when (request.method) {
             "POST" -> {

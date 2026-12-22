@@ -37,7 +37,8 @@ DELETE FROM syncCursor;
 -- (EPIC 40's weekly reconcile, ADR 0021). It lives here because that epic owns
 -- no schema number; `loadCursors` only reads the six table keys, so it never
 -- looks like a cursor, and `deleteAll` clearing it is right — a reset is
--- followed by a pull from the beginning.
+-- followed by a pull from the beginning. Co-watch keeps the same record for its
+-- own two tables as `_lastCompanionFullPullAt` (#1438).
 selectByName:
 SELECT *
 FROM syncCursor
