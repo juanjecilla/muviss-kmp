@@ -153,6 +153,108 @@ Deno.test("handle: unknown types are 200 and read nothing, non-POST is 405", asy
   assertEquals([writes.length, reads.length], [0, 0]);
 });
 
+// ------------------------------------------- Order and overlap (#1232) ---
+
+/**
+ * The table as `discard_stale_entitlement_event()` keeps it: one row per user,
+ * and an update strictly older than the stored one is dropped. pgTAP pins the
+ * real trigger (`sync_entitlement.test.sql`).
+ */
+function fakeTable() {
+  const rows = new Map<string, EntitlementRow>();
+  const store: EntitlementStore = {
+    upsert: (incoming) => {
+      for (const row of incoming) {
+        const old = rows.get(row.user_id);
+        if (!old || Date.parse(row.source_event_at) >= Date.parse(old.source_event_at)) rows.set(row.user_id, row);
+      }
+      return Promise.resolve(true);
+    },
+  };
+  const access = (u: string) => [rows.get(u)?.active, rows.get(u)?.expires_at];
+  return { store, access };
+}
+
+/** RevenueCat as it changes: each read answers the state at that moment, stamped with a clock that moves on. */
+function liveRevenueCat(state: Record<string, Record<string, unknown> | null>) {
+  let now = READ;
+  const rc: RevenueCat = {
+    customerInfo: (u) =>
+      Promise.resolve(customerInfo({
+        readAt: now++,
+        sync: state[u],
+        subscriptions: { sync_monthly: { is_sandbox: false }, sync_yearly: { is_sandbox: false } },
+      })),
+  };
+  return { rc, state };
+}
+
+const monthly = { expires_date: iso(T), product_identifier: "sync_monthly" };
+const yearly = { expires_date: iso(EXP), product_identifier: "sync_yearly" };
+const LATER = EXP + 86_400_000;
+const renewed = { ...yearly, expires_date: iso(LATER) };
+
+Deno.test("two events with the same timestamp leave the same row in either order", async () => {
+  // The monthly plan ended as the yearly one began; both events carry T.
+  const expiration = ev({ type: "EXPIRATION", id: "evt-a", expiration_at_ms: T });
+  const purchase = ev({ type: "INITIAL_PURCHASE", id: "evt-b", expiration_at_ms: EXP });
+  for (const order of [[expiration, purchase], [purchase, expiration]]) {
+    const { store, access } = fakeTable();
+    const { rc } = liveRevenueCat({ [U1]: yearly });
+    for (const event of order) assertEquals((await handle(req(event), deps(store, rc))).status, 200);
+    assertEquals(access(U1), [true, iso(EXP)]);
+  }
+});
+
+Deno.test("overlapping purchases: access lasts until the last one ends", async () => {
+  const { store, access } = fakeTable();
+  const { rc, state } = liveRevenueCat({ [U1]: yearly });
+  await handle(req(ev({ type: "EXPIRATION", id: "evt-a", expiration_at_ms: T })), deps(store, rc));
+  assertEquals(access(U1), [true, iso(EXP)]);
+
+  state[U1] = monthly;
+  await handle(req(ev({ type: "EXPIRATION", id: "evt-b" })), deps(store, rc));
+  assertEquals(access(U1), [false, iso(T)]);
+});
+
+Deno.test("a renewal racing a transfer: the destination keeps the renewed expiry, whichever writes last", async () => {
+  for (const transferWritesLast of [true, false]) {
+    const { store, access } = fakeTable();
+    const { rc, state } = liveRevenueCat({ [U1]: null, [U2]: yearly });
+
+    // The transfer has read both sides and is held just before its write.
+    let release = () => {};
+    const held = new Promise<void>((r) => release = r);
+    let atWrite = () => {};
+    const readsDone = new Promise<void>((r) => atWrite = r);
+    const slow: EntitlementStore = {
+      upsert: async (rows) => {
+        atWrite();
+        await held;
+        return store.upsert(rows);
+      },
+    };
+    const transfer = handle(req(ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2] })), deps(slow, rc));
+    await readsDone;
+
+    // The moved purchase renews in that gap, and its own event arrives.
+    state[U2] = renewed;
+    const renew = () => handle(req(ev({ type: "RENEWAL", id: "evt-2", app_user_id: U2 })), deps(store, rc));
+    if (transferWritesLast) {
+      await renew();
+      release();
+      await transfer;
+    } else {
+      release();
+      await transfer;
+      await renew();
+    }
+
+    assertEquals(access(U2), [true, iso(LATER)]);
+    assertEquals(access(U1)[0], false);
+  }
+});
+
 // ------------------------------------------------------ RevenueCat client ---
 
 function recordingFetch(status: number, body: string) {
