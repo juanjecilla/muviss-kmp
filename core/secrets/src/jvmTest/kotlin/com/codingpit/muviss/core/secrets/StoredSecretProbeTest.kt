@@ -38,6 +38,13 @@ class StoredSecretProbeTest {
     }
 
     @Test
+    fun `the name left outside a value entry does not count`() {
+        write("eu_anifantakis_ksafe_datastore_secrets.preferences_pb", "__ksafe_meta_tmdb.ownKey__ ksafe_key_secrets:tmdb.ownKey")
+
+        assertFalse(stored())
+    }
+
+    @Test
     fun `an entry is found in either storage format`() {
         for (suffix in listOf(".preferences_pb", ".ksafe.json")) {
             directory.deleteRecursively()
