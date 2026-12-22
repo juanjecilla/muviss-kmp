@@ -37,6 +37,13 @@ object OssNonMavenLicenses {
     /** Our fork of [SQLDELIGHT_WORKER_PACKAGE], linked as a `file:` package: the one local package that is not third-party. */
     const val FIRST_PARTY_WORKER_PACKAGE = "muviss-sqljs-worker"
 
+    /**
+     * Declared runtime packages that neither production bundle holds (#1282), so About > Licenses does not list them:
+     * `format-util` is only used by `kotlin-web-helpers`, a dev tool. `verifyWebBundleLicenses` reads the built bundles
+     * and fails if one of these appears in them.
+     */
+    val NOT_BUNDLED_PACKAGES: Set<String> = setOf("format-util")
+
     /** The licence names an entry may carry: the classes `muviss.licensee` allows for every target. */
     val ALLOWED_LICENCES: Set<String> = setOf("Apache License 2.0", "MIT", "BSD 3-Clause \"New\" or \"Revised\" License")
 
@@ -112,7 +119,7 @@ object OssNonMavenLicenses {
         sqlDelightVersion: String,
         cocoaVersion: String,
     ): Set<String> = buildSet {
-        npm.forEach { add("$NPM_GROUP:${it.name}@${it.version}") }
+        npm.filterNot { it.name in NOT_BUNDLED_PACKAGES }.forEach { add("$NPM_GROUP:${it.name}@${it.version}") }
         add("$NPM_GROUP:$SENTRY_BROWSER_PACKAGE@$sentryBrowserVersion")
         add("$NPM_GROUP:$SQLDELIGHT_WORKER_PACKAGE@$sqlDelightVersion")
         add("$COCOA_GROUP:$COCOA_ARTIFACT@$cocoaVersion")
@@ -207,6 +214,35 @@ object OssNonMavenLicenses {
         return "About > Licenses does not cover the npm and iOS runtime dependencies: ${parts.joinToString("; ")}. " +
             "Add or correct the entries in feature/settings/domain/oss-non-maven.json, verifying each licence from the " +
             "package itself (docs/RELEASING.md item 6)."
+    }
+
+    /**
+     * The npm packages whose code a production bundle holds, from the `sources` of its source maps: the segment after
+     * the last `node_modules/` (webpack prefixes the loader's own path). The first-party worker is left out.
+     */
+    fun bundledNpmPackages(sourceMaps: List<String>): Set<String> = sourceMaps.flatMap { map ->
+        val root = groovy.json.JsonSlurper().parseText(map) as Map<*, *>
+        (root["sources"] as? List<*>).orEmpty().mapNotNull { source ->
+            val path = (source as String).substringAfterLast("node_modules/", "")
+            if (path.isEmpty()) return@mapNotNull null
+            val segments = path.split('/')
+            if (path.startsWith("@")) segments.take(2).joinToString("/") else segments.first()
+        }
+    }.toSet() - FIRST_PARTY_WORKER_PACKAGE
+
+    /**
+     * What the built web bundles contradict (#1282): a bundled package with no entry, and an npm entry for a package no
+     * bundle holds. The Sentry SDK (a CDN script) and the upstream SQLDelight worker (vendored as ours) are never npm
+     * modules of the bundle, so their entries are not expected there. Empty when the list agrees with the bundles.
+     */
+    fun bundleDrift(bundled: Set<String>, json: String): List<String> {
+        require(bundled.isNotEmpty()) { "the web bundles' source maps name no npm package; were they built with source maps?" }
+        val listed = listed(json)
+            .filter { it.groupId == NPM_GROUP }
+            .map { it.artifactId.substringBeforeLast('@') }
+            .toSet() - setOf(SENTRY_BROWSER_PACKAGE, SQLDELIGHT_WORKER_PACKAGE)
+        return (bundled - listed).sorted().map { "$it is in a web bundle and has no entry" } +
+            (listed - bundled).sorted().map { "$it has an entry and is in no web bundle" }
     }
 
     /** The files that declare a native package manager (SwiftPM, CocoaPods, Carthage) under the iOS project directory. */

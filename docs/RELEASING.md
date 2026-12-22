@@ -2089,6 +2089,20 @@ A licence outside Apache-2.0, MIT and BSD-3-Clause fails the check, and a
 package that needs one is a decision for the owner, not a silent entry. The
 decisions live in build-logic's `OssNonMavenLicenses` (unit-tested there).
 
+**What the bundle holds (#1282).** The declared set can be larger than what
+users download. After a change to the web dependencies, run:
+
+```bash
+./gradlew :app:androidApp:verifyWebBundleLicenses
+```
+
+It builds both production bundles, reads the npm packages from their source
+maps, and fails when a bundled package has no entry or an entry's package is in
+neither bundle. `check` does not run it, and neither does CI, so it is a manual
+step. A declared package that neither bundle holds goes in
+`OssNonMavenLicenses.NOT_BUNDLED_PACKAGES`, which takes it out of the set
+`verifyOssLicenses` expects.
+
 `docs/PRIVACY.md` and the TMDB attribution constant in
 `feature/settings/domain/.../TmdbAttribution.kt` remain the source of truth
 for attribution text; both are now surfaced on the Settings "About" screen.
