@@ -12,7 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Season 0 never changes a snapshot's counts and so never raises an alert (ADR 0037, #938). The new-episode check
+ * Season 0 never changes a snapshot's counts and so never raises an alert (ADR 0038, #938). The new-episode check
  * compares the provider's aired count with the stored one, so a special left out of the count cannot alert.
  */
 class SpecialsAlertTest {
