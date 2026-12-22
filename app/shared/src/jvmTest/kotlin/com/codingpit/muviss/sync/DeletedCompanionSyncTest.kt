@@ -57,13 +57,13 @@ class DeletedCompanionSyncTest {
 
         HttpClient(server.engine).post("$FAKE_PROJECT_URL/functions/v1/delete-account") { header("Authorization", "Bearer $friendToken") }
         assertTrue(server.isDeleted("friend"))
-        // An edit addressed to them, which the server now refuses on every push.
-        coWatch.confirmCompanion("friend").getOrThrow()
 
         now += WEEK_MS - 1
         sync(app)
         assertEquals(1, pool.selectAllIn().executeAsList().size, "an incremental pull cannot see it")
 
+        // An edit addressed to them, which the server now refuses on every push.
+        coWatch.confirmCompanion("friend").getOrThrow()
         now += 1
         sync(app)
         assertEquals(0, pool.selectAllIn().executeAsList().size)
