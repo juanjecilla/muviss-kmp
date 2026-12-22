@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
 import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
+import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.feature.settings.domain.TasteCatalog
 import com.codingpit.muviss.feature.settings.domain.TasteRules
 import com.codingpit.muviss.models.Genre
@@ -66,6 +67,9 @@ class TasteProfileViewModel(
     /** The region's services, or null while unknown or unavailable (then the fixed list is offered). */
     private var serviceCatalog: List<TasteItem>? = null
 
+    /** The region the editor is for; picks the fixed list offered when TMDB could not supply one (#1285). */
+    private var region: String = SupportedLocales.DEFAULT_REGION
+
     init {
         api.observe()
             .onEach { items ->
@@ -85,7 +89,10 @@ class TasteProfileViewModel(
         observeSettings()
             .map { it.region }
             .distinctUntilChanged()
-            .onEach { region -> loadServiceCatalog(region) }
+            .onEach { next ->
+                region = next
+                loadServiceCatalog(next)
+            }
             .launchInReporting(viewModelScope)
         viewModelScope.launchReporting { loadCatalog() }
     }
@@ -150,7 +157,7 @@ class TasteProfileViewModel(
      * so it can be unliked; dropping it would silently lose a choice.
      */
     private fun serviceOptions(): List<TasteOption> {
-        val offered = serviceCatalog ?: TasteCatalog.services
+        val offered = serviceCatalog ?: TasteCatalog.servicesFor(region)
         val offeredIds = offered.mapTo(hashSetOf()) { it.id }
         val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in offeredIds }
         return (offered + savedOnly).map { option(it) }
