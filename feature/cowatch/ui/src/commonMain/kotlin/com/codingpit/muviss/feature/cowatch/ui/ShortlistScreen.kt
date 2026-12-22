@@ -67,21 +67,23 @@ fun ShortlistScreen(
             MuvissTopBar(title = stringResource(Res.string.cowatch_title), onBack = onBack)
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            StalenessNote(state.companionPoolPublishedAtEpochMs)
-            when {
-                state.loading -> Unit
+        WhenCoWatchAvailable(state.availability, Modifier.padding(padding)) {
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                StalenessNote(state.companionPoolPublishedAtEpochMs)
+                when {
+                    state.loading -> Unit
 
-                state.items.isEmpty() -> EmptyState(
-                    icon = MuvissIcons.WatchNext,
-                    title = stringResource(Res.string.shortlist_empty_title),
-                    body = stringResource(Res.string.shortlist_empty_body),
-                )
+                    state.items.isEmpty() -> EmptyState(
+                        icon = MuvissIcons.WatchNext,
+                        title = stringResource(Res.string.shortlist_empty_title),
+                        body = stringResource(Res.string.shortlist_empty_body),
+                    )
 
-                else -> LazyColumn(Modifier.fillMaxSize()) {
-                    items(state.items, key = { it.mediaId.toString() }) { item ->
-                        ShortlistRow(item, onClick = { onOpenDetail(item.mediaId) })
-                        HorizontalDivider()
+                    else -> LazyColumn(Modifier.fillMaxSize()) {
+                        items(state.items, key = { it.mediaId.toString() }) { item ->
+                            ShortlistRow(item, onClick = { onOpenDetail(item.mediaId) })
+                            HorizontalDivider()
+                        }
                     }
                 }
             }

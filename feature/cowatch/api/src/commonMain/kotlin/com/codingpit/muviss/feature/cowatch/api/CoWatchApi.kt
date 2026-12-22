@@ -16,6 +16,12 @@ import kotlinx.coroutines.flow.Flow
  */
 interface CoWatchApi {
 
+    /**
+     * Whether co-watch can be used now. While it is not [CoWatchAvailability.AVAILABLE], reads are empty, the calls that
+     * return a [Result] fail with [CoWatchUnavailableException], and the others leave Companions and pools as they are.
+     */
+    fun observeAvailability(): Flow<CoWatchAvailability>
+
     /** The Companions this account has linked with, in the order they were linked. */
     fun observeCompanions(): Flow<List<LinkedCompanion>>
 
@@ -64,6 +70,20 @@ interface CoWatchApi {
     /** Recomputes this account's pool and queues the difference for the next push. */
     suspend fun refreshPublishedPool()
 }
+
+/** Co-watch belongs to the account that owns this device's library, so it is available to that account only. */
+enum class CoWatchAvailability {
+    AVAILABLE,
+
+    /** The library is a different account's, and the person has not chosen yet what to do with it. */
+    ACCOUNT_CHOICE_PENDING,
+
+    /** Nobody is signed in, or the library has never been synced. */
+    NOT_READY,
+}
+
+/** The call needs [CoWatchAvailability.AVAILABLE]. Nothing was changed. */
+class CoWatchUnavailableException : IllegalStateException("co-watch is not available to this account")
 
 /**
  * Another account this one has linked with. [localName] never leaves this device.

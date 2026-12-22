@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.cowatch.data
 
 import com.codingpit.muviss.feature.cowatch.api.CoWatchApi
+import com.codingpit.muviss.feature.cowatch.api.CoWatchAvailability
 import com.codingpit.muviss.feature.cowatch.api.LinkedCompanion
 import com.codingpit.muviss.feature.cowatch.api.PoolSettings
 import com.codingpit.muviss.feature.cowatch.api.PoolSource
@@ -28,6 +29,8 @@ internal class DefaultCoWatchApi(
     private val publishWatchPoolUseCase: PublishWatchPoolUseCase,
 ) : CoWatchApi {
 
+    override fun observeAvailability(): Flow<CoWatchAvailability> = repository.observeAvailability()
+
     override fun observeCompanions(): Flow<List<LinkedCompanion>> = observeCompanionsUseCase()
 
     override fun observeShortlist(companionUserId: String): Flow<Shortlist> = observeShortlistUseCase(companionUserId)
@@ -38,7 +41,7 @@ internal class DefaultCoWatchApi(
 
     override suspend fun acceptInvite(code: String): Result<Unit> = acceptInviteUseCase(code)
 
-    override suspend fun confirmCompanion(companionUserId: String): Result<Unit> = runCatching { repository.confirmCompanion(companionUserId) }
+    override suspend fun confirmCompanion(companionUserId: String): Result<Unit> = repository.confirmCompanion(companionUserId)
 
     override suspend fun setLocalName(companionUserId: String, localName: String?) = repository.setLocalName(companionUserId, localName)
 

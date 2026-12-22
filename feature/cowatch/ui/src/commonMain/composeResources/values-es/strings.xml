@@ -37,6 +37,11 @@
     <string name="error_sign_in_to_invite">Inicia sesión antes de invitar a alguien.</string>
     <string name="error_bad_code">Ese código no parece correcto.</string>
 
+    <string name="unavailable_choice_title">Elige antes una biblioteca</string>
+    <string name="unavailable_choice_body">Ver juntos no estará disponible hasta que elijas, en Perfil, qué hacer con la biblioteca de este dispositivo.</string>
+    <string name="unavailable_not_ready_title">Inicia sesión y sincroniza</string>
+    <string name="unavailable_not_ready_body">Podrás usar Ver juntos cuando hayas iniciado sesión y sincronizado este dispositivo en Perfil.</string>
+
     <string name="shortlist_empty_title">Aún nada en común</string>
     <string name="shortlist_empty_body">Un título aparece aquí cuando los dos lo habéis guardado. Añade algunas cosas que quieras ver y pídele que haga lo mismo.</string>
     <string name="shortlist_pending">Su lista aún no ha llegado: te llegará cuando abra Muviss.</string>

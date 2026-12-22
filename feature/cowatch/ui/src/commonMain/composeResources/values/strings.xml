@@ -39,6 +39,12 @@
     <string name="error_sign_in_to_invite">Sign in before inviting someone.</string>
     <string name="error_bad_code">That code didn't look right.</string>
 
+    <!-- Shown in place of the co-watch screens. Profile is the app's tab; "Watch together" is cowatch_title. -->
+    <string name="unavailable_choice_title">Choose a library first</string>
+    <string name="unavailable_choice_body">Watch together is off until you choose, in Profile, what to do with this device's library.</string>
+    <string name="unavailable_not_ready_title">Sign in and sync first</string>
+    <string name="unavailable_not_ready_body">Watch together starts once you have signed in and synced this device in Profile.</string>
+
     <string name="shortlist_empty_title">Nothing in common yet</string>
     <string name="shortlist_empty_body">A title shows up here when you have both saved it. Add a few things you mean to watch, and ask them to do the same.</string>
     <string name="shortlist_pending">Their list hasn't arrived yet — it reaches you once they open Muviss.</string>
