@@ -224,11 +224,21 @@ and `tombstoneStandInPlays` removes it before the near-duplicate merge. A real
 rewatch does not match, because each write to an episode takes a later stamp than
 the one before.
 
-**Not covered.** An edit that moves the tick without writing a viewing (removing the
-latest of several, or ticking an episode already seen) leaves no viewing with the
-tick's stamp. If none of that episode's viewings had been sent and the push stops
-there, the stand-in stays. The same goes for a device more than a minute fast, whose
-two stamps the server clamps at different moments.
+**A tick that moves without a viewing (#1800).** Ticking an episode already seen, or
+removing one of several viewings, moves the tick only. Its stamp then goes to the
+remaining viewing with the latest stamp, if that one was never sent; with a viewing
+on the server, no stand-in is written. If the tick had already been sent, the viewing
+takes that sent stamp and not the new one, because that is the date the stand-in has.
+When the viewing was watched does not move.
+
+**Not covered.** An interruption, and then the viewing that shares the sent stamp is
+removed and another recorded before the next sync: nothing keeps the sent stamp, and
+on a slow clock the stand-in is another row than the removed viewing. Telling that
+apart needs a column.
+
+**Not covered either.** A device more than a minute fast. The server caps the tick
+and the viewing at different moments, so no stamp links them, and once their dates are
+more than five minutes apart both stay (#1800).
 
 **Rejected: pushing viewings before ticks.** A device still holding the un-tick would
 tombstone the viewing on arrival.
