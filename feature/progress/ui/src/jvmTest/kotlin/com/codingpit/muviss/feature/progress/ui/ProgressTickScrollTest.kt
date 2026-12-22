@@ -14,7 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
@@ -102,6 +102,7 @@ class ProgressTickScrollTest {
     }
 
     private fun ComposeUiTest.tick(show: Int) {
+        waitForIdle()
         mainClock.autoAdvance = false
         onNodeWithContentDescription("Mark Show $show next episode watched").performClick()
         mainClock.advanceTimeBy(2_000)
