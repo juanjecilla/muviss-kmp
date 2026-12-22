@@ -151,7 +151,7 @@ class DiscoverLineupTest {
     fun discover_with_a_lineup_dark() = golden("discover-lineup-dark", darkTheme = true)
 
     private fun golden(name: String, darkTheme: Boolean) = runComposeUiTest {
-        setContent { GoldenSurface { MuvissTheme(darkTheme = darkTheme) { Discover(rows) } } }
+        setContent { MuvissTheme(darkTheme = darkTheme) { GoldenSurface { Discover(rows) } } }
         // The tolerance of the Home goldens that carry text (see HomeSkeletonGoldenTest).
         assertMatchesGolden(name, tolerance = 0.04)
     }
