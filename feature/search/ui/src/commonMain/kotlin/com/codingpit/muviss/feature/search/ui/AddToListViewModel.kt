@@ -38,14 +38,14 @@ class AddToListViewModel(
     private val _state = MutableStateFlow(AddToListUiState())
     val state: StateFlow<AddToListUiState> = _state.asStateFlow()
 
+    /** Runs a list write in this view model's scope, reporting a failure: what [toggle] and [createAndAdd] use alone. */
+    private val launchOwn: (suspend () -> Unit) -> Unit = { write -> viewModelScope.launchReporting { write() } }
+
     init {
         combine(listsApi.observeLists(), listsApi.observeListMembership(mediaId)) { lists, memberIds ->
             AddToListUiState(loading = false, lists = lists, memberListIds = memberIds)
         }.onEach { _state.value = it }.launchInReporting(viewModelScope)
     }
-
-    /** Runs a list write in this view model's scope, reporting a failure: what [toggle] and [createAndAdd] use alone. */
-    private val launchOwn: (suspend () -> Unit) -> Unit = { write -> viewModelScope.launchReporting { write() } }
 
     /**
      * Adds the title to [listId], or removes it if already a member. The write runs through [run]: Detail passes its

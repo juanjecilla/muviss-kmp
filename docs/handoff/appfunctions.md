@@ -46,7 +46,7 @@ Read in this order: `CLAUDE.md`, `AGENTS.md`, `CONTEXT.md` (the glossary: use it
   if it dies with `Java heap space`, issue #49); run it: `./gradlew :app:androidApp:installDebug`; re-run tests with `--rerun-tasks` after a rebase.
 - **Errors** (CLAUDE.md, rule "Network errors are `MetadataError`, never exception text"): never forward `e.message` to a caller, a state or a report: Ktor messages embed
   the request URL, which can carry the TMDB key. AppFunction exceptions get **fixed text**.
-- **Custom detekt rules** (`detekt-rules/`): `ForbiddenViewModelScopeLaunch`, `HardcodedUiCopy` (only `commonMain`). `UnusedPrivateMember` is active.
+- **Custom detekt rules** (`detekt-rules/`): `ForbiddenViewModelScopeLaunch`, `ViewModelPropertyAfterInit`, `HardcodedUiCopy` (only `commonMain`). `UnusedPrivateMember` is active.
   Spotless uses ktlint 1.8.0. Lint a11y findings are errors and never go into `lint-baseline.xml`.
 - **`verifyModuleGraph`** (in `check`) enforces ADR 0004 across project dependencies; `config/module-graph-exceptions.txt` is empty on purpose.
 - **Licences:** `verifyOssLicenses` is in `check`. New dependencies need `./gradlew regenerateOssLicenses` and licensee must accept them (Apache-2.0 expected).
