@@ -108,7 +108,7 @@ internal class CompanionSyncer(
     // Runs under [syncIdle] as well (#1237). Delete all data and account deletion hold it, so a pull in flight
     // cannot apply companion rows after the erase has removed them. The engine calls this only after its own cycle
     // has released that same lock (see [afterLibraryCycle]), so this cannot deadlock.
-    suspend fun syncNow(): Result<CompanionSyncResult> = withContext(dispatchers.io) {
+    suspend fun syncNow(fullPull: Boolean = false): Result<CompanionSyncResult> = withContext(dispatchers.io) {
         var outcome: Result<CompanionSyncResult> = Result.success(CompanionSyncResult.Disabled)
         syncIdle.runIdle {
             outcome = cycleMutex.withLock {
@@ -116,13 +116,13 @@ internal class CompanionSyncer(
                 if (!coWatchSwitch.isOn()) return@withLock Result.success(CompanionSyncResult.Disabled)
                 val me = backend.session.first()?.userId ?: return@withLock Result.success(CompanionSyncResult.NotSignedIn)
                 // A cancelled automatic run (the switch turned off, ADR 0021) must stop here, not come back as a failure.
-                runCatching { cycle(me) }.onFailure { if (it is CancellationException) throw it }
+                runCatching { cycle(me, fullPull) }.onFailure { if (it is CancellationException) throw it }
             }
         }
         outcome
     }
 
-    private suspend fun cycle(me: String): CompanionSyncResult {
+    private suspend fun cycle(me: String, fullPull: Boolean): CompanionSyncResult {
         val accepted = serverWillAcceptSync()
         // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
         // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
@@ -143,7 +143,7 @@ internal class CompanionSyncer(
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158). It is
         // not asked between pages (#1360).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
-        pull(me).getOrThrow()
+        pull(me, fullPull).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.
         ensureStillSignedIn(me)
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
@@ -223,21 +223,35 @@ internal class CompanionSyncer(
         }
     }
 
-    private suspend fun pull(me: String): Result<Unit> {
-        val after = CompanionTable.entries.mapNotNull { table ->
-            cursors.selectAll().awaitAsList().firstOrNull { it.tableName == table.cursorKey }
-                ?.let { table to SyncCursor(it.seq) }
-        }.toMap()
-
-        return companionBackend.pull(after) { page -> applyPage(page, me) }
+    private suspend fun pull(me: String, fullPull: Boolean): Result<Unit> {
+        val after = if (fullPull) {
+            emptyMap()
+        } else {
+            CompanionTable.entries.mapNotNull { table ->
+                cursors.selectAll().awaitAsList().firstOrNull { it.tableName == table.cursorKey }
+                    ?.let { table to SyncCursor(it.seq) }
+            }.toMap()
+        }
+        val live = mutableSetOf<Pair<String, String>>()
+        val result = companionBackend.pull(after) { page -> applyPage(page, me, live) }
+        // Only a complete pull can say what is gone: a cascade (an account deleted) sends no tombstone, so an
+        // incremental pull never mentions its rows (#1341). Run after the whole drain, never on a partial one.
+        if (fullPull && result.isSuccess) dropCachedPoolNotIn(live)
+        return result
     }
 
-    private suspend fun applyPage(page: CompanionPage, me: String) {
+    private suspend fun dropCachedPoolNotIn(live: Set<Pair<String, String>>) {
+        pools.selectAllIn().awaitAsList()
+            .filter { (it.companionUserId to it.mediaId) !in live }
+            .forEach { pools.deleteIn(companionUserId = it.companionUserId, mediaId = it.mediaId) }
+    }
+
+    private suspend fun applyPage(page: CompanionPage, me: String, live: MutableSet<Pair<String, String>>) {
         // Rows are classified against `me`, and the cursor is shared: a page read under another
         // account's credentials would be filtered out here and then skipped for good.
         if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
         page.changes.links.forEach { change -> applyLink(change, me) }
-        page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me) }
+        page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me)?.let(live::add) }
         cursors.upsert(tableName = page.table.cursorKey, seq = page.cursor.position)
     }
 
@@ -268,13 +282,14 @@ internal class CompanionSyncer(
         }
     }
 
-    private suspend fun applyPoolEntry(change: CompanionPoolEntryChange, me: String) {
-        if (change.userId == me) return
-        if (change.recipientId != me) return
+    // Returns the companion and media id of a live row it cached, so a complete pull knows which copies are still served.
+    private suspend fun applyPoolEntry(change: CompanionPoolEntryChange, me: String): Pair<String, String>? {
+        if (change.userId == me) return null
+        if (change.recipientId != me) return null
         if (change.deleted) {
             // Cache has nothing to preserve, so a tombstone simply removes it.
             pools.deleteIn(companionUserId = change.userId, mediaId = change.mediaId)
-            return
+            return null
         }
         pools.upsertIn(
             companionUserId = change.userId,
@@ -290,6 +305,7 @@ internal class CompanionSyncer(
             publishedAtEpochMs = change.updatedAtEpochMs,
             flatrateProviderIds = change.flatrateProviderIds,
         )
+        return change.userId to change.mediaId
     }
 
     private val CompanionTable.cursorKey: String get() = wireName
