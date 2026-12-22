@@ -718,7 +718,7 @@ class SearchViewModel(
                         )
                     }
                 },
-                onFailure = { e -> _state.update { it.copy(loadingMore = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+                onFailure = { e -> _state.update { it.copy(loadingMore = false, pageError = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
             )
         }
     }

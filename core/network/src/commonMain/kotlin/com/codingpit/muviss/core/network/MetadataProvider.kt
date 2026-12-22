@@ -1,8 +1,11 @@
 package com.codingpit.muviss.core.network
 
+import com.codingpit.muviss.models.Company
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.FilmSeries
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.Keyword
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -10,6 +13,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
 import com.codingpit.muviss.models.WatchProvider
@@ -30,6 +34,19 @@ interface MetadataProvider {
     val source: SourceId
 
     suspend fun search(query: String, page: Int = 1): PagedResult<MediaSummary>
+
+    /**
+     * What else [search]'s text can name: people, keywords, film series and production companies, the first page of
+     * each in the source's own order. Four calls, so a caller can show the ones that answered. Default to empty, so a
+     * source with no such search need not implement them.
+     */
+    suspend fun searchPeople(query: String): List<PersonSummary> = emptyList()
+
+    suspend fun searchKeywords(query: String): List<Keyword> = emptyList()
+
+    suspend fun searchFilmSeries(query: String): List<FilmSeries> = emptyList()
+
+    suspend fun searchCompanies(query: String): List<Company> = emptyList()
 
     suspend fun trending(): List<MediaSummary>
 
