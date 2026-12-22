@@ -28,6 +28,8 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
     /**
      * One explicit choice (ADR 0036): the marker if the person has not chosen before, with the defaults in force,
      * and the decision for this genre. Nothing else is written, least of all the defaults themselves.
+     *
+     * The decision is stamped after the one it replaces, whatever this clock says (ADR 0020, #1752).
      */
     suspend fun choose(key: GenreKey, name: String, muted: Boolean, nowEpochMs: Long) = database.transaction {
         if (!hasChosen()) {
@@ -37,13 +39,14 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
                 isDirty = true,
             )
         }
+        val held = database.mutedGenreQueries.selectOne(mediaType = key.type.wireName, genreId = key.id.toLong()).awaitAsOneOrNull()?.updatedAtEpochMs
         database.mutedGenreQueries.upsert(
             mediaType = key.type.wireName,
             genreId = key.id.toLong(),
             name = name,
             deleted = !muted,
             isDirty = true,
-            updatedAtEpochMs = nowEpochMs,
+            updatedAtEpochMs = if (held == null) nowEpochMs else maxOf(nowEpochMs, held + 1),
         )
     }
 
