@@ -29,3 +29,7 @@ data class PersonRoute(val personId: String)
 /** Every title of one Lineup shelf (EPIC 54), by the shelf's id. */
 @Serializable
 data class ShelfRoute(val shelfId: String)
+
+/** Everything one production company or TV network has of one media type (#1139). [name] is the shelf's title. */
+@Serializable
+data class StudioRoute(val id: Long, val mediaType: String, val isNetwork: Boolean, val name: String)

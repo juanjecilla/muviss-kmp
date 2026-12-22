@@ -14,8 +14,10 @@ import com.codingpit.muviss.feature.search.domain.Saved
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.feature.search.domain.Shelf
 import com.codingpit.muviss.feature.search.domain.ShelfCategory
+import com.codingpit.muviss.feature.search.domain.ShelfFilters
 import com.codingpit.muviss.feature.search.domain.ShelfKey
 import com.codingpit.muviss.feature.search.domain.ShelfSource
+import com.codingpit.muviss.feature.search.domain.Studio
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
@@ -237,6 +239,51 @@ class ShelvesViewModelTest {
     }
 
     @Test
+    fun see_all_opens_the_studio_page_for_a_studio_shelf_only() = runTest {
+        rig.lineups.fetched = listOf(
+            rig.shelf("a24", ShelfSource.Discover(MediaType.MOVIE, ShelfFilters(companyIds = setOf(41077)))),
+            rig.shelf("horror", ShelfSource.Discover(MediaType.MOVIE, ShelfFilters(companyIds = setOf(41077), genreIds = setOf("27")))),
+        )
+        val viewModel = rig.viewModel()
+
+        assertEquals(StudioRoute(41077, "MOVIE", isNetwork = false, name = "a24 title"), row(viewModel, "a24").seeAllRoute())
+        assertEquals(ShelfRoute("horror"), row(viewModel, "horror").seeAllRoute())
+    }
+
+    @Test
+    fun a_muted_genre_hides_from_the_studios_row_and_not_from_its_page() = runTest {
+        rig.repository.answer = { page -> Result.success(PagedResult((1..20).map { film(it, genre = if (it <= 10) "27" else "35") }, page, 1)) }
+        rig.settings.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, "27")))
+        rig.lineups.fetched = listOf(rig.shelf("a24", ShelfSource.Discover(MediaType.MOVIE, ShelfFilters(companyIds = setOf(41077)))))
+
+        assertEquals(10, row(rig.viewModel(), "a24").items.size)
+        val page = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", rig.repository).state.value
+
+        assertEquals(20, page.items.size)
+        assertEquals("A24", page.title)
+    }
+
+    @Test
+    fun a_studios_page_asks_for_the_whole_studio_keeps_its_grid_on_a_failure_and_retries() = runTest {
+        val viewModel = StudioViewModel(Studio(49, MediaType.TV, isNetwork = true), "HBO", rig.repository)
+        rig.repository.answer = { Result.failure(IllegalStateException()) }
+
+        viewModel.loadMore()
+        val asked = rig.repository.asked
+        viewModel.loadMore()
+
+        assertEquals(ShelfSource.Discover(MediaType.TV, ShelfFilters(networkIds = setOf(49))), rig.repository.source)
+        assertEquals(20, viewModel.state.value.items.size)
+        assertNotNull(viewModel.state.value.error)
+        assertEquals(asked, rig.repository.asked)
+
+        rig.repository.answer = { page -> Result.success(PagedResult(listOf(film(100)), page, page)) }
+        viewModel.retry()
+        assertEquals(21, viewModel.state.value.items.size)
+        assertEquals(false, viewModel.state.value.hasMore)
+    }
+
+    @Test
     fun a_shelf_that_left_the_lineup_opens_on_an_empty_page() = runTest {
         val state = ShelfViewModel("gone", rig.shelves, rig.settings).state.value
 
@@ -285,7 +332,9 @@ internal class ShelvesRig {
 
     class Repository(var answer: suspend (Int) -> Result<PagedResult<MediaSummary>>, delegate: SearchRepository = FakeRepo()) : SearchRepository by delegate {
         var asked = 0
+        var source: ShelfSource? = null
         override suspend fun shelf(source: ShelfSource, page: Int): Result<PagedResult<MediaSummary>> {
+            this.source = source
             asked++
             return answer(page)
         }

@@ -40,6 +40,13 @@ class TmdbDiscoverFiltersTest {
     }
 
     @Test
+    fun companies_are_any_of_and_a_network_is_sent_for_shows_only() = runTest {
+        assertEquals("3|420", ask(MediaType.MOVIE, DiscoverFilters(companyIds = linkedSetOf(3L, 420L)))["with_companies"])
+        assertEquals("49", ask(MediaType.TV, DiscoverFilters(networkIds = setOf(49)))["with_networks"])
+        assertNull(ask(MediaType.MOVIE, DiscoverFilters(networkIds = setOf(49)))["with_networks"])
+    }
+
+    @Test
     fun runtime_language_and_votes_are_sent_as_given() = runTest {
         val params = ask(
             MediaType.TV,

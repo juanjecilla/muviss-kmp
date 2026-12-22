@@ -243,4 +243,7 @@
     <string name="job_stunt_coordinator">Stunt Coordinator</string>
     <string name="job_storyboard_artist">Storyboard Artist</string>
     <string name="on_my_services">On my services</string>
+    <string name="studio_note_company">Titles that list this company as a producer, not everything it distributes.</string>
+    <string name="studio_note_network">Shows that first aired on this network, according to TMDB.</string>
+    <string name="studio_empty_body">Nothing is listed for it yet.</string>
 </resources>

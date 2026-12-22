@@ -222,4 +222,7 @@
     <string name="job_stunt_coordinator">Coordinador de especialistas</string>
     <string name="job_storyboard_artist">Storyboardista</string>
     <string name="on_my_services">En mis servicios</string>
+    <string name="studio_note_company">Títulos en los que esta compañía figura como productora, no todo lo que distribuye.</string>
+    <string name="studio_note_network">Series que se estrenaron en esta cadena, según TMDB.</string>
+    <string name="studio_empty_body">Todavía no hay nada en la lista.</string>
 </resources>

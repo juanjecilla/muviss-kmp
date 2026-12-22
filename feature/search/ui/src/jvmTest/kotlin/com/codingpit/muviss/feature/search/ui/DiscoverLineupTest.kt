@@ -17,8 +17,10 @@ import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.GoldenSurface
 import com.codingpit.muviss.core.testing.assertMatchesGolden
 import com.codingpit.muviss.feature.search.domain.BuiltinShelf
+import com.codingpit.muviss.feature.search.domain.Studio
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonId
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,15 @@ class DiscoverLineupTest {
         waitForIdle()
 
         assertTrue(rig.repository.asked >= 2, "asked for ${rig.repository.asked} pages")
+    }
+
+    @Test
+    fun a_studios_page_says_what_it_lists() = runComposeUiTest {
+        val viewModel = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", ShelvesRig().repository)
+        setContent { MuvissTheme(darkTheme = false) { StudioScreen(viewModel, isNetwork = false, onBack = {}, onOpenDetail = {}) } }
+
+        onNodeWithText("A24").assertIsDisplayed()
+        onNodeWithText("list this company as a producer", substring = true).assertIsDisplayed()
     }
 
     @Test

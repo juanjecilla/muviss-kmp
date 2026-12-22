@@ -10,9 +10,11 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import com.codingpit.muviss.feature.search.domain.Studio
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.ImageKind
 import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PersonId
 import com.codingpit.muviss.models.TitleImage
 import kotlinx.coroutines.flow.Flow
@@ -44,7 +46,7 @@ fun NavGraphBuilder.searchSection(
             shelves = DiscoverShelfRows(
                 rows = rows,
                 onRefresh = shelves::refresh,
-                onSeeAll = { row -> navController.navigate(row.person?.let { PersonRoute(it.toString()) } ?: ShelfRoute(row.id)) },
+                onSeeAll = { row -> navController.navigate(row.seeAllRoute()) },
             ),
             introVisible = introVisible,
             onIntroDismissed = intro::dismiss,
@@ -111,6 +113,16 @@ fun NavGraphBuilder.searchSection(
             onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) },
         )
     }
+    composable<StudioRoute> { entry ->
+        val route = entry.toRoute<StudioRoute>()
+        val studio = Studio(route.id, MediaType.valueOf(route.mediaType), route.isNetwork)
+        StudioScreen(
+            koinViewModel<StudioViewModel> { parametersOf(studio, route.name) },
+            isNetwork = route.isNetwork,
+            onBack = { navController.popBackStack() },
+            onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) },
+        )
+    }
     composable<PersonRoute> { entry ->
         val personId = PersonId.parse(entry.toRoute<PersonRoute>().personId)
         val viewModel = koinViewModel<PersonViewModel> { parametersOf(personId) }
@@ -123,6 +135,11 @@ fun NavGraphBuilder.searchSection(
         )
     }
 }
+
+/** Where a shelf's "See all" goes: the person's page, the studio's, or the shelf's own. */
+internal fun DiscoverRow.Titles.seeAllRoute(): Any = person?.let { PersonRoute(it.toString()) }
+    ?: studio?.let { StudioRoute(it.id, it.type.name, it.isNetwork, title) }
+    ?: ShelfRoute(id)
 
 /**
  * Opens the Image Viewer for [route]. Single-top, so a second tap while a viewer is still being pushed does not stack a

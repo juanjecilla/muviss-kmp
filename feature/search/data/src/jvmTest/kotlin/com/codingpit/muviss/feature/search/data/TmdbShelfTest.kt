@@ -95,10 +95,10 @@ class TmdbShelfTest {
 
     @Test
     fun filters_and_charts_use_the_persons_region() = runTest {
-        repository.shelf(ShelfSource.Discover(MediaType.MOVIE, ShelfFilters(keywordIds = setOf(3335), watchProviderIds = setOf(258), sort = ShelfSort.RATING)), 1)
+        repository.shelf(ShelfSource.Discover(MediaType.MOVIE, ShelfFilters(keywordIds = setOf(3335), watchProviderIds = setOf(258), companyIds = setOf(3), networkIds = setOf(49), sort = ShelfSort.RATING)), 1)
         repository.shelf(ShelfSource.Chart(ShelfChart.NOW_PLAYING, MediaType.MOVIE), 1)
 
-        assertEquals(DiscoverFilters(keywordIds = setOf(3335), watchProviderIds = setOf(258), watchRegion = locale.region, sort = DiscoverSort.RATING), provider.filters)
+        assertEquals(DiscoverFilters(keywordIds = setOf(3335), watchProviderIds = setOf(258), companyIds = setOf(3), networkIds = setOf(49), watchRegion = locale.region, sort = DiscoverSort.RATING), provider.filters)
         assertEquals(TitleChart.NOW_PLAYING to locale.region, provider.chart)
     }
 

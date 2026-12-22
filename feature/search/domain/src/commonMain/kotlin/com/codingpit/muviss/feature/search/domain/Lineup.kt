@@ -125,12 +125,37 @@ data class ShelfFilters(
     val genreIds: Set<String> = emptySet(),
     val keywordIds: Set<Long> = emptySet(),
     val watchProviderIds: Set<Int> = emptySet(),
+    /** Production companies, any of. */
+    val companyIds: Set<Long> = emptySet(),
+    /** The networks a show first aired on. Shows only: TMDB has no such filter for films. */
+    val networkIds: Set<Long> = emptySet(),
     val originalLanguage: String? = null,
     val releasedOnOrAfterEpochDay: Long? = null,
     val releasedOnOrBeforeEpochDay: Long? = null,
     val minVoteCount: Int? = null,
     val sort: ShelfSort = ShelfSort.POPULARITY,
 )
+
+/** The one production company or TV network a studio page lists (#1139). */
+data class Studio(val id: Long, val type: MediaType, val isNetwork: Boolean) {
+    /** Everything [id] has of [type], most popular first. */
+    val source: ShelfSource.Discover
+        get() = ShelfSource.Discover(type, if (isNetwork) ShelfFilters(networkIds = setOf(id)) else ShelfFilters(companyIds = setOf(id)))
+}
+
+/**
+ * The studio whose page a shelf's header opens: a discover shelf of exactly one company or network. One narrowed by
+ * anything but a sort or a vote floor is not the whole of a studio, so it keeps its own page.
+ */
+val ShelfSource.studio: Studio?
+    get() {
+        if (this !is ShelfSource.Discover) return null
+        val named = filters.companyIds.size + filters.networkIds.size
+        val others = filters.copy(companyIds = emptySet(), networkIds = emptySet(), minVoteCount = null, sort = ShelfSort.POPULARITY)
+        if (named != 1 || others != ShelfFilters()) return null
+        val network = filters.networkIds.singleOrNull()
+        return Studio(network ?: filters.companyIds.single(), type, isNetwork = network != null)
+    }
 
 /** Where the Lineup in force comes from: the last good published copy, else the one shipped in the app. */
 interface LineupRepository {
