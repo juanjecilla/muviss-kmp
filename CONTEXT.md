@@ -125,6 +125,10 @@ _Avoid_: section, row (UI mechanics), collection (that is the user's library), l
 Everything one production company or one TV network has of one media type, opened from the header of that studio's Shelf. A company is who produced a title, not who distributed it.
 _Avoid_: distributor page.
 
+**Search Chip**:
+One condition on what Search lists: a Person, a keyword, a studio, a genre, a decade, a lowest rating, an original language, or the person's own services, over films or shows, one at a time. The first three come from what typed text names; the rest are always on offer. People and keywords narrow (a title has all of them), studios and genres widen (any of them). Chips and typed text are separate: typing looks for something to add and never narrows the chips' list. A film series is not a chip: tapping one opens its page.
+_Avoid_: filter (as a name for the thing), tag, collection (that is the user's library; TMDB's "collection" is a film series).
+
 **Shelf Source**:
 Where a Shelf's titles come from: picked titles, a query, a Person, a franchise, a chart, or something built in.
 _Avoid_: shelf type, provider (that is MetadataProvider or a streaming service).
