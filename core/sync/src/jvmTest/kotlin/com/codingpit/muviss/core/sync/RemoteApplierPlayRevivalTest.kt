@@ -18,7 +18,7 @@ class RemoteApplierPlayRevivalTest {
     fun `reconciliation does not revive a removed viewing whose id is the seen tick's stamp`() = runTest {
         val database = inMemoryDatabase()
         database.episodeProgressQueries.upsert(EPISODE, SERIES, 1L, 1L, true, 1_000L, false)
-        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 2_000L, false, true)
+        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 2_000L, false, true, false)
 
         RemoteApplier(database, FakeClock(3_000L)).reconcile(setOf(SERIES)) {}
 

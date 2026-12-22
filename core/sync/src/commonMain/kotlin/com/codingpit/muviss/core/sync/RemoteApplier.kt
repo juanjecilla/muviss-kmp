@@ -114,8 +114,10 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * `rewatchCountsByMedia` uses), a play starts a new anchor unless it
      * lands within [MERGE_WINDOW_MS] of the *current* anchor — not the
      * previous play — so the window does not chain past 5 minutes one
-     * duplicate at a time. A genuine rewatch minutes or days later starts its
-     * own anchor and is left alone; only the anchor of each cluster survives.
+     * duplicate at a time. A genuine rewatch days later starts its own anchor
+     * and is left alone; only the anchor of each cluster survives. A play
+     * marked `rewatch` always starts its own anchor, however close it is to
+     * the one before: the person said it was another viewing (#1680).
      *
      * Both devices sort the same live rows the same way, so they tombstone
      * the same duplicates independently. Convergence comes from that
@@ -129,7 +131,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             val sorted = plays.sortedWith(compareBy({ it.watchedAtEpochMs }, { it.id }))
             var anchorTime = sorted.first().watchedAtEpochMs
             sorted.drop(1).forEach { play ->
-                if (play.watchedAtEpochMs - anchorTime <= MERGE_WINDOW_MS) {
+                if (!play.rewatch && play.watchedAtEpochMs - anchorTime <= MERGE_WINDOW_MS) {
                     database.episodePlayQueries.tombstoneDuplicatePlay(id = play.id, updatedAtEpochMs = now)
                 } else {
                     anchorTime = play.watchedAtEpochMs
@@ -289,6 +291,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             updatedAtEpochMs = change.updatedAtEpochMs,
             isDirty = false,
             deleted = change.deleted,
+            // Only ever set: a device that rebuilt this row from the tick alone does not know, and must not say no.
+            rewatch = change.rewatch || local?.rewatch == true,
         )
     }
 

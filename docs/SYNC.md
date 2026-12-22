@@ -385,6 +385,7 @@ create table episode_play (
   watched_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
   deleted boolean not null default false,
+  rewatch boolean not null default false, -- only ever set (#1680); see 20261222000000
   primary key (user_id, id)
 );
 
@@ -478,7 +479,8 @@ episode with `seen = 1` and no live play gets one at the tick's timestamp, and
 an episode with `seen = 0` has its plays tombstoned; near-simultaneous
 duplicate plays of one episode from different devices (within 5 minutes) are
 merged down to the earliest, so a race between two unsynced ticks does not
-read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment); and
+read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment), except a
+play recorded with "watched again", which always stays (#1680); and
 `airedEpisodes` is raised to the number ticked. Only then do the six cursors
 move, in one transaction. A pull that fails anywhere moves none of them.
 

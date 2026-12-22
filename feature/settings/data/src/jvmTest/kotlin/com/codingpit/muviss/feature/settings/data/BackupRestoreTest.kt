@@ -434,6 +434,20 @@ class BackupRestoreTest {
     }
 
     @Test
+    fun `an older backup without the rewatch mark does not clear it`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 2_000L, false, false, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true)
+
+        restorer(database).restore(backup)
+
+        val restored = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertEquals(2_000L, restored.updatedAtEpochMs)
+        assertTrue(restored.rewatch)
+    }
+
+    @Test
     fun `ticks that outnumber the restored snapshot's aired count raise it`() = runTest {
         // A local snapshot newer than the backup's, but older in what it knows has aired.
         val database = newDatabase()
@@ -493,8 +507,8 @@ class BackupRestoreTest {
         seedEntry(database, mediaId = SHOW, mediaType = "TV", updatedAt = 1_000L, aired = 2L)
         seedTick(database, "$SHOW/1/1", 1)
         seedTick(database, "$SHOW/1/2", 2)
-        database.episodePlayQueries.upsert("$SHOW/1/1@1100", "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false)
-        database.episodePlayQueries.upsert("$SHOW/1/2@1200", "$SHOW/1/2", SHOW, 1_200L, 1_200L, false, false)
+        database.episodePlayQueries.upsert("$SHOW/1/1@1100", "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, false)
+        database.episodePlayQueries.upsert("$SHOW/1/2@1200", "$SHOW/1/2", SHOW, 1_200L, 1_200L, false, false, true)
         database.mediaListQueries.upsertList("list-1", "Rainy day", 1_000L, 1_000L, false, false)
         database.mediaListQueries.upsertEntry("list-1", MATRIX, 1_500L, 1_500L, false, false)
         // Undo metadata that is not the default on any field: a stamp, and two viewing ids (#902, #790). The round trip

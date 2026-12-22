@@ -109,7 +109,8 @@ class SqlDelightProgressRepository(
     override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
-            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
+            // With no viewing yet this is a first watch, and another device's tick of it may still be the same one (#1680).
+            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now, rewatch = playCountOf(episodeId) > 0L)
             upsertSeen(episodeId, seen = true, now = now)
             raiseSnapshots(listOf(episodeId), aired)
         }
@@ -239,7 +240,7 @@ class SqlDelightProgressRepository(
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
 
-    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long) {
+    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long, rewatch: Boolean = false) {
         playQueries.upsert(
             id = EpisodePlay.idOf(episodeId, watchedAtEpochMs),
             episodeId = episodeId.toString(),
@@ -248,6 +249,7 @@ class SqlDelightProgressRepository(
             updatedAtEpochMs = updatedAtEpochMs,
             isDirty = true,
             deleted = false,
+            rewatch = rewatch,
         )
     }
 

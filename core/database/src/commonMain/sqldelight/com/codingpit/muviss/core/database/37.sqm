@@ -1,0 +1,21 @@
+-- Marks a viewing recorded with "watched again", so sync's near-duplicate merge keeps it (#1680, ADR 0013's second
+-- amendment). The filename is the version this migrates FROM: 37.sqm takes a v37 database to v38 (fixture 38.db).
+--
+-- NUMBERING: 34 (#1350), 35 (#1354) and 36 (#1487) are claimed by open PRs that merge first. Until they do,
+-- `verifyMigrations` reports a gap on this branch, and 38.db must be regenerated once they have.
+--
+-- An existing viewing with an earlier live one of the same episode is marked too. Sync has never shipped, so both were
+-- recorded on this device, and the only way to add a second one here is "watched again". Without this, the first sync
+-- would merge a rewatch logged within five minutes. The marked rows go back on the change-log, for a development
+-- install that had already sent them unmarked.
+ALTER TABLE episodePlay ADD COLUMN rewatch INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;
+
+UPDATE episodePlay
+SET rewatch = 1, isDirty = 1
+WHERE deleted = 0
+  AND EXISTS (
+      SELECT 1 FROM episodePlay earlier
+      WHERE earlier.episodeId = episodePlay.episodeId
+        AND earlier.deleted = 0
+        AND earlier.watchedAtEpochMs < episodePlay.watchedAtEpochMs
+  );

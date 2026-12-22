@@ -106,6 +106,8 @@ data class EpisodePlayChange(
     @SerialName("watched_at_epoch_ms") val watchedAtEpochMs: Long,
     @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long,
     val deleted: Boolean,
+    /** Recorded with "watched again" (#1680). Defaulted, so a row from a server without the column still decodes. */
+    val rewatch: Boolean = false,
 )
 
 /** Mirrors `mediaList` (`MediaList.sq`). */

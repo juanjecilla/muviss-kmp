@@ -49,6 +49,14 @@ class ExportShapeTest {
         )
     }
 
+    @Test
+    fun `a viewing exports the rewatch mark`() {
+        assertEquals(
+            listOf("episodeId", "mediaId", "watchedAtEpochMs", "updatedAtEpochMs", "rewatch", "deleted"),
+            EpisodePlayExport.serializer().descriptor.elementNames.toList(),
+        )
+    }
+
     /**
      * #1074: these carry their tombstones, so a backup can remove a row a device still holds. Each one's `deleted`
      * is the last field and defaults, which is what keeps a backup from before it parsing.

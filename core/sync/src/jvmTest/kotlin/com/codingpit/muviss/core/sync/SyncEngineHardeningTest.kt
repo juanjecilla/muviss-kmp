@@ -219,6 +219,7 @@ class SyncEngineHardeningTest {
             updatedAtEpochMs = 900L,
             isDirty = false,
             deleted = true,
+            rewatch = false,
         )
         backend.seedRemoteEpisodePlay(remotePlay(id = PLAY_ID, watchedAt = 500L, updatedAt = 500L))
 
@@ -250,6 +251,7 @@ class SyncEngineHardeningTest {
             updatedAtEpochMs = watchedAt,
             isDirty = isDirty,
             deleted = false,
+            rewatch = false,
         )
     }
 
