@@ -91,24 +91,29 @@ internal class ConfigCatRemoteConfig(
         }
     }
 
-    private suspend fun evaluate(): RemoteValues {
+    private fun evaluate(): RemoteValues {
         val next = runCatchingNonCancellation {
+            // One snapshot for every key: a refresh landing between two reads would otherwise publish a
+            // mix of two served configs, such as sync from one and co-watch from the next.
+            val config = client.snapshot()
             RemoteValues(
-                byokEnabled = client.getValue(KEY_BYOK_ENABLED, defaults.byokEnabled),
-                tmdbFallbackReadToken = tmdbReadTokenOrNull(client.getValue(KEY_TMDB_FALLBACK_TOKEN, "")),
+                byokEnabled = config.getValue(KEY_BYOK_ENABLED, defaults.byokEnabled),
+                tmdbFallbackReadToken = tmdbReadTokenOrNull(config.getValue(KEY_TMDB_FALLBACK_TOKEN, "")),
                 featureRequestProvider = FeatureRequestProvider.fromStored(
-                    client.getValue(KEY_FEATURE_REQUEST_PROVIDER, defaults.featureRequestProvider.key),
+                    config.getValue(KEY_FEATURE_REQUEST_PROVIDER, defaults.featureRequestProvider.key),
                 ),
-                featureRequestUrl = client.getValue(KEY_FEATURE_REQUEST_URL, defaults.featureRequestUrl.orEmpty())
+                featureRequestUrl = config.getValue(KEY_FEATURE_REQUEST_URL, defaults.featureRequestUrl.orEmpty())
                     .trim()
                     .takeIf { it.isNotEmpty() },
-                bugReportUrl = client.getValue(KEY_BUG_REPORT_URL, defaults.bugReportUrl.orEmpty())
+                bugReportUrl = config.getValue(KEY_BUG_REPORT_URL, defaults.bugReportUrl.orEmpty())
                     .trim()
                     .takeIf { it.isNotEmpty() },
-                nextPickDefaultResultMode = client.getValue(KEY_NEXT_PICK_DEFAULT_RESULT_MODE, defaults.nextPickDefaultResultMode)
+                nextPickDefaultResultMode = config.getValue(KEY_NEXT_PICK_DEFAULT_RESULT_MODE, defaults.nextPickDefaultResultMode)
                     .trim()
                     .ifEmpty { defaults.nextPickDefaultResultMode },
-                lineupUrl = servedLineupUrl(client.getValue(KEY_LINEUP_URL, ""), defaults.lineupUrl),
+                lineupUrl = servedLineupUrl(config.getValue(KEY_LINEUP_URL, ""), defaults.lineupUrl),
+                syncEnabled = config.getValue(KEY_SYNC_ENABLED, defaults.syncEnabled),
+                coWatchEnabled = config.getValue(KEY_COWATCH_ENABLED, defaults.coWatchEnabled),
             )
         } ?: defaults
         state.value = next
@@ -177,6 +182,8 @@ internal class ConfigCatRemoteConfig(
         const val KEY_BUG_REPORT_URL = "bugReportUrl"
         const val KEY_NEXT_PICK_DEFAULT_RESULT_MODE = "nextPickDefaultResultMode"
         const val KEY_LINEUP_URL = "lineupUrl"
+        const val KEY_SYNC_ENABLED = "syncEnabled"
+        const val KEY_COWATCH_ENABLED = "coWatchEnabled"
 
         /** One fetch per hour per active device is the budget ADR 0026 sets against the free tier. */
         const val STALE_AFTER_MS: Long = 60L * 60L * 1000L

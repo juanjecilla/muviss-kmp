@@ -10,7 +10,9 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -53,6 +55,31 @@ internal data class ArtworkEdges(val top: Float, val bottom: Float)
  */
 internal class ImmersiveArtwork {
     private val edges = mutableStateMapOf<Any, ArtworkEdges>()
+
+    /** Whether the list has moved past its first item. The list reports it, so the status bar can yield to the band (#1221). */
+    private var scrolled by mutableStateOf(false)
+
+    /**
+     * True once [ScrolledTopBar]'s band has faded in over the status bar. The status bar keeps its light icons and dark
+     * band until then, so the theme's icons never show over artwork while the band is still transparent (review of #1224).
+     */
+    var bandIsOpaque by mutableStateOf(false)
+        private set
+
+    fun reportBandOpaque(value: Boolean) {
+        if (bandIsOpaque != value) bandIsOpaque = value
+    }
+
+    fun reportScrolled(value: Boolean) {
+        if (scrolled != value) scrolled = value
+    }
+
+    /**
+     * True once the list has scrolled and no tracked artwork reaches below [barPx], which is the back control's row. The
+     * band of [ScrolledTopBar] is up then, and it covers everything that was over that row, so the status bar's own band
+     * and icons give way to it. Reads the state, so a reader recomposes when it flips.
+     */
+    fun bandShows(barPx: Float): Boolean = scrolled && edges.values.none { it.bottom > barPx }
 
     fun report(key: Any, top: Float, bottom: Float) {
         val next = ArtworkEdges(top, bottom)
@@ -99,7 +126,16 @@ internal fun Modifier.trackImmersiveArtwork(): Modifier {
 @Composable
 internal fun ImmersiveStatusBar(artwork: ImmersiveArtwork, topInset: Dp, modifier: Modifier = Modifier) {
     val topInsetPx = with(LocalDensity.current) { topInset.toPx() }
-    val covered by remember(artwork, topInsetPx) { derivedStateOf { artwork.coversBar(topInsetPx) } }
+    val rowPx = with(LocalDensity.current) { (topInset + BackRowHeight).toPx() }
+    // With a status bar, the treatment holds from the moment the band is raised until it is opaque, even once the artwork has
+    // scrolled off the bar mid-fade (review of #1224). With no status bar (inset 0) there is nothing to hold over: coversBar is
+    // false and the held term is off too, so a raised band never draws the gradient (review of #1224, round 3).
+    val covered by remember(artwork, topInsetPx, rowPx) {
+        derivedStateOf {
+            val held = topInsetPx > 0f && artwork.bandShows(rowPx)
+            (artwork.coversBar(topInsetPx) || held) && !artwork.bandIsOpaque
+        }
+    }
     if (!covered) return
     LightStatusBarIcons()
     val total = topInset + ImmersiveBarFade
