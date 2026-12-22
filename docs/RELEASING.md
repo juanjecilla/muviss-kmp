@@ -2887,6 +2887,15 @@ Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing
 exists and each query fills a shelf, with your own credential (the PR checks have none).
 A few titles TMDB has deleted from a set file (5%, always at least one) only warn; the app skips them.
 
+**The Criterion set.** `website/public/lineup/sets/criterion.json` is generated: don't edit it. On the 3rd of each month
+`lineup-criterion.yml` (also *Run workflow*) asks Wikidata again. When the set changed it pushes `bot/criterion-set`, one
+commit on `develop`, and writes a compare link and the generator's log to the run summary. **No PR is opened**: open one
+from `bot/criterion-set` into `develop` yourself, and it runs its checks like any PR. Read what the generator left out,
+and run `scripts/lineup/validate.sh --live` before merging. The branch is rebuilt from `develop` on every change, so
+don't keep commits on it by hand; when the set matches `develop` again the branch is deleted (an open PR from it closes).
+An answer that is empty, cut off or over 10% smaller fails the run instead, before anything is pushed. An id Wikidata
+has wrong is fixed there, or listed in the script's `EXCLUDED` until it is.
+
 **Publishing it.** After the merge, deploy from `main`:
 
 ```bash

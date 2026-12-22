@@ -151,6 +151,36 @@
           "sort": "rating"
         }
       }
+    },
+    {
+      "id": "criterion",
+      "category": "editorial",
+      "title": {
+        "en": "The Criterion Collection",
+        "es": "La Colección Criterion"
+      },
+      "source": {
+        "kind": "titles",
+        "setRef": "sets/criterion.json",
+        "sort": "spine"
+      }
+    },
+    {
+      "id": "criterion-channel",
+      "category": "editorial",
+      "title": {
+        "en": "On the Criterion Channel",
+        "es": "En Criterion Channel"
+      },
+      "regions": ["US", "CA"],
+      "source": {
+        "kind": "discover",
+        "mediaType": "movie",
+        "filters": {
+          "watchProviderIds": [258],
+          "sort": "popularity"
+        }
+      }
     }
   ]
 }

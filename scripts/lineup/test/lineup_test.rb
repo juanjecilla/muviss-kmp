@@ -393,6 +393,15 @@ class LineupWorkflowsTest < Minitest::Test
     assert_equal [nil], job["steps"].map { |step| step["uses"] }
   end
 
+  def test_the_criterion_job_alone_may_write_and_only_contents
+    criterion = workflow("lineup-criterion.yml")
+    assert_equal %w[schedule workflow_dispatch], triggers(criterion).keys
+    assert_equal({}, criterion["permissions"])
+    assert_equal({ "refresh" => { "contents" => "write" } }, criterion["jobs"].transform_values { |job| job["permissions"] })
+    refute_includes criterion.to_s, "secrets."
+    refute_includes criterion.to_s, "pull-requests"
+  end
+
   def test_the_overlay_runs_before_the_site_is_built
     deploy = workflow("deploy-pages.yml")
     assert_equal %w[push workflow_dispatch], triggers(deploy).keys
@@ -421,5 +430,152 @@ class LineupWorkflowsTest < Minitest::Test
     assert_equal %w[build deploy], job["needs"]
     assert_equal "needs.build.outputs.lineup != 'success'", job["if"]
     assert_equal "steps.lineup.outcome != 'success'", deploy.dig("jobs", "build", "steps").find { |s| s["name"] == "Keep the served Lineup" }["if"]
+  end
+end
+
+class LineupCriterionTest < Minitest::Test
+  def row(qid, spine, movie: nil, tv: nil, classes: ["Q11424"])
+    values = { "item" => "http://www.wikidata.org/entity/#{qid}", "spine" => spine.to_s, "movie" => movie&.to_s, "tv" => tv&.to_s,
+               "classes" => classes.map { |c| "http://www.wikidata.org/entity/#{c}" }.join(" ") }
+    values.compact.transform_values { |v| { "value" => v } }
+  end
+
+  # The items written, and whether the script succeeded. +held+ is the set already in the file.
+  def generate(rows, held: nil)
+    Dir.mktmpdir do |dir|
+      input, output = File.join(dir, "response.json"), File.join(dir, "criterion.json")
+      File.write(input, JSON.generate("results" => { "bindings" => rows }))
+      File.write(output, JSON.generate("items" => held)) if held
+      _, status = Open3.capture2e("python3", File.join(ROOT, "scripts/lineup/criterion.py"), "--input", input, "--output", output)
+      [status.success?, File.file?(output) ? JSON.parse(File.read(output))["items"].map { |i| i.values_at("mediaType", "tmdbId", "spine") } : nil]
+    end
+  end
+
+  def test_one_title_per_item_in_spine_order
+    rows = [row("Q1", 10, movie: 5), row("Q2", 2, movie: 6, tv: 7), row("Q3", 3, tv: 8), row("Q4", 1, movie: 5)]
+    assert_equal [true, [["movie", 5, 1], ["movie", 6, 2], ["tv", 8, 3]]], generate(rows)
+  end
+
+  def test_box_sets_are_left_out_and_a_film_or_a_series_that_is_also_a_set_is_not
+    rows = [row("Q1", 1, classes: ["Q13593818"]), row("Q2", 2, movie: 2, classes: ["Q24856"]),
+            row("Q3", 3, movie: 3, classes: ["Q24856", "Q11424"]), row("Q4", 4, tv: 4, classes: ["Q24856"])]
+    assert_equal [true, [["movie", 3, 3], ["tv", 4, 4]]], generate(rows)
+  end
+
+  def test_an_empty_or_much_smaller_result_leaves_the_set_alone
+    held = (1..10).map { |n| { "mediaType" => "movie", "tmdbId" => n, "spine" => n } }
+    kept = held.map { |i| i.values_at("mediaType", "tmdbId", "spine") }
+    assert_equal [false, nil], generate([])
+    assert_equal [false, kept], generate([row("Q1", 1, movie: 1)], held: held)
+  end
+end
+
+# The monthly job's script, against a local remote and a `gh` that must never be asked anything.
+class LineupCriterionPrTest < Minitest::Test
+  SET = "website/public/lineup/sets/criterion.json"
+  BRANCH = "bot/criterion-set"
+  GH = <<~SH
+    #!/bin/bash
+    echo "$*" >> "$GH_LOG"
+    exit 0
+  SH
+
+  def git(dir, *args)
+    out, status = Open3.capture2e("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", *args)
+    assert status.success?, out
+    out
+  end
+
+  def bindings(ids)
+    rows = ids.map do |id|
+      { "item" => "http://www.wikidata.org/entity/Q#{id}", "spine" => id.to_s, "movie" => id.to_s }.transform_values { |v| { "value" => v } }
+    end
+    JSON.generate("results" => { "bindings" => rows })
+  end
+
+  def setup
+    @dir = Dir.mktmpdir
+    @remote, @repo = File.join(@dir, "remote.git"), File.join(@dir, "repo")
+    FileUtils.mkdir_p([File.join(@repo, "scripts"), File.join(@repo, "website/public/lineup/sets"), File.join(@dir, "bin")])
+    FileUtils.cp_r(File.join(ROOT, "scripts/lineup"), File.join(@repo, "scripts"))
+    FileUtils.cp(File.join(ROOT, "website/lineup.schema.json"), File.join(@repo, "website"))
+    shelf = { "id" => "c", "category" => "editorial", "title" => { "en" => "C" }, "source" => { "kind" => "titles", "setRef" => "sets/criterion.json" } }
+    File.write(File.join(@repo, "website/public/lineup/v1.json"), JSON.generate("schemaVersion" => 1, "shelves" => [shelf]))
+    File.write(File.join(@dir, "bin/gh"), GH, perm: 0o755)
+    File.write(File.join(@dir, "held.json"), bindings(1..10))
+    system("python3", File.join(ROOT, "scripts/lineup/criterion.py"), "--input", File.join(@dir, "held.json"), "--output", File.join(@repo, SET), out: File::NULL)
+    git(@dir, "init", "-q", "--bare", @remote)
+    git(@dir, "init", "-q", "-b", "develop", @repo)
+    git(@repo, "add", "-A")
+    git(@repo, "commit", "-qm", "base")
+    git(@repo, "remote", "add", "origin", @remote)
+    git(@repo, "push", "-q", "origin", "develop")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  # Runs the job on a fresh develop checkout. Returns whether it passed and every call made to `gh` (there must be none).
+  def run_job(response)
+    git(@repo, "checkout", "-q", "-f", "develop")
+    File.write(File.join(@dir, "response.json"), response)
+    log = File.join(@dir, "gh.log")
+    FileUtils.rm_f(log)
+    summary = File.join(@dir, "summary.md")
+    FileUtils.rm_f(summary)
+    env = { "PATH" => "#{File.join(@dir, 'bin')}:#{ENV.fetch('PATH')}", "GH_LOG" => log, "GITHUB_REPOSITORY" => "example/muviss",
+            "GITHUB_STEP_SUMMARY" => summary, "CRITERION" => "scripts/lineup/criterion.py --input #{File.join(@dir, 'response.json')}" }
+    _, status = Open3.capture2e(env, File.join(@repo, "scripts/lineup/criterion_pr.sh"), chdir: @repo)
+    asked = File.file?(log) ? File.readlines(log) : []
+    [status.success?, asked]
+  end
+
+  def summary
+    File.read(File.join(@dir, "summary.md"))
+  end
+
+  # The set file on the bot branch, or nil when the branch does not exist.
+  def branch_items
+    out, status = Open3.capture2e("git", "-C", @remote, "show", "#{BRANCH}:#{SET}")
+    status.success? ? JSON.parse(out)["items"] : nil
+  end
+
+  def branch_commits
+    out, status = Open3.capture2e("git", "-C", @remote, "rev-list", "--count", "develop..#{BRANCH}")
+    status.success? ? out.to_i : nil
+  end
+
+  def test_an_unchanged_set_pushes_nothing_and_asks_gh_nothing
+    assert_equal [true, []], run_job(bindings(1..10))
+    assert_nil branch_commits
+  end
+
+  def test_a_changed_set_pushes_one_commit_on_develop_and_links_the_compare
+    assert_equal [true, []], run_job(bindings(1..11))
+    assert_equal 1, branch_commits
+    assert_equal 11, branch_items.length
+    assert_includes summary, "https://github.com/example/muviss/compare/develop...bot/criterion-set"
+  end
+
+  def test_a_later_change_replaces_the_branch_instead_of_stacking_on_it
+    run_job(bindings(1..11))
+    assert_equal [true, []], run_job(bindings(1..12))
+    assert_equal 1, branch_commits
+    assert_equal 12, branch_items.length
+  end
+
+  def test_a_set_that_matches_develop_again_deletes_the_branch
+    run_job(bindings(1..11))
+    assert_equal [true, []], run_job(bindings(1..10))
+    assert_nil branch_commits
+    assert_includes summary, "deleted bot/criterion-set"
+  end
+
+  def test_an_empty_cut_off_or_much_smaller_answer_fails_before_anything_is_pushed
+    [bindings([]), bindings(1..8), bindings(1..20)[0, 200]].each do |response|
+      assert_equal [false, []], run_job(response)
+      assert_nil branch_commits
+    end
   end
 end
