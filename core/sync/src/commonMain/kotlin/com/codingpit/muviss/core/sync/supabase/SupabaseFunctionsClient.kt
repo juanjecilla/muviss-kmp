@@ -6,6 +6,7 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 
 /**
@@ -21,14 +22,21 @@ internal class SupabaseFunctionsClient(
      * `POST /functions/v1/delete-account` with the caller's own access token.
      * The function resolves the user from that token — it never takes a user
      * id from the request, so there is nothing else to send — and hard-deletes
-     * them; every table cascades. 200 on success, 401 for a token that names
-     * no live user.
+     * them; every table cascades. 200 on success.
+     *
+     * 410 says the token is live but its user is already gone: an earlier call
+     * deleted the account and its response was lost (#1242). That is the same
+     * outcome as 200, and the only answer that lets the caller erase the library
+     * instead of reading the retry as an expired session. 401 is an expired or
+     * unknown session, which erases nothing.
      */
     suspend fun deleteAccount(accessToken: String) {
-        client.post("$baseUrl/functions/v1/delete-account") {
+        val response = client.post("$baseUrl/functions/v1/delete-account") {
             header("apikey", anonKey)
             header(HttpHeaders.Authorization, "Bearer $accessToken")
             setBody(TextContent("{}", ContentType.Application.Json))
-        }.ensureSuccess("account deletion")
+        }
+        if (response.status == HttpStatusCode.Gone) return
+        response.ensureSuccess("account deletion")
     }
 }

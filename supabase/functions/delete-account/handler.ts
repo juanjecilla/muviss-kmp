@@ -33,6 +33,43 @@ export function bearer(header: string | null): string | null {
   return m ? m[1] : null;
 }
 
+/**
+ * The `exp` and `sub` claims, read without verifying the signature, which this function cannot do without the
+ * project's secret. That is safe only because the claims are used to *ask* the admin API, and a 410 deletes
+ * nothing. A forged claim can at most make the forger's own device erase its own library.
+ */
+function tokenClaims(token: string): { exp?: unknown; sub?: unknown } | null {
+  const segments = token.split(".");
+  if (segments.length !== 3) return null;
+  try {
+    return JSON.parse(atob(segments[1].replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: unknown; sub?: unknown };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the token's `exp` claim is still in the future. */
+export function tokenIsWithinExpiry(token: string, nowMs: number): boolean {
+  const exp = tokenClaims(token)?.exp;
+  return typeof exp === "number" && exp * 1000 > nowMs;
+}
+
+/**
+ * Whether GoTrue refused a token because its user no longer exists. Only a 404 from the admin lookup of the token's
+ * own `sub` says so. A revoked session, a rate limit, an expired token or a failed lookup does not.
+ */
+async function userIsGone(token: string, deps: Deps, base: string, timeoutMs: number): Promise<boolean> {
+  const claims = tokenClaims(token);
+  if (claims === null || !tokenIsWithinExpiry(token, Date.now())) return false;
+  if (typeof claims.sub !== "string" || !UUID.test(claims.sub)) return false;
+  const res = await deps.fetch(`${base}/auth/v1/admin/users/${claims.sub}`, {
+    headers: { apikey: deps.serviceKey, Authorization: `Bearer ${deps.serviceKey}` },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  await res.body?.cancel();
+  return res.status === 404;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function handle(req: Request, deps: Deps): Promise<Response> {
@@ -57,6 +94,10 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     // A GoTrue outage says nothing about the token: answering 401 would make the
     // client treat a live session as a dead one.
     if (who.status >= 500) return json(502, { error: "auth unavailable" });
+    // Gone, not merely refused: an earlier call deleted the user and its response was lost (#1242). 410 lets the client
+    // erase the library, so it is answered only when the admin API confirms the user does not exist. A revoked session,
+    // a rate limit or an expired token stays a 401 and erases nothing. Nothing is deleted here.
+    if (who.status === 401 && await userIsGone(token, deps, base, timeoutMs)) return json(410, { error: "account already deleted" });
     return json(401, { error: "invalid session" });
   }
   const user = await who.json() as { id?: unknown };

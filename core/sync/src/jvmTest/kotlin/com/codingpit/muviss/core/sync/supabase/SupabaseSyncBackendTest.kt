@@ -6,8 +6,10 @@ import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
+import com.codingpit.muviss.core.sync.SyncDeletionCleanupException
 import com.codingpit.muviss.core.sync.SyncFailureReason
 import com.codingpit.muviss.core.sync.SyncSession
+import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.testing.FakeClock
@@ -31,6 +33,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -59,6 +63,18 @@ class SupabaseSyncBackendTest {
         override suspend fun clear() {
             session = null
             cleared = true
+        }
+    }
+
+    /** A store whose clear fails, as a full or locked disk does after the server has confirmed a deletion. */
+    private class ClearFailingSessionStore(private var session: SyncSession? = null) : SyncSessionStore {
+        override suspend fun load(): SyncSession? = session
+        override suspend fun save(session: SyncSession) {
+            this.session = session
+        }
+
+        override suspend fun clear() {
+            error("disk full")
         }
     }
 
@@ -533,6 +549,108 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_sign_in_during_a_renewal_is_not_undone_when_the_renewal_lands() = runTest {
+        // #1416 / #1360: account A's refresh is on the wire when B signs in. Saved without the refresh
+        // lock, B's session would be overwritten by A's refreshed one when the refresh lands.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = 1_000L))
+        val refreshing = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val otherAccount = sessionBody.replace("user-1", "user-2")
+        val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/token") -> {
+                    refreshing.complete(Unit)
+                    answer.await()
+                    jsonOk(sessionBody)
+                }
+
+                request.url.encodedPath.endsWith("/auth/v1/signup") -> jsonOk(otherAccount)
+
+                else -> respond("", HttpStatusCode.NoContent)
+            }
+        }
+
+        val push = launch(Dispatchers.Default) { backend.push(oneDirtyEntry) }
+        refreshing.await()
+        val signedIn = CompletableDeferred<Unit>()
+        val signIn = launch(Dispatchers.Default) {
+            backend.signInAnonymously()
+            signedIn.complete(Unit)
+        }
+        // Checkpoint by a bounded wait: a sign-in that does not wait for the renewal completes here, one that does times out.
+        withContext(Dispatchers.Default) { withTimeoutOrNull(SIGN_IN_SETTLE_MS) { signedIn.await() } }
+        answer.complete(Unit)
+        push.join()
+        signIn.join()
+
+        assertEquals("user-2", backend.session.first()?.userId, "the account that signed in last is the one the device is on")
+        assertEquals("user-2", store.load()?.userId, "and the store agrees")
+    }
+
+    @Test
+    fun a_session_that_cannot_be_cleared_after_a_confirmed_deletion_is_reported_as_a_cleanup_failure() = runTest {
+        // #1254: the server has deleted the account, so the outcome is not a failure whatever the local clear does.
+        // The cleanup failure is its own type so the engine can still erase the library and report it.
+        val store = ClearFailingSessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val (backend, _) = backend(store, FakeClock(1_000L)) { jsonOk("""{"deleted":"user-1"}""") }
+
+        val failure = backend.deleteAccount("user-1").exceptionOrNull()
+
+        val cleanup = assertIs<SyncDeletionCleanupException>(failure)
+        assertIs<IllegalStateException>(cleanup.cause)
+        assertNull(backend.session.first(), "the running process is signed out whatever the store did")
+    }
+
+    @Test
+    fun a_device_clock_behind_the_server_does_not_read_an_expired_grant_as_live() = runTest {
+        // #1236: the claim ends at 10 s by the server's clock. The device is at 5 s, where it still looks live, and
+        // the server, whose Date header says 12 s, has already refused it. The grant is read on the server's clock.
+        val token = FakeSupabaseServer.accessToken("user-1", syncUntil = "1970-01-01T00:00:10Z")
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null).copy(accessToken = token))
+        val (backend, _) = backend(store, FakeClock(5_000L)) {
+            respond(
+                "[]",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Date to listOf("Thu, 01 Jan 1970 00:00:12 GMT")),
+            )
+        }
+        assertEquals(10_000L, backend.syncGrantedUntil(), "before any response the device's own clock is all there is")
+
+        backend.pull(emptyMap(), accountId = "user-1") {}
+
+        assertFalse(backend.syncGrantedUntil()!! > 5_000L, "the server's 12 s is past the claim's 10 s, whatever the device says")
+    }
+
+    @Test
+    fun a_retry_after_a_lost_response_finds_the_account_gone_and_erases_the_session() = runTest {
+        // #1242: the first call deleted the account and its answer was lost. The retry's token is still live but its user
+        // is gone, which the function reports as 410: that is a confirmed deletion, not an expired session.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val (backend, _) = backend(store, FakeClock(1_000L)) {
+            respond("""{"error":"account already deleted"}""", HttpStatusCode.Gone, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+
+        assertTrue(backend.deleteAccount("user-1").isSuccess)
+        assertNull(backend.session.first())
+        assertTrue(store.cleared)
+    }
+
+    @Test
+    fun an_expired_session_the_server_refuses_erases_nothing_and_reports_a_failure() = runTest {
+        // The same refusal from the function, but the token is no longer valid and its renewal is rejected too.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val (backend, _) = backend(store, FakeClock(1_000L)) { request ->
+            if (request.url.encodedPath.endsWith("/auth/v1/token")) {
+                respond("""{"error":"invalid_grant"}""", HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respond("""{"error":"invalid session"}""", HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+
+        assertIs<SyncSessionExpiredException>(backend.deleteAccount("user-1").exceptionOrNull())
+    }
+
+    @Test
     fun a_failed_deletion_keeps_the_session() = runTest {
         val store = InMemorySessionStore(sessionExpiringAt(null))
         val (backend, _) = backend(store, FakeClock(1_000L)) { respond("""{"error":"delete failed"}""", HttpStatusCode.InternalServerError) }
@@ -665,6 +783,7 @@ class SupabaseSyncBackendTest {
 
     private companion object {
         const val BASE_URL = "https://project.supabase.co"
+        const val SIGN_IN_SETTLE_MS = 500L
         const val REDIRECT = "muviss://auth-callback"
     }
 }

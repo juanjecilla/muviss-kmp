@@ -145,7 +145,7 @@ internal class FakeSyncBackend(
         sessionState.value = null
     }
 
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> {
+    override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> {
         pushes += changes
         pushGate?.await()
         pushFailure?.let { return Result.failure(it) }
@@ -161,7 +161,7 @@ internal class FakeSyncBackend(
         return Result.success(Unit)
     }
 
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
         pullRequests += after
         pullFailure?.let { return Result.failure(it) }
         var delivered = 0
@@ -199,6 +199,9 @@ internal class FakeSyncBackend(
     var entitlementRecord: Result<ServerEntitlement?> = Result.success(null)
     var deleteFailure: Throwable? = null
 
+    /** Models the server confirming the deletion and the local session clear failing after it (#1254). */
+    var deleteCleanupFailure: Throwable? = null
+
     /** Runs as the deletion request goes out: what the device holds then is what a process killed once the server confirms is left with. */
     var onDelete: () -> Unit = {}
     var deletions = 0
@@ -220,6 +223,7 @@ internal class FakeSyncBackend(
         onDelete()
         deleteFailure?.let { return Result.failure(it) }
         sessionState.value = null
+        deleteCleanupFailure?.let { return Result.failure(SyncDeletionCleanupException(it)) }
         return Result.success(Unit)
     }
 
