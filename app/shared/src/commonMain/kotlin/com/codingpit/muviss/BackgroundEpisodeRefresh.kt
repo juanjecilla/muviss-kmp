@@ -6,7 +6,7 @@ package com.codingpit.muviss
  * that asks TMDB, [sync] included: a pull re-fetches the titles it touched.
  *
  * [refreshCatalogs] runs whatever [notificationsEnabled] says (EPIC 22: the widget needs current episode catalogs).
- * The result is a failure only when looking for new episodes failed.
+ * The result is a failure when reading the notification setting or looking for new episodes failed.
  */
 suspend fun <T> runBackgroundEpisodeRefresh(
     awaitLocale: suspend () -> Unit,
