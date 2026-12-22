@@ -2,6 +2,7 @@
 
 package com.codingpit.muviss.feature.search.ui
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -15,16 +16,26 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTopPositionInRootIsEqualTo
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -301,20 +312,98 @@ class ScrolledTopBarTest {
         assertEquals(1, backs, "a tap on the back control under the band did not go back")
     }
 
+    @Test
+    fun a_tap_on_the_scrolled_episode_band_does_not_press_the_button_beneath() = runComposeUiTest {
+        var logged = 0
+        setContent { EpisodeUnderTest(topInset = TOP, scrolled = false, height = 150.dp, onWatchedAgain = { logged++ }) }
+        waitForIdle()
+        val button = hasText("Mark watched") and hasClickAction()
+        var steps = 0
+        while (!bandCovers(button) && steps++ < SWEEP_STEPS * 4) {
+            scrollBy(hasScrollAction() and hasAnyDescendant(hasTestTag(EPISODE_TITLE_TAG)), SCROLL_STEP)
+            waitForIdle()
+        }
+        tapBandOver(button)
+
+        assertEquals(0, logged, "a tap on the band pressed the episode button beneath it")
+    }
+
+    @Test
+    fun a_tap_on_the_scrolled_person_band_does_not_open_the_credit_beneath() = runComposeUiTest {
+        val opened = mutableListOf<MediaId>()
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                ScreenInsets(insets = TestSafeAreaInsets) { PersonUnderTest(topInset = TOP, onOpenDetail = { opened += it }, extraCredits = 30) }
+            }
+        }
+        waitForIdle()
+        val credit = hasText("Cobb", substring = true) and hasClickAction()
+        var steps = 0
+        while (!bandCovers(credit) && steps++ < SWEEP_STEPS * 4) {
+            scrollBy(hasTestTag(PERSON_LIST_TAG), SCROLL_STEP)
+            waitForIdle()
+        }
+        tapBandOver(credit)
+
+        assertEquals(emptyList<MediaId>(), opened, "a tap on the band opened the credit beneath it")
+    }
+
+    /** No screen under the band has a long press today, so the probe is a plain `combinedClickable` under it (#1468). */
+    @Test
+    fun a_long_press_on_the_scrolled_band_does_not_reach_the_content_beneath() = runComposeUiTest {
+        var clicks = 0
+        var longPresses = 0
+        val artwork = ImmersiveArtwork()
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().combinedClickable(onClick = { clicks++ }, onLongClick = { longPresses++ }))
+                    ScrolledTopBar(artwork, TOP)
+                }
+            }
+        }
+        artwork.reportScrolled(true)
+        artwork.report(Any(), top = -200f, bottom = -10f)
+        waitForIdle()
+
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).performTouchInput { longClick() }
+        waitForIdle()
+
+        assertEquals(0, longPresses, "a long press on the band reached the content beneath it")
+        assertEquals(0, clicks, "the release of a long press on the band clicked the content beneath it")
+    }
+
+    private fun ComposeUiTest.scrollBy(list: SemanticsMatcher, pixels: Float) {
+        onNode(list).performSemanticsAction(SemanticsActions.ScrollBy) { scroll: (Float, Float) -> Boolean -> scroll(0f, pixels) }
+    }
+
+    /** Taps the band where the node [matcher] finds lies under it, after checking that it does and could be pressed. */
+    private fun ComposeUiTest.tapBandOver(matcher: SemanticsMatcher) {
+        assertTrue(bandCovers(matcher), "the node never got under the band, so this tap proves nothing")
+        onNode(matcher).assertIsEnabled()
+        val band = onNodeWithTag(SCROLLED_TOP_BAR_TAG).fetchSemanticsNode().boundsInRoot
+        val node = onNode(matcher).fetchSemanticsNode().boundsInRoot
+        val y = (max(band.top, node.top) + min(band.bottom, node.bottom)) / 2f
+        onNodeWithTag(SCROLLED_TOP_BAR_TAG).performTouchInput { click(Offset(node.center.x - band.left, y - band.top)) }
+        waitForIdle()
+    }
+
     /** True while the band is drawn and the tagged node overlaps it: the only place a tap can prove the band's routing. */
-    private fun androidx.compose.ui.test.ComposeUiTest.bandCovers(tag: String): Boolean {
+    private fun ComposeUiTest.bandCovers(tag: String): Boolean = bandCovers(hasTestTag(tag))
+
+    private fun ComposeUiTest.bandCovers(matcher: SemanticsMatcher): Boolean {
         val band = onAllNodesWithTag(SCROLLED_TOP_BAR_TAG).fetchSemanticsNodes().firstOrNull() ?: return false
-        val node = onAllNodesWithTag(tag).fetchSemanticsNodes().firstOrNull() ?: return false
+        val node = onAllNodes(matcher).fetchSemanticsNodes().firstOrNull() ?: return false
         return node.boundsInRoot.top < band.boundsInRoot.bottom && node.boundsInRoot.bottom > band.boundsInRoot.top
     }
 
-    private fun androidx.compose.ui.test.ComposeUiTest.scrollPastHero() {
+    private fun ComposeUiTest.scrollPastHero() {
         onNodeWithTag(DETAIL_LIST_TAG).performScrollToKey("seasonsHeader")
         waitForIdle()
     }
 
     @Composable
-    private fun EpisodeUnderTest(topInset: Dp, scrolled: Boolean) {
+    private fun EpisodeUnderTest(topInset: Dp, scrolled: Boolean, height: Dp = 120.dp, onWatchedAgain: () -> Unit = {}) {
         MuvissTheme(darkTheme = false) {
             val artwork = remember { ImmersiveArtwork() }
             CompositionLocalProvider(LocalImmersiveArtwork provides artwork) {
@@ -327,12 +416,12 @@ class ScrolledTopBarTest {
                         scroll.scrollTo(scroll.maxValue)
                     }
                 }
-                Box(Modifier.width(400.dp).height(120.dp)) {
+                Box(Modifier.width(400.dp).height(height)) {
                     EpisodeBody(
                         scroll = scroll,
                         details = episode(),
-                        state = EpisodeDetailUiState(loading = false, details = episode()),
-                        onWatchedAgain = {},
+                        state = EpisodeDetailUiState(loading = false, details = episode(), canLog = true),
+                        onWatchedAgain = onWatchedAgain,
                         onUndoLatest = {},
                         onClearHistory = {},
                         onRetryLibrary = {},
@@ -348,13 +437,16 @@ class ScrolledTopBarTest {
     }
 
     @Composable
-    private fun PersonUnderTest(topInset: Dp) {
-        val repo = PersonRepo(person())
+    private fun PersonUnderTest(topInset: Dp, onOpenDetail: (MediaId) -> Unit = {}, extraCredits: Int = 0) {
+        val fillers = List(extraCredits) { PersonCredit(MediaSummary(MediaId.tmdbMovie("9$it"), "Filler $it"), acting = true, releaseEpochDay = 1_000L - it) }
+        val repo = PersonRepo(person().let { it.copy(credits = it.credits + fillers) })
         val viewModel = PersonViewModel(PERSON_ID, PersonDetailUseCase(repo), FakeSearchCollectionApi(), FixedDay)
-        PersonScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {}, topInset = topInset)
+        PersonScreen(viewModel = viewModel, onBack = {}, onOpenDetail = onOpenDetail, topInset = topInset)
     }
 
     private fun episode() = EpisodeDetails(
+        // Long enough that a short viewport can scroll the history button up under the band.
+        overview = "A very long night. ".repeat(60),
         id = EpisodeId(MediaId.tmdbTv("1399"), 3, 9),
         name = "The Long Night",
         seasonNumber = 3,
@@ -383,6 +475,7 @@ class ScrolledTopBarTest {
 
     private companion object {
         const val SWEEP_STEPS = 25
+        const val SCROLL_STEP = 20f
         val TOP = 48.dp
         val COMPACT = 412.dp
         val EXPANDED = 900.dp

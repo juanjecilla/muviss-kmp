@@ -47,7 +47,8 @@ internal val BackRowHeight = 60.dp
  * At rest there is no band, so the unscrolled screen looks as it did. The band is the top app bar's scrolled colour, with
  * the status bar and the floating back control inside it. It fades in and out rather than snapping.
  *
- * The band also takes a completed tap so the list beneath cannot be pressed through it (#1388); a drag still reaches the list.
+ * The band also takes presses so the list beneath cannot be tapped or long-pressed through it (#1388, #1468); a drag still
+ * reaches the list.
  *
  * [topInset] is the status-bar band, a parameter for the reason [ImmersiveStatusBar]'s is: Skiko reports zero insets, so
  * tests pass a synthetic one. A screen that sits below the band itself passes zero, and the band is then the back
@@ -91,18 +92,18 @@ internal fun BoxScope.ScrolledTopBar(
 }
 
 /**
- * Takes a completed tap on the band and nothing else (#1388). A tap is a down and an up with no movement past [touchSlop].
- * The up is consumed, and only then: a moved gesture is left alone, so a drag that starts on the band reaches the list.
+ * Takes a press on the band, so nothing beneath it is tapped (#1388) or long-pressed (#1468), and leaves drags alone. The
+ * down is consumed, and so is the up of a gesture that did not move past [touchSlop]. Moves are never consumed, so a drag
+ * that starts on the band still reaches the list.
  *
- * Two things make it work, and both are required:
+ * Both of these are required:
  * - [sharePointerInputWithSiblings] is true, and the node sits on the AnimatedVisibility, not the Box inside it. With the
  *   node on the Box the drag test failed and the list received nothing; on the AnimatedVisibility the drag reaches the list.
- * - The consumption happens in the **Initial** pass. Consuming the up in the Main pass left the row beneath pressing (observed
- *   in `a_tap_on_the_scrolled_band_does_not_press_the_row_beneath`), and so did consuming the down in either pass. The
- *   likely reason, not separately verified: the Initial pass reaches the whole hit path before any Main handler runs, so
- *   the row's `clickable` reads its up already consumed. The down is never consumed, so drags are not touched.
- *
- * Attached to the AnimatedVisibility's modifier rather than the Box inside it, for the sharing reason above.
+ * - The consumption happens in the **Initial** pass. Consuming the up in the Main pass left the row beneath pressing, and so
+ *   did consuming only the down. The likely reason, not separately verified: the Initial pass reaches the whole hit path
+ *   before any Main handler runs, so the handlers beneath read the event as already consumed. The down is what a long
+ *   press needs, since a held finger sends no further event to consume
+ *   (`a_long_press_on_the_scrolled_band_does_not_reach_the_content_beneath`).
  */
 private fun Modifier.consumeBandTaps(touchSlop: Float): Modifier = this then BandTapElement(touchSlop)
 
@@ -131,6 +132,7 @@ private class BandTapNode(var touchSlop: Float) :
             downId = down.id
             downPosition = down.position
             moved = false
+            down.consume()
             return
         }
         val change = pointerEvent.changes.firstOrNull { it.id == tracked } ?: return
