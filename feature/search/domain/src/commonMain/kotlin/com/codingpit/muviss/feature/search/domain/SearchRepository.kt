@@ -10,6 +10,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.TitleImages
 import com.codingpit.muviss.models.WatchProviders
 
@@ -42,8 +43,9 @@ interface SearchRepository {
 
     /**
      * One page of a Lineup shelf's titles (EPIC 54), in the configured region and always a current answer: the caller
-     * keeps its own copy. Defaulted to a failure, as [person] is. A [ShelfSource.Person] goes through [person] and a
-     * [ShelfSource.Builtin] has no titles of its own, so neither is answered here.
+     * keeps its own copy. Defaulted to a failure, as [person] is. A [ShelfSource.Person] goes through [person],
+     * a [ShelfSource.TrendingPeople] through [trendingPeople], and a [ShelfSource.Builtin] has no titles of its own, so
+     * none of them is answered here.
      */
     suspend fun shelf(source: ShelfSource, page: Int): Result<PagedResult<MediaSummary>> = Result.failure(UnsupportedOperationException("This source has no shelves"))
 
@@ -76,4 +78,9 @@ interface SearchRepository {
      * (one per ui test suite) keep compiling; [TmdbSearchRepository][com.codingpit.muviss.feature.search.data.TmdbSearchRepository] overrides it.
      */
     suspend fun person(id: PersonId): Result<PersonDetails> = Result.failure(UnsupportedOperationException("This source has no person details"))
+
+    /**
+     * The people trending over [window] (#1138), always a current answer. Defaulted to a failure, as [person] is.
+     */
+    suspend fun trendingPeople(window: ShelfTrendingWindow): Result<List<PersonSummary>> = Result.failure(UnsupportedOperationException("This source has no trending people"))
 }

@@ -16,6 +16,7 @@ import com.codingpit.muviss.feature.search.domain.Shelf
 import com.codingpit.muviss.feature.search.domain.ShelfCategory
 import com.codingpit.muviss.feature.search.domain.ShelfKey
 import com.codingpit.muviss.feature.search.domain.ShelfSource
+import com.codingpit.muviss.feature.search.domain.ShelfTrendingWindow
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
@@ -24,6 +25,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +66,22 @@ class ShelvesViewModelTest {
         assertEquals(20, row(viewModel, "classics").items.size)
         assertEquals("classics title", row(viewModel, "classics").title)
         assertEquals(PersonId.tmdb("6817"), row(viewModel, "varda").person)
+    }
+
+    @Test
+    fun a_people_shelf_keeps_its_place_and_a_failed_one_is_asked_for_again() = runTest {
+        rig.repository.people = Result.failure(IllegalStateException())
+        rig.lineups.fetched = listOf(rig.shelf("faces", ShelfSource.TrendingPeople(ShelfTrendingWindow.WEEK)), rig.shelf("classics"))
+        val viewModel = rig.viewModel()
+        fun faces() = assertIs<DiscoverRow.People>(viewModel.rows.value.first())
+        assertEquals(listOf("faces", "classics"), ids(viewModel))
+        assertEquals(false to 0, faces().let { it.loading to it.people.size })
+
+        rig.repository.people = Result.success((1..8).map { PersonSummary(PersonId.tmdb("$it"), "Person $it") })
+        rig.online.value = false
+        rig.online.value = true
+
+        assertEquals(8, faces().people.size)
     }
 
     @Test
@@ -285,6 +303,10 @@ internal class ShelvesRig {
 
     class Repository(var answer: suspend (Int) -> Result<PagedResult<MediaSummary>>, delegate: SearchRepository = FakeRepo()) : SearchRepository by delegate {
         var asked = 0
+        var people: Result<List<PersonSummary>> = Result.success(emptyList())
+
+        override suspend fun trendingPeople(window: ShelfTrendingWindow) = people
+
         override suspend fun shelf(source: ShelfSource, page: Int): Result<PagedResult<MediaSummary>> {
             asked++
             return answer(page)

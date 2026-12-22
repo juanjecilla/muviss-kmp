@@ -8,6 +8,7 @@ import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MuvissBuildConfig
 import com.codingpit.muviss.core.network.TitleChart
+import com.codingpit.muviss.core.network.TrendingWindow
 import com.codingpit.muviss.core.network.muvissJson
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
@@ -20,6 +21,7 @@ import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
@@ -158,6 +160,11 @@ class TmdbProvider internal constructor(
             if (chart == TitleChart.UPCOMING || chart == TitleChart.NOW_PLAYING) parameter("region", region)
         }
         return TmdbMapper.discoverPageToPagedResult(type, dto)
+    }
+
+    override suspend fun trendingPeople(window: TrendingWindow): List<PersonSummary> {
+        val dto: TmdbPeoplePageDto = get("trending/person/${window.name.lowercase()}", fresh = true) { parameter("language", locale.language) }
+        return TmdbMapper.peopleToSummaries(dto)
     }
 
     override suspend fun collection(id: Long): List<MediaSummary> {

@@ -36,7 +36,7 @@ The full-screen page that shows a Gallery, one image at a time, starting on the 
 _Avoid_: lightbox, preview, fullscreen mode.
 
 **Person**:
-Someone credited on a title, such as an actor, a director or a creator. Shown only through the titles they are credited on; Muviss has no accounts, profiles or following for them, and nothing about a Person is kept.
+Someone credited on a title, such as an actor, a director or a creator. Shown through the titles they are credited on, and as a face on a people Shelf that opens them; Muviss has no accounts, profiles or following for them, and nothing about a Person is kept.
 _Avoid_: actor, talent, celebrity, cast member (a cast member is one kind of Credit, not a kind of Person).
 
 **Credit**:
@@ -118,11 +118,11 @@ The browse screen a person lands on: a column of Shelves, beside the Triage entr
 _Avoid_: home (a place on the screen, not a concept), feed (this product has none).
 
 **Shelf**:
-One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. Muted Genres apply to every Shelf, including a Person's Filmography Shelf, which is a narrowed view of that Filmography; the Filmography itself, as its own page, is never muted.
+One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, the People trending, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. A people Shelf is the one that shows People instead of titles. Muted Genres apply to every Shelf of titles, including a Person's Filmography Shelf, which is a narrowed view of that Filmography; the Filmography itself, as its own page, is never muted.
 _Avoid_: section, row (UI mechanics), collection (that is the user's library), list (a list is the user's own).
 
 **Shelf Source**:
-Where a Shelf's titles come from: picked titles, a query, a Person, a franchise, a chart, or something built in.
+Where a Shelf's content comes from: picked titles, a query, a Person, a franchise, a chart, the People trending, or something built in.
 _Avoid_: shelf type, provider (that is MetadataProvider or a streaming service).
 
 **Lineup**:
@@ -134,7 +134,7 @@ A published list of titles too large to sit inside a Lineup, such as a distribut
 _Avoid_: collection (taken), catalog (that is EpisodeCatalog).
 
 **Shelf Copy**:
-One Shelf's content exactly as its source returned it, with the time it was fetched, kept so Discover opens offline. A cache: nobody authors it, a refetch always replaces it, it is neither synced nor exported, and Muted Genres are applied when it is read, not when it is stored. A first launch offline with nothing stored still shows the error. Distinct from a Snapshot (the user's saved row) and an EpisodeCatalog (a show's episodes).
+One Shelf's content exactly as its source returned it, with the time it was fetched, kept so Discover opens offline. A cache: nobody authors it, a refetch always replaces it, it is neither synced nor exported, and Muted Genres are applied when it is read, not when it is stored. A first launch offline with nothing stored still shows the error. A people Shelf has none, because nothing about a Person is kept: a first load offline does not draw it. Distinct from a Snapshot (the user's saved row) and an EpisodeCatalog (a show's episodes).
 _Avoid_: snapshot, cache (as a name for the thing), Discover Shelf (its old name).
 
 **Triage**:

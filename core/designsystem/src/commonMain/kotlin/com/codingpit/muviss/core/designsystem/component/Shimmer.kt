@@ -130,6 +130,12 @@ fun PosterCardSkeleton(modifier: Modifier = Modifier) {
 /** The loaded poster card's title is two lines (`PosterCard`'s `TITLE_LINES`). */
 private const val POSTER_TITLE_LINES = 2
 
+/** A round face before it arrives; the caller sizes it. */
+@Composable
+fun FaceSkeleton(modifier: Modifier = Modifier) {
+    Box(modifier.clip(CircleShape).skeletonShimmer())
+}
+
 /** A genre chip's shape (a 32 dp pill, the height of a suggestion chip) before the genres arrive. */
 @Composable
 fun ChipSkeleton(modifier: Modifier = Modifier) {

@@ -284,6 +284,18 @@ internal data class TmdbImageDto(
     @SerialName("vote_average") val voteAverage: Double = 0.0,
 )
 
+/** `/trending/person/{window}`. */
+@Serializable
+internal data class TmdbPeoplePageDto(val results: List<TmdbTrendingPersonDto> = emptyList())
+
+@Serializable
+internal data class TmdbTrendingPersonDto(
+    val id: Long,
+    val name: String = "",
+    val adult: Boolean = false,
+    @SerialName("profile_path") val profilePath: String? = null,
+)
+
 /** `/person/{id}` with `combined_credits` and `external_ids` appended. */
 @Serializable
 internal data class TmdbPersonDto(

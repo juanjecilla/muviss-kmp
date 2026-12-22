@@ -7,9 +7,11 @@ import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.core.network.TitleChart
+import com.codingpit.muviss.core.network.TrendingWindow
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.feature.search.domain.ShelfFilters
 import com.codingpit.muviss.feature.search.domain.ShelfSource
+import com.codingpit.muviss.feature.search.domain.ShelfTrendingWindow
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.Genre
@@ -21,6 +23,7 @@ import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
 import com.codingpit.muviss.models.WatchProviders
@@ -67,8 +70,12 @@ class TmdbSearchRepository(
             is ShelfSource.Chart -> provider.chart(TitleChart.valueOf(source.chart.name), source.type, page, locale.region)
             is ShelfSource.TmdbCollection -> PagedResult(provider.collection(source.id), page = 1, totalPages = 1)
             is ShelfSource.TmdbList -> provider.list(source.id, page)
-            is ShelfSource.Person, is ShelfSource.Builtin -> error("Not a source of titles on its own")
+            is ShelfSource.Person, is ShelfSource.Builtin, is ShelfSource.TrendingPeople -> error("Not a source of titles on its own")
         }
+    }
+
+    override suspend fun trendingPeople(window: ShelfTrendingWindow): Result<List<PersonSummary>> = runOnIo {
+        registry.require(SourceId.TMDB).trendingPeople(TrendingWindow.valueOf(window.name))
     }
 
     /**

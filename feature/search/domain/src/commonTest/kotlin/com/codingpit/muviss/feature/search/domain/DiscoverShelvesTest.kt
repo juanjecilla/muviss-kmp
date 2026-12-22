@@ -15,6 +15,7 @@ import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonCredit
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.WatchProviders
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -54,6 +55,12 @@ class DiscoverShelvesTest {
     private class Repository(var answer: suspend (Int) -> Result<PagedResult<MediaSummary>>) : SearchRepository {
         val asked = mutableListOf<Int>()
         var person: PersonDetails? = null
+        var people: Result<List<PersonSummary>> = Result.success(emptyList())
+        var askedPeople = 0
+        override suspend fun trendingPeople(window: ShelfTrendingWindow): Result<List<PersonSummary>> {
+            askedPeople++
+            return people
+        }
         override suspend fun shelf(source: ShelfSource, page: Int): Result<PagedResult<MediaSummary>> {
             asked += page
             return answer(page)
@@ -202,6 +209,46 @@ class DiscoverShelvesTest {
 
         assertEquals((6 downTo 1).map { film(it) }, shelves.load(ids(PersonDepartment.DIRECTING), MutedGenres.NONE).getOrThrow())
         assertEquals(7, shelves.load(ids(null), MutedGenres.NONE).getOrThrow().size)
+    }
+
+    private val faces = shelf("faces", ShelfSource.TrendingPeople(ShelfTrendingWindow.WEEK))
+
+    private fun people(count: Int) = Result.success((1..count).map { PersonSummary(PersonId.tmdb("$it"), "Person $it") })
+
+    @Test
+    fun a_people_shelf_is_held_in_memory_for_its_time_and_never_stored() = runTest {
+        repository.people = people(20)
+        assertEquals(20, shelves.loadPeople(faces).getOrThrow().size)
+        shelves.loadPeople(faces)
+        assertEquals(1, repository.askedPeople)
+        assertEquals(20, shelves.heldPeople(faces).size)
+        assertTrue(cache.pages.isEmpty())
+
+        clock.now += DiscoverFeed.TTL_MS + 1
+        shelves.loadPeople(faces)
+        shelves.loadPeople(faces, forced = true)
+        assertEquals(3, repository.askedPeople)
+    }
+
+    @Test
+    fun a_failed_people_request_keeps_the_held_faces_and_fails_only_with_none() = runTest {
+        repository.people = Result.failure(IllegalStateException())
+        assertTrue(shelves.loadPeople(faces).isFailure)
+
+        repository.people = people(20)
+        shelves.loadPeople(faces)
+        repository.people = Result.failure(IllegalStateException())
+
+        assertEquals(20, shelves.loadPeople(faces, forced = true).getOrThrow().size)
+    }
+
+    @Test
+    fun a_people_shelf_with_fewer_than_six_faces_hides() = runTest {
+        repository.people = people(5)
+        assertEquals(emptyList(), shelves.loadPeople(faces).getOrThrow())
+
+        repository.people = people(6)
+        assertEquals(6, shelves.loadPeople(faces, forced = true).getOrThrow().size)
     }
 
     private companion object {

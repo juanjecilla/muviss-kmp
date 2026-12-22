@@ -101,6 +101,7 @@ object LineupParser {
         "tmdbCollection" -> source.id("id")?.let(ShelfSource::TmdbCollection)
         "tmdbList" -> source.id("id")?.let(ShelfSource::TmdbList)
         "chart" -> ShelfChart.entries.firstOrNull { it.key == source.string("chart") }?.let { chart -> source.mediaType()?.takeIf { it in chart.types }?.let { ShelfSource.Chart(chart, it) } }
+        "trendingPeople" -> ShelfTrendingWindow.entries.firstOrNull { it.key == source.string("window") }?.let(ShelfSource::TrendingPeople)
         else -> null
     }
 

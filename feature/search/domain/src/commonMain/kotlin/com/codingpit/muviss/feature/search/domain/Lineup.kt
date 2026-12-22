@@ -86,6 +86,14 @@ sealed interface ShelfSource {
     data class TmdbList(val id: Long) : ShelfSource
 
     data class Chart(val chart: ShelfChart, val type: MediaType) : ShelfSource
+
+    /** The one source of people instead of titles (#1138). */
+    data class TrendingPeople(val window: ShelfTrendingWindow) : ShelfSource
+}
+
+enum class ShelfTrendingWindow(val key: String) {
+    DAY("day"),
+    WEEK("week"),
 }
 
 enum class BuiltinShelf(val key: String) {

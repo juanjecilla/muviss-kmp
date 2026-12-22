@@ -16,6 +16,7 @@ import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,14 @@ sealed interface DiscoverRow {
         val loading: Boolean = true,
         /** The person whose work this is: "See all" opens their page. */
         val person: PersonId? = null,
+    ) : DiscoverRow
+
+    /** A shelf of faces (#1138). Loading and empty work as in [Titles]. */
+    data class People(
+        override val id: String,
+        val title: String,
+        val people: List<PersonSummary> = emptyList(),
+        val loading: Boolean = true,
     ) : DiscoverRow
 
     companion object {
@@ -121,22 +130,35 @@ class ShelvesViewModel(
             if (forced) shelves.refreshLineup()
             if (owesRead) read()
             failed = false
-            val titled = onShow.filter { it.source !is ShelfSource.Builtin }
-            // Every stored copy first, so the rows are in place before any request answers.
-            titled.forEach { shelf ->
-                val stored = shelves.stored(shelf, muted)
-                show(shelf) { it.copy(items = stored, loading = true) }
-            }
+            val served = onShow.filter { it.source !is ShelfSource.Builtin }
+            // Every copy already held first, so the rows are in place before any request answers.
+            served.forEach { showHeld(it, muted) }
             coroutineScope {
-                titled.forEach { shelf ->
-                    launch {
-                        val loaded = shelves.load(shelf, muted, forced)
-                        if (loaded.isFailure) failed = true
-                        show(shelf) { it.copy(items = loaded.getOrDefault(it.items), loading = false) }
-                    }
-                }
+                served.forEach { shelf -> launch { fill(shelf, muted, forced) } }
             }
             owesRequest = false
+        }
+    }
+
+    private suspend fun showHeld(shelf: Shelf, muted: MutedGenres) {
+        if (shelf.source is ShelfSource.TrendingPeople) {
+            val held = shelves.heldPeople(shelf)
+            show<DiscoverRow.People>(shelf) { it.copy(people = held, loading = true) }
+        } else {
+            val stored = shelves.stored(shelf, muted)
+            show<DiscoverRow.Titles>(shelf) { it.copy(items = stored, loading = true) }
+        }
+    }
+
+    private suspend fun fill(shelf: Shelf, muted: MutedGenres, forced: Boolean) {
+        if (shelf.source is ShelfSource.TrendingPeople) {
+            val loaded = shelves.loadPeople(shelf, forced)
+            if (loaded.isFailure) failed = true
+            show<DiscoverRow.People>(shelf) { it.copy(people = loaded.getOrDefault(it.people), loading = false) }
+        } else {
+            val loaded = shelves.load(shelf, muted, forced)
+            if (loaded.isFailure) failed = true
+            show<DiscoverRow.Titles>(shelf) { it.copy(items = loaded.getOrDefault(it.items), loading = false) }
         }
     }
 
@@ -147,18 +169,20 @@ class ShelvesViewModel(
         owesRead = false
         readFor = language to region
         readAtEpochMs = clock.nowEpochMs()
-        val before = _rows.value.filterIsInstance<DiscoverRow.Titles>().associateBy { it.id }
+        val before = _rows.value.associateBy { it.id }
         _rows.value = onShow.map { shelf ->
             when (val source = shelf.source) {
                 is ShelfSource.Builtin -> DiscoverRow.Builtin(shelf.id, source.section)
 
+                is ShelfSource.TrendingPeople -> DiscoverRow.People(shelf.id, shelf.title(language).orEmpty(), (before[shelf.id] as? DiscoverRow.People)?.people.orEmpty())
+
                 // The parser keeps no such shelf without a title.
-                else -> DiscoverRow.Titles(shelf.id, shelf.title(language).orEmpty(), before[shelf.id]?.items.orEmpty(), person = (source as? ShelfSource.Person)?.id)
+                else -> DiscoverRow.Titles(shelf.id, shelf.title(language).orEmpty(), (before[shelf.id] as? DiscoverRow.Titles)?.items.orEmpty(), person = (source as? ShelfSource.Person)?.id)
             }
         }
     }
 
-    private fun show(shelf: Shelf, change: (DiscoverRow.Titles) -> DiscoverRow.Titles) = _rows.update { rows ->
-        rows.map { if (it is DiscoverRow.Titles && it.id == shelf.id) change(it) else it }
+    private inline fun <reified T : DiscoverRow> show(shelf: Shelf, crossinline change: (T) -> DiscoverRow) = _rows.update { rows ->
+        rows.map { if (it is T && it.id == shelf.id) change(it) else it }
     }
 }
