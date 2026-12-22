@@ -43,6 +43,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import org.koin.core.Koin
+import org.koin.core.module.Module
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 
@@ -86,6 +87,10 @@ internal class SyncApp(
     backgroundAvailable: Boolean = true,
     timing: SyncTiming? = null,
     remoteConfig: RemoteConfig? = null,
+    /** Off keeps the production `TitleRefresher`, for a test that asserts on the metadata requests a pull makes. */
+    stubTitleRefresher: Boolean = true,
+    /** Bindings loaded last, so they win. */
+    overrides: Module = module {},
 ) {
     val driver = CountingDriver(inMemoryDriver())
     val database = MuvissDatabase(driver)
@@ -126,7 +131,7 @@ internal class SyncApp(
                 // the test thread drives the UnconfinedTestDispatcher: the race behind #1045. No sync test
                 // here asserts on metadata, so the refresh is switched off at the seam. This fixture's module is
                 // appended after `appModules`, so its binding wins over `collectionSyncBridgeModule`.
-                single<TitleRefresher> { NoOpTitleRefresher }
+                if (stubTitleRefresher) single<TitleRefresher> { NoOpTitleRefresher }
                 single<SyncBackend> {
                     createSupabaseSyncBackend(
                         client = HttpClient(server.engine) {
@@ -152,7 +157,7 @@ internal class SyncApp(
                         SyncCoordinator(engine, engine.observePendingChanges(), get<AutomaticSyncSettings>().enabled, get(), scope, timing)
                     }
                 }
-            },
+            } + overrides,
         )
     }.koin
 

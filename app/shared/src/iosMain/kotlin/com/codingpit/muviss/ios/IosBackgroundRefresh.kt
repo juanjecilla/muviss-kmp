@@ -1,10 +1,12 @@
 package com.codingpit.muviss.ios
 
+import com.codingpit.muviss.awaitMetadataLocale
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncTrigger
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.runBackgroundEpisodeRefresh
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -113,30 +115,27 @@ object IosBackgroundRefresh : KoinComponent {
             runningJob?.cancel()
         }
         runningJob = scope.launch {
-            // First, and ahead of the episode refresh: the refresh is the part
-            // that can run long on a big library, and a run cut off at the
-            // expiration handler should have spent its time on the user's data
-            // (EPIC 40, ADR 0021). It is a Periodic trigger, so the engine sends
-            // nothing at all unless the user switched automatic sync on. iOS
-            // decides when this runs; the Profile copy says "when the system
-            // allows", and there is deliberately no second Info.plist task
-            // identifier for it.
-            runCatching { syncEngine.syncNow(SyncTrigger.Periodic) }
-            runCatching {
+            val newEpisodes = runBackgroundEpisodeRefresh(
+                awaitLocale = ::awaitMetadataLocale,
+                // First, and ahead of the episode refresh: the refresh is the part
+                // that can run long on a big library, and a run cut off at the
+                // expiration handler should have spent its time on the user's data
+                // (EPIC 40, ADR 0021). It is a Periodic trigger, so the engine sends
+                // nothing at all unless the user switched automatic sync on. iOS
+                // decides when this runs; the Profile copy says "when the system
+                // allows", and there is deliberately no second Info.plist task
+                // identifier for it.
+                sync = { syncEngine.syncNow(SyncTrigger.Periodic) },
                 // Ahead of the notification gate, for the reason
                 // `NewEpisodesWorker` gives (EPIC 22): the widget's episode
                 // names go stale otherwise, and muting notifications is not a
                 // request for that.
-                progressApi.refreshWatchNextCatalogs()
-            }
-            runCatching {
-                val notificationsEnabled = settingsApi.observeNotificationsEnabled().first()
-                if (notificationsEnabled) {
-                    val newEpisodes = collectionApi.refreshAndFindNewEpisodes()
-                    if (newEpisodes.isNotEmpty()) {
-                        IosNotificationCenter.postNewEpisodeNotifications(newEpisodes)
-                    }
-                }
+                refreshCatalogs = { progressApi.refreshWatchNextCatalogs() },
+                notificationsEnabled = { settingsApi.observeNotificationsEnabled().first() },
+                findNewEpisodes = { collectionApi.refreshAndFindNewEpisodes() },
+            ).getOrDefault(emptyList())
+            if (newEpisodes.isNotEmpty()) {
+                runCatching { IosNotificationCenter.postNewEpisodeNotifications(newEpisodes) }
             }
             submitNext()
             task.setTaskCompletedWithSuccess(!expired)
