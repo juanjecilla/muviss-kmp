@@ -214,7 +214,7 @@ lane_desktop() {
     return 0
   fi
   stop_daemons
-  local log data_dir status
+  local log data_dir status opened=0
   log="$(mktemp "${TMPDIR:-/tmp}/muviss-desktop-smoke.XXXXXX")" || { echo "build-all: cannot create the smoke log" >&2; fail; }
   # The launch's database goes to a scratch directory, not the developer's per-user app-data one (#1398).
   data_dir="$(mktemp -d "${TMPDIR:-/tmp}/muviss-smoke-data.XXXXXX")" || { echo "build-all: cannot create the smoke data directory" >&2; fail; }
@@ -223,9 +223,15 @@ lane_desktop() {
   is_macos || runner=(xvfb-run -a)
   MUVISS_DATA_DIR="$data_dir" MUVISS_EXIT_AFTER_FIRST_FRAME=1 ${runner[@]+"${runner[@]}"} ./gradlew :app:desktopApp:runDistributable --stacktrace 2>&1 | tee "$log"
   status=${PIPESTATUS[0]}
+  [ -f "$data_dir/muviss.db" ] && opened=1
   rm -rf "$data_dir"
   if [ "$status" -ne 0 ] || ! grep -q "first frame composed" "$log"; then
     echo "build-all: desktop smoke launch did not reach a first frame (log: $log)" >&2
+    fail
+  fi
+  # A first frame means a database was opened. Not here means the override was ignored and it was the real one.
+  if [ "$opened" -eq 0 ]; then
+    echo "build-all: the desktop smoke launch did not open its database in MUVISS_DATA_DIR (log: $log)" >&2
     fail
   fi
   rm -f "$log"
