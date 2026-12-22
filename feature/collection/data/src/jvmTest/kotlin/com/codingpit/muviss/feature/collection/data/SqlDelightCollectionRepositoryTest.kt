@@ -210,6 +210,22 @@ class SqlDelightCollectionRepositoryTest {
         }
     }
 
+    /** The mute never leaves the device (ADR 0009), so it is not an edit sync may weigh against another device's (#1678). */
+    @Test
+    fun setNotificationsMuted_neither_stamps_the_row_nor_changes_whether_it_is_dirty() = runTest {
+        val id = MediaId.tmdbMovie("603")
+        repository.upsertSnapshot(details())
+        val unsent = database.collectionEntryQueries.selectById(id.toString()).executeAsOne()
+
+        clock.advanceTo(5_000L)
+        repository.setNotificationsMuted(id, muted = true)
+        assertEquals(unsent.copy(notificationsMuted = true), database.collectionEntryQueries.selectById(id.toString()).executeAsOne(), "an unsent row stays unsent")
+
+        database.collectionEntryQueries.clearDirty(id.toString(), unsent.updatedAtEpochMs)
+        repository.setNotificationsMuted(id, muted = false)
+        assertEquals(unsent.copy(isDirty = false), database.collectionEntryQueries.selectById(id.toString()).executeAsOne(), "a sent row stays sent")
+    }
+
     @Test
     fun new_entries_default_to_unrated_with_no_note() = runTest {
         repository.upsertSnapshot(details())

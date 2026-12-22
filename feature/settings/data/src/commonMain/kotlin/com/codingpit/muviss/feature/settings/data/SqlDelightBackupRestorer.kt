@@ -127,7 +127,9 @@ class SqlDelightBackupRestorer(
             updatedAtEpochMs = row.updatedAtEpochMs,
             isDirty = true,
             deleted = row.deleted,
-            notificationsMuted = row.notificationsMuted,
+            // Per device and without a stamp of its own (#1678), so the row's stamp says nothing about which mute is
+            // newer: a title already here keeps this device's, and only a new one takes the file's.
+            notificationsMuted = local?.notificationsMuted ?: row.notificationsMuted,
             rating = row.rating?.toLong(),
             note = row.note,
             revisitWillingness = row.revisitWillingness,

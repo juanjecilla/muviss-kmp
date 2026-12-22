@@ -420,6 +420,52 @@ class BackupRestoreTest {
         assertTrue(row.isDirty, "a restored row is a change the server has not seen")
     }
 
+    // The mute carries no stamp of its own (#1678), so nothing says whether the file's or this device's is newer.
+    // Like a pull, a restore leaves the mute of a title this device already has alone.
+
+    @Test
+    fun `a backup that differs only in the mute changes nothing`() = runTest {
+        val backup = exportOf {
+            seedEntry(it, updatedAt = 1_000L)
+            it.collectionEntryQueries.setNotificationsMuted(muted = true, mediaId = MATRIX)
+        }
+        val database = newDatabase()
+        seedEntry(database, updatedAt = 1_000L)
+        val before = database.collectionEntryQueries.selectById(MATRIX).awaitAsOne()
+
+        val result = restorer(database).restore(backup)
+
+        assertEquals(0, result.restored)
+        assertEquals(before, database.collectionEntryQueries.selectById(MATRIX).awaitAsOne())
+    }
+
+    @Test
+    fun `a newer backup row keeps the mute this device set`() = runTest {
+        val backup = exportOf { seedEntry(it, updatedAt = 2_000L, rating = 9L) }
+        val database = newDatabase()
+        seedEntry(database, updatedAt = 1_000L)
+        database.collectionEntryQueries.setNotificationsMuted(muted = true, mediaId = MATRIX)
+
+        restorer(database).restore(backup)
+
+        val entry = database.collectionEntryQueries.selectById(MATRIX).awaitAsOne()
+        assertEquals(9L, entry.rating)
+        assertTrue(entry.notificationsMuted)
+    }
+
+    @Test
+    fun `a title this device does not have takes the backup's mute`() = runTest {
+        val backup = exportOf {
+            seedEntry(it, updatedAt = 1_000L)
+            it.collectionEntryQueries.setNotificationsMuted(muted = true, mediaId = MATRIX)
+        }
+        val database = newDatabase()
+
+        restorer(database).restore(backup)
+
+        assertTrue(database.collectionEntryQueries.selectById(MATRIX).awaitAsOne().notificationsMuted)
+    }
+
     @Test
     fun `restoring the same file twice changes nothing the second time`() = runTest {
         val source = newDatabase()

@@ -234,7 +234,7 @@ class SqlDelightCollectionRepository(
     }
 
     override suspend fun setNotificationsMuted(mediaId: MediaId, muted: Boolean) = withContext(dispatchers.io) {
-        queries.setNotificationsMuted(muted = muted, now = clock.nowEpochMs(), mediaId = mediaId.toString())
+        queries.setNotificationsMuted(muted = muted, mediaId = mediaId.toString())
         Unit
     }
 
