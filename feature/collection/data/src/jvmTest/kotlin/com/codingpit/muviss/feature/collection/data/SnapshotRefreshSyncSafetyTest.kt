@@ -139,7 +139,7 @@ class SnapshotRefreshSyncSafetyTest {
         assertEquals(before, totalChanges(), "a refresh with the same provider data changes no row, so a tab that only visits the Library is not seen to have written")
     }
 
-    /** One episodeProgress tick for [matrix]; seasons 0 are specials (ADR 0037). */
+    /** One episodeProgress tick for [matrix]; seasons 0 are specials (ADR 0038). */
     private suspend fun tick(season: Long, episode: Long) {
         database.episodeProgressQueries.upsert(
             episodeId = "$matrix-s$season-e$episode",
@@ -163,7 +163,7 @@ class SnapshotRefreshSyncSafetyTest {
 
     /**
      * The guard in `updateSnapshot` must use the same regular-episode floor as
-     * its SET clause (ADR 0037, #938). A special tick that the floor ignores must
+     * its SET clause (ADR 0038, #938). A special tick that the floor ignores must
      * not make an identical refresh look like a change (the web worker would call
      * it this tab's own write), and a stored count the floor corrects must not be
      * skipped.

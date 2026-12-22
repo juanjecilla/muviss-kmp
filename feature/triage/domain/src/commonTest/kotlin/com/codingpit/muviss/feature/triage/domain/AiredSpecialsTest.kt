@@ -11,7 +11,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * Triage never ticks a special (#938, ADR 0037): a special sorts before season 1, so without this the "I'm watching
+ * Triage never ticks a special (#938, ADR 0038): a special sorts before season 1, so without this the "I'm watching
  * this" tick would land on it, which is not "next".
  */
 class AiredSpecialsTest {

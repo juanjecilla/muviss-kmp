@@ -76,7 +76,7 @@ data class WatchNextItem(
     val progress: Float? get() = if (airedCount > 0) seenCount / airedCount.toFloat() else null
 
     /**
-     * True when the catalog has loaded and the only aired episodes left unseen are season 0 specials (ADR 0037).
+     * True when the catalog has loaded and the only aired episodes left unseen are season 0 specials (ADR 0038).
      * [nextEpisode] is then null, so there is nothing to name, and Watch Next and the Progress tab leave the title
      * out rather than prompt for a special. An unloaded catalog is never "only specials".
      */
@@ -90,7 +90,7 @@ data class WatchNextItem(
 data class NextEpisodes(
     val aired: Episode?,
     val announced: Episode?,
-    /** The first aired season-0 special not yet seen, when every regular episode is (ADR 0037, #797). Never [aired]. */
+    /** The first aired season-0 special not yet seen, when every regular episode is (ADR 0038, #797). Never [aired]. */
     val unseenSpecial: Episode? = null,
     /** Whether any episode, special or regular, has aired by today. Zero aired means "not aired yet", not caught up. */
     val anyAired: Boolean = false,

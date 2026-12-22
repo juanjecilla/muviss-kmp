@@ -15,7 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * Watch Next counts specials only by the per-device choice (#938, ADR 0037), through the same `SpecialsCounting` the
+ * Watch Next counts specials only by the per-device choice (#938, ADR 0038), through the same `SpecialsCounting` the
  * Library reads. Its next episode never changes: a special is never "next".
  */
 class SpecialsWatchNextTest {

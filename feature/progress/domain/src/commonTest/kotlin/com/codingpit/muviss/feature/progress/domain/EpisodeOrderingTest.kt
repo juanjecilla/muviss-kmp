@@ -81,7 +81,7 @@ class EpisodeOrderingTest {
 
     @Test
     fun nextUnseen_never_returns_an_aired_special_even_when_it_sorts_first() {
-        // Season 0 sorts before season 1, so an unwatched aired special would otherwise be "next" (ADR 0037).
+        // Season 0 sorts before season 1, so an unwatched aired special would otherwise be "next" (ADR 0038).
         val special = episode(0, 1, airDateEpochDay = 50)
         val withSpecial = listOf(Season(0, "Specials", listOf(special))) + seasons
 

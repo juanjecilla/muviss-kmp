@@ -169,7 +169,7 @@ class WatchNextUseCaseTest {
         assertNull(first.single().nextEpisode)
     }
 
-    /** A season 0 special that aired before today and was never watched (ADR 0037). */
+    /** A season 0 special that aired before today and was never watched (ADR 0038). */
     private val special = Season(0, "Specials", listOf(testEpisode(show, 0, 1, 40)))
 
     /**

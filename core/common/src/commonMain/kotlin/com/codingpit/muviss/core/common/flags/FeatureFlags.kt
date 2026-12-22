@@ -162,7 +162,7 @@ interface FeatureFlags {
     val completionPromptEnabled: Flow<Boolean>
 
     /**
-     * Whether season 0 (Specials) counts toward a title's progress (#938, ADR 0037). Off by default. Per device and never
+     * Whether season 0 (Specials) counts toward a title's progress (#938, ADR 0038). Off by default. Per device and never
      * synced: it changes how this device reads a title's progress, not what the library holds. Read at read time only, so
      * the snapshot never carries specials and a switch takes effect on the next read.
      */

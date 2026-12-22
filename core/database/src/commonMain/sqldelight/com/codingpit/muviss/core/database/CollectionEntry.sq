@@ -86,7 +86,7 @@ WHERE mediaId = :mediaId;
 -- all N queries on every tick and rebuilt all N subscriptions on every
 -- snapshot refresh. The count is joined in, never stored: status is derived
 -- from it by WatchStatusCalculator (ADR 0005).
--- Specials (#938, ADR 0037) are read here, never stored: `specialsSeen` is the ticked specials that are also in the
+-- Specials (#938, ADR 0038) are read here, never stored: `specialsSeen` is the ticked specials that are also in the
 -- cached aired catalog (so a tick cannot count as seen while its episode is absent from the cache: the empty-cache
 -- upgrade), `specialsAired` is the cached aired specials, and `countSpecials` is the per-device setting. The raw
 -- counts are returned whatever the setting says, and `SpecialsCounting` decides what they add up to, so this query
@@ -204,7 +204,7 @@ WHERE mediaId = :mediaId AND updatedAtEpochMs = :pushedAt;
 
 -- How many episodes of a title the user has ticked. The insert path floors its counts at this
 -- (see `SqlDelightCollectionRepository.upsertSnapshot`), the same floor `updateSnapshot` applies.
--- Regular seasons only: the snapshot's counts never include specials (ADR 0037, #938). Season 0
+-- Regular seasons only: the snapshot's counts never include specials (ADR 0038, #938). Season 0
 -- ticks are counted, if at all, at read time by the setting (`selectAllWithSeen`).
 seenCountFor:
 SELECT COUNT(*) FROM episodeProgress WHERE mediaId = :mediaId AND seen = 1 AND (seasonNumber <> 0 OR episodeNumber = 0);
