@@ -1,8 +1,15 @@
 package com.codingpit.muviss
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.uikit.LocalUIViewController
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.designsystem.share.topViewController
+import com.codingpit.muviss.ios.AuthSessionUriHandler
+import com.codingpit.muviss.ios.IosAuthSession
 import com.codingpit.muviss.ios.IosDeepLinks
 
 /**
@@ -23,12 +30,20 @@ fun MainViewController() = ComposeUIViewController {
     val deepLinkMediaId by IosDeepLinks.pendingDeepLinkMediaId.collectAsStateWithLifecycle()
     val openNextPick by IosDeepLinks.pendingOpenNextPick.collectAsStateWithLifecycle()
     val oauthCode by IosDeepLinks.pendingOAuthCode.collectAsStateWithLifecycle()
-    MuvissApp(
-        deepLinkMediaId = deepLinkMediaId,
-        onDeepLinkConsumed = { IosDeepLinks.clearPendingDeepLink() },
-        openNextPick = openNextPick,
-        onOpenNextPickConsumed = { IosDeepLinks.clearPendingOpenNextPick() },
-        oauthCode = oauthCode,
-        onOAuthCodeConsumed = { IosDeepLinks.clearPendingOAuthCode() },
-    )
+    val browser = LocalUriHandler.current
+    val host = LocalUIViewController.current
+    // Sign-in opens in the system's in-app sheet instead of switching to Safari (#33).
+    val uriHandler = remember(browser, host) {
+        AuthSessionUriHandler(browser) { url -> IosAuthSession.start(url, anchor = topViewController(host)?.view?.window) }
+    }
+    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+        MuvissApp(
+            deepLinkMediaId = deepLinkMediaId,
+            onDeepLinkConsumed = { IosDeepLinks.clearPendingDeepLink() },
+            openNextPick = openNextPick,
+            onOpenNextPickConsumed = { IosDeepLinks.clearPendingOpenNextPick() },
+            oauthCode = oauthCode,
+            onOAuthCodeConsumed = { IosDeepLinks.clearPendingOAuthCode() },
+        )
+    }
 }

@@ -130,6 +130,7 @@
     <string name="sync_last_days_ago">Synced %1$dd ago</string>
     <!-- Why a sign-in did not finish; shown once in a snackbar. -->
     <string name="sign_in_failure_generic">Couldn't finish signing in</string>
+    <string name="sign_in_failure_cancelled">Sign-in cancelled</string>
     <string name="sign_in_failure_no_code">The sign-in redirect carried no authorization code.</string>
     <plurals name="sign_in_failure_timed_out">
         <item quantity="one">Sign-in timed out after %1$d minute. Try again.</item>

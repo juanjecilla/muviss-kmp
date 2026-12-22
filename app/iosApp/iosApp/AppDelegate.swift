@@ -23,6 +23,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         IosAppStartup.shared.start(reloadWidgetTimelines: {
             WidgetCenter.shared.reloadAllTimelines()
         })
+        IosAuthSession.shared.install(launcher: AuthSessionLauncher())
         return true
     }
 }

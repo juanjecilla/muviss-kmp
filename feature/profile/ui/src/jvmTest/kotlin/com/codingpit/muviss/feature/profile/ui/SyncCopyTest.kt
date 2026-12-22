@@ -85,6 +85,7 @@ class SyncCopyTest {
     fun a_sign_in_failure_has_words_and_the_providers_own_reason_passes_through() = inLocale("en-US") {
         assertEquals("Couldn't finish signing in", SignInFailure.Generic.toUiText().read())
         assertEquals("Couldn't finish signing in", SignInFailure.Declined(" ").toUiText().read())
+        assertEquals("Sign-in cancelled", SignInFailure.Cancelled.toUiText().read())
         assertEquals("User declined", SignInFailure.Declined("User declined").toUiText().read())
         assertEquals("Sign-in timed out after 5 minutes. Try again.", SignInFailure.TimedOut(5).toUiText().read())
         assertEquals("Sign-in timed out after 1 minute. Try again.", SignInFailure.TimedOut(1).toUiText().read())
@@ -110,7 +111,7 @@ class SyncCopyTest {
         val all = SyncFailureKind.entries.map { it.toUiText() } +
             AutomaticSyncMode.entries.map { it.toUiText() } +
             listOf(LastSynced.Never, LastSynced.JustNow, LastSynced.MinutesAgo(2), LastSynced.HoursAgo(2), LastSynced.DaysAgo(2)).map { it.toUiText() } +
-            listOf(SyncStatusDetail.AccountChanged.toUiText(), SignInFailure.Generic.toUiText(), SignInFailure.NoCode.toUiText())
+            listOf(SyncStatusDetail.AccountChanged.toUiText(), SignInFailure.Generic.toUiText(), SignInFailure.Cancelled.toUiText(), SignInFailure.NoCode.toUiText())
         val spanish = all.map { it.read() }
         val english = inLocale("en-US") { all.map { it.read() } }
 

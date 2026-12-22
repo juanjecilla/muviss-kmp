@@ -150,7 +150,9 @@ fails at the browser, not at compile time, so a test pins the constant.
 
   **Superseded twice since.** iOS works as of PR #37, and needed no
   `ASWebAuthenticationSession`: `LocalUriHandler` is `UIApplication.openURL`
-  there, so Safari plus a registered scheme was the whole round trip. Desktop
+  there, so Safari plus a registered scheme was the whole round trip. Since
+  #33 iOS opens the page in `ASWebAuthenticationSession` instead, with the same
+  redirect and PKCE exchange, and keeps the Safari route as its fallback. Desktop
   works as of EPIC 23, over a loopback HTTP server — see **ADR 0017**, which
   also records why the scheme approach is not available to it. Web is the one
   target where this paragraph is still true; `Pkce.js.kt` and `Pkce.wasmJs.kt`

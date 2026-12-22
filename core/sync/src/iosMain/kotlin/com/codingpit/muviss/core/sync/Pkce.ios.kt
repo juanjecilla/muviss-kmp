@@ -14,14 +14,9 @@ import platform.Security.kSecRandomDefault
 // Both primitives come from the platform, no dependency: CommonCrypto for the
 // digest, Security for the CSPRNG.
 //
-// These were deliberately left unimplemented while the comment here claimed
-// iOS sign-in needed `ASWebAuthenticationSession`. It does not:
-// `ProfileScreen` opens the authorize URL through Compose's `LocalUriHandler`
-// — common code on every target — which on iOS is `UIApplication.openURL`, so
-// the round trip is Safari plus the `muviss://auth-callback` scheme
-// registered in `app/iosApp/iosApp/Info.plist`. ASWebAuthenticationSession
-// would be a UX improvement (no app-switch, ephemeral session), not a
-// requirement.
+// The page itself opens in `ASWebAuthenticationSession` (#33, `IosAuthSession` in
+// `:app:shared`), with Safari plus the `muviss://auth-callback` scheme registered in
+// `app/iosApp/iosApp/Info.plist` as the fallback. Neither changes the PKCE exchange.
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun sha256(input: ByteArray): ByteArray {
