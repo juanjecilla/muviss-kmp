@@ -73,6 +73,40 @@ class PlayTargetTest < Minitest::Test
     assert_equal :noop, r[:action]
   end
 
+  # ---- a candidate whose track was chosen before the Sunday step moved its version (#1527) ----
+
+  def track_now(requested, candidate, codes)
+    PlayTarget.track_now(requested: requested, candidate: candidate, track_codes: codes)
+  end
+
+  def test_a_candidate_chosen_for_internal_follows_its_version_to_beta
+    codes = { "internal" => [1080001], "beta" => [1070000, 1080001] }
+    assert_equal "beta", track_now("internal", 1080002, codes)
+    r = PlayTarget.decide(candidate: 1080002, branch: "release", track_codes: codes, override: "beta")
+    assert_equal ["beta", :upload], [r[:track], r[:action]]
+  end
+
+  def test_another_versions_build_on_beta_moves_nothing
+    assert_equal "internal", track_now("internal", 1090002, STATE)
+    assert_equal "internal", track_now("internal", 1080101, "beta" => [1080001]), "1.8.1 is not 1.8.0"
+    assert_equal "internal", track_now("internal", 1080002, "beta" => [1080101]), "1.8.0 is not 1.8.1"
+    assert_equal "internal", track_now("internal", 1080002, {})
+  end
+
+  # A rerun of the whole run after a stage move: the code is on internal already, so it is promoted, not uploaded.
+  def test_a_rerun_after_the_move_promotes_the_code_internal_already_has
+    codes = { "internal" => [1080002], "beta" => [1080001] }
+    assert_equal "beta", track_now("internal", 1080002, codes)
+    r = PlayTarget.decide(candidate: 1080002, branch: "release", track_codes: codes, override: "beta")
+    assert_equal [:promote, "internal"], [r[:action], r[:from]]
+  end
+
+  def test_only_internal_follows
+    codes = { "beta" => [1080001], "production" => [1080001] }
+    assert_equal "beta", track_now("beta", 1080002, codes)
+    assert_equal "production", track_now("production", 1080002, codes)
+  end
+
   def test_an_empty_track_accepts_any_code
     r = PlayTarget.decide(candidate: 1070102, branch: "hotfix", track_codes: {})
     assert_equal :upload, r[:action]

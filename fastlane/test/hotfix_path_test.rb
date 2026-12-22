@@ -5,6 +5,7 @@
 # here, not on a 1.x.y release day.
 #   ruby fastlane/test/hotfix_path_test.rb
 require "minitest/autorun"
+require "fileutils"
 require "open3"
 require "tmpdir"
 require "yaml"
@@ -137,6 +138,69 @@ class HotfixPathTest < Minitest::Test
     assert_includes lane, "skip_upload_metadata: !listing"
     assert_includes lane, "stage_changelogs!(code)"
     assert_includes lane, "staged_production_release"
+  end
+
+  # #1527: the track was chosen when the candidate was tagged, and the Sunday step can move the version to beta before
+  # the build ends. The lane asks Play again, right before the upload, only for the RC workflow: a manual upload names
+  # its track on purpose. A redirected candidate carries no listing, which goes with internal only.
+  def test_the_upload_lane_rechecks_the_track_against_play_only_when_asked
+    lane = File.read(File.join(REPO, "fastlane/Fastfile"))[/  lane :upload do.*?\n  end\n/m]
+    read = lane.index("google_play_track_version_codes(track: name")
+    recheck = lane.index("PlayTarget.track_now(requested: track, candidate: code, track_codes: track_codes)")
+    decide = lane.index("PlayTarget.decide(")
+    assert read && recheck && decide, "the lane reads Play, rechecks the track and decides"
+    assert read < recheck && recheck < decide, "read, recheck, decide, in that order"
+    assert_includes lane, 'follow_stage = options[:follow_stage].to_s == "true"'
+    assert_includes lane, 'listing = options[:listing].to_s == "true" && !redirected'
+    reached = lane.index('File.write(ENV["UPLOADED_TRACK_FILE"], track) if ENV["UPLOADED_TRACK_FILE"]')
+    assert reached && reached > lane.rindex("upload_to_play_store("), "the reached track is written after the change"
+    promote = File.read(File.join(REPO, ".github/workflows/play-promote.yml"))
+    refute_includes promote, "follow_stage", "an operator's track is never changed"
+  end
+
+  def upload_step_outputs(track:, reached: track, status: 0)
+    step = step_named(steps(workflow("android-release-build.yml").dig("jobs", "build")), "Upload to Google Play")
+    assert_equal "${{ runner.temp }}/uploaded-track", step.dig("env", "UPLOADED_TRACK_FILE")
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      bundle = File.join(dir, "app/androidApp/build/outputs/bundle/release")
+      FileUtils.mkdir_p([bin, bundle])
+      FileUtils.touch(File.join(bundle, "app.aab"))
+      File.write(File.join(bin, "bundle"), <<~SH)
+        #!/bin/sh
+        echo "$@" > "#{dir}/args"
+        [ #{status} = 0 ] || exit #{status}
+        printf '%s' "#{reached}" > "$UPLOADED_TRACK_FILE"
+      SH
+      File.chmod(0o755, File.join(bin, "bundle"))
+      out = File.join(dir, "output")
+      File.write(out, "")
+      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "GITHUB_OUTPUT" => out, "UPLOADED_TRACK_FILE" => File.join(dir, "uploaded-track"),
+              "PLAY_SERVICE_ACCOUNT_JSON" => "{}", "TRACK" => track }
+      _out, _err, st = Open3.capture3(env, "bash", "-e", "-c", step["run"], chdir: dir)
+      [st.success?, File.read(out), File.read(File.join(dir, "args"))]
+    end
+  end
+
+  def test_the_build_reports_the_track_play_took_not_the_one_it_was_given
+    ok, outputs, args = upload_step_outputs(track: "internal", reached: "beta")
+    assert ok
+    assert_equal "uploaded=true\ntrack=beta\n", outputs
+    assert_includes args, "track:internal follow_stage:true"
+    assert_equal "uploaded=true\ntrack=internal\n", upload_step_outputs(track: "internal")[1]
+    assert_equal [false, ""], upload_step_outputs(track: "internal", status: 1).first(2)
+  end
+
+  def test_the_record_and_the_pre_release_name_the_track_the_upload_reached
+    build = workflow("android-release-build.yml")
+    assert_equal "${{ jobs.build.outputs.track }}", build.dig(true, "workflow_call", "outputs", "track", "value")
+    assert_equal "${{ steps.play.outputs.track }}", build.dig("jobs", "build", "outputs", "track")
+    assert_equal({ "contents" => "read" }, build["permissions"], "no permission is added for the recheck")
+    rc = workflow("release-rc.yml")
+    record = step_named(steps(rc.dig("jobs", "record-track")), "Record the candidate's track")
+    assert_equal "${{ needs.build.outputs.track }}", record.dig("env", "TRACK")
+    notes = step_named(steps(rc.dig("jobs", "prerelease")), "Publish the GitHub pre-release")
+    assert_equal "${{ needs.build.outputs.track || needs.tag.outputs.track }}", notes.dig("env", "TRACK")
   end
 
   def test_the_upload_lane_resolves_its_aab_against_the_repo_root

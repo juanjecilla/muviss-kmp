@@ -553,6 +553,16 @@ release issue records where it reached (`rc_track`), once the upload succeeded:
   production (see below);
 - a version with no release issue goes to internal (as before).
 
+The stage is read when the candidate is tagged, and the Sunday step can move the
+version to beta while it builds (#1527). So the upload lane, which reads every Play
+track right before it uploads, asks again (`PlayTarget.track_now`, `follow_stage:true`,
+passed only by `android-release-build.yml`): a candidate chosen for internal goes to
+beta, without the listing, when beta already carries a build of the same version. The
+record and the pre-release name the track it reached. What stays open is a beta
+promotion that Play takes between that read and the upload, a few seconds to minutes
+apart; the production gate still holds then, because beta does not carry the newest
+candidate. Rerunning all jobs of that Release candidate run moves it to beta.
+
 The Sunday beta step reads the record: a candidate recorded on beta is already
 where that step puts it, so the step is a no-op and the beta week starts then.
 Production still checks that beta carries the candidate before it merges (#349).

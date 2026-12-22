@@ -200,7 +200,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.tag.outputs.tag }}
-          TRACK: ${{ needs.tag.outputs.track }}
+          # The track the upload reached, which can be later than the one the tag job chose (#1527).
+          TRACK: ${{ needs.build.outputs.track }}
         run: ruby fastlane/release_promote.rb record-track "$TAG" "$TRACK"
 
   prerelease:
@@ -226,7 +227,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
           HOTFIX: ${{ startsWith(github.ref_name, 'hotfix/') }}
-          TRACK: ${{ needs.tag.outputs.track }}
+          TRACK: ${{ needs.build.outputs.track || needs.tag.outputs.track }}
           # What the build actually did: empty when it skipped the upload (no store credentials), so the description
           # never claims an upload that did not happen (CodeRabbit round 2, #1530).
           UPLOADED: ${{ needs.build.outputs.uploaded }}
