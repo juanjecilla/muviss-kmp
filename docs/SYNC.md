@@ -148,8 +148,8 @@ row and a paywall. Those are deliberately opposite, see ADR 0018.
    Same generated-constant mechanism as `TMDB_API_KEY` and `SENTRY_DSN` (ADR
    0007) — read at build time (the sync values by `core/sync/build.gradle.kts`,
    the two flag defaults by `core/remoteconfig/build.gradle.kts`), baked into
-   `MuvissBuildConfig`, never committed. CI and any clone without these two
-   properties builds and runs exactly as before, with sync hidden.
+   `MuvissBuildConfig`, never committed. CI and any clone without the Supabase
+   URL and key builds and runs exactly as before, with sync hidden.
 
 ## Dev and prod projects (EPIC 43)
 

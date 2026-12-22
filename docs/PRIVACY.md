@@ -35,13 +35,13 @@ copy is yours, not Muviss's.
 
 1. **TMDB (The Movie Database) API** — [themoviedb.org](https://www.themoviedb.org).
    Used to search for titles, fetch metadata (poster art, synopsis,
-   seasons/episodes, release dates) and get suggestions. Requests carry Muviss's
-   API key (or your own, below) and no account or user identifier. They do carry
-   what is needed to answer them, and some of that comes from your library and
-   your settings:
+   seasons/episodes, release dates) and get suggestions. With Muviss's API key,
+   requests carry no account or user identifier; with your own key (below), TMDB
+   can tie them to your TMDB account. They do carry what is needed to answer
+   them, and some of that comes from your library and your settings:
 
-   - what you type in search, and the ids of the titles and people you open or
-     that Muviss refreshes;
+   - what you type in search, a genre you pick to browse, and the ids of the
+     titles and people you open or that Muviss refreshes;
    - your content language (the one chosen in Settings, or your device's);
    - to build suggestions ("For you", "What's next?"), the ids of some titles in
      your library, such as favorites, highly rated ones or the one you just
@@ -191,7 +191,7 @@ database with your library (`~/Library/Application Support/Muviss` on macOS,
 `%APPDATA%\Muviss` on Windows, `$XDG_DATA_HOME/Muviss` or
 `~/.local/share/Muviss` on Linux), nor a saved Own TMDB Key. So use Delete all
 data before you uninstall on iPhone or desktop, and on desktop delete that folder
-too if you want no file left. Either way nothing is left on a Muviss server,
+too to remove the database file itself. Either way nothing is left on a Muviss server,
 because Muviss never sends what you enter to one. A copy your phone's own
 backup already holds is outside Muviss and is not touched by either; delete it
 where that backup lives (the phone's backup settings for iCloud or Google, or
