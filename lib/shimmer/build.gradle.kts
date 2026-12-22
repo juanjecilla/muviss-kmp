@@ -4,10 +4,20 @@
 // as plain parameters. The Muviss tokens live in `:core:designsystem`.
 plugins {
     id("muviss.kmp.library")
+    id("org.jetbrains.compose")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 kotlin {
+    // Skiko's loader is copied into a test bundle only for a module with the Compose plugin and an executable (#1318).
+    js {
+        binaries.executable()
+    }
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    wasmJs {
+        binaries.executable()
+    }
+
     sourceSets {
         commonMain.dependencies {
             implementation(libs.compose.runtime)
