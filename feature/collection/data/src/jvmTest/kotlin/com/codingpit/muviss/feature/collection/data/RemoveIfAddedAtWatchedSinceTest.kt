@@ -15,6 +15,7 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -25,6 +26,7 @@ import kotlin.test.assertTrue
  * The undo's remove keeps an entry the person watched since the verdict (#1252). The "watched since" check and the
  * conditional soft delete are one statement, so a viewing that lands between them is still seen.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class RemoveIfAddedAtWatchedSinceTest {
 
     private val show = MediaId.tmdbTv("1399")
