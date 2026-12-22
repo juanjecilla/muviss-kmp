@@ -53,4 +53,16 @@ class SqlDelightUpdateNoticeStoreTest {
         assertEquals(2_000L, state.checkedAtEpochMs)
         assertEquals("1.7.0", state.latestVersion)
     }
+
+    @Test
+    fun a_dismissal_outlives_the_store_that_wrote_it_and_the_next_check() = runTest {
+        val queries = inMemoryDatabase().appSettingsQueries
+        SqlDelightUpdateNoticeStore(queries, dispatchers).dismissBanner("1.7.0")
+
+        val store = SqlDelightUpdateNoticeStore(queries, dispatchers)
+        store.recordAttempt(2_000L)
+        store.recordLatestVersion("1.8.0")
+
+        assertEquals("1.7.0", store.observe().first().dismissedVersion)
+    }
 }

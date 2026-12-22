@@ -28,6 +28,7 @@ class SqlDelightUpdateNoticeStore(
                 enabled = row?.updateCheckEnabled ?: false,
                 checkedAtEpochMs = row?.updateCheckedAtEpochMs,
                 latestVersion = row?.updateLatestVersion,
+                dismissedVersion = row?.updateDismissedVersion,
             )
         }
 
@@ -50,6 +51,13 @@ class SqlDelightUpdateNoticeStore(
     override suspend fun recordLatestVersion(version: String) {
         withContext(dispatchers.io + NonCancellable) {
             settingsQueries.recordUpdateLatestVersion(latestVersion = version)
+        }
+    }
+
+    override suspend fun dismissBanner(version: String) {
+        withContext(dispatchers.io) {
+            settingsQueries.ensureRow()
+            settingsQueries.updateUpdateDismissedVersion(version)
         }
     }
 }
