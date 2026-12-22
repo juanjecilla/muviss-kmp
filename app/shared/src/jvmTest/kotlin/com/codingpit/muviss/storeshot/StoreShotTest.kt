@@ -47,7 +47,6 @@ import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.models.EpisodeId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.koin.core.Koin
@@ -91,9 +90,11 @@ class StoreShotTest {
         val catalog = StoreShotCatalog(today)
         val koin = startGraph(catalog)
         val defaultLocale = Locale.getDefault()
-        // viewModelScope runs on Main, which a test JVM has no platform
-        // dispatcher for; the other UI suites install one the same way.
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        // viewModelScope runs on Main, which a test JVM has no platform dispatcher for. Not a test
+        // dispatcher: the Compose test would share its virtual clock and, at the end of each set, run that clock until
+        // nothing is waiting. The collection's queries sleep until the next midnight, for ever, so it never ends (#1736).
+        // Unconfined, not Default: navigation refuses to run where Main would have to dispatch.
+        Dispatchers.setMain(Dispatchers.Unconfined)
         try {
             runBlocking { seed(koin, catalog, today) }
             // Play takes the light set per listing locale; the dark English set is the
