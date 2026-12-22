@@ -16,6 +16,8 @@ class SupabaseClaimsTest {
 
     @Test
     fun the_hooks_claim_reads_as_epoch_millis() {
+        assertEquals(1_794_183_375_289L, syncUntilClaimEpochMs(token("""{"sub":"u","sync_until":"2026-11-09T00:16:15.289Z"}""")))
+        // Before 20261224000000 the hook wrote whole seconds, and tokens minted then stay in use until they are renewed.
         assertEquals(1_794_183_375_000L, syncUntilClaimEpochMs(token("""{"sub":"u","sync_until":"2026-11-09T00:16:15Z"}""")))
     }
 
