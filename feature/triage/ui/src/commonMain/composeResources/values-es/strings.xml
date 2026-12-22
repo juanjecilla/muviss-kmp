@@ -48,7 +48,7 @@
     <string name="explain_caught_up">Guardada con todos los episodios emitidos marcados.</string>
     <string name="explain_caught_up_tutorial">Guardada con todos los episodios emitidos marcados, o, si es una película, marcada como vista.</string>
     <string name="tutorial_title">Cómo funciona el triaje</string>
-    <string name="tutorial_intro">Desliza la tarjeta, toca un botón o usa las flechas del teclado. Z deshace, S pospone. Toca una tarjeta para ver sus detalles.</string>
+    <string name="tutorial_intro">Desliza la tarjeta, toca un botón o usa las flechas del teclado. Z deshace, S pospone. Toca una tarjeta o pulsa Intro para ver sus detalles.</string>
     <!-- %1$s and %2$s are a label and how to reach it. -->
     <string name="tutorial_line">%1$s · %2$s</string>
     <string name="tutorial_snooze_how">Botón en la tarjeta, pulsación larga o S</string>

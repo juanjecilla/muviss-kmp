@@ -48,7 +48,7 @@
     <string name="explain_caught_up">Saved with every aired episode ticked.</string>
     <string name="explain_caught_up_tutorial">Saved with every aired episode ticked — or, for a film, marked watched.</string>
     <string name="tutorial_title">How triage works</string>
-    <string name="tutorial_intro">Swipe the card, tap a button, or use the arrow keys. Z undoes, S snoozes. Tap a card to see its details.</string>
+    <string name="tutorial_intro">Swipe the card, tap a button, or use the arrow keys. Z undoes, S snoozes. Tap a card, or press Enter, to see its details.</string>
     <!-- %1$s and %2$s are a label and how to reach it. -->
     <string name="tutorial_line">%1$s · %2$s</string>
     <string name="tutorial_snooze_how">Button on the card, long press, or S</string>
