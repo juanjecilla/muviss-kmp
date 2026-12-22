@@ -135,4 +135,13 @@
         <item quantity="one">Sign-in timed out after %1$d minute. Try again.</item>
         <item quantity="other">Sign-in timed out after %1$d minutes. Try again.</item>
     </plurals>
+    <!-- Account deletion (#1412). The library sentences name this device's library, never the account. -->
+    <string name="account_deletion_deleted">Your account and its data are deleted, and this device is signed out.</string>
+    <string name="account_deletion_deleted_library_kept">Your account is deleted and this device is signed out. This device's library belongs to another account, so it was kept.</string>
+    <string name="account_deletion_library_not_erased">Your account is deleted and this device is signed out, but this device's library could not be erased. Delete all data clears it.</string>
+    <string name="account_deletion_failed">The account was not deleted. Try again.</string>
+    <string name="account_deletion_not_signed_in">No account is signed in.</string>
+    <string name="account_deletion_account_changed">Another account signed in first, so nothing was deleted.</string>
+    <string name="account_deletion_confirm_erase">This device's library is erased from this device. Your account and its data on the server are deleted too. This cannot be undone.</string>
+    <string name="account_deletion_confirm_keep">This device's library belongs to another account, so it stays on this device. Only your account and its data on the server are deleted. This cannot be undone.</string>
 </resources>
