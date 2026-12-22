@@ -78,4 +78,13 @@ interface SyncRepository {
      * every pull from the beginning; nothing is pushed before this is called.
      */
     suspend fun resolveAccountChange(choice: AccountChangeChoice): SyncOutcomeSummary
+
+    /** What deleting the signed-in account would do, to be confirmed first, or null when nobody is signed in. Changes nothing. */
+    suspend fun accountDeletionRequest(): AccountDeletionRequest?
+
+    /**
+     * Deletes the account in [confirmed] and what the server holds for it, then erases this device's library if it
+     * is that account's. Irreversible, and not stopped by the caller going away once it has started.
+     */
+    suspend fun deleteAccount(confirmed: AccountDeletionRequest): AccountDeletionVerdict
 }

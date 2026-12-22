@@ -136,6 +136,11 @@
         <item quantity="other">Sign-in timed out after %1$d minutes. Try again.</item>
     </plurals>
     <!-- Account deletion (#1412). The library sentences name this device's library, never the account. -->
+    <string name="delete_account">Delete account</string>
+    <string name="delete_account_question">Delete this account?</string>
+    <string name="deleting_account">Deleting account…</string>
+    <string name="account_deletion_title_deleted">Account deleted</string>
+    <string name="account_deletion_title_not_deleted">Account not deleted</string>
     <string name="account_deletion_deleted">Your account and its data are deleted, and this device is signed out.</string>
     <string name="account_deletion_deleted_library_kept">Your account is deleted and this device is signed out. This device's library belongs to another account, so it was kept.</string>
     <string name="account_deletion_library_not_erased">Your account is deleted and this device is signed out, but this device's library could not be erased. Delete all data clears it.</string>

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,6 +32,8 @@ import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionRequest
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionVerdict
 import com.codingpit.muviss.feature.profile.domain.SyncAccountState
 import com.codingpit.muviss.feature.profile.domain.SyncProvider
 import com.codingpit.muviss.feature.profile.domain.SyncStatusDetail
@@ -47,7 +50,11 @@ import com.codingpit.muviss.feature.profile.ui.generated.resources.account_chang
 import com.codingpit.muviss.feature.profile.ui.generated.resources.account_change_replace_no_email
 import com.codingpit.muviss.feature.profile.ui.generated.resources.account_change_title
 import com.codingpit.muviss.feature.profile.ui.generated.resources.action_cancel
+import com.codingpit.muviss.feature.profile.ui.generated.resources.action_close
 import com.codingpit.muviss.feature.profile.ui.generated.resources.action_retry
+import com.codingpit.muviss.feature.profile.ui.generated.resources.delete_account
+import com.codingpit.muviss.feature.profile.ui.generated.resources.delete_account_question
+import com.codingpit.muviss.feature.profile.ui.generated.resources.deleting_account
 import com.codingpit.muviss.feature.profile.ui.generated.resources.resync
 import com.codingpit.muviss.feature.profile.ui.generated.resources.resync_body
 import com.codingpit.muviss.feature.profile.ui.generated.resources.resync_everything
@@ -86,6 +93,13 @@ const val SYNC_ACCOUNT_REPLACE_TAG = "sync-account-replace"
 const val SYNC_ACCOUNT_MERGE_TAG = "sync-account-merge"
 const val SYNC_ACCOUNT_LATER_TAG = "sync-account-later"
 const val SYNC_ACCOUNT_CHOOSE_TAG = "sync-account-choose"
+const val SYNC_DELETE_ACCOUNT_TAG = "sync-delete-account"
+const val SYNC_DELETE_DIALOG_TAG = "sync-delete-dialog"
+const val SYNC_DELETE_CONSEQUENCES_TAG = "sync-delete-consequences"
+const val SYNC_DELETE_CONFIRM_TAG = "sync-delete-confirm"
+const val SYNC_DELETE_CANCEL_TAG = "sync-delete-cancel"
+const val SYNC_DELETE_RESULT_TAG = "sync-delete-result"
+const val SYNC_DELETE_RESULT_CLOSE_TAG = "sync-delete-result-close"
 
 fun syncSignInTag(provider: SyncProvider) = "sync-sign-in-${provider.name.lowercase()}"
 
@@ -103,6 +117,10 @@ internal class SyncSectionActions(
     val onAccountChoiceMade: (AccountChangeChoice) -> Unit = {},
     val onAccountChoiceDeferred: () -> Unit = {},
     val onAccountChoiceRequested: () -> Unit = {},
+    val onDeleteAccountRequested: () -> Unit = {},
+    val onDeleteAccountConfirmed: () -> Unit = {},
+    val onDeleteAccountDismissed: () -> Unit = {},
+    val onAccountDeletionResultClosed: () -> Unit = {},
 )
 
 /**
@@ -122,6 +140,8 @@ internal class SyncSectionActions(
 @Composable
 internal fun SyncSection(sync: SyncUiState, actions: SyncSectionActions, modifier: Modifier = Modifier) {
     val account = sync.account
+    // Before the account: a deletion that worked leaves nobody signed in, and its result still has to be read.
+    sync.accountDeletionResult?.let { AccountDeletionResultDialog(it, actions) }
     if (account == SyncAccountState.Unavailable) return
 
     Surface(
@@ -144,11 +164,14 @@ internal fun SyncSection(sync: SyncUiState, actions: SyncSectionActions, modifie
                 AccountContent(sync, account, actions)
                 if (sync.automaticSyncAvailable) AutomaticSyncRow(sync, actions)
                 if (account is SyncAccountState.SignedIn) ResyncRow(sync, actions)
+                // Locked too: an account that no longer pays, or never did, can still be deleted (ADR 0019).
+                if (account is SyncAccountState.SignedIn || account is SyncAccountState.Locked) DeleteAccountRow(sync, actions)
             }
         }
     }
 
     if (sync.confirmingResync) ResyncDialog(actions)
+    sync.confirmingAccountDeletion?.let { DeleteAccountDialog(it, actions) }
     if (sync.choosingAccountLibrary && account is SyncAccountState.SignedIn) AccountChangeDialog(account.email, actions)
 }
 
@@ -164,7 +187,7 @@ private fun AccountContent(sync: SyncUiState, account: SyncAccountState, actions
                 OutlinedButton(onClick = actions.onUnlockClicked, modifier = Modifier.testTag(SYNC_UNLOCK_TAG)) { Text(stringResource(Res.string.sync_unlock)) }
                 // Locked is always signed in (#286); without this the paywall
                 // would be the only thing a lapsed subscriber can reach.
-                TextButton(onClick = actions.onSignOutClicked, enabled = !sync.syncing, modifier = Modifier.testTag(SYNC_SIGN_OUT_TAG)) { Text(stringResource(Res.string.sign_out)) }
+                TextButton(onClick = actions.onSignOutClicked, enabled = !sync.busy, modifier = Modifier.testTag(SYNC_SIGN_OUT_TAG)) { Text(stringResource(Res.string.sign_out)) }
             }
         }
 
@@ -198,7 +221,7 @@ private fun SignedOutContent(sync: SyncUiState, actions: SyncSectionActions, exp
         sync.providers.forEach { provider ->
             OutlinedButton(
                 onClick = { actions.onSignInClicked(provider) },
-                enabled = !sync.syncing,
+                enabled = !sync.busy,
                 modifier = Modifier.testTag(syncSignInTag(provider)),
             ) {
                 Text(stringResource(Res.string.sign_in_with, provider.displayName))
@@ -211,13 +234,13 @@ private fun SignedOutContent(sync: SyncUiState, actions: SyncSectionActions, exp
 private fun SignedInContent(sync: SyncUiState, account: SyncAccountState.SignedIn, actions: SyncSectionActions) {
     Text(account.email ?: stringResource(Res.string.signed_in), style = MaterialTheme.typography.titleSmall)
     Hint(sync.lastSynced.toUiText().resolve(), Modifier.testTag(SYNC_LAST_SYNCED_TAG))
-    sync.statusDetail?.let { StatusDetail(it, actions, enabled = !sync.syncing) }
+    sync.statusDetail?.let { StatusDetail(it, actions, enabled = !sync.busy) }
     Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = actions.onSyncNowClicked, enabled = !sync.syncing, modifier = Modifier.testTag(SYNC_NOW_TAG)) {
+        OutlinedButton(onClick = actions.onSyncNowClicked, enabled = !sync.busy, modifier = Modifier.testTag(SYNC_NOW_TAG)) {
             Icon(MuvissIcons.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
             Text(" " + stringResource(if (sync.syncing) Res.string.syncing else Res.string.sync_now))
         }
-        TextButton(onClick = actions.onSignOutClicked, enabled = !sync.syncing, modifier = Modifier.testTag(SYNC_SIGN_OUT_TAG)) { Text(stringResource(Res.string.sign_out)) }
+        TextButton(onClick = actions.onSignOutClicked, enabled = !sync.busy, modifier = Modifier.testTag(SYNC_SIGN_OUT_TAG)) { Text(stringResource(Res.string.sign_out)) }
     }
 }
 
@@ -290,7 +313,7 @@ private fun AutomaticSyncRow(sync: SyncUiState, actions: SyncSectionActions) {
 private fun ResyncRow(sync: SyncUiState, actions: SyncSectionActions) {
     TextButton(
         onClick = actions.onResyncEverythingRequested,
-        enabled = !sync.syncing,
+        enabled = !sync.busy,
         modifier = Modifier.testTag(SYNC_RESYNC_TAG),
     ) { Text(stringResource(Res.string.resync_everything)) }
 }
@@ -311,6 +334,60 @@ private fun ResyncDialog(actions: SyncSectionActions) {
         },
         dismissButton = {
             TextButton(onClick = actions.onResyncEverythingDismissed, modifier = Modifier.testTag(SYNC_RESYNC_CANCEL_TAG)) { Text(stringResource(Res.string.action_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun DeleteAccountRow(sync: SyncUiState, actions: SyncSectionActions) {
+    TextButton(
+        onClick = actions.onDeleteAccountRequested,
+        enabled = !sync.busy,
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        modifier = Modifier.testTag(SYNC_DELETE_ACCOUNT_TAG),
+    ) { Text(stringResource(if (sync.deletingAccount) Res.string.deleting_account else Res.string.delete_account)) }
+}
+
+/**
+ * Asked before the account is deleted (#1412). Says which library goes, because the answer differs: this device's is
+ * erased with the account that owns it and kept when it belongs to another one (ADR 0019). A tap outside does not
+ * close it, like [AccountChangeDialog], and nothing is deleted unless the button that names the act is pressed.
+ */
+@Composable
+private fun DeleteAccountDialog(request: AccountDeletionRequest, actions: SyncSectionActions) {
+    AlertDialog(
+        onDismissRequest = actions.onDeleteAccountDismissed,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        modifier = Modifier.testTag(SYNC_DELETE_DIALOG_TAG),
+        title = { Text(stringResource(Res.string.delete_account_question)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
+                request.email?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
+                Text(deleteAccountConfirmationText(request.libraryWillBeErased).resolve(), modifier = Modifier.testTag(SYNC_DELETE_CONSEQUENCES_TAG))
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = actions.onDeleteAccountConfirmed,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag(SYNC_DELETE_CONFIRM_TAG),
+            ) { Text(stringResource(Res.string.delete_account)) }
+        },
+        dismissButton = {
+            TextButton(onClick = actions.onDeleteAccountDismissed, modifier = Modifier.testTag(SYNC_DELETE_CANCEL_TAG)) { Text(stringResource(Res.string.action_cancel)) }
+        },
+    )
+}
+
+/** A dialog and not a snackbar: it says once what happened to an account and a library that cannot be brought back. */
+@Composable
+private fun AccountDeletionResultDialog(verdict: AccountDeletionVerdict, actions: SyncSectionActions) {
+    AlertDialog(
+        onDismissRequest = actions.onAccountDeletionResultClosed,
+        title = { Text(verdict.titleText().resolve()) },
+        text = { Text(verdict.toUiText().resolve(), modifier = Modifier.testTag(SYNC_DELETE_RESULT_TAG)) },
+        confirmButton = {
+            TextButton(onClick = actions.onAccountDeletionResultClosed, modifier = Modifier.testTag(SYNC_DELETE_RESULT_CLOSE_TAG)) { Text(stringResource(Res.string.action_close)) }
         },
     )
 }

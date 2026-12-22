@@ -23,3 +23,10 @@ enum class AccountDeletionVerdict {
     /** Another account signed in before the deletion ran, so nothing was deleted. */
     AccountChanged,
 }
+
+/**
+ * What the person is asked to confirm (#1412): deleting [accountId], and what happens to this device's library with it.
+ * Handed back to [SyncRepository.deleteAccount], so the account deleted is the one they were asked about even if
+ * another one signs in while the question is on screen. [email] is null when the provider shared none.
+ */
+data class AccountDeletionRequest(val accountId: String, val email: String?, val libraryWillBeErased: Boolean)

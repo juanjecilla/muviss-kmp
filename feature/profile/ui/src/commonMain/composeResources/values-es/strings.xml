@@ -131,6 +131,11 @@
         <item quantity="other">El inicio de sesión caducó tras %1$d minutos. Inténtalo de nuevo.</item>
     </plurals>
     <!-- Eliminar la cuenta (#1412). Las frases de la biblioteca nombran la de este dispositivo, nunca la cuenta. -->
+    <string name="delete_account">Eliminar cuenta</string>
+    <string name="delete_account_question">¿Eliminar esta cuenta?</string>
+    <string name="deleting_account">Eliminando la cuenta…</string>
+    <string name="account_deletion_title_deleted">Cuenta eliminada</string>
+    <string name="account_deletion_title_not_deleted">Cuenta no eliminada</string>
     <string name="account_deletion_deleted">Tu cuenta y sus datos se han eliminado, y este dispositivo ha cerrado la sesión.</string>
     <string name="account_deletion_deleted_library_kept">Tu cuenta se ha eliminado y este dispositivo ha cerrado la sesión. La biblioteca de este dispositivo pertenece a otra cuenta, así que se ha conservado.</string>
     <string name="account_deletion_library_not_erased">Tu cuenta se ha eliminado y este dispositivo ha cerrado la sesión, pero no se pudo borrar la biblioteca de este dispositivo. «Borrar todos los datos» la elimina.</string>

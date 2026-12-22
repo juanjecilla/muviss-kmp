@@ -9,6 +9,8 @@ import com.codingpit.muviss.feature.collection.api.CollectionMembership
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.profile.domain.AccountChangeChoice
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionRequest
+import com.codingpit.muviss.feature.profile.domain.AccountDeletionVerdict
 import com.codingpit.muviss.feature.profile.domain.AutomaticSyncMode
 import com.codingpit.muviss.feature.profile.domain.LastSynced
 import com.codingpit.muviss.feature.profile.domain.LocalProfile
@@ -38,6 +40,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -195,6 +198,22 @@ internal class FakeSyncRepository(
         resolutions += choice
         if (resolveResult is SyncOutcomeSummary.Success) status.value = status.value.copy(accountChanged = false)
         return resolveResult
+    }
+
+    var deletionRequest: AccountDeletionRequest? = AccountDeletionRequest("alice", "person@example.com", libraryWillBeErased = true)
+    var deletionVerdict = AccountDeletionVerdict.Deleted
+    val deletions = mutableListOf<AccountDeletionRequest>()
+
+    /** Holds a deletion open until completed. */
+    var deletionGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun accountDeletionRequest(): AccountDeletionRequest? = deletionRequest
+
+    override suspend fun deleteAccount(confirmed: AccountDeletionRequest): AccountDeletionVerdict {
+        deletions += confirmed
+        deletionGate?.await()
+        if (deletionVerdict == AccountDeletionVerdict.Deleted) account.value = SyncAccountState.SignedOut
+        return deletionVerdict
     }
 
     companion object {
@@ -713,5 +732,87 @@ class ProfileViewModelTest {
 
         assertEquals(null, vm.state.value.error)
         assertEquals(false, vm.state.value.loading)
+    }
+
+    // --- Delete account (#1412) -------------------------------------------
+
+    @Test
+    fun deleting_the_account_asks_first_and_deletes_nothing_until_confirmed() = runTest {
+        val repository = FakeSyncRepository(initialAccount = signedIn)
+        repository.deletionRequest = AccountDeletionRequest("alice", "person@example.com", libraryWillBeErased = false)
+        val vm = viewModel(syncRepository = repository)
+        advanceUntilIdle()
+
+        vm.onDeleteAccountRequested()
+        advanceUntilIdle()
+
+        assertEquals(repository.deletionRequest, vm.state.value.sync.confirmingAccountDeletion, "the dialog knows which library goes")
+        assertTrue(repository.deletions.isEmpty())
+
+        vm.onDeleteAccountDismissed()
+        vm.onDeleteAccountConfirmed()
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.sync.confirmingAccountDeletion)
+        assertTrue(repository.deletions.isEmpty(), "a tap on a dialog that is closing deletes nothing")
+    }
+
+    @Test
+    fun confirming_deletes_the_account_asked_about_once_and_the_result_outlives_the_sign_out() = runTest {
+        val repository = FakeSyncRepository(initialAccount = signedIn)
+        repository.deletionGate = CompletableDeferred()
+        val vm = viewModel(syncRepository = repository)
+        advanceUntilIdle()
+        vm.onDeleteAccountRequested()
+        advanceUntilIdle()
+
+        vm.onDeleteAccountConfirmed()
+        vm.onDeleteAccountConfirmed()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.sync.deletingAccount && vm.state.value.sync.busy)
+        vm.onDeleteAccountRequested()
+        advanceUntilIdle()
+        assertNull(vm.state.value.sync.confirmingAccountDeletion, "it is already being deleted")
+
+        repository.deletionGate?.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(repository.deletionRequest), repository.deletions.toList())
+        assertEquals(SyncAccountState.SignedOut, vm.state.value.sync.account)
+        assertEquals(AccountDeletionVerdict.Deleted, vm.state.value.sync.accountDeletionResult)
+        assertEquals(false, vm.state.value.sync.deletingAccount)
+
+        vm.onAccountDeletionResultClosed()
+        assertNull(vm.state.value.sync.accountDeletionResult)
+    }
+
+    @Test
+    fun the_deletion_question_closes_when_another_account_is_signed_in_or_none_is() = runTest {
+        listOf(SyncAccountState.SignedIn("other@example.com"), SyncAccountState.SignedOut, SyncAccountState.Unavailable).forEach { next ->
+            val repository = FakeSyncRepository(initialAccount = signedIn)
+            val vm = viewModel(syncRepository = repository)
+            advanceUntilIdle()
+            vm.onDeleteAccountRequested()
+            advanceUntilIdle()
+
+            repository.account.value = next
+            advanceUntilIdle()
+
+            assertNull(vm.state.value.sync.confirmingAccountDeletion, "$next")
+        }
+    }
+
+    @Test
+    fun the_deletion_question_stays_when_the_same_account_loses_its_subscription() = runTest {
+        val repository = FakeSyncRepository(initialAccount = signedIn)
+        val vm = viewModel(syncRepository = repository)
+        advanceUntilIdle()
+        vm.onDeleteAccountRequested()
+        advanceUntilIdle()
+
+        repository.account.value = SyncAccountState.Locked("person@example.com")
+        advanceUntilIdle()
+
+        assertEquals(repository.deletionRequest, vm.state.value.sync.confirmingAccountDeletion)
     }
 }
