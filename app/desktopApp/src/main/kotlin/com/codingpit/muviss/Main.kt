@@ -21,6 +21,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
+import com.codingpit.muviss.core.secrets.desktopSecretStored
 import com.codingpit.muviss.core.sync.OAuthRedirectTarget
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.di.appModules
@@ -37,8 +39,10 @@ import com.codingpit.muviss.schedule.REFRESH_ONCE_ARGUMENT
 import com.codingpit.muviss.schedule.ScheduleLocations
 import com.codingpit.muviss.schedule.followNotificationsSetting
 import com.codingpit.muviss.schedule.headlessCheck
+import com.codingpit.muviss.schedule.headlessSecretsModule
 import com.codingpit.muviss.schedule.scheduleDefinition
 import com.codingpit.muviss.schedule.stableLauncher
+import com.codingpit.muviss.schedule.unlessOwnKey
 import com.codingpit.muviss.sync.DesktopAutoSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +55,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.skia.Image
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
+import org.koin.core.module.Module
 import org.koin.dsl.module
 import java.awt.Dimension
 import java.awt.SystemTray
@@ -222,22 +227,21 @@ fun main(args: Array<String>) {
  * here — the composable's own platformDatabaseModule never applies once a
  * global instance exists.
  */
-private fun startDesktopKoin() {
+private fun startDesktopKoin(vararg overrides: Module) {
     if (GlobalContext.getOrNull() == null) {
-        startKoin {
-            modules(
-                appModules + module {
-                    single { DatabaseDriverFactory() }
-                    single { LoopbackRedirectServer(appScope, get()) }
-                    single { DesktopEpisodeRefresh(get(), get(), get()) }
-                    // Overrides syncModule's DeepLinkRedirectTarget. Koin's last
-                    // binding wins — the same mechanism BillingSyncBridge uses
-                    // for EntitlementGate, and the same ordering requirement.
-                    single<OAuthRedirectTarget> { get<LoopbackRedirectServer>() }
-                },
-            )
-        }
+        startKoin { modules(desktopModules(DatabaseDriverFactory()) + overrides) }
     }
+}
+
+/** The desktop graph, apart from [startDesktopKoin] so a test can assemble it over a temp database. */
+internal fun desktopModules(databaseFactory: DatabaseDriverFactory): List<Module> = appModules + module {
+    single { databaseFactory }
+    single { LoopbackRedirectServer(appScope, get()) }
+    single { DesktopEpisodeRefresh(get(), get(), get()) }
+    // Overrides syncModule's DeepLinkRedirectTarget. Koin's last
+    // binding wins — the same mechanism BillingSyncBridge uses
+    // for EntitlementGate, and the same ordering requirement.
+    single<OAuthRedirectTarget> { get<LoopbackRedirectServer>() }
 }
 
 private fun instanceLock(factory: DatabaseDriverFactory) = InstanceLock(File(factory.dataDirectory, "instance.lock"))
@@ -278,14 +282,15 @@ private fun runScheduledCheck() {
     val lock = instanceLock(factory).tryHoldForCheck() ?: return
     lock.use {
         MuvissCrashReporting.start(DatabaseDriverFactory())
-        startDesktopKoin()
+        startDesktopKoin(headlessSecretsModule)
         val koin = GlobalContext.get()
         val refresh = koin.get<DesktopEpisodeRefresh>()
         val notifier = SystemNotifier(DesktopOs.current, ProcessCommandRunner)
         runBlocking {
             withTimeoutOrNull(SCHEDULED_CHECK_TIMEOUT) {
                 headlessCheck(
-                    notificationsEnabled = koin.get<SettingsApi>().observeNotificationsEnabled(),
+                    notificationsEnabled = koin.get<SettingsApi>().observeNotificationsEnabled()
+                        .unlessOwnKey { desktopSecretStored(OwnTmdbKey.STORE_NAME) },
                     awaitLocale = ::awaitMetadataLocale,
                     refresh = refresh::runOnce,
                     notify = { notifier.send(it) },

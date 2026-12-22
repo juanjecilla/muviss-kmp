@@ -13,9 +13,9 @@ class HeadlessCheckTest {
     private val steps = mutableListOf<String>()
     private val sent = mutableListOf<EpisodeNotification>()
 
-    private fun check(enabled: Boolean, results: List<NewEpisodesResult>) = runBlocking {
+    private fun check(enabled: Boolean, results: List<NewEpisodesResult>, ownKey: Boolean = false) = runBlocking {
         headlessCheck(
-            notificationsEnabled = flowOf(enabled),
+            notificationsEnabled = flowOf(enabled).unlessOwnKey { ownKey },
             awaitLocale = { steps += "locale" },
             refresh = {
                 steps += "refresh"
@@ -40,6 +40,14 @@ class HeadlessCheckTest {
 
         assertEquals(listOf("locale", "refresh"), steps)
         assertEquals(listOf(EpisodeNotification("Severance", "out")), sent)
+    }
+
+    @Test
+    fun `with an Own TMDB Key stored it refreshes nothing`() {
+        check(enabled = true, results = listOf(NewEpisodesResult(MediaId.tmdbTv("1"), "Severance", 1, "S2E1")), ownKey = true)
+
+        assertEquals(emptyList(), steps)
+        assertEquals(emptyList(), sent)
     }
 
     @Test
