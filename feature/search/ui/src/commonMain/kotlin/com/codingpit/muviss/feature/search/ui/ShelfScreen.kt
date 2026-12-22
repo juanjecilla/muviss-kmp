@@ -83,7 +83,7 @@ internal fun TitleGridPage(
 }
 
 @Composable
-private fun ShelfGrid(state: ShelfUiState, onLoadMore: () -> Unit, onRetry: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
+internal fun ShelfGrid(state: ShelfUiState, onLoadMore: () -> Unit, onRetry: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
     val grid = rememberLazyGridState()
     LaunchedEffect(grid) {
         // The total is read too: a page too short to fill the screen moves nothing, and must still ask for the next.

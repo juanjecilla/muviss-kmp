@@ -64,6 +64,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codingpit.muviss.core.common.SystemClock
+import com.codingpit.muviss.core.common.civilDateOf
+import com.codingpit.muviss.core.common.localTodayEpochDay
 import com.codingpit.muviss.core.common.platform.platformHasPullToRefresh
 import com.codingpit.muviss.core.designsystem.component.CarouselHeader
 import com.codingpit.muviss.core.designsystem.component.ChipSkeleton
@@ -80,12 +83,15 @@ import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.domain.BuiltinShelf
+import com.codingpit.muviss.feature.search.domain.Decade
+import com.codingpit.muviss.feature.search.domain.FoundEntities
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.action_retry
 import com.codingpit.muviss.feature.search.ui.generated.resources.back_to_discover
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_for_you
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_popular_movies
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_popular_tv
+import com.codingpit.muviss.feature.search.ui.generated.resources.chips_title
 import com.codingpit.muviss.feature.search.ui.generated.resources.discover_refresh
 import com.codingpit.muviss.feature.search.ui.generated.resources.discover_refresh_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.genre_empty_body
@@ -106,6 +112,8 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.search_placeho
 import com.codingpit.muviss.feature.search.ui.generated.resources.show_muted
 import com.codingpit.muviss.feature.search.ui.generated.resources.triage_entry_body
 import com.codingpit.muviss.feature.search.ui.generated.resources.triage_entry_title
+import com.codingpit.muviss.models.Company
+import com.codingpit.muviss.models.FilmSeries
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -130,6 +138,10 @@ fun SearchScreen(
     pullToRefresh: Boolean = platformHasPullToRefresh,
     /** Discover's rows in the Lineup's order (EPIC 54). */
     shelves: DiscoverShelfRows = DiscoverShelfRows(),
+    /** Search by chips (EPIC 55). Null offers neither the Filters button nor anything but titles for typed text. */
+    chips: ChipSearchViewModel? = null,
+    onOpenSeries: (FilmSeries) -> Unit = {},
+    onOpenStudio: (Company, MediaType) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val homeScroll = rememberScrollState()
@@ -138,8 +150,20 @@ fun SearchScreen(
     // refresh that the app started itself (the first load, a reconnection).
     var pullRequested by remember { mutableStateOf(false) }
 
-    // The Lineup's shelves refresh with the rest of Discover, and only where that does: nothing typed, nothing in flight.
-    val refresh = {
+    val chipState = chips?.state?.collectAsStateWithLifecycle()?.value ?: ChipSearchUiState()
+    // Until the typed search answers, the mode stays Discover: the chips keep their place rather than flash Discover.
+    val chipsShown = chipState.open && state.mode == SearchMode.DISCOVER
+    val decades = remember { Decade.upTo(civilDateOf(SystemClock().localTodayEpochDay()).year) }
+    val onQueryChange = { query: String ->
+        viewModel.onQueryChange(query)
+        chips?.onQueryChange(query)
+        Unit
+    }
+
+    // The Lineup's shelves refresh with the rest of Discover, and only where that does: nothing typed, nothing in flight,
+    // and no chips in Discover's place.
+    val refresh = refresh@{
+        if (chips?.state?.value?.open == true) return@refresh
         val now = viewModel.state.value
         if (now.mode == SearchMode.DISCOVER && now.query.isBlank() && !now.refreshing) shelves.onRefresh()
         viewModel.refresh()
@@ -185,15 +209,33 @@ fun SearchScreen(
         ) {
             SearchPill(
                 query = state.query,
-                onQueryChange = viewModel::onQueryChange,
+                onQueryChange = onQueryChange,
                 modifier = Modifier.weight(1f),
             )
-            if (state.mode == SearchMode.DISCOVER && state.query.isBlank()) {
+            if (state.mode == SearchMode.DISCOVER && state.query.isBlank() && !chipsShown) {
                 RefreshButton(enabled = !state.refreshing, onClick = refresh)
+                chips?.let {
+                    IconButton(onClick = it::open, modifier = Modifier.testTag(FILTERS_BUTTON_TAG)) {
+                        Icon(MuvissIcons.Filter, contentDescription = stringResource(Res.string.chips_title))
+                    }
+                }
             }
         }
 
         when {
+            // Before Discover's own error: a Discover that failed must not hide what the chips found.
+            chips != null && chipsShown -> ChipSearch(
+                chipState,
+                decades,
+                ChipActions(
+                    onChange = chips::change,
+                    onType = chips::setType,
+                    onClose = chips::close,
+                    onOpenStudio = onOpenStudio,
+                    titles = ChipTitleActions(chips::loadMore, chips::retry, onOpenDetail),
+                ),
+            )
+
             state.error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 ErrorState(state.error!!, retry)
             }
@@ -250,7 +292,21 @@ fun SearchScreen(
                     onOpenDetail = onOpenDetail,
                 )
 
-                SearchMode.SEARCH_RESULTS -> SearchResults(state, onLoadMore = viewModel::loadMore, onRetryPage = viewModel::retryNextPage, onOpenDetail = onOpenDetail)
+                SearchMode.SEARCH_RESULTS -> SearchResults(
+                    state,
+                    onLoadMore = viewModel::loadMore,
+                    onRetryPage = viewModel::retryNextPage,
+                    onOpenDetail = onOpenDetail,
+                    found = chipState.found,
+                    foundActions = FoundActions(
+                        onAdd = { add ->
+                            chips?.change(chipState.chips.add())
+                            // The text did its part; what shows now is the chips.
+                            onQueryChange("")
+                        },
+                        onOpenSeries = onOpenSeries,
+                    ),
+                )
             }
         }
     }
@@ -686,15 +742,20 @@ private fun SearchResults(
     onLoadMore: () -> Unit,
     onRetryPage: () -> Unit,
     onOpenDetail: (MediaId) -> Unit,
+    found: FoundEntities,
+    foundActions: FoundActions,
 ) {
-    if (state.results.isEmpty()) {
+    if (state.results.isEmpty() && found.isEmpty) {
         EmptyState(
             icon = MuvissIcons.SearchOff,
             title = stringResource(Res.string.search_empty_title),
             body = stringResource(Res.string.search_empty_body),
         )
     } else {
-        PagedResultsGrid(state.results, PageFooter(state.loadingMore, state.pageError, onRetryPage), onLoadMore, onOpenDetail)
+        // There from the start, even with nothing in it: the grid holds on to its first item, so a header that
+        // arrived after the titles would land out of sight above them.
+        val entities: @Composable () -> Unit = { FoundEntitiesRows(found, foundActions) }
+        PagedResultsGrid(state.results, PageFooter(state.loadingMore, state.pageError, onRetryPage), onLoadMore, onOpenDetail, header = entities)
     }
 }
 
@@ -711,6 +772,8 @@ private fun PagedResultsGrid(
     footer: PageFooter,
     onLoadMore: () -> Unit,
     onOpenDetail: (MediaId) -> Unit,
+    /** Sits above the results and scrolls with them. */
+    header: (@Composable () -> Unit)? = null,
 ) {
     val gridState = rememberLazyGridState()
     LaunchedEffect(gridState) {
@@ -730,6 +793,7 @@ private fun PagedResultsGrid(
         contentPadding = PaddingValues(bottom = MuvissSpacing.bottomContent),
         modifier = Modifier.fillMaxSize(),
     ) {
+        header?.let { item(span = { GridItemSpan(maxLineSpan) }) { it() } }
         items(results, key = { it.id.toString() }) { item ->
             PosterCard(
                 title = item.title,

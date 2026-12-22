@@ -1,7 +1,7 @@
 Muviss is a private tracker for movies and TV shows. Tick episodes as you watch them and Muviss works out the rest: what you're in the middle of, what's next, and what's coming.
 
 TRACK WHAT YOU WATCH
-• Search any movie or show, with posters, synopses, full episode guides and where to watch it.
+• Search any movie or show, with posters, synopses, full episode guides and where to watch it. Narrow it down by person, keyword, studio, genre, decade, rating or language.
 • Tap a poster, backdrop or episode still to see it full screen: swipe through the other images of that same kind (posters, backdrops, or stills from that episode), and pinch or double-tap to zoom.
 • See who is in a movie or show and who made it. Open anyone for their biography and the rest of their work, with the titles you already have marked. Titles and people also link out to IMDb, Wikipedia and TMDB wherever those sites have an ID for them.
 • Tick episodes one by one, or a whole season of aired episodes at once. Ticking a title you haven't added yet adds it to your library.

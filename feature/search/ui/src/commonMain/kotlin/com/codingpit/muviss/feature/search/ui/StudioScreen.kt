@@ -11,9 +11,23 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.studio_note_ne
 import com.codingpit.muviss.models.MediaId
 import org.jetbrains.compose.resources.stringResource
 
+/** The films of a series (#1133), in release order. */
+@Composable
+fun FilmSeriesScreen(viewModel: NamedTitlesViewModel, onBack: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    TitleGridPage(
+        state,
+        empty = EmptyCopy(stringResource(Res.string.genre_empty_title), stringResource(Res.string.studio_empty_body)),
+        onBack = onBack,
+        onLoadMore = viewModel::loadMore,
+        onRetry = viewModel::retry,
+        onOpenDetail = onOpenDetail,
+    )
+}
+
 /** One production company's or TV network's titles (#1139), by name: no logo. */
 @Composable
-fun StudioScreen(viewModel: StudioViewModel, isNetwork: Boolean, onBack: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
+fun StudioScreen(viewModel: NamedTitlesViewModel, isNetwork: Boolean, onBack: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     TitleGridPage(
         state,

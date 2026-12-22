@@ -6,7 +6,7 @@ import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.search.domain.SearchRepository
-import com.codingpit.muviss.feature.search.domain.Studio
+import com.codingpit.muviss.feature.search.domain.ShelfSource
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.models.MediaSummary
@@ -16,11 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * A studio's or network's titles, a page at a time (#1139). Muted Genres do not apply, as on a Filmography's page
+ * The titles of something the person opened by name, a page at a time: a studio, a network (#1139) or a film series (#1133). Muted Genres do not apply, as on a Filmography's page
  * (ADR 0031). Nothing is stored, so the page needs a connection.
  */
-class StudioViewModel(
-    private val studio: Studio,
+class NamedTitlesViewModel(
+    private val source: ShelfSource,
     name: String,
     private val repository: SearchRepository,
 ) : ViewModel() {
@@ -47,7 +47,7 @@ class StudioViewModel(
     private fun loadPage() {
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launchReporting {
-            val page = repository.shelf(studio.source, nextPage).getOrElse { e ->
+            val page = repository.shelf(source, nextPage).getOrElse { e ->
                 return@launchReporting _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
             }
             nextPage++

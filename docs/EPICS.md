@@ -699,7 +699,7 @@ From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040
 **Schema claim: `38.sqm` (fixture `39.db`)**, taking a v38 database to v39: `lineupCache`, the fetched Lineup, a cache table like `discoverCache` (no sync, no export, wiped by Delete all data). `34.sqm` (#1350), `35.sqm` (#1354), `36.sqm` (#1487) and `37.sqm` (#1709) are claimed by open PRs and merge first, in that order. Until then `verifyMigrations` reports a gap on this branch, and `39.db` is regenerated once they are in. Re-check before merging.
 
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First. Built in three PRs: publishing, data (`38.sqm`), and the shelves on Discover.
-- **EPIC 55 (#1133) — Chip search.** People, keywords and studios as chips over `/discover`, collections as pages. After 54. Built in three PRs: lookups and filters, chip rules, and the chips in Search.
+- **EPIC 55 (#1133) — Chip search.** People, keywords and studios as chips over `/discover`, collections as pages. After 54. Built in three PRs: lookups and filters (#1796), chip rules (#1797), and the chips in Search.
 - **EPIC 56 (#1134) — Personalization.** Settings submenu; synced shelf-category switches. After 54.
 - **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
 

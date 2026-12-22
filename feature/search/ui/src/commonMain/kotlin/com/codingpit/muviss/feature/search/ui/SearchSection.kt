@@ -10,6 +10,7 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import com.codingpit.muviss.feature.search.domain.ShelfSource
 import com.codingpit.muviss.feature.search.domain.Studio
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.ImageKind
@@ -43,6 +44,9 @@ fun NavGraphBuilder.searchSection(
         LifecycleEventEffect(Lifecycle.Event.ON_START) { shelves.onForeground() }
         SearchScreen(
             viewModel = viewModel,
+            chips = koinViewModel<ChipSearchViewModel>(),
+            onOpenSeries = { series -> navController.navigate(FilmSeriesRoute(series.id, series.name)) },
+            onOpenStudio = { studio, type -> navController.navigate(StudioRoute(studio.id, type.name, isNetwork = false, studio.name)) },
             shelves = DiscoverShelfRows(
                 rows = rows,
                 onRefresh = shelves::refresh,
@@ -117,8 +121,16 @@ fun NavGraphBuilder.searchSection(
         val route = entry.toRoute<StudioRoute>()
         val studio = Studio(route.id, MediaType.valueOf(route.mediaType), route.isNetwork)
         StudioScreen(
-            koinViewModel<StudioViewModel> { parametersOf(studio, route.name) },
+            koinViewModel<NamedTitlesViewModel> { parametersOf(studio.source, route.name) },
             isNetwork = route.isNetwork,
+            onBack = { navController.popBackStack() },
+            onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) },
+        )
+    }
+    composable<FilmSeriesRoute> { entry ->
+        val route = entry.toRoute<FilmSeriesRoute>()
+        FilmSeriesScreen(
+            koinViewModel<NamedTitlesViewModel> { parametersOf(ShelfSource.TmdbCollection(route.id), route.name) },
             onBack = { navController.popBackStack() },
             onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) },
         )

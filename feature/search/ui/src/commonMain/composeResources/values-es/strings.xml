@@ -227,4 +227,22 @@
     <string name="studio_note_company">Títulos en los que esta compañía figura como productora, no todo lo que distribuye.</string>
     <string name="studio_note_network">Series que se estrenaron en esta cadena, según TMDB.</string>
     <string name="studio_empty_body">Todavía no hay nada en la lista.</string>
+    <string name="chips_title">Filtros</string>
+    <string name="chips_empty_body">Prueba a quitar algún filtro.</string>
+    <string name="chips_filmography_note">Las series de una persona salen de su lista de trabajos. Los filtros de tema, estudio, idioma y servicios no se aplican aquí.</string>
+    <string name="chips_open_studio">Abrir la página del estudio</string>
+    <string name="chip_movies">Películas</string>
+    <string name="chip_tv">Series</string>
+    <string name="chip_genre">Género</string>
+    <string name="chip_decade">Década</string>
+    <string name="chip_decade_value">Años %1$d</string>
+    <string name="chip_rating">Nota</string>
+    <string name="chip_rating_value">Nota %1$d o más</string>
+    <string name="chip_language">Idioma</string>
+    <string name="chip_any">Cualquiera</string>
+    <string name="chip_remove">Quitar %1$s</string>
+    <string name="found_people">Personas</string>
+    <string name="found_keywords">Temas</string>
+    <string name="found_collections">Sagas</string>
+    <string name="found_studios">Estudios</string>
 </resources>
