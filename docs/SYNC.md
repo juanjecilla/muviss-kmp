@@ -465,7 +465,8 @@ Notes:
   `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
   travel as a row, because a plain delete leaves no timestamp for the other device to
   lose to. Both are ordinary last-write-wins rows, sent by the ordinary upsert.
-  Migration `20261229000000_muted_genres_sync.sql`; pgTAP in
+  Migration `20261229000000_muted_genres_sync.sql`, gate and privileges included
+  (#799); pgTAP in
   `supabase/tests/database/muted_genres_rls.test.sql`. The effective set is computed on
   the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
   marker.defaults)`.
