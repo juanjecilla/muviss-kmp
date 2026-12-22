@@ -39,6 +39,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,6 +78,7 @@ import com.codingpit.muviss.core.designsystem.component.posterGridCells
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
+import com.codingpit.muviss.feature.search.domain.BuiltinShelf
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.back_to_discover
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_for_you
@@ -124,6 +126,8 @@ fun SearchScreen(
     refreshRequests: Flow<Unit> = emptyFlow(),
     /** Pull from the top of Discover refreshes it. Touch platforms only; elsewhere the keyboard does it (#965). */
     pullToRefresh: Boolean = platformHasPullToRefresh,
+    /** Discover's rows in the Lineup's order (EPIC 54). */
+    shelves: DiscoverShelfRows = DiscoverShelfRows(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val homeScroll = rememberScrollState()
@@ -132,7 +136,18 @@ fun SearchScreen(
     // refresh that the app started itself (the first load, a reconnection).
     var pullRequested by remember { mutableStateOf(false) }
 
-    LaunchedEffect(refreshRequests) { refreshRequests.collect { viewModel.refresh() } }
+    // The Lineup's shelves refresh with the rest of Discover, and only where that does: nothing typed, nothing in flight.
+    val refresh = {
+        val now = viewModel.state.value
+        if (now.mode == SearchMode.DISCOVER && now.query.isBlank() && !now.refreshing) shelves.onRefresh()
+        viewModel.refresh()
+    }
+    val retry = {
+        if (viewModel.state.value.mode == SearchMode.DISCOVER) shelves.onRefresh()
+        viewModel.retry()
+    }
+
+    LaunchedEffect(refreshRequests) { refreshRequests.collect { refresh() } }
     LaunchedEffect(state.refreshing) { if (!state.refreshing) pullRequested = false }
     // Without a pull there is no other gesture for a refresh, so the screen takes the keyboard for Ctrl/Cmd+R. It
     // asks for focus once, when it appears: a focus target that never had focus gets no key events at all.
@@ -147,7 +162,7 @@ fun SearchScreen(
                 if (keyboardRefresh) {
                     Modifier.focusRequester(focus).focusable().onPreviewKeyEvent { event ->
                         if (isRefreshChord(event.type, event.key, event.isCtrlPressed, event.isMetaPressed)) {
-                            viewModel.refresh()
+                            refresh()
                             true
                         } else {
                             false
@@ -172,13 +187,13 @@ fun SearchScreen(
                 modifier = Modifier.weight(1f),
             )
             if (state.mode == SearchMode.DISCOVER && state.query.isBlank()) {
-                RefreshButton(enabled = !state.refreshing, onClick = viewModel::refresh)
+                RefreshButton(enabled = !state.refreshing, onClick = refresh)
             }
         }
 
         when {
             state.error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                ErrorState(state.error!!, viewModel::retry)
+                ErrorState(state.error!!, retry)
             }
 
             // Home, loading or loaded, is one DiscoverBrowse call site: the local cards are real and the network
@@ -187,7 +202,8 @@ fun SearchScreen(
             // The pull wraps the page, not the header: the refresh control above it is the same action.
             state.mode == SearchMode.DISCOVER -> {
                 val home: @Composable () -> Unit = {
-                    SkeletonHost(animate = state.animateSkeleton && state.discoverSkeleton, modifier = Modifier.fillMaxSize(), announce = state.discoverSkeleton) {
+                    val skeleton = state.discoverSkeleton || shelves.loading
+                    SkeletonHost(animate = state.animateSkeleton && skeleton, modifier = Modifier.fillMaxSize(), announce = skeleton) {
                         DiscoverBrowse(
                             state,
                             onSelectGenre = viewModel::selectGenre,
@@ -198,7 +214,8 @@ fun SearchScreen(
                             muted = MutedChip(state.hasMuted, state.showMuted, viewModel::onShowMutedToggled),
                             onOpenNextPick = onOpenNextPick,
                             scroll = homeScroll,
-                            onRetry = viewModel::retry,
+                            onRetry = retry,
+                            shelves = shelves,
                         )
                     }
                 }
@@ -208,7 +225,7 @@ fun SearchScreen(
                         isRefreshing = pullRequested && state.refreshing,
                         onRefresh = {
                             pullRequested = true
-                            viewModel.refresh()
+                            refresh()
                         },
                         modifier = Modifier.fillMaxSize(),
                     ) { home() }
@@ -345,7 +362,7 @@ private fun GenreSection(title: String, genres: List<Genre>, loading: Boolean, o
     }
 }
 
-/** A popularity carousel: the real one once it has titles, the skeleton row while it loads, nothing after an empty load. */
+/** A carousel Discover fills itself: the real one once it has titles, the skeleton row while it loads, nothing after an empty load. */
 @Composable
 private fun PopularSection(title: String, items: List<MediaSummary>, loading: Boolean, onOpenDetail: (MediaId) -> Unit) {
     when {
@@ -414,8 +431,8 @@ internal fun DiscoverBrowse(
     // the page beneath it, so a scroll position kept here would be lost (#723).
     scroll: ScrollState = rememberScrollState(),
     onRetry: () -> Unit = {},
+    shelves: DiscoverShelfRows = DiscoverShelfRows(),
 ) {
-    val loading = state.loading
     Column(
         Modifier
             .fillMaxSize()
@@ -440,20 +457,56 @@ internal fun DiscoverBrowse(
         if (muted.available) {
             FilterChip(selected = muted.shown, onClick = muted.onToggle, label = { Text(stringResource(Res.string.show_muted)) }, modifier = Modifier.testTag(SHOW_MUTED_CHIP_TAG))
         }
-        // "For you" (EPIC 16) leads the browse when it has anything to show;
-        // MediaCarousel itself renders nothing while state.forYou is empty
-        // (no library signal yet), so no separate visibility check is needed.
-        when {
-            state.forYou.isNotEmpty() -> MediaCarousel(stringResource(Res.string.carousel_for_you), state.forYou, onOpenDetail)
-            state.forYouSkeleton -> CarouselSkeleton(stringResource(Res.string.carousel_for_you))
+        // "On my services" (#1136) follows For you, and leads when the Lineup has no For you.
+        val services: @Composable () -> Unit = { MediaCarousel(stringResource(Res.string.on_my_services), state.serviceShelf, onOpenDetail) }
+        if (shelves.rows.none { it is DiscoverRow.Builtin && it.section == BuiltinShelf.FOR_YOU }) services()
+        shelves.rows.forEach { row ->
+            key(row.id) {
+                when (row) {
+                    is DiscoverRow.Titles -> TitlesRow(row, onSeeAll = { shelves.onSeeAll(row) }, onOpenDetail)
+
+                    is DiscoverRow.Builtin -> {
+                        BuiltinRow(row.section, state, onSelectGenre, onSelectServices, onOpenDetail)
+                        if (row.section == BuiltinShelf.FOR_YOU) services()
+                    }
+                }
+            }
         }
-        // "On my services" (#1136): a shelf of titles on the person's services; it renders nothing while empty.
-        MediaCarousel(stringResource(Res.string.on_my_services), state.serviceShelf, onOpenDetail)
-        val services: ((MediaType) -> Unit)? = onSelectServices.takeIf { state.servicesAvailable }
-        GenreSection(stringResource(Res.string.genres_movies), state.movieGenres, loading, onServices = services?.let { { it(MediaType.MOVIE) } }) { onSelectGenre(it, MediaType.MOVIE) }
-        GenreSection(stringResource(Res.string.genres_tv), state.tvGenres, loading, onServices = services?.let { { it(MediaType.TV) } }) { onSelectGenre(it, MediaType.TV) }
-        PopularSection(stringResource(Res.string.carousel_popular_movies), state.popularMovies, loading, onOpenDetail)
-        PopularSection(stringResource(Res.string.carousel_popular_tv), state.popularTv, loading, onOpenDetail)
+    }
+}
+
+/** Discover's rows, and what the person can do with them. Bundled so [DiscoverBrowse] stays under detekt's parameter budget. */
+class DiscoverShelfRows(
+    val rows: List<DiscoverRow> = DiscoverRow.BUILTIN,
+    val onRefresh: () -> Unit = {},
+    val onSeeAll: (DiscoverRow.Titles) -> Unit = {},
+) {
+    /** A shelf is still a placeholder, so the skeletons animate. */
+    internal val loading: Boolean get() = rows.any { it is DiscoverRow.Titles && it.loading && it.items.isEmpty() }
+}
+
+/** A shelf of the Lineup: its titles, a placeholder while they load, or nothing when there are too few to show. */
+@Composable
+private fun TitlesRow(row: DiscoverRow.Titles, onSeeAll: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
+    if (row.items.isEmpty() && row.loading) CarouselSkeleton(row.title) else MediaCarousel(row.title, row.items, onOpenDetail, onSeeAll)
+}
+
+/** One of the sections Discover fills itself. A section with nothing to show draws nothing. */
+@Composable
+private fun BuiltinRow(
+    section: BuiltinShelf,
+    state: SearchUiState,
+    onSelectGenre: (Genre, MediaType) -> Unit,
+    onSelectServices: (MediaType) -> Unit,
+    onOpenDetail: (MediaId) -> Unit,
+) {
+    val services: ((MediaType) -> Unit)? = onSelectServices.takeIf { state.servicesAvailable }
+    when (section) {
+        BuiltinShelf.FOR_YOU -> PopularSection(stringResource(Res.string.carousel_for_you), state.forYou, state.forYouSkeleton, onOpenDetail)
+        BuiltinShelf.MOVIE_GENRES -> GenreSection(stringResource(Res.string.genres_movies), state.movieGenres, state.loading, onServices = services?.let { { it(MediaType.MOVIE) } }) { onSelectGenre(it, MediaType.MOVIE) }
+        BuiltinShelf.TV_GENRES -> GenreSection(stringResource(Res.string.genres_tv), state.tvGenres, state.loading, onServices = services?.let { { it(MediaType.TV) } }) { onSelectGenre(it, MediaType.TV) }
+        BuiltinShelf.POPULAR_MOVIES -> PopularSection(stringResource(Res.string.carousel_popular_movies), state.popularMovies, state.loading, onOpenDetail)
+        BuiltinShelf.POPULAR_TV -> PopularSection(stringResource(Res.string.carousel_popular_tv), state.popularTv, state.loading, onOpenDetail)
     }
 }
 
@@ -575,10 +628,10 @@ private fun GenreChipRow(title: String, genres: List<Genre>, onServices: (() -> 
 }
 
 @Composable
-private fun MediaCarousel(title: String, items: List<MediaSummary>, onOpenDetail: (MediaId) -> Unit) {
+private fun MediaCarousel(title: String, items: List<MediaSummary>, onOpenDetail: (MediaId) -> Unit, onSeeAll: (() -> Unit)? = null) {
     if (items.isEmpty()) return
     Column {
-        CarouselHeader(title, modifier = Modifier.padding(bottom = MuvissSpacing.s))
+        CarouselHeader(title, modifier = Modifier.padding(bottom = MuvissSpacing.s), onSeeAll = onSeeAll)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m)) {
             items(items, key = { it.id.toString() }) { item ->
                 PosterCard(
