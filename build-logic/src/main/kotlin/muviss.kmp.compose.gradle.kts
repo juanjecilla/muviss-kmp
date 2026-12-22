@@ -42,6 +42,18 @@ kotlin {
         androidResources.enable = true
     }
 
+    // Compose Multiplatform 1.12 refuses to run Compose UI tests on the js and
+    // wasmJs targets unless they declare an executable (CMP-4906): the
+    // `checkComposeUiTestConfigurationFor{Js,WasmJs}` tasks fail before webpack
+    // runs, which hid the `os`/`path` bundling error of #172 behind them.
+    js {
+        binaries.executable()
+    }
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+    wasmJs {
+        binaries.executable()
+    }
+
     sourceSets {
         commonMain.dependencies {
             implementation(compose.runtime)

@@ -338,10 +338,19 @@ module ReleaseMerge
       :conflict
     end
 
-    # A file at a revision, or "" when that side does not have it.
+    # A file at a revision, or "" when that side does not have the file. Anything else raises: a revision that does not
+    # resolve, or a git call that fails, is not an empty side (a silent "" would make a merge look clean).
     def show(rev, path)
+      _out, _err, resolved = run("git", "cat-file", "-e", "#{rev}^{commit}")
+      raise "git cannot resolve #{rev}" unless resolved.success?
+
+      _out, _err, present = run("git", "cat-file", "-e", "#{rev}:#{path}")
+      return "" unless present.success?
+
       out, _err, status = run("git", "show", "#{rev}:#{path}")
-      status.success? ? out : ""
+      raise "git show exited #{status.exitstatus}" unless status.success?
+
+      out
     end
 
     def git(*args, env: {}, stdin: nil)
