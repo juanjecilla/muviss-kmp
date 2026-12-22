@@ -667,7 +667,18 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   from the `Date` header of responses, or, before the first response and on web
   (where the browser hides that header), from the stored token, whose `exp` is
   on the server's clock and whose stored expiry is on the device's (#1236,
-  #1449). A token that has
+  #1449). **Accepted limit (#1687):** the stored token only knows the offset as
+  it was when the token arrived. If the device's clock is changed after that,
+  by less than the token's lifetime (about an hour) and before a `Date` header
+  is seen, the claim is off by the size of the change. Set forward, a grant
+  reads as over early: the engine renews before it answers `NotEntitled`, and
+  the renewed token carries the new offset, so the cycle goes on. Set back by
+  less than the time since the token arrived, a lapsed grant reads as live that
+  much longer: an empty pull can then be recorded as a sync, but no cursor
+  moves, so the next entitled pull reads what it missed. A header ends either
+  case at the first response; on web only a renewal does. Closing it would need
+  a clock that ignores the user's changes and survives a restart, which the
+  targets do not share. A token that has
   expired grants nothing whatever its claim says (the server refuses it). If
   the claim is missing or past, the engine renews the session **once** (the
   token may predate a purchase, made on this device or another) and checks
@@ -752,7 +763,14 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   failed, the engine tries once more, clearing the stored session only while it
   still belongs to the deleted account, so a restart does not restore it and a
   sign-in made meanwhile survives (#1510); the same outcome is reported only if
-  that fails too. The erase is one
+  that fails too. **Accepted limit (#1687):** when the database refuses both
+  tries, the deleted account's session stays on disk. The running app is signed
+  out, but a restart shows that account as signed in again, until its token
+  expires and the renewal is rejected (within about an hour of use), or the
+  person runs "Delete all data", which is what `DeletedLocalDataNotErased` tells
+  them to do. Nothing can be written to the server meanwhile: the rows would
+  belong to a user that no longer exists, and the push is refused (`23503`). A
+  third try would go to the same database that has just refused two. The erase is one
   transaction, so whether it throws, is cancelled or the process dies, the
   library keeps its owner: any other account that signs in next gets
   `AccountChanged` and chooses; it never adopts and uploads the leftover

@@ -823,6 +823,23 @@ class SupabaseSyncBackendTest {
     }
 
     @Test
+    fun a_device_clock_set_forward_since_the_token_came_ends_the_grant_early_until_a_renewal() = runTest {
+        // The accepted limit in docs/SYNC.md (#1687). The token came at 2 s here, 9 s there. Two seconds later the clock was
+        // set 5 s forward: it reads 9 s and the server 11 s, so the claim's 10 s is really 8 s here.
+        val clock = FakeClock(9_000L)
+        val renewed = FakeSupabaseServer.accessToken("user-1", syncUntil = "1970-01-01T00:00:20Z", issuedAtEpochMs = 11_000L)
+        val (backend, _) = backend(InMemorySessionStore(mintedSession(receivedAt = 2_000L, issuedAt = 9_000L)), clock) {
+            jsonOk(sessionBody.replace("fresh-token", renewed))
+        }
+
+        assertEquals(3_000L, backend.syncGrantedUntil(), "5 s early, so a lapsed grant never reads as live")
+
+        backend.refreshSession().getOrThrow()
+
+        assertEquals(18_000L, backend.syncGrantedUntil(), "the renewed token knows the clock as it is now")
+    }
+
+    @Test
     fun a_retry_after_a_lost_response_finds_the_account_gone_and_erases_the_session() = runTest {
         // #1242: the first call deleted the account and its answer was lost. The retry's token is still live but its user
         // is gone, which the function reports as 410: that is a confirmed deletion, not an expired session.
