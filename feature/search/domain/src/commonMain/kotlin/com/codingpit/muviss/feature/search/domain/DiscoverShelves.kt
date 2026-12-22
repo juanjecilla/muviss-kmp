@@ -39,7 +39,7 @@ class DiscoverShelves(
         val lineup = lineups.lineup()
         val today = clock.localTodayEpochDay()
         val region = lineups.region()
-        return lineup.shelves.filter { it.isOnShow(today, region) }.also { shown = it }
+        return lineup.withMyServices().filter { it.isOnShow(today, region) }.also { shown = it }
     }
 
     /**

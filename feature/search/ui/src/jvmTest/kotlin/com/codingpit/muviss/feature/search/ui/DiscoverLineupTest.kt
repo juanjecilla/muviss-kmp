@@ -45,6 +45,7 @@ class DiscoverLineupTest {
     private val rows = listOf(
         DiscoverRow.Titles("christmas", "Christmas films", films, loading = false),
         DiscoverRow.Builtin("for-you", BuiltinShelf.FOR_YOU),
+        DiscoverRow.Builtin("my-services", BuiltinShelf.MY_SERVICES),
         DiscoverRow.Titles("empty", "Too few titles", loading = false),
         DiscoverRow.Titles("varda", "Agnès Varda", films, loading = false, person = PersonId.tmdb("6817")),
         DiscoverRow.Builtin("movie-genres", BuiltinShelf.MOVIE_GENRES),
@@ -81,10 +82,11 @@ class DiscoverLineupTest {
     }
 
     @Test
-    fun my_services_leads_when_the_lineup_has_no_for_you() = runComposeUiTest {
-        setContent { MuvissTheme(darkTheme = false) { Discover(rows.take(1)) } }
+    fun my_services_is_drawn_where_its_row_is_and_only_there() = runComposeUiTest {
+        setContent { MuvissTheme(darkTheme = false) { Discover(listOf(DiscoverRow.Builtin("for-you", BuiltinShelf.FOR_YOU), rows.first(), DiscoverRow.Builtin("my-services", BuiltinShelf.MY_SERVICES))) } }
 
-        assertTrue(onNodeWithText("On my services").getUnclippedBoundsInRoot().top < onNodeWithText("Christmas films").getUnclippedBoundsInRoot().top)
+        onNodeWithText("On my services").assertExists()
+        assertTrue(onNodeWithText("Christmas films").getUnclippedBoundsInRoot().top < onNodeWithText("On my services").getUnclippedBoundsInRoot().top)
     }
 
     @Test

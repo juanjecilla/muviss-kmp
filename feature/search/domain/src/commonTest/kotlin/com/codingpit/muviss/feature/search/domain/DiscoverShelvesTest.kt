@@ -90,7 +90,7 @@ class DiscoverShelvesTest {
             shelf("always", ShelfSource.TmdbList(1)),
         )
 
-        assertEquals(listOf("today", "always"), shelves.onShow().map { it.id })
+        assertEquals(listOf("myServices", "today", "always"), shelves.onShow().map { it.id })
     }
 
     @Test
