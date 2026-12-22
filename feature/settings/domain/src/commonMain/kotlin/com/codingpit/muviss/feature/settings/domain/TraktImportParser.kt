@@ -46,7 +46,7 @@ class TraktImportParser : ImportParser {
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun parse(content: String): ImportPayload {
-        val trimmed = content.trim()
+        val trimmed = content.withoutByteOrderMark().trim()
         val entries = decodeEntries(trimmed) ?: return ImportPayload(source, emptyList())
 
         val accumulator = ImportTitleAccumulator()

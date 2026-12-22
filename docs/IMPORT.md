@@ -17,6 +17,10 @@ skipped, and the preview screen shows it before you commit to anything.
 
 ## Supported formats
 
+A UTF-8 byte-order mark at the start of a file (Excel's "CSV UTF-8") is
+ignored. A rating outside 1-10, `0` included, is dropped and the rest of the
+row is imported.
+
 ### Trakt export (JSON)
 
 Targets the shape Trakt's own public sync API returns from

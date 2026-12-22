@@ -16,6 +16,7 @@ import com.codingpit.muviss.feature.settings.domain.ImportPreview
 import com.codingpit.muviss.feature.settings.domain.RestoreResult
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.error_import
+import com.codingpit.muviss.feature.settings.ui.generated.resources.error_import_apply
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,11 +102,23 @@ class ImportViewModel(
         val preview = lastPreview ?: return
         _state.update { it.copy(step = ImportStep.Applying(0, preview.resolved.size)) }
         viewModelScope.launchReporting {
-            val result = actions.apply(preview) { done, total ->
-                _state.update { it.copy(step = ImportStep.Applying(done, total)) }
+            runCatching {
+                actions.apply(preview) { done, total ->
+                    _state.update { it.copy(step = ImportStep.Applying(done, total)) }
+                }
             }
-            lastPreview = null
-            _state.update { it.copy(step = ImportStep.Summary(result), error = null) }
+                // Per-title fetch failures are part of the result; anything thrown is a failed write.
+                .reportUnexpectedFailure { false }
+                .fold(
+                    onSuccess = { result ->
+                        lastPreview = null
+                        _state.update { it.copy(step = ImportStep.Summary(result), error = null) }
+                    },
+                    onFailure = { e ->
+                        lastPreview = null
+                        _state.update { ImportUiState(error = e.toUiText(UiText.Resource(Res.string.error_import_apply))) }
+                    },
+                )
         }
     }
 

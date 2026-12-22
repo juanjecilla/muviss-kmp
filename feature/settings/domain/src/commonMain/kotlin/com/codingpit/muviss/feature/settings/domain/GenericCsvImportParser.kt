@@ -61,7 +61,7 @@ class GenericCsvImportParser : ImportParser {
         val rating = table.value(row, "rating")?.toIntOrNull()
         val season = table.value(row, "season")?.toIntOrNull()
         val episode = table.value(row, "episode")?.toIntOrNull()
-        val watchedColumn = table.value(row, "watched")?.toLenientBoolean() ?: true
+        val watchedCell = table.value(row, "watched")?.toLenientBoolean()
 
         val imported = if (season != null && episode != null) {
             ImportedTitle(
@@ -69,7 +69,7 @@ class GenericCsvImportParser : ImportParser {
                 type = type,
                 displayTitle = displayTitle,
                 rating = rating,
-                episodes = if (watchedColumn) listOf(ImportedEpisode(season, episode)) else emptyList(),
+                episodes = if (watchedCell ?: true) listOf(ImportedEpisode(season, episode)) else emptyList(),
             )
         } else {
             ImportedTitle(
@@ -77,7 +77,7 @@ class GenericCsvImportParser : ImportParser {
                 type = type,
                 displayTitle = displayTitle,
                 rating = rating,
-                watched = type == MediaType.MOVIE && watchedColumn,
+                watched = type == MediaType.MOVIE && (watchedCell ?: !table.hasAnyColumn("watched")),
             )
         }
 

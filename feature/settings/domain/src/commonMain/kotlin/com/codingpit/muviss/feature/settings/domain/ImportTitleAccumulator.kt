@@ -15,15 +15,17 @@ internal class ImportTitleAccumulator {
     private val byKey = mutableMapOf<String, ImportedTitle>()
 
     fun add(key: String, title: ImportedTitle) {
+        // A rating the library cannot hold (0 is how some exports write "unrated") is no rating (#1670).
+        val valid = title.copy(rating = title.rating?.takeIf { it in RATING_RANGE })
         val existing = byKey[key]
         if (existing == null) {
-            byKey[key] = title
+            byKey[key] = valid
             order += key
         } else {
             byKey[key] = existing.copy(
-                rating = existing.rating ?: title.rating,
-                watched = existing.watched || title.watched,
-                episodes = (existing.episodes + title.episodes).distinct(),
+                rating = existing.rating ?: valid.rating,
+                watched = existing.watched || valid.watched,
+                episodes = (existing.episodes + valid.episodes).distinct(),
             )
         }
     }
@@ -31,6 +33,9 @@ internal class ImportTitleAccumulator {
     fun build(): List<ImportedTitle> = order.map { byKey.getValue(it) }
 
     companion object {
+        /** What `SetRatingUseCase` accepts. */
+        private val RATING_RANGE = 1..10
+
         /**
          * Prefers an id-based identity (stable across title-text variations
          * between rows) and only falls back to title text when a row carries
