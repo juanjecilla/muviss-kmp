@@ -2751,15 +2751,6 @@ case "$*" in
     name="$(awk '{print $3}' <<<"$*")"
     env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
     cat >"$S/set.$env.$name" ;;
-  # A variable's value is readable (unlike a secret's). RK_FP_STUCK names an environment whose write does not stick.
-  "variable set"*)
-    name="$(awk '{print $3}' <<<"$*")"
-    env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
-    body="$(sed -n 's/.*--body \([^ ]*\).*/\1/p' <<<"$*")"
-    [ "${RK_FP_STUCK:-}" = "$env" ] || printf '%s' "$body" >"$S/var.$env.$name" ;;
-  "variable list"*)
-    env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
-    cat "$S/var.$env.APPROVER_KEY_FINGERPRINT" 2>/dev/null || true ;;
   *"/environments/"*)
     env="$(sed -n 's|.*environments/\([^ ]*\).*|\1|p' <<<"$*")"
     cat "$S/mode.$env" 2>/dev/null || echo "false true" ;;
@@ -2916,20 +2907,6 @@ out="$(run_rot --pem "$rk/key.pem" --check-only </dev/null 2>&1)" && rc=0 || rc=
 expect_eq "--check-only without --app-id passes and writes nothing" "$rc$(ls "$rk/state" | grep -c '^set\.')" "00"
 out="$(run_rot 2>&1)" && rc=0 || rc=$?
 expect_eq "no --pem is a usage error" "$rc" "2"
-# #1605: the completion names both environments as holding the same key only when each shows this run's fingerprint.
-reset_state
-rm -f "$rk/state"/var.*
-out="$(run_rot --app-id 42 --pem "$rk/key.pem" --allow-different-app 2>&1)" && rc=0 || rc=$?
-fp="$(openssl rsa -in "$rk/key.pem" -passin pass: -pubout -outform DER 2>/dev/null | openssl dgst -sha256 | awk '{print $NF}')"
-expect_eq "a rotation whose environments both show its fingerprint completes" "$rc" "0"
-expect_eq "each environment records the key's public fingerprint as a variable" "$({ cat "$rk/state/var.back-merge.APPROVER_KEY_FINGERPRINT"; echo; cat "$rk/state/var.release-approval.APPROVER_KEY_FINGERPRINT"; echo; } | sort -u | grep -c "^$fp\$")" "1"
-expect_eq "and the completion says both hold the same key" "$(grep -c 'both environments hold the same key' <<<"$out")" "1"
-reset_state
-rm -f "$rk/state"/var.*
-out="$(RK_FP_STUCK=release-approval run_rot --app-id 42 --pem "$rk/key.pem" --allow-different-app 2>&1)" && rc=0 || rc=$?
-expect_eq "an environment that does not show the fingerprint fails the rotation" "$rc" "1"
-expect_eq "and the completion does not claim both hold the same key" "$(grep -c 'both environments hold the same key' <<<"$out")" "0"
-expect_eq "and says the key could not be shown in the environment" "$(grep -c 'could not show' <<<"$out")" "1"
 rm -rf "$rk"
 
 echo

@@ -116,5 +116,12 @@ out="$(rotate back-merge.APPROVER_APP_ID --allow-different-app)"
 expect_has "a failed ID write is named as before" "$out" "could not set APPROVER_APP_ID in back-merge"
 expect_no "and claims no completed ID write" "$out" "was already replaced"
 
+echo "rotate-approver-key.sh does not claim both environments hold the same key (#1605)"
+out="$(rotate none --allow-different-app)"; rc=$?
+expect_eq "a rotation that writes both environments completes" "$rc" "0"
+expect_has "its completion says the values cannot be read back" "$out" "The values cannot be read back"
+expect_has "and that this does not show both environments hold the same key" "$out" "this does not show that both environments hold the same key"
+expect_no "and no longer states that both hold the new key" "$out" "both environments hold the new key"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
