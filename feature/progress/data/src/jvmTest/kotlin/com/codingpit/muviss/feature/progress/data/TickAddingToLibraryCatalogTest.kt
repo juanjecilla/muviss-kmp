@@ -343,4 +343,41 @@ class TickAddingToLibraryCatalogTest {
         assertNull(rig.store.load(listOf(show))[show], "the erase's rows stay absent: the catalog was loaded before the erase")
         assertNull(rig.cache.catalogs.value[show])
     }
+
+    /**
+     * #1781: the replace under a current token keeps the stored episodes of a season that answered 404 when the screen
+     * loaded (ADR 0015). It is still a replace: a stored episode is corrected, and a season the show no longer lists goes.
+     */
+    @Test
+    fun a_tick_that_replaces_the_catalog_keeps_a_season_the_source_could_not_serve() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(library, NoNetwork)
+        val undated = episode(1).copy(airDateEpochDay = null)
+        val unavailable = otherSeason(2)
+        rig.store.save(show, listOf(Season(1, "S1", listOf(undated, episode(2))), unavailable, otherSeason(3)))
+        val token = rig.tick.catalogToken(show)
+
+        rig.tick(show, details(listOf(season(2))).copy(unavailableSeasons = setOf(2)), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        val expected = listOf(season(2), unavailable)
+        assertEquals(expected, rig.store.load(listOf(show))[show], "S1 corrected, S2 kept through its 404, S3 dropped")
+        assertEquals(expected, rig.cache.catalogs.value[show])
+    }
+
+    /** Details filled from the stored catalog list a season as shown and as unavailable; it is published once, as shown. */
+    @Test
+    fun a_season_both_shown_and_unavailable_is_published_once() = runTest {
+        val library = StubLibrary(LibraryState.SAVED)
+        val rig = Rig(library, NoNetwork)
+        rig.store.save(show, listOf(season(2), otherSeason(2)))
+        val token = rig.tick.catalogToken(show)
+        val shown = listOf(season(2), otherSeason(2))
+
+        rig.tick(show, details(shown).copy(unavailableSeasons = setOf(2)), LibraryTick.Single(EpisodeId(show, 1, 2)), token)
+
+        assertEquals(shown, rig.cache.catalogs.value[show])
+        assertEquals(shown, rig.store.load(listOf(show))[show])
+    }
+
+    private fun otherSeason(number: Int) = Season(number, "S$number", listOf(Episode(EpisodeId(show, number, 1), number, 1, "S${number}E1", airDateEpochDay = today - 2)))
 }
