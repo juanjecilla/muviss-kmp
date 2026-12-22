@@ -5,6 +5,7 @@ import com.codingpit.muviss.feature.search.data.AppSettingsSearchOnboarding
 import com.codingpit.muviss.feature.search.data.HttpLineupRepository
 import com.codingpit.muviss.feature.search.data.SqlDelightDiscoverCache
 import com.codingpit.muviss.feature.search.data.TmdbSearchRepository
+import com.codingpit.muviss.feature.search.domain.ChipSearchUseCase
 import com.codingpit.muviss.feature.search.domain.DiscoverCache
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
@@ -17,6 +18,7 @@ import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.MoreLikeThisUseCase
 import com.codingpit.muviss.feature.search.domain.PersonDetailUseCase
 import com.codingpit.muviss.feature.search.domain.RecommendationsUseCase
+import com.codingpit.muviss.feature.search.domain.SearchEntitiesUseCase
 import com.codingpit.muviss.feature.search.domain.SearchMediaUseCase
 import com.codingpit.muviss.feature.search.domain.SearchOnboarding
 import com.codingpit.muviss.feature.search.domain.SearchRepository
@@ -31,6 +33,8 @@ val searchDataModule: Module = module {
     single<SearchRepository> { TmdbSearchRepository(get(), get(), get()) }
     single<SearchOnboarding> { AppSettingsSearchOnboarding(get(), get()) }
     factory { SearchMediaUseCase(get()) }
+    factory { SearchEntitiesUseCase(get()) }
+    factory { ChipSearchUseCase(get()) }
     factory { TrendingUseCase(get()) }
     factory { MediaDetailUseCase(get()) }
     factory { EpisodeDetailUseCase(get()) }

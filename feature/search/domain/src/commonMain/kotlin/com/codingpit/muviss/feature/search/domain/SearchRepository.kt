@@ -60,6 +60,9 @@ interface SearchRepository {
      */
     suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = Result.failure(UnsupportedOperationException("This source has no services browse"))
 
+    /** Popularity-sorted browse for [type] narrowed by the Search Chips (EPIC 55), in the configured region. Defaulted to a failure, as [person] is. */
+    suspend fun discoverByChips(type: MediaType, page: Int, filters: ChipFilters): Result<PagedResult<MediaSummary>> = Result.failure(UnsupportedOperationException("This source has no chip search"))
+
     /**
      * One page of a Lineup shelf's titles (EPIC 54), in the configured region and always a current answer: the caller
      * keeps its own copy. Defaulted to a failure, as [person] is. A [ShelfSource.Person] goes through [person] and a

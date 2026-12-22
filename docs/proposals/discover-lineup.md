@@ -107,16 +107,27 @@ workflow (ADR 0040), landing copy in en and es, the Play description, and
 `docs/PRIVACY.md` (a new request to muvissapp.com carrying no user data).
 
 ## Chip search (EPIC 55)
-- Typed search returns entities: titles, **People** (`search/multi` persons are
-  dropped by the mapper today), Keywords, Collections, Studios
-  (`search/person|keyword|collection|company`).
-- Tapping an entity makes a chip. Entity chips plus fixed chips (Movie/TV, Genre,
-  Decade, Min rating, Original language) build one `discoverFiltered` query.
-- A person chip on TV falls back to that Person's Filmography.
-- Typed text and chips are separate modes: `/discover` takes no text.
+Decided by the owner on 2026-12-22 and recorded on #1133; this replaces the first plan.
+
+- Typed search lists, beside the titles, **People**, Keywords, Collections and Studios
+  (`search/person|keyword|collection|company`): looked up 300 ms after the last
+  keystroke, from 3 characters, and kept only in the in-memory HTTP cache.
+- Tapping a Person, a Keyword or a Studio makes a chip. A **Collection opens a page**
+  of its films instead: `/discover` cannot filter by one. A Studio that is the only
+  entity chip also offers "Open studio page" (#1139).
+- A **Filters** button by the search field starts with the fixed chips: Movies or TV
+  (one at a time, Movies first), Genre, Decade, Rating (6, 7 or 8 and up, from at
+  least 50 votes) and Original language. "On my services" comes last, only when the
+  Taste Profile has a service. Discover's own genre chips are unchanged.
+- **People and keywords AND; studios and genres OR.** One decade, rating and language.
+- **A Person chip on TV** lists the shows on their Filmography, because TMDB ignores
+  people filters for shows and returns everything. Genre, decade and rating still
+  narrow it. Keyword, studio, language and "On my services" are off there, with a
+  short note: a Filmography does not carry them.
+- Typed text and chips are separate modes: `/discover` takes no text. Typing keeps the
+  chips, so a second person can be added.
 - Muting follows the "Muted genres in search" Display Preference, as typed search
   does. An explicitly chosen genre chip always shows its genre (ADR 0031).
-- "On my services" is deferred: there is no list of the person's providers.
 - Depends on EPIC 54 only for the shared `DiscoverFilters` fields.
 
 ## Personalization (EPIC 56)
@@ -160,5 +171,5 @@ Wikidata, queried 2026-11-28:
 - Depends on EPIC 54 (`titles`, `setRef`, `ShelfRoute`).
 
 ## Later
-"On my services"; Snooze cards via `summary(id)`; a people row
-(`trending/person`); studio and network pages; a Supabase-hosted Lineup.
+Snooze cards via `summary(id)`; a people row
+(`trending/person`); a Supabase-hosted Lineup.

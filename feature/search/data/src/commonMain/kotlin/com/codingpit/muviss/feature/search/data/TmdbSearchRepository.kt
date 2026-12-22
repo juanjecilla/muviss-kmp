@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.core.network.TitleChart
+import com.codingpit.muviss.feature.search.domain.ChipFilters
 import com.codingpit.muviss.feature.search.domain.FoundEntities
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.feature.search.domain.ShelfFilters
@@ -74,6 +75,27 @@ class TmdbSearchRepository(
             type,
             page,
             DiscoverFilters(excludedGenreIds = excludedGenreIds, watchProviderIds = services, watchRegion = locale.region),
+        )
+    }
+
+    override suspend fun discoverByChips(type: MediaType, page: Int, filters: ChipFilters): Result<PagedResult<MediaSummary>> = runOnIo {
+        registry.require(SourceId.TMDB).discoverFiltered(
+            type,
+            page,
+            DiscoverFilters(
+                genreIds = filters.genreIds,
+                excludedGenreIds = filters.excludedGenreIds,
+                allKeywordIds = filters.keywordIds,
+                personIds = filters.personIds,
+                companyIds = filters.studioIds,
+                originalLanguage = filters.originalLanguage,
+                releasedOnOrAfterEpochDay = filters.releasedOnOrAfterEpochDay,
+                releasedOnOrBeforeEpochDay = filters.releasedOnOrBeforeEpochDay,
+                watchProviderIds = filters.services,
+                watchRegion = locale.region,
+                minRating = filters.minRating,
+                minVoteCount = filters.minVoteCount,
+            ),
         )
     }
 
