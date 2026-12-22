@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.triage.domain
 
 import com.codingpit.muviss.core.testing.FakeClock
