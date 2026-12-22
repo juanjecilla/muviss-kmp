@@ -65,4 +65,18 @@ class ImportFileQuirksTest {
 
         assertEquals(listOf(ImportedEpisode(1, 1)), payload.titles.single().episodes)
     }
+
+    @Test
+    fun a_movie_in_a_file_without_a_watched_column_is_not_watched() {
+        val payload = GenericCsvImportParser().parse("title,type\nDune,movie\n")
+
+        assertFalse(payload.titles.single().watched)
+    }
+
+    @Test
+    fun an_episode_row_in_a_file_without_a_watched_column_still_ticks_the_episode() {
+        val payload = GenericCsvImportParser().parse("title,type,season,episode\nThe Bear,tv,1,1\n")
+
+        assertEquals(listOf(ImportedEpisode(1, 1)), payload.titles.single().episodes)
+    }
 }

@@ -25,8 +25,8 @@ import com.codingpit.muviss.models.MediaType
  *   episode watched — one row per episode, all sharing the same title/ids.
  * - Without `season`/`episode`, the row is title-level: `rating` still
  *   applies, and for a movie, `watched` (`1`/`true`/`yes`, case-insensitive;
- *   anything else — including blank — counts as not watched) toggles the
- *   seen flag. A title-level TV row only adds the show to the library; this
+ *   anything else — including blank, or no `watched` column at all — counts
+ *   as not watched) toggles the seen flag. A title-level TV row only adds the show to the library; this
  *   format has no shorthand for "mark the whole show watched" (see
  *   `docs/IMPORT.md` for why), so per-episode rows are required for TV
  *   progress.
@@ -77,7 +77,7 @@ class GenericCsvImportParser : ImportParser {
                 type = type,
                 displayTitle = displayTitle,
                 rating = rating,
-                watched = type == MediaType.MOVIE && (watchedCell ?: !table.hasAnyColumn("watched")),
+                watched = type == MediaType.MOVIE && watchedCell == true,
             )
         }
 

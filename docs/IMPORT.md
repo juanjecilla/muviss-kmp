@@ -123,8 +123,8 @@ The Bear,tv,tt14452776,,,,1,2
   episode watched — one row per episode, repeating the same title/ids.
 - Without `season`/`episode`, the row is title-level: `rating` still
   applies, and for a movie, `watched` (`1`/`true`/`yes`/`y`,
-  case-insensitive; anything else, including blank, means not watched)
-  toggles the seen flag.
+  case-insensitive; anything else, including blank or a file with no
+  `watched` column, means not watched) toggles the seen flag.
 - A title-level TV row (no `season`/`episode`) only adds the show to the
   library — this format has no shorthand for "mark the whole show watched".
   That's deliberate: without fetching the show's full episode list first (a
