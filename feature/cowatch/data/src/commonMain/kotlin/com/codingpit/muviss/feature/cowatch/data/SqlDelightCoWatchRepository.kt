@@ -128,7 +128,7 @@ internal class SqlDelightCoWatchRepository(
             state = STATE_ACCEPTED,
             remoteState = existing?.remoteState,
             createdAtEpochMs = existing?.createdAtEpochMs ?: now,
-            updatedAtEpochMs = now,
+            updatedAtEpochMs = stampAfter(existing?.updatedAtEpochMs, now),
             isDirty = true,
             deleted = false,
         )
@@ -189,6 +189,7 @@ internal class SqlDelightCoWatchRepository(
 
     private suspend fun publishTo(companionUserId: String, wanted: Map<String, PoolItem>, now: Long) {
         val published = pools.selectOutForCompanion(companionUserId).awaitAsList()
+        val held = pools.selectOutStamps(companionUserId).awaitAsList().associate { it.mediaId to it.updatedAtEpochMs }
         published.filterNot { it.mediaId in wanted }.forEach { gone ->
             pools.softDeleteOut(now = now, companionUserId = companionUserId, mediaId = gone.mediaId)
         }
@@ -208,13 +209,16 @@ internal class SqlDelightCoWatchRepository(
                 started = item.started,
                 seen = item.seen,
                 pinned = item.pinned,
-                updatedAtEpochMs = now,
+                updatedAtEpochMs = stampAfter(held[mediaId], now),
                 isDirty = true,
                 deleted = false,
                 flatrateProviderIds = item.providerIds.joinToString(","),
             )
         }
     }
+
+    /** [now], or just after the stamp the row holds when that is later: the server drops an older write without saying so (#1752). */
+    private fun stampAfter(heldEpochMs: Long?, now: Long): Long = if (heldEpochMs == null) now else maxOf(now, heldEpochMs + 1)
 
     private suspend fun CompanionLinkRow.toCompanion() = LinkedCompanion(
         userId = companionUserId,
