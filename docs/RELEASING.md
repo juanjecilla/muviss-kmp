@@ -151,7 +151,8 @@ pinned in `gradle/libs.versions.toml` as `sentryKmp`) is wired behind a
 same expect/actual convention already used there for `AppDispatchers`:
 
 - **android / iOS / jvm**: `SentryBackend` (the shared `sentryMain` source
-  set) calls `Sentry.init`/`captureException` from `sentry-kotlin-multiplatform`.
+  set) calls `Sentry.initWithPlatformOptions`/`captureException` from
+  `sentry-kotlin-multiplatform`.
 - **js / wasmJs**: `WebCrashBackend` drives Sentry's browser SDK, loaded from
   Sentry's CDN only when a DSN is configured (#83). The KMP artifact's web
   variants are no-op stubs. Web launch is deferred, and so are its source
