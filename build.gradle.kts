@@ -6,6 +6,7 @@ import org.gradle.api.tasks.testing.logging.TestLogEvent
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.NativeOutputKind
+import org.jetbrains.kotlin.gradle.targets.js.testing.KotlinJsTest
 
 plugins {
     // this is necessary to avoid the plugins to be loaded multiple times
@@ -156,6 +157,30 @@ if (!webTestsEnabled) {
         tasks.matching { webTestTask.matches(it.name) }.configureEach {
             enabled = false
         }
+    }
+}
+
+// --- The web database worker's installed copy --------------------------------
+//
+// core/database/src/webWorker is an npm package in the repository. Yarn copies it into build/{js,wasm}/node_modules,
+// where webpack bundles it, but the install tasks watch only package.json files and the locks, and Yarn leaves a
+// package whose version is unchanged alone. After an edit to the worker the browser tests ran the old copy, or did
+// not run at all (#1810). So the worker is an input of both, and the install refreshes its copy.
+val webWorkerSource: Directory = layout.projectDirectory.dir("core/database/src/webWorker")
+
+mapOf("kotlinNpmInstall" to "js", "kotlinWasmNpmInstall" to "wasm").forEach { (installTask, target) ->
+    tasks.matching { it.name == installTask }.configureEach {
+        // Locals: the action must not capture the build script, which the configuration cache cannot store.
+        val source = webWorkerSource.asFile
+        val installed = layout.buildDirectory.dir("$target/node_modules/muviss-sqljs-worker").get().asFile
+        inputs.dir(source).withPropertyName("webWorkerSource").withPathSensitivity(PathSensitivity.RELATIVE)
+        doLast { if (installed.isDirectory) source.copyRecursively(installed, overwrite = true) }
+    }
+}
+
+project(":core:database") {
+    tasks.withType<KotlinJsTest>().configureEach {
+        inputs.dir(webWorkerSource).withPropertyName("webWorkerSource").withPathSensitivity(PathSensitivity.RELATIVE)
     }
 }
 

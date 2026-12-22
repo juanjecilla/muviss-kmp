@@ -17,7 +17,15 @@ import kotlin.test.assertNull
 /**
  * [WorkerTransactionDriver]'s rules through the real thing: SQLDelight's `WebWorkerDriver`, our worker and SQL.js in a
  * browser (#884, #1414). `WorkerTransactionDriverTest` covers them on the JVM, where CI runs; CI does not run this while
- * web is deferred. By hand: `./gradlew :core:database:jsBrowserTest -Pmuviss.webTests=true`.
+ * web is deferred. By hand, in headless Chrome:
+ *
+ * ```
+ * ./gradlew kotlinUpgradeYarnLock kotlinWasmUpgradeYarnLock :core:database:jsBrowserTest :core:database:wasmJsBrowserTest -Pmuviss.webTests=true
+ * git checkout -- kotlin-js-store
+ * ```
+ *
+ * The committed locks are made with the tests off, so they lack Karma and the lock check would fail; the last line puts
+ * them back (#1320).
  */
 class WebTransactionTest {
 

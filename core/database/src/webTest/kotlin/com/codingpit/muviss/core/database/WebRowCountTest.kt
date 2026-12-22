@@ -9,8 +9,7 @@ import kotlin.test.assertEquals
 /**
  * The row count a write answers, through SQLDelight's `WebWorkerDriver`, our worker and SQL.js in a browser (#1404).
  * The driver reads it from the first cell of the worker's answer, so the worker's own tests cannot show that the two
- * agree. Like [WebTransactionTest], CI does not run this while web is deferred. By hand:
- * `./gradlew :core:database:jsBrowserTest -Pmuviss.webTests=true`.
+ * agree. Like [WebTransactionTest], CI does not run this while web is deferred; the command is there.
  */
 class WebRowCountTest {
 
