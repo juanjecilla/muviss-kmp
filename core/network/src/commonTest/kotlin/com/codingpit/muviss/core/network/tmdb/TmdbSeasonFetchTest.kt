@@ -77,20 +77,64 @@ class TmdbSeasonFetchTest {
     }
 
     @Test
-    fun a_failed_specials_request_fails_the_detail_load_like_any_season() = runTest {
+    fun a_404_on_the_specials_request_does_not_fail_the_detail_load() = runTest {
+        val regular = handler(2, specials = true)
         val fixture = ProviderFixture(
             handler = { request ->
-                if (request.url.encodedPath.endsWith("/season/0")) {
-                    respondJson("{}", HttpStatusCode.NotFound)
-                } else {
-                    respondJson(tvShowJson(2, specials = true))
+                if (request.url.encodedPath.endsWith("/season/0")) respondJson("{}", HttpStatusCode.NotFound) else regular(request)
+            },
+        )
+
+        val details = fixture.provider.details(MediaId.tmdbTv("1399"))
+
+        assertEquals(listOf(1, 2), details.seasons.map { it.number })
+    }
+
+    @Test
+    fun a_404_on_one_season_does_not_fail_the_show() = runTest {
+        // TMDB omits season 2 from the appended response and then 404s its own endpoint.
+        val fixture = ProviderFixture(
+            handler = { request ->
+                val seasons = appended(request)
+                when {
+                    request.url.encodedPath.endsWith("/tv/1399/season/2") -> respondJson("{}", HttpStatusCode.NotFound)
+                    seasons.isNotEmpty() -> respondJson(tvWithAppendedSeasons(seasons, omit = setOf(2)))
+                    else -> respondJson(tvShowJson(3))
+                }
+            },
+        )
+
+        val details = fixture.provider.details(MediaId.tmdbTv("1399"))
+
+        assertEquals(listOf(1, 3), details.seasons.map { it.number })
+        assertTrue(details.seasons.all { it.episodes.isNotEmpty() })
+    }
+
+    @Test
+    fun a_404_on_the_show_itself_still_throws_not_found() = runTest {
+        val fixture = ProviderFixture(handler = { respondJson("{}", HttpStatusCode.NotFound) })
+
+        val failure = runCatching { fixture.provider.details(MediaId.tmdbTv("1399")) }.exceptionOrNull()
+
+        assertTrue(failure is com.codingpit.muviss.models.MetadataError.NotFound, "was $failure")
+    }
+
+    @Test
+    fun a_401_on_one_season_still_fails_the_show() = runTest {
+        val fixture = ProviderFixture(
+            handler = { request ->
+                val seasons = appended(request)
+                when {
+                    request.url.encodedPath.endsWith("/tv/1399/season/2") -> respondJson("{}", HttpStatusCode.Unauthorized)
+                    seasons.isNotEmpty() -> respondJson(tvWithAppendedSeasons(seasons, omit = setOf(2)))
+                    else -> respondJson(tvShowJson(3))
                 }
             },
         )
 
         val failure = runCatching { fixture.provider.details(MediaId.tmdbTv("1399")) }.exceptionOrNull()
 
-        assertTrue(failure is com.codingpit.muviss.models.MetadataError, "was $failure")
+        assertTrue(failure is com.codingpit.muviss.models.MetadataError.Unauthorized, "was $failure")
     }
 
     @Test
