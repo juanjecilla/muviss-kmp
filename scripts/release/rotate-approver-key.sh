@@ -173,7 +173,9 @@ done
 for env in "${APPROVER_ENVS[@]}"; do
   assert_env_ready "$env" || exit 1
 done
-echo "after: both environments hold the new key and allow only $APPROVER_BRANCH"
+# A secret's value cannot be read back, so the completion does not claim the two environments hold the same key: that
+# needs a check this script cannot make, and a rotation run at the same time on another machine is not ruled out (#1605).
+echo "after: the new key was written to both environments, and each allows only $APPROVER_BRANCH. The values cannot be read back, so this does not show that both environments hold the same key."
 echo
 echo "Still to do, by hand, in this order:"
 echo "  1. Let the approval jobs that started before this rotation finish, or cancel and rerun them now:"
