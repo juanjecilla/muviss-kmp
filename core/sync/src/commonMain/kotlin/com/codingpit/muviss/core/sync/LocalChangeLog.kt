@@ -146,6 +146,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * account switch is about.
      */
     suspend fun deleteAllUserData() {
+        // Not synced, but made for the library being left: the deck's saved position and the For you copy (#1707).
+        database.triageDeckCursorQueries.deleteAll()
+        database.forYouCacheQueries.deleteAll()
         // Co-watch's links and both halves of its pools hang off the account being left (#1679). "Delete all
         // data" clears the same three (`SqlDelightLocalDataEraser`).
         database.companionLinkQueries.deleteAll()
@@ -159,9 +162,6 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.triageSnoozeQueries.deleteAll()
         database.episodePlayQueries.deleteAll()
         database.tasteProfileQueries.deleteAll()
-        // Not synced, but made for the library being left: the deck's saved position and the For you copy (#1707).
-        database.triageDeckCursorQueries.deleteAll()
-        database.forYouCacheQueries.deleteAll()
     }
 }
 
