@@ -66,6 +66,7 @@ include(":core:billing")
 include(":core:sync")
 include(":core:remoteconfig")
 include(":core:secrets")
+include(":core:fakes")
 include(":core:testing")
 
 // Standalone libraries: Compose-only, no Muviss theme or `:core:*` dependency (#723).
