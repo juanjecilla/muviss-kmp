@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
  *   is NULL, and never written into the row, so a stored choice is never changed by a served value. Kept as a string
  *   because `:core:common` cannot see `ResultMode`; the settings data layer reads it and falls back to the enum's default.
  * @property lineupUrl where the Discover Lineup is published (EPIC 54, ADR 0040), or null to
- *   use only the copy shipped in the app. Nothing reads it yet.
+ *   use only the copy shipped in the app.
  * @property syncEnabled whether sync is switched on (#1158). Off hides it and stops every cycle; the session
  *   and local data are kept. It never decides what the server accepts.
  * @property coWatchEnabled the same for co-watch, which also needs [syncEnabled].

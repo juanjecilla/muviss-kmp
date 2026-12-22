@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MuvissBuildConfig
+import com.codingpit.muviss.core.network.TitleChart
 import com.codingpit.muviss.core.network.muvissJson
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
@@ -142,6 +143,35 @@ class TmdbProvider internal constructor(
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> = discoverPage(type, page, DiscoverFilters(genreIds = setOfNotNull(genreId), excludedGenreIds = excludedGenreIds), fresh)
 
     override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = discoverPage(type, page, filters, fresh = false)
+
+    override suspend fun discoverFresh(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = discoverPage(type, page, filters, fresh = true)
+
+    override suspend fun chart(chart: TitleChart, type: MediaType, page: Int, region: String): PagedResult<MediaSummary> {
+        val path = when (chart) {
+            TitleChart.TRENDING_DAY -> "trending/${type.tmdbPath}/day"
+            TitleChart.TRENDING_WEEK -> "trending/${type.tmdbPath}/week"
+            else -> "${type.tmdbPath}/${chart.name.lowercase()}"
+        }
+        val dto: TmdbPageDto = get(path, fresh = true) {
+            parameter("language", locale.language)
+            parameter("page", page)
+            if (chart == TitleChart.UPCOMING || chart == TitleChart.NOW_PLAYING) parameter("region", region)
+        }
+        return TmdbMapper.discoverPageToPagedResult(type, dto)
+    }
+
+    override suspend fun collection(id: Long): List<MediaSummary> {
+        val dto: TmdbCollectionDto = get("collection/$id", fresh = true) { parameter("language", locale.language) }
+        return TmdbMapper.collectionToSummaries(dto)
+    }
+
+    override suspend fun list(id: Long, page: Int): PagedResult<MediaSummary> {
+        val dto: TmdbListDto = get("list/$id", fresh = true) {
+            parameter("language", locale.language)
+            parameter("page", page)
+        }
+        return TmdbMapper.listToPagedResult(dto, page)
+    }
 
     private suspend fun discoverPage(type: MediaType, page: Int, filters: DiscoverFilters, fresh: Boolean): PagedResult<MediaSummary> {
         val dto: TmdbPageDto = get("discover/${type.tmdbPath}", fresh = fresh) {

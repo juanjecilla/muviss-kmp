@@ -155,6 +155,13 @@ internal object TmdbMapper {
         totalPages = dto.totalPages,
     )
 
+    /** In release order, which is how a series reads; a film with no date yet comes last. */
+    fun collectionToSummaries(dto: TmdbCollectionDto): List<MediaSummary> = dto.parts
+        .sortedBy { it.releaseDate?.ifBlank { null } ?: "9999" }
+        .map { discoverResultToSummary(MediaType.MOVIE, it) }
+
+    fun listToPagedResult(dto: TmdbListDto, page: Int): PagedResult<MediaSummary> = PagedResult(dto.items.mapNotNull(::resultToSummary), page = page, totalPages = dto.totalPages)
+
     fun genreListToModels(dto: TmdbGenreListDto): List<Genre> = dto.genres.map { Genre(it.id.toString(), it.name) }
 
     /** Maps one region's entry from `/{movie|tv}/{id}/watch/providers`; null (region not offered) maps to empty. */

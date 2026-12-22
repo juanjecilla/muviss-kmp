@@ -19,6 +19,7 @@ internal fun HttpRequestBuilder.applyDiscoverFilters(type: MediaType, filters: D
     filters.genreIds.takeIf { it.isNotEmpty() }?.let { parameter("with_genres", it.joinToString("|")) }
     // An explicit pick is never also excluded.
     (filters.excludedGenreIds - filters.genreIds).takeIf { it.isNotEmpty() }?.let { parameter("without_genres", it.joinToString("|")) }
+    filters.keywordIds.takeIf { it.isNotEmpty() }?.let { parameter("with_keywords", it.joinToString("|")) }
     filters.minRuntimeMinutes?.let { parameter("with_runtime.gte", it) }
     filters.maxRuntimeMinutes?.let { parameter("with_runtime.lte", it) }
     filters.originalLanguage?.takeIf { it.isNotBlank() }?.let { parameter("with_original_language", it) }

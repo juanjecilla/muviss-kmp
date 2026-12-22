@@ -55,6 +55,13 @@ interface DiscoverCache {
 
     /** Stores [answers] for the seed set [seeds], written in [language]. An answer replaces a stored one only when it is newer. */
     suspend fun saveForYou(seeds: List<MediaId>, answers: List<ForYouAnswer>, language: String) = Unit
+
+    /** One stored page of a Lineup shelf (EPIC 54). */
+    suspend fun shelf(key: ShelfKey, page: Int, language: String): Saved<PagedResult<MediaSummary>>? = null
+    suspend fun saveShelf(key: ShelfKey, page: Int, result: PagedResult<MediaSummary>, fetchedAtEpochMs: Long, language: String) = Unit
+
+    /** Drops the shelf pages fetched before [olderThanEpochMs]: nothing else removes a shelf that left the Lineup. */
+    suspend fun pruneShelves(olderThanEpochMs: Long) = Unit
 }
 
 object NoDiscoverCache : DiscoverCache {

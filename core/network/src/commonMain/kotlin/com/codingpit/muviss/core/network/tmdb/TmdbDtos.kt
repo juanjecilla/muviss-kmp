@@ -10,6 +10,17 @@ internal data class TmdbPageDto(
     @SerialName("total_pages") val totalPages: Int = 1,
 )
 
+/** `/collection/{id}`: a film series, its films in no order TMDB promises. */
+@Serializable
+internal data class TmdbCollectionDto(val parts: List<TmdbResultDto> = emptyList())
+
+/** `/list/{id}` (v3): films and shows mixed, each with its `media_type`. */
+@Serializable
+internal data class TmdbListDto(
+    val items: List<TmdbResultDto> = emptyList(),
+    @SerialName("total_pages") val totalPages: Int = 1,
+)
+
 @Serializable
 internal data class TmdbResultDto(
     val id: Long,
