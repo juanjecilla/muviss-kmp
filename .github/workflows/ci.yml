@@ -634,6 +634,11 @@ jobs:
       - name: Production Wasm distribution
         run: ./gradlew :app:webApp:wasmJsBrowserDistribution --stacktrace
 
+      # About > Licenses against what webpack put in the two production bundles (#1282, #1738).
+      # Here because the step above has just built the Wasm one; this adds the JS one.
+      - name: Licences match the web bundles
+        run: ./gradlew :app:androidApp:verifyWebBundleLicenses --stacktrace
+
   # Everything above runs on Linux, which cannot build a single line of iOS.
   # The consequence was not theoretical: between EPIC 11 (2026-07) and this
   # job, three epics landed and the iOS app went unbuilt for two months, in
