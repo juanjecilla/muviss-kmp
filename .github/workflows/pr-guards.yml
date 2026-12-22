@@ -246,6 +246,9 @@ jobs:
         run: ruby fastlane/test/release_promote_test.rb && ruby fastlane/test/release_merge_test.rb && ruby fastlane/test/release_mergeability_test.rb
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
+      # The owner wizard's label match and its one-run lock (#1649, #1654): run in a copy of the script, no GitHub.
+      - name: Owner setup label match and run lock
+        run: bash scripts/release/test/owner-setup-lock-test.sh
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).
       - name: iOS App Store metadata
         run: ruby fastlane/test/ios_metadata_test.rb
