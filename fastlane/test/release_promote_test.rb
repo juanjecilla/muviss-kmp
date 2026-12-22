@@ -28,6 +28,8 @@ class FakeGitHub
   end
 
   def merged_release_pr(version)
+    raise @merged_prs[version] if @merged_prs[version].is_a?(Exception)
+
     @merged_prs[version]
   end
 
@@ -1055,6 +1057,42 @@ class ReleasePromotionTest < Minitest::Test
     state = state_of("1.1.0")
     assert_equal "production", state["stage"]
     assert_equal 41, state["release_pr"]
+  end
+
+  # A failed read of the merged release PR is not "not merged": the gates would hold with reasons about a branch that
+  # may already be merged and gone, or merge it again.
+  def test_an_unreadable_merged_pr_read_holds_and_the_next_run_still_retries_only_the_promotion
+    assert_unreadable_merge_read_holds(branch_deleted: true)
+
+    @github.merged_prs["1.1.0"] = 41
+    outcome = outcome_for(run_on(Date.new(2026, 11, 1)), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_equal :play_retry, outcome.step
+  end
+
+  def test_an_unreadable_merged_pr_read_merges_nothing_while_the_branch_is_still_there
+    assert_unreadable_merge_read_holds(branch_deleted: false)
+  end
+
+  def assert_unreadable_merge_read_holds(branch_deleted:)
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @git.heads.delete("1.1.0") if branch_deleted
+    @play.beta_latest = 1_010_003
+    @github.merged_prs["1.1.0"] = RuntimeError.new("https://api.github.com/secret?key=abc")
+
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+
+    reasons = ["whether release/1.1.0 is merged into main could not be read"]
+    assert_equal :held, outcome.status
+    assert_equal :production, outcome.step
+    assert_equal reasons, outcome.reasons
+    assert_equal [], @play.calls
+    refute_includes @github.calls.map(&:first), :open_release_pr
+    refute_includes @github.calls.map(&:first), :merge
+    assert_nil state_of("1.1.0")["merged_on"]
+    assert_equal reasons, state_of("1.1.0")["holds"]
   end
 
   # #1606: a retirement that lands after the run chose the version. The marker is read again before the merge, so a
