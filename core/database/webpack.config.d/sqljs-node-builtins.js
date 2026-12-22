@@ -17,9 +17,8 @@
 //
 // The `CopyWebpackPlugin` half is deliberately NOT repeated: it exists so the
 // worker's `locateFile: () => '/sql-wasm.wasm'` finds the binary at the server
-// root at runtime, and these tests never start the worker — they only exercise
-// the pure `schemaStepFor`. Anything here that does start it would need the
-// copy too, and would be better written as a test in `:app:webApp`.
+// root at runtime. For the tests that start the worker, Karma serves it there
+// instead (`karma.config.d/serve-sqljs-wasm.js`).
 config.resolve = config.resolve || {};
 config.resolve.fallback = Object.assign({}, config.resolve.fallback, {
     fs: false,

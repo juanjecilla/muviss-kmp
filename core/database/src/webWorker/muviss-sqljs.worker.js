@@ -100,11 +100,13 @@ let releaseLock = null;
 let snapshotReady = null;
 // The last promotion, so a test can wait for it. See onLockGranted().
 let promotionDone = Promise.resolve();
-// True once a transaction boundary (BEGIN, COMMIT or ROLLBACK) has thrown. The
-// driver's transaction pointer is then on a transaction that is over, so every
-// later write runs with the wrong boundaries, and no snapshot is taken from this
-// tab again. See breakTransaction().
+// True once a transaction boundary (BEGIN, COMMIT or ROLLBACK) has thrown and the
+// transaction could not be ended either. Nothing here can say then what a snapshot
+// would hold, so none is taken from this tab again. See closeTransaction().
 let transactionBroken = false;
+// True when a statement's failure made SQLite roll the open transaction back, until
+// the caller ends it. Writes are refused meanwhile. See the exec case.
+let transactionLost = false;
 // The sql.js module, used to open the database at startup.
 let sqlEngine = null;
 // True when the engine or the startup read failed: this tab has no database and
@@ -294,17 +296,48 @@ function reportFailedWrite(e) {
   }
 }
 
-// A transaction boundary threw. SQLDelight's driver sets its current-transaction
-// pointer before it sends BEGIN, and moves it past a transaction only after that
-// transaction's END or ROLLBACK succeeds. So after a throw the driver believes a
-// dead transaction is still open: its next transaction sends no BEGIN, and the
-// writes it makes are not the ones its caller asked to roll back. Nothing in the
-// worker can repair that. Whether SQLite still holds the transaction open (a
-// deferred constraint) or already undid it (a full disk) is not knowable here, and
-// no ROLLBACK from here would fix the driver's view. So this tab stops saving for
-// good. Its lock is kept, because WriteFailed (not ReadOnlyTab) is the true banner
-// for a writer whose last changes are not saved. The Kotlin side has to rebuild
-// the driver; that is #884.
+// Whether SQLite has a transaction open. sql.js does not expose the autocommit flag,
+// so it is asked with a BEGIN, which SQLite refuses inside a transaction without
+// disturbing it.
+function transactionIsOpen() {
+  try {
+    db.exec("BEGIN TRANSACTION;");
+    db.exec("ROLLBACK TRANSACTION;");
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// A transaction boundary threw. SQLite may still hold the transaction open (a deferred
+// constraint) or may have undone it already (a full disk). The Kotlin side counts it as
+// over whatever the answer (WorkerTransactionDriver, #884), so it is ended here: the
+// next BEGIN then opens a real one, and nothing of the failed one is ever saved. Only
+// if it cannot be ended does this tab stop saving.
+function closeTransaction(e) {
+  try {
+    db.exec("ROLLBACK TRANSACTION;");
+  } catch {
+    // Usually "no transaction is active", which is the state wanted. Asked for below.
+  }
+  if (transactionIsOpen()) {
+    breakTransaction(e);
+  } else {
+    transactionEnded();
+  }
+}
+
+function transactionEnded() {
+  inTransaction = false;
+  transactionLost = false;
+  // One snapshot per transaction, not per statement inside it. `dirty` is set by a
+  // change inside it, or by an earlier one whose snapshot came due meanwhile, so an
+  // empty transaction schedules nothing and its generation is not advanced.
+  if (dirty) markDirty();
+}
+
+// The last resort of closeTransaction(). The lock is kept, because WriteFailed (not
+// ReadOnlyTab) is the true banner for a writer whose last changes are not saved.
 function breakTransaction(e) {
   transactionBroken = true;
   dirty = false;
@@ -312,7 +345,7 @@ function breakTransaction(e) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
   }
-  console.warn("[muviss] a transaction boundary failed; this tab will not save", e);
+  console.warn("[muviss] a transaction could not be ended; this tab will not save", e);
   lastWriteFailed = true;
   announce();
 }
@@ -598,10 +631,24 @@ function totalChanges() {
   return Number(db.exec("SELECT total_changes();")[0].values[0][0]);
 }
 
+// WorkerTransactionDriver sends its boundaries as SQL through `exec`: SQLDelight's driver
+// posts the boundary actions only for transactions of its own, which cannot be ended
+// safely (#884, #1414). Exactly these texts, and handled as the actions are, so
+// `inTransaction` holds either way.
+const BOUNDARY_ACTIONS = new Map([
+  ["BEGIN TRANSACTION;", "begin_transaction"],
+  ["END TRANSACTION;", "end_transaction"],
+  ["ROLLBACK TRANSACTION;", "rollback_transaction"],
+]);
+
+function actionOf(data) {
+  return (data?.action === "exec" && BOUNDARY_ACTIONS.get(data.sql)) || data?.action;
+}
+
 function onModuleReady() {
   const data = this.data;
 
-  switch (data && data.action) {
+  switch (actionOf(data)) {
     case "exec": {
       if (!data["sql"]) {
         throw new Error("exec: Missing query string");
@@ -612,6 +659,12 @@ function onModuleReady() {
       // than a success that is then lost (see promote()).
       if (reloadRequested && isMutation(data.sql)) {
         throw new Error("exec: this tab is reloading to start from the latest snapshot");
+      }
+      // Some failures (a full disk, out of memory) make SQLite roll the whole transaction
+      // back. A caller that caught the error and went on would have each later write
+      // committed on its own, and saved without the ones before it.
+      if (transactionLost && isMutation(data.sql)) {
+        throw new Error("exec: the transaction was rolled back by an earlier failure");
       }
       const before = totalChanges();
       let results;
@@ -627,6 +680,9 @@ function onModuleReady() {
         if (!resultSets[0] && isSingleRowWrite(data.sql)) {
           results = { values: [[totalChanges() - before]], columns: ["changes"] };
         }
+      } catch (e) {
+        if (inTransaction && !transactionIsOpen()) transactionLost = true;
+        throw e;
       } finally {
         // Accounted even when the batch throws: each statement is committed on its
         // own, so the ones before the failing one are in the database already.
@@ -652,44 +708,36 @@ function onModuleReady() {
         dirty = false;
         saveSnapshot();
       }
-      let results;
       try {
-        results = db.exec("BEGIN TRANSACTION;");
+        db.exec("BEGIN TRANSACTION;");
       } catch (e) {
-        breakTransaction(e);
+        closeTransaction(e);
         throw e;
       }
       inTransaction = true;
-      return postMessage({ id: data.id, results });
+      return postMessage({ id: data.id, results: { values: [] } });
     }
     case "end_transaction": {
-      let results;
       try {
-        results = db.exec("END TRANSACTION;");
+        db.exec("END TRANSACTION;");
       } catch (e) {
-        breakTransaction(e);
+        closeTransaction(e);
         throw e;
       }
-      inTransaction = false;
-      // One snapshot per committed transaction, not per statement inside it. Only if
-      // the transaction changed something: `dirty` is set by a change inside it, so an
-      // empty transaction schedules nothing, and its generation is not advanced.
-      if (dirty) markDirty();
-      return postMessage({ id: data.id, results });
+      transactionEnded();
+      return postMessage({ id: data.id, results: { values: [] } });
     }
     case "rollback_transaction": {
-      let results;
       try {
-        results = db.exec("ROLLBACK TRANSACTION;");
+        db.exec("ROLLBACK TRANSACTION;");
       } catch (e) {
-        breakTransaction(e);
-        throw e;
+        closeTransaction(e);
+        // With no transaction open its writes are gone, which is what was asked for.
+        if (transactionBroken) throw e;
+        return postMessage({ id: data.id, results: { values: [] } });
       }
-      inTransaction = false;
-      // A snapshot that came due during the transaction still owes the writes
-      // committed before it.
-      if (dirty) markDirty();
-      return postMessage({ id: data.id, results });
+      transactionEnded();
+      return postMessage({ id: data.id, results: { values: [] } });
     }
     // Ours, not SQLDelight's: posted by the main thread on `pagehide`, since a
     // worker cannot observe the page going away. Best-effort — the browser may

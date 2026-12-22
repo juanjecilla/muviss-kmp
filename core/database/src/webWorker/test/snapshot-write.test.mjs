@@ -218,12 +218,15 @@ test("a snapshot due inside a rolled-back transaction is still taken", async () 
 // A stand-in for the SQLite connection, with the behaviour the worker depends on:
 // a transaction holds its writes until END, a failed END may leave the transaction
 // open (a deferred constraint) or undo it (a full disk, or an I/O error), and
-// export() cannot run inside an open transaction. `fail` names the next boundary to
-// throw, once; `undone` makes the throw also undo the transaction. A write counts one
-// changed row, cumulatively, so total_changes() moves as SQLite's does: without that
-// a row-only write never marks the tab dirty, and a test of "nothing is saved" has no
-// pending save for the transactionBroken guard to refuse (#909).
-function fakeSqlite({ begin = false, end = false, rollback = false, undone = false } = {}) {
+// export() cannot run inside an open transaction. BEGIN inside a transaction, and
+// END or ROLLBACK outside one, throw. `fail` names the next boundary to throw, once;
+// `undone` makes the throw also undo the transaction. With `stuck`, no ROLLBACK works
+// once a boundary has failed. `LOSE` stands for a statement whose failure makes SQLite
+// roll the whole transaction back. A write counts one changed row, cumulatively, so
+// total_changes() moves as SQLite's does: without that a row-only write never marks
+// the tab dirty, and a test of "nothing is saved" has no pending save for the
+// transactionBroken guard to refuse (#909).
+function fakeSqlite({ begin = false, end = false, rollback = false, undone = false, stuck = false } = {}) {
   const faults = { begin, end, rollback };
   const undo = (sqlite) => {
     sqlite.open = false;
@@ -236,11 +239,16 @@ function fakeSqlite({ begin = false, end = false, rollback = false, undone = fal
     changes: 0,
     exec(sql) {
       const verb = sql.trim().split(/\s+/)[0].toUpperCase();
+      if (verb === "LOSE") {
+        undo(sqlite);
+        throw new Error("disk I/O error");
+      }
       if (verb === "BEGIN") {
         if (faults.begin) {
           faults.begin = false;
           throw new Error("begin failed");
         }
+        if (sqlite.open) throw new Error("cannot start a transaction within a transaction");
         sqlite.open = true;
         return [];
       }
@@ -250,6 +258,7 @@ function fakeSqlite({ begin = false, end = false, rollback = false, undone = fal
           if (undone) undo(sqlite);
           throw new Error("end failed");
         }
+        if (!sqlite.open) throw new Error("cannot commit - no transaction is active");
         sqlite.committed.push(...sqlite.pending);
         undo(sqlite);
         return [];
@@ -260,6 +269,8 @@ function fakeSqlite({ begin = false, end = false, rollback = false, undone = fal
           if (undone) undo(sqlite);
           throw new Error("rollback failed");
         }
+        if (stuck) throw new Error("rollback failed");
+        if (!sqlite.open) throw new Error("cannot rollback - no transaction is active");
         undo(sqlite);
         return [];
       }
@@ -279,43 +290,33 @@ function fakeSqlite({ begin = false, end = false, rollback = false, undone = fal
   return sqlite;
 }
 
-// The Kotlin side, as SQLDelight 2.4.1's WebWorkerDriver runs its transactions
-// (read from the compiled driver): a transaction moves the driver's current
-// pointer to itself before it sends BEGIN, sends BEGIN only when it has no
-// enclosing transaction, sends END or ROLLBACK only from the outermost one, and
-// moves the pointer back only when that send succeeds. So after a throw the
-// pointer stays on a transaction that is over, and the next transaction is nested.
+// The Kotlin side, as WorkerTransactionDriver runs its transactions: the boundaries go
+// as SQL through `exec`, only the outermost transaction sends them, and its pointer
+// leaves a transaction once the boundary is answered, whether or not it failed. Its own
+// rules are tested in WorkerTransactionDriverTest; this holds the worker to its half,
+// that no transaction is open after a boundary it reports as failed (#884).
 function kotlinDriver(run) {
-  const send = (action, sql) =>
-    run(`onModuleReady.call({ data: { action: ${JSON.stringify(action)}, sql: ${JSON.stringify(sql ?? "")}, id: 1 } })`);
+  const exec = (sql) => run(`onModuleReady.call({ data: { action: "exec", sql: ${JSON.stringify(sql)}, id: 1 } })`);
   let current = null;
   return {
     begin() {
       const tx = { enclosing: current };
+      if (tx.enclosing === null) exec("BEGIN TRANSACTION;");
       current = tx;
-      if (tx.enclosing === null) send("begin_transaction");
       return tx;
     },
     end(tx, successful) {
-      if (tx.enclosing === null) send(successful ? "end_transaction" : "rollback_transaction");
-      current = tx.enclosing;
+      try {
+        if (tx.enclosing === null) exec(successful ? "END TRANSACTION;" : "ROLLBACK TRANSACTION;");
+      } finally {
+        current = tx.enclosing;
+      }
     },
-    exec: (sql) => send("exec", sql),
+    exec,
   };
 }
 
-// After a failed boundary the later write is pending (the fake counts its row), and the
-// worker still believes it is inside the failed transaction, which alone would defer the
-// save. Clearing that belief leaves the transactionBroken guard as the only thing between
-// the pending write and the store.
-function pendingWriteIsRefused(run) {
-  assert.equal(run("dirty"), true, "the later write should be pending");
-  run("inTransaction = false");
-}
-
-// The control for the three tests below: the same two transactions with every boundary
-// succeeding are saved, so their "nothing is saved" is the guard's doing, not an
-// idle tab's.
+// The control for the tests below.
 test("the same transactions with every boundary succeeding are saved", async () => {
   const { indexedDB, announced, run } = loadWorker(fakeSqlite());
   const driver = kotlinDriver(run);
@@ -331,54 +332,123 @@ test("the same transactions with every boundary succeeding are saved", async () 
   assert.deepEqual(announced, []);
 });
 
-// A COMMIT that throws leaves the driver's pointer on a transaction that is over.
-// Its next transaction is nested: no BEGIN, and its writes run outside any
-// transaction. Those must not reach the store, and the failure must be announced.
-test("a COMMIT that throws keeps the tab from saving anything after it", async () => {
-  const { indexedDB, announced, run } = loadWorker(fakeSqlite({ end: true, undone: true }));
+// A transaction after a failed boundary is a real one: what it rolls back is undone and
+// what it commits is saved, and nothing of the failed transaction is in the store.
+async function theNextTransactionsWork({ indexedDB, announced, run }, sqlite) {
+  const driver = kotlinDriver(run);
+  const undone = driver.begin();
+  driver.exec("INSERT UNDONE");
+  driver.end(undone, false);
+  const kept = driver.begin();
+  driver.exec("INSERT KEPT");
+  driver.end(kept, true);
+  await run("flush()");
+  assert.equal(sqlite.open, false);
+  assert.equal(indexedDB.puts.at(-1), "INSERT KEPT");
+  assert.deepEqual(announced, [], "the tab is saving, so nothing is announced");
+}
+
+for (const undone of [false, true]) {
+  const state = undone ? "undid" : "left open";
+  test(`a COMMIT that throws is reported, and the transaction SQLite ${state} is rolled back`, async () => {
+    const sqlite = fakeSqlite({ end: true, undone });
+    const worker = loadWorker(sqlite);
+    const driver = kotlinDriver(worker.run);
+    const t1 = driver.begin();
+    driver.exec("INSERT LOST");
+    assert.throws(() => driver.end(t1, true), /end failed/);
+    await theNextTransactionsWork(worker, sqlite);
+  });
+
+  test(`a ROLLBACK that throws after SQLite ${state} the transaction still ends it`, async () => {
+    const sqlite = fakeSqlite({ rollback: true, undone });
+    const worker = loadWorker(sqlite);
+    const driver = kotlinDriver(worker.run);
+    const t1 = driver.begin();
+    driver.exec("INSERT LOST");
+    // Not reported: nothing is open and nothing was kept, which is what was asked for.
+    driver.end(t1, false);
+    await theNextTransactionsWork(worker, sqlite);
+  });
+}
+
+test("a BEGIN that throws is reported, and the next transaction is a real one", async () => {
+  const sqlite = fakeSqlite({ begin: true });
+  const worker = loadWorker(sqlite);
+  assert.throws(() => kotlinDriver(worker.run).begin(), /begin failed/);
+  await theNextTransactionsWork(worker, sqlite);
+});
+
+// Some failures (a full disk, an I/O error, out of memory) make SQLite roll the whole
+// transaction back under the caller. A caller that catches the error and carries on
+// would have its later writes committed one by one, and saved without the earlier ones.
+test("a statement that loses the transaction refuses the writes after it, and the commit", async () => {
+  const sqlite = fakeSqlite();
+  const worker = loadWorker(sqlite);
+  const driver = kotlinDriver(worker.run);
+  const t1 = driver.begin();
+  driver.exec("INSERT LOST");
+  assert.throws(() => driver.exec("LOSE"), /disk I\/O error/);
+  assert.throws(() => driver.exec("INSERT PARTIAL"), /rolled back/);
+  driver.exec("SELECT 1");
+  assert.throws(() => driver.end(t1, true), /no transaction is active/);
+  assert.deepEqual(sqlite.committed.filter((sql) => /INSERT/.test(sql)), []);
+  sqlite.committed.length = 0;
+  await theNextTransactionsWork(worker, sqlite);
+});
+
+test("a statement that fails inside a transaction and leaves it open refuses nothing", () => {
+  const sqlite = fakeSqlite();
+  const { run } = loadWorker(sqlite);
+  const driver = kotlinDriver(run);
+  const exec = sqlite.exec;
+  sqlite.exec = (sql) => {
+    if (/CONSTRAINT/.test(sql)) throw new Error("constraint failed");
+    return exec(sql);
+  };
+  const t1 = driver.begin();
+  assert.throws(() => driver.exec("INSERT CONSTRAINT"), /constraint failed/);
+  driver.exec("INSERT A");
+  driver.end(t1, true);
+  assert.deepEqual(sqlite.committed, ["INSERT A"]);
+});
+
+// When the transaction cannot be ended the worker cannot vouch for what a save would
+// hold, so the tab stops saving for good and says so.
+test("a transaction that cannot be ended keeps the tab from saving anything after it", async () => {
+  const { indexedDB, announced, run } = loadWorker(fakeSqlite({ end: true, stuck: true }));
   const driver = kotlinDriver(run);
   const t1 = driver.begin();
   driver.exec("UPDATE t SET x = 1");
   assert.throws(() => driver.end(t1, true), /end failed/);
-  const t2 = driver.begin();
   driver.exec("INSERT B");
-  driver.end(t2, false);
-  pendingWriteIsRefused(run);
+  assert.equal(run("dirty"), true, "the later write should be pending");
   await run("flush()");
   assert.deepEqual(indexedDB.puts, []);
   assert.equal(announced.at(-1).lastWriteFailed, true);
 });
 
-// A ROLLBACK that throws after SQLite already undid the transaction: the nested
-// transaction's writes then autocommit. Nothing autocommitted may be saved either.
-test("a ROLLBACK that throws keeps the tab from saving the writes that follow it", async () => {
-  const { indexedDB, announced, run } = loadWorker(fakeSqlite({ rollback: true, undone: true }));
+// The driver reads every reply's `results.values` as an array, and a write's count from it.
+test("a boundary sent as SQL is answered with an empty result the driver can read", () => {
+  const { run } = loadWorker(fakeSqlite());
+  run("var replies = []; postMessage = (m) => replies.push(m);");
+  const driver = kotlinDriver(run);
+  driver.end(driver.begin(), true);
+  driver.end(driver.begin(), false);
+  assert.equal(run("replies.length"), 4);
+  assert.equal(run("replies.every((r) => Array.isArray(r.results.values) && r.results.values.length === 0)"), true);
+});
+
+// A tab about to reload refuses writes, but a transaction already open must still end.
+test("a tab waiting to reload can still end its transaction", () => {
+  const sqlite = fakeSqlite();
+  const { run } = loadWorker(sqlite);
   const driver = kotlinDriver(run);
   const t1 = driver.begin();
-  driver.exec("UPDATE t SET x = 1");
-  assert.throws(() => driver.end(t1, false), /rollback failed/);
-  const t2 = driver.begin();
-  driver.exec("INSERT B");
-  driver.end(t2, true);
-  pendingWriteIsRefused(run);
-  await run("flush()");
-  assert.deepEqual(indexedDB.puts, []);
-  assert.equal(announced.at(-1).lastWriteFailed, true);
-});
-
-// A BEGIN that throws: the pointer is already on the transaction, so the next one is
-// nested and runs without a transaction. Its writes must not be saved either.
-test("a BEGIN that throws keeps the tab from saving the writes that follow it", async () => {
-  const { indexedDB, announced, run } = loadWorker(fakeSqlite({ begin: true }));
-  const driver = kotlinDriver(run);
-  assert.throws(() => driver.begin(), /begin failed/);
-  const t2 = driver.begin();
-  driver.exec("INSERT B");
-  driver.end(t2, true);
-  pendingWriteIsRefused(run);
-  await run("flush()");
-  assert.deepEqual(indexedDB.puts, []);
-  assert.equal(announced.at(-1).lastWriteFailed, true);
+  run("reloadRequested = true");
+  assert.throws(() => driver.exec("INSERT A"), /reloading/);
+  driver.end(t1, false);
+  assert.equal(sqlite.open, false);
 });
 
 test("changes committed before a transaction are saved before it opens", async () => {

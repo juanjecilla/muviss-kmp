@@ -80,12 +80,8 @@ internal class SchemaEnsuringDriver(private val delegate: SqlDriver) : SqlDriver
         // NonCancellable for the same reason as ensureSchema: once the worker has received BEGIN it has set
         // `inTransaction`, so the caller must get the transaction back to end it. A caller cancelled while the reply is
         // pending would otherwise drop it, and every later export would wait for a transaction nothing will end (#1027).
-        // Cancellation still lands at the caller's next suspension inside the transaction body.
-        //
-        // Termination is not protected. SQLDelight awaits END/ROLLBACK unprotected after a cancellation, and the transaction
-        // object it ends is the delegate's, whose `endTransaction` is protected and cannot be wrapped from here. So a cancelled
-        // end may leave the driver recording the transaction as open; the worker itself ends it. Its driver-side behaviour
-        // is unverified (SQLDelight's source is a binary klib). Tracked in #1406.
+        // Cancellation still lands at the caller's next suspension inside the transaction body. The end has the same
+        // protection in WorkerTransactionDriver, whose transaction this hands out (#1414).
         withContext(NonCancellable) { delegate.newTransaction().await() }
     }
 
@@ -94,11 +90,9 @@ internal class SchemaEnsuringDriver(private val delegate: SqlDriver) : SqlDriver
         mutex.withLock {
             if (schemaReady) return
             // NonCancellable: once `BEGIN` is sent, the transaction must reach its
-            // COMMIT or ROLLBACK. SQLDelight's `transaction { }` does not roll back
-            // when the caller is cancelled while awaiting a worker reply, so a
-            // cancelled first query would leave the worker's transaction open
-            // forever: every later write nests under it, and the snapshot export
-            // that waits for no open transaction never runs again (#1027 review).
+            // COMMIT. A caller cancelled during its first query would otherwise
+            // cancel the schema work with it, and every other caller waiting on
+            // [mutex] would start it again from the beginning (#1027 review).
             withContext(NonCancellable) {
                 when (val step = schemaStepFor(readUserVersion(), MuvissDatabase.Schema.version)) {
                     // One transaction, as on Android (the framework's SQLiteOpenHelper) and iOS (SQLiter's
