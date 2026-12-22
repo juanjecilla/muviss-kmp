@@ -366,8 +366,13 @@ private fun ThemeRow(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(stringResource(Res.string.theme), style = MaterialTheme.typography.bodyLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xs)) {
+        Text(stringResource(Res.string.theme), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(end = MuvissSpacing.s))
+        // The chips wrap onto a second line at a large font scale instead of squeezing "System" a letter a line.
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xs, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs),
+        ) {
             AppTheme.entries.forEach { theme ->
                 FilterChip(
                     selected = theme == selected,
