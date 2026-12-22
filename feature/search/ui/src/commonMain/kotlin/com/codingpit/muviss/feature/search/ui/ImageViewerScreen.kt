@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
@@ -59,14 +62,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
+import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.layout.LightStatusBarIcons
 import com.codingpit.muviss.core.designsystem.layout.extendIntoSideInsets
 import com.codingpit.muviss.core.designsystem.layout.extendIntoTopInset
 import com.codingpit.muviss.core.designsystem.layout.immersiveTopPadding
+import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.action_close
 import com.codingpit.muviss.feature.search.ui.generated.resources.image_viewer_backdrop
+import com.codingpit.muviss.feature.search.ui.generated.resources.image_viewer_failed
+import com.codingpit.muviss.feature.search.ui.generated.resources.image_viewer_loading
 import com.codingpit.muviss.feature.search.ui.generated.resources.image_viewer_position
 import com.codingpit.muviss.feature.search.ui.generated.resources.image_viewer_poster
 import com.codingpit.muviss.feature.search.ui.generated.resources.image_viewer_still
@@ -90,6 +97,8 @@ import org.jetbrains.compose.resources.stringResource
 internal const val IMAGE_VIEWER_TAG = "imageViewer"
 internal const val IMAGE_VIEWER_POSITION_TAG = "imageViewerPosition"
 internal const val IMAGE_VIEWER_CLOSE_TAG = "imageViewerClose"
+internal const val IMAGE_VIEWER_LOADING_TAG = "imageViewerLoading"
+internal const val IMAGE_VIEWER_FAILED_TAG = "imageViewerFailed"
 
 /**
  * The Image Viewer: a title's (or an episode's) artwork full screen, one image per page.
@@ -289,10 +298,20 @@ private fun GalleryPage(
     val replacement = rememberAsyncImagePainter(model = image.url, contentScale = ContentScale.Fit)
     val tapped = rememberAsyncImagePainter(model = tappedUrl, contentScale = ContentScale.Fit)
     // Collecting the states is what recomposes this page when a load finishes; the sizes are read from the same loads.
-    val replacementLoaded = replacement.state.collectAsState().value is AsyncImagePainter.State.Success
-    val tappedLoaded = tapped.state.collectAsState().value is AsyncImagePainter.State.Success
+    val replacementState = replacement.state.collectAsState().value
+    val tappedState = tapped.state.collectAsState().value
+    val replacementLoaded = replacementState is AsyncImagePainter.State.Success
+    val tappedLoaded = tappedState is AsyncImagePainter.State.Success
+    val replacementFailed = replacementState is AsyncImagePainter.State.Error
+    val tappedFailed = tappedUrl != null && tappedState is AsyncImagePainter.State.Error
     val shown = shownImage(replacesSeed = tappedUrl != null, replacementLoaded = replacementLoaded, tappedLoaded = tappedLoaded)
     val painter = if (shown == ShownImage.Tapped) tapped else replacement
+    val failed = pageFailed(shown, replacesSeed = tappedUrl != null, replacementFailed = replacementFailed, tappedFailed = tappedFailed)
+    // Retry asks again only for the loads that failed: Coil does not re-request on its own once a request has errored.
+    val retry: () -> Unit = {
+        if (replacementFailed) replacement.restart()
+        if (tappedFailed) tapped.restart()
+    }
     // Telephoto needs the size of what is drawn, and the bounds of what Fit draws, to know where its edges are. It
     // changes with the picture on screen, so it is reported every time it does, including once the tapped image loads
     // after a replacement has already failed.
@@ -305,19 +324,51 @@ private fun GalleryPage(
         zoom.setContentLocation(fitLocation(size))
         onPageSize(image, size)
     }
-    Image(
-        painter = painter,
-        contentDescription = description,
-        contentScale = ContentScale.Fit,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag(imageViewerImageTag(shown))
-            // Before zoomable: the wheel's focal point must be in viewport coordinates, which only the untransformed
-            // node has. Zoomable's own shortcut (Alt + wheel) runs in the Main pass and consumes its scrolls, so the
-            // Final pass here sees only the scrolls nobody else took.
-            .wheelZooms(zoom)
-            .zoomable(zoom, onClick = { onTap() }),
-    )
+    if (shown != ShownImage.Nothing) {
+        Image(
+            painter = painter,
+            contentDescription = description,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(imageViewerImageTag(shown))
+                // Before zoomable: the wheel's focal point must be in viewport coordinates, which only the untransformed
+                // node has. Zoomable's own shortcut (Alt + wheel) runs in the Main pass and consumes its scrolls, so the
+                // Final pass here sees only the scrolls nobody else took.
+                .wheelZooms(zoom)
+                .zoomable(zoom, onClick = { onTap() }),
+        )
+    } else {
+        // Nothing is drawn. The page is a plain box: a zoomable wrapper around the message would move its children off
+        // the centre (Telephoto's layout places them at the origin). The tap that hides the controls is a raw tap
+        // detector, not a clickable, because a clickable merges its children's semantics and would hide the message and
+        // the retry button from a screen reader. The box names the page; the message and the retry button are its children.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(imageViewerImageTag(shown))
+                .semantics { contentDescription = description }
+                .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (failed) {
+                // The shared error state, in the dark palette: the viewer is black whatever the theme, so its text must be light.
+                MuvissTheme(darkTheme = true) {
+                    ErrorState(
+                        message = stringResource(Res.string.image_viewer_failed),
+                        onRetry = retry,
+                        modifier = Modifier.testTag(IMAGE_VIEWER_FAILED_TAG),
+                    )
+                }
+            } else {
+                val loading = stringResource(Res.string.image_viewer_loading)
+                CircularProgressIndicator(
+                    color = Color.White,
+                    modifier = Modifier.testTag(IMAGE_VIEWER_LOADING_TAG).semantics { contentDescription = loading },
+                )
+            }
+        }
+    }
 }
 
 /**

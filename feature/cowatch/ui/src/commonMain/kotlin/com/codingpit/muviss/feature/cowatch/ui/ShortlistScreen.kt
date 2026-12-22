@@ -14,7 +14,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.EmptyState
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.component.PosterImage
 import com.codingpit.muviss.core.designsystem.component.PosterSize
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
@@ -30,7 +30,6 @@ import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.cowatch.api.ShortlistItem
 import com.codingpit.muviss.feature.cowatch.api.ShortlistReason
 import com.codingpit.muviss.feature.cowatch.ui.generated.resources.Res
-import com.codingpit.muviss.feature.cowatch.ui.generated.resources.action_back
 import com.codingpit.muviss.feature.cowatch.ui.generated.resources.cowatch_title
 import com.codingpit.muviss.feature.cowatch.ui.generated.resources.shortlist_as_of
 import com.codingpit.muviss.feature.cowatch.ui.generated.resources.shortlist_details
@@ -65,10 +64,7 @@ fun ShortlistScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(Res.string.cowatch_title)) },
-                navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(Res.string.action_back)) } },
-            )
+            MuvissTopBar(title = stringResource(Res.string.cowatch_title), onBack = onBack)
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {

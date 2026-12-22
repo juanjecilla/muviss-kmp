@@ -7,12 +7,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +27,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.common.notifications.platformHasHomeWidgets
+import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
 import com.codingpit.muviss.core.designsystem.component.PosterImage
 import com.codingpit.muviss.core.designsystem.component.PosterSize
 import com.codingpit.muviss.core.designsystem.component.TmdbKeyDialog
@@ -51,6 +58,7 @@ import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_backup_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_backup_switch
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_backup_title
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_close
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_discover_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_discover_title
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_done_body
@@ -58,6 +66,7 @@ import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_import_action
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_import_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_import_title
+import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_introduction
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_key_body
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_key_change
 import com.codingpit.muviss.feature.onboarding.ui.generated.resources.onboarding_key_muviss
@@ -149,23 +158,46 @@ fun OnboardingScreen(
     viewModel: OnboardingViewModel,
     onFinished: () -> Unit,
     onOpenImport: () -> Unit,
+    replay: Boolean = false,
+    onLeave: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    OnboardingContent(
-        state = state,
-        onNext = viewModel::next,
-        onBack = viewModel::back,
-        onFinish = { viewModel.finish(onFinished) },
-        onOpenImport = onOpenImport,
-        onNotificationsToggled = viewModel::onNotificationsToggled,
-        onDeviceBackupToggled = viewModel::onDeviceBackupToggled,
-        onOpenSystemNotificationSettings = viewModel::openSystemNotificationSettings,
-        onSaveKey = viewModel::saveKey,
-        onUseMuvissKey = viewModel::useMuvissKey,
-        onDismissKeyProblem = viewModel::dismissKeyProblem,
-        onGenreMutedToggled = viewModel::onGenreMutedToggled,
-        onTasteToggled = viewModel::onTasteToggled,
-    )
+    val onboardingContent: @Composable (Modifier) -> Unit = { modifier ->
+        OnboardingContent(
+            modifier = modifier,
+            state = state,
+            onNext = viewModel::next,
+            onBack = viewModel::back,
+            onFinish = { viewModel.finish(onFinished) },
+            onOpenImport = onOpenImport,
+            onNotificationsToggled = viewModel::onNotificationsToggled,
+            onDeviceBackupToggled = viewModel::onDeviceBackupToggled,
+            onOpenSystemNotificationSettings = viewModel::openSystemNotificationSettings,
+            onSaveKey = viewModel::saveKey,
+            onUseMuvissKey = viewModel::useMuvissKey,
+            onDismissKeyProblem = viewModel::dismissKeyProblem,
+            onGenreMutedToggled = viewModel::onGenreMutedToggled,
+            onTasteToggled = viewModel::onTasteToggled,
+        )
+    }
+    // The first run is the app's start screen and has no bar. A replay from Settings is a page one level in, so it
+    // gets the shared bar, and its close leaves (pops) rather than finishing, which would only pop anyway.
+    if (replay) {
+        Scaffold(
+            // ScreenInsets already pads the NavHost; see MuvissTopBar.
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                MuvissTopBar(
+                    title = stringResource(Res.string.onboarding_introduction),
+                    onBack = { viewModel.close(onLeave) },
+                    navigationIcon = MuvissIcons.Close,
+                    navigationLabel = stringResource(Res.string.onboarding_close),
+                )
+            },
+        ) { padding -> onboardingContent(Modifier.padding(padding)) }
+    } else {
+        onboardingContent(Modifier)
+    }
 }
 
 /**
@@ -175,6 +207,7 @@ fun OnboardingScreen(
 @Composable
 internal fun OnboardingContent(
     state: OnboardingUiState,
+    modifier: Modifier = Modifier,
     onNext: () -> Unit,
     onBack: () -> Unit,
     onFinish: () -> Unit,
@@ -187,12 +220,19 @@ internal fun OnboardingContent(
     onDismissKeyProblem: () -> Unit,
     onGenreMutedToggled: (MutedGenreChoice, Boolean) -> Unit = { _, _ -> },
     onTasteToggled: (TasteItem, Boolean) -> Unit = { _, _ -> },
+    /**
+     * The bottom band the buttons must clear. The introduction has no navigation bar of its own (MuvissApp gives it
+     * `NavigationSuiteType.None`), so nothing else insets it. Read here, not inherited: [ScreenInsets] pads only the top
+     * and sides, by design. Consumed by [windowInsetsPadding], so an ancestor that already applied it leaves nothing.
+     */
+    insets: WindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
 ) {
     val page = state.page ?: return
     Column(
-        Modifier
+        modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(insets)
             .padding(horizontal = MuvissSpacing.xl, vertical = MuvissSpacing.l),
     ) {
         Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
