@@ -1,17 +1,49 @@
 # Next Pick: could a model do the ranking?
 
-Status: **research half of #404 done (2026-10-27); no device measurement was done.** Every performance figure below is a number a vendor or model-card publisher printed, and is labelled that way. Estimates are arithmetic on those published numbers and are labelled as estimates. The measurement that #404 still needs is filed as #594, and the seam amendment as #595. ADR 0032 is why v1 ships without any of this.
+Status: **measured; the recommendation is that Next Pick stays on rules.** The research is from 2026-10-27. On 2026-12-04 the on-device option was measured on one phone (see Measured, #594), and it was slower and picked worse than the rules, so it was dropped for that class of phone. Newer phones are not measured. The seam a model would need is built (#595). ADR 0032 is why v1 shipped without any of this.
 
-All web sources were retrieved **2026-10-27**. Source numbers are in the list at the end. `[UNVERIFIED]` marks a claim the research could not confirm from a primary source.
+Figures under **Measured** are ours. Every other performance figure is a number a vendor or model-card publisher printed, and is labelled that way. Estimates are arithmetic on those published numbers. All web sources were retrieved **2026-10-27**. Source numbers are in the list at the end. `[UNVERIFIED]` marks a claim the research could not confirm from a primary source.
 
 ## Verdict
 
-- **v1 stays rules-only** (ADR 0032). Nothing here changes that.
-- **On-device Gemma 4 is the only option worth measuring.** Its licence is now Apache-2.0 (resolved below), LiteRT-LM has a stable Kotlin API for Android and JVM desktop, and the published numbers are fast enough to be worth a test. Its real blocker is delivery: the E2B model file is about 2.6 GB, more than one Play asset pack or the base module can hold. Whether split asset packs can carry it, or whether Android AI Core makes our own copy unnecessary on supported phones, is open (see Delivery).
+- **Next Pick stays rules-only** (ADR 0032). The one measurement supports it.
+- **On-device Gemma 4 was the only option worth measuring, and it lost.** On the phone tried it took about 15 seconds a pick and chose worse than the rules (see Measured). Its licence is now Apache-2.0 (resolved below), LiteRT-LM has a stable Kotlin API for Android and JVM desktop, and the published numbers are fast enough to be worth a test. Its real blocker is delivery: the E2B model file is about 2.6 GB, more than one Play asset pack or the base module can hold. Whether split asset packs can carry it, or whether Android AI Core makes our own copy unnecessary on supported phones, is open (see Delivery).
 - **Web is rules-only.** LiteRT-LM's web API is an early preview in JavaScript, not Kotlin/Wasm.
 - **Remote recommendation service: reject for v1.** It needs data we do not have (other users), a sign-in path we do not have for free users, and a privacy-policy change, and it conflicts with ADR 0032 (free, offline) and ADR 0019 (paid gate).
 - **Cloud LLM: reject for v1.** A built-in key is a bill we pay and an extractable secret (ADR 0027 and ADR 0026). A user-supplied key is possible later, but it is a new consent flow. Per-session cost is tiny, so cost is not the reason.
-- **The ranker seam is sufficient in shape and insufficient in enforcement.** Three amendments are needed before any model ranker lands (#595).
+- **The ranker seam is enough.** It was right in shape and not enforced; #595 fixed that. A model ranker can be tried again without changing it.
+
+## Measured (#594)
+
+One phone, 2026-12-04: an Android flagship from 2019 on Android 12. Gemma 4 E2B (`gemma-4-E2B-it.litertlm`, 2,588,147,712 bytes) on LiteRT-LM 0.20.1, in a throwaway app that was not merged. 30 picks on each backend, one fresh conversation per pick.
+
+| | GPU | CPU |
+|---|---|---|
+| Cold load of the model | 47.9 s | 8.7 s |
+| First token, median | 3.0 s | 7.9 s |
+| Decode, median | 9.6 chunks/s | 7.8 chunks/s |
+| Whole pick, median | **15.3 s** | **22.5 s** |
+| Peak memory (RSS) | 2.8 GB | 2.6 GB |
+| Battery temperature, start to end | 27.7 to 35.3 °C | 35.3 to 39.8 °C |
+
+Chunks stand in for tokens and were not checked against the tokenizer. `PickEngine` gives a ranker 5 seconds, so a median pick on this phone would time out and show the rules' answer.
+
+**Quality,** on 30 invented sessions with six candidates each and three picks per session, against good and bad picks written down beforehand:
+
+| | Rules | Model, GPU | Model, CPU |
+|---|---|---|---|
+| Picks that were on the good list, of 90 | **84** | 68 | 68 |
+| Picks that were on the bad list, of 90 | **3** | 11 | 11 |
+| Sessions whose first pick was good, of 30 | **30** | 26 | 25 |
+
+The model's output was always valid: every answer parsed, with no title from outside the pool and no repeats. In the four free-text sessions, where a model should have the advantage, it had 9 good picks of 12 and the rules had 11.
+
+How far to trust this:
+- The good and bad lists are one author's judgement, written for the same test app as the rules port. That may favour the rules. The planned scoring by hand was not done.
+- The rules column is a hand port of `RuleBasedRanker` for the test app, not the class itself.
+- One prompt and one sampler setting were tried, and neither was tuned.
+- **Battery drain is not measured:** the phone was charging, so the counter did not move.
+- Not measured: any newer or mid-range phone, desktop, iOS, Android AI Core, Gemma 3 1B.
 
 ## What a model would add
 
@@ -30,7 +62,7 @@ Runtime status comes from the LiteRT-LM overview [S1] and the MediaPipe LLM Infe
 
 | Target | Runtime and status | Model and file size | Published performance (vendor, not measured by us) | Verdict |
 |---|---|---|---|---|
-| **Android** | LiteRT-LM Kotlin: stable [S1]. MediaPipe LLM Inference: maintenance-only, "New features and optimizations will be focused on LiteRT-LM" [S2] | Gemma 4 E2B `.litertlm`: 2,583 MB for CPU/GPU [S3]. The card's NPU files are board-specific (2,722 MB for the Qualcomm QCS8275, 2,967 MB in the Dragonwing IQ8 benchmark) and are not a generic Android build, so they are left out of the phone evaluation [S3]. Gemma 3 1B int4 `.litertlm`: about 529 MB [S7] | Galaxy S26 Ultra, Gemma 4 E2B: GPU decode 52.1 tok/s, time to first token 0.3 s; CPU decode 46.9 tok/s, first token 1.8 s [S3] | **Viable to measure.** Size is the blocker (see Delivery). Minimum device for the GPU path is not stated [UNVERIFIED]. The same card says that on supported devices Gemma 4 is available through **Android AI Core as Gemini Nano**, "the recommended path for production applications" [S3]: no model file of ours to ship. Which devices qualify, how an app reaches the model, and whether it accepts our prompt were not researched [UNVERIFIED], so AI Core is the first thing #594 checks and LiteRT-LM stays the fallback for every other phone |
+| **Android** | LiteRT-LM Kotlin: stable [S1]. MediaPipe LLM Inference: maintenance-only, "New features and optimizations will be focused on LiteRT-LM" [S2] | Gemma 4 E2B `.litertlm`: 2,583 MB for CPU/GPU [S3]. The card's NPU files are board-specific (2,722 MB for the Qualcomm QCS8275, 2,967 MB in the Dragonwing IQ8 benchmark) and are not a generic Android build, so they are left out of the phone evaluation [S3]. Gemma 3 1B int4 `.litertlm`: about 529 MB [S7] | Galaxy S26 Ultra, Gemma 4 E2B: GPU decode 52.1 tok/s, time to first token 0.3 s; CPU decode 46.9 tok/s, first token 1.8 s [S3] | **Measured on an older flagship and dropped there** (see Measured). Size is also a blocker (see Delivery). Minimum device for the GPU path is not stated [UNVERIFIED]. The same card says that on supported devices Gemma 4 is available through **Android AI Core as Gemini Nano**, "the recommended path for production applications" [S3]: no model file of ours to ship. Which devices qualify, how an app reaches the model, and whether it accepts our prompt were not researched [UNVERIFIED], and #594 did not try it |
 | **iOS** | LiteRT-LM Swift: early preview [S1]. MediaPipe: maintenance-only [S2] | Same Gemma 4 E2B file [S3] | iPhone 17 Pro, Gemma 4 E2B: GPU decode 56.5 tok/s, first token 0.3 s; CPU decode 25.0 tok/s [S3] | Viable, but needs a Swift bridge on an early-preview API, and the iOS app must be built with it. Apple's own on-device model is a separate option (below) |
 | **Desktop (JVM)** | LiteRT-LM Kotlin for JVM desktop tools: stable [S1] | Same Gemma 4 E2B file [S3] | Published for RTX 4090 GPU (decode 143.4 tok/s) and M4 Max CPU/GPU (41.6 and 160.2 tok/s) [S3] | **Most feasible target.** No mobile store size cap. Packaging with the native libraries is `[UNVERIFIED]` |
 | **Web** | LiteRT-LM JavaScript: early preview [S1]. Kotlin/Wasm is not listed | Web-specific E2B file 2,008 MB [S3] | M4 Max WebGPU, E2B: decode 73 tok/s, first token 1.09 s [S3] | **Not for v1.** The app is web-deferred, and a JS interop actual would be needed. Stays rules-only |
@@ -54,7 +86,7 @@ Apple's Foundation Models framework runs the on-device model behind Apple Intell
 
 - **Latency, published:** the figures above (time to first token and decode rate) are Google's published numbers for a flagship phone [S3]. The Gemma 3 1B card also prints S24 Ultra CPU decode at 47 to 55 tok/s and first token at about 3.1 s [S7].
 - **Latency, estimate (not measured):** a pick session is about 2,000 prompt tokens and about 200 output tokens (assumed). Using the S26 Ultra GPU rates, that is about 0.3 s to first token plus about 3.8 s to decode, roughly 4 s. The token counts are assumed, so treat the total as an order of magnitude only.
-- **Battery:** no published battery figure was found in the pages retrieved. Battery is **not researched and not measured** (#594).
+- **Battery:** no published battery figure was found in the pages retrieved, and our run could not measure it (the phone was charging).
 - **Memory:** published peak memory for E2B ranges from about 0.7 GB (GPU path, S26 Ultra) to about 1.7 GB (CPU path) [S3]. Low-end phones are not covered by the published tables.
 
 ## Licence
@@ -114,39 +146,23 @@ Cost is not the reason to reject this. Three cents per hundred sessions is affor
 
 ## The seam: is `PickRanker` enough?
 
-The seam is `fun interface PickRanker` in `feature/nextpick/domain/.../PickRanker.kt`, lines 12 to 14. `PickEngine.pick` (`PickEngine.kt`, lines 60 to 68) gathers candidates, filters them, then calls `ranker.rank(...).take(limit)`.
+**Yes.** Criteria and candidates in, an ordered list of `RankedPick` out, and the sources, filters and exclusions stay in `PickEngine`. The research found that this was enough in shape but trusted whatever a ranker returned. #595 closed that:
 
-**Shape: sufficient.** Criteria and candidates in, an ordered list of `RankedPick` out. Sources, filters and exclusions stay in the engine. An on-device or cloud ranker only has to score.
+- `PickRanker.rank` suspends, so a model call does not block.
+- `PickEngine` keeps only picks from the gathered pool, drops excluded and repeated titles, and applies the limit. A bad answer can reorder picks. It cannot show a muted or already-ruled title.
+- A ranker that throws, times out or returns nothing usable is replaced by `RuleBasedRanker`, and reported to us without its message.
 
-**Enforcement: not sufficient.** The research's four guarantees against the code:
-
-1. **"A bad model output can reorder picks but never show a muted or already-ruled title."** The engine filters before ranking, so a ranker only sees allowed candidates. But it returns whatever it likes and `pick` does not check it. A ranker that returns a foreign id, a duplicate, or an id outside the pool is trusted. The guarantee is true by convention, not by enforcement.
-2. **"Any failure falls back to the rules ranker."** Missing. A throwing or slow ranker fails the session, and `PickRanker.rank` is not `suspend`, so a model call cannot be made without blocking.
-3. **"The reason shown is localized; if a model writes it, language and length are constrained."** `PickReason` is sealed data with no free text (`PickCandidate.kt`, lines 56 to 72), and its KDoc says the domain does not speak a language. A model-written line has no place to go without breaking that rule. The recommendation is that reasons stay rules-generated.
-4. **"Off by default and visibly optional if anything leaves the device."** Not a seam concern. It belongs in the composition root and Settings, the same way ADR 0027 and ADR 0026 gate their features.
-
-**Amendments, filed as #595:**
-
-- `PickRanker.rank` becomes `suspend`. `RuleBasedRanker` changes only its modifier.
-- `PickEngine` keeps only picks whose id is in the gathered pool, rebinds each accepted pick to the canonical candidate from that pool (a `RankedPick` carries a whole `PickCandidate`, so an id check alone would still let a ranker swap the summary, source or library status), drops duplicates by id, applies `limit`, and on an exception or a `withTimeout` expiry falls back to `RuleBasedRanker`.
-- Reasons stay rules-only, with no free-text variant, until a measured model ranker needs a generated line.
-
-## Spike plan (#404)
-
-1. Build a fixed evaluation set of about 30 histories with expected good and bad picks, judged by hand. **Not done.** This is part of #594.
-2. Run the rules ranker as the baseline. **Not done.** Part of #594.
-3. Try the on-device option on one Android device: size, latency, battery, quality against baseline. **Not done.** Filed as #594, with the list of what remains.
-4. Price a remote and a cloud variant on the same set. **Partly done:** invocation and per-token prices are above. The model-host price for a remote variant is unpriced `[UNVERIFIED]`.
-5. Record the decision. **Partly done:** see Recommendation.
+Two things a model ranker would still have to settle, neither of them a change to the seam:
+- **The timeout** is 5 seconds. On the phone measured, the model would need about 20, and a screen that shows it is waiting.
+- **The reason shown** stays one of `PickReason`'s fixed kinds, so it is localized. A sentence written by a model has nowhere to go, on purpose.
 
 ## Recommendation
 
-1. **Keep v1 rules-only** (ADR 0032 stands).
-2. **Measure Gemma 4 E2B on Android, then on desktop, with #594.** Adopt it only if it clearly beats the rules baseline on the 30-item set and there is a delivery path for about 2.6 GB that our privacy and store policy accept (AI Core, split asset packs or a host, in that order of preference). Otherwise close #404 as "rules are enough".
-3. **Reject the remote recommendation service for v1.** It needs pooled data, a sign-in path and a privacy change, and it conflicts with ADR 0032 and ADR 0019.
-4. **Reject the cloud LLM for v1.** Key custody and egress outweigh a very small per-session cost.
-5. **Amend the seam before any ranker lands (#595).** The shape is right. The enforcement is missing.
-6. **No ADR now.** Rejecting the remote and cloud options follows from ADR 0032 and is reversible. The on-device decision waits for measurement. If it is adopted, that decision will be hard to reverse (a 2.6 GB download, a new runtime on four targets, and a licence position) and will get an ADR then.
+1. **Keep Next Pick on rules** (ADR 0032 stands), and close #404 as "rules are enough".
+2. **Do not ship an on-device model now.** It would add a download of about 2.6 GB for picks that were slower and worse. Look again if one of these changes: Android AI Core can be used from the app with no model of ours to deliver, or a newer phone picks better than the rules on the same 30 sessions in a few seconds.
+3. **Reject the remote recommendation service.** It needs pooled data, a sign-in path and a privacy change, and it conflicts with ADR 0032 and ADR 0019.
+4. **Reject the cloud LLM.** Key custody and personal data leaving the device outweigh a very small cost per session. A bring-your-own-key option would get its own ADR if people ask for it.
+5. **No new ADR.** This keeps ADR 0032 as it is. Adopting a model later would need one.
 
 ## Sources
 
