@@ -19,11 +19,11 @@ It is not a "feed": Discover stays the screen's name, and the store listing's
 
 ```json
 { "schemaVersion": 1, "shelves": [
-  { "id": "christmas", "category": "seasonal",
-    "title": {"en": "Christmas classics", "es": "Clásicos de Navidad"},
-    "activeFrom": "12-01", "activeUntil": "12-26", "yearly": true,
+  { "id": "halloween", "category": "seasonal",
+    "title": {"en": "Halloween night", "es": "Noche de Halloween"},
+    "activeFrom": "10-15", "activeUntil": "11-01", "yearly": true,
     "source": {"kind": "discover", "mediaType": "movie",
-               "filters": {"keywordIds": [207317], "sort": "popularity"}} },
+               "filters": {"genreIds": ["27"], "keywordIds": [3335], "sort": "popularity"}} },
   { "id": "for-you", "category": "forYou",
     "source": {"kind": "builtin", "name": "forYou"} },
   { "id": "criterion", "category": "editorial",

@@ -27,28 +27,6 @@
       }
     },
     {
-      "id": "christmas",
-      "category": "seasonal",
-      "title": {
-        "en": "Christmas films",
-        "es": "Cine de Navidad"
-      },
-      "activeFrom": "12-01",
-      "activeUntil": "12-26",
-      "yearly": true,
-      "source": {
-        "kind": "discover",
-        "mediaType": "movie",
-        "filters": {
-          "keywordIds": [
-            207317
-          ],
-          "minVoteCount": 300,
-          "sort": "popularity"
-        }
-      }
-    },
-    {
       "id": "christmas-picks",
       "category": "editorial",
       "title": {

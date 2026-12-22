@@ -26,7 +26,7 @@ skip, and `scripts/lineup/test/lineup_test.rb` holds that.
 | 2026-10-31 | `halloween` |
 | 2026-11-28, region US | `thanksgiving`, `person-of-the-week` |
 | 2026-11-28, region ES | `person-of-the-week` |
-| 2026-12-10 | `christmas`, `christmas-picks` |
+| 2026-12-10 | `christmas-picks` |
 | 2027-01-03 | `christmas-picks` |
 | 2027-06-01 | none |
 
@@ -45,7 +45,7 @@ always on.
 
 ## What was checked (2026-11-28)
 - Movie, TV and person ids: resolved on Wikidata.
-- Keywords 207317, 3335, 4543, collection 10 and list 1: read on themoviedb.org.
+- Keywords 3335, 4543, collection 10 and list 1: read on themoviedb.org.
 - Criterion set: generated from Wikidata (`P12279`, `P4947`).
 - With `scripts/lineup/validate.sh --live` (2026-12-22): every id in `v1.json`
   and its set exists on TMDB, provider `258` included, and every query and chart

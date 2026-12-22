@@ -125,7 +125,7 @@ class LineupLiveCheckTest < Minitest::Test
 end
 
 class LineupDeployTest < Minitest::Test
-  CHRISTMAS = { "id" => "christmas", "activeFrom" => "12-01", "activeUntil" => "12-26", "yearly" => true, "source" => { "kind" => "chart" } }.freeze
+  DATED_CHART = { "id" => "winter-chart", "activeFrom" => "12-01", "activeUntil" => "12-26", "yearly" => true, "source" => { "kind" => "chart" } }.freeze
   POPULAR = { "id" => "popular", "source" => { "kind" => "builtin" } }.freeze
 
   def reader(*shelves, sets: {})
@@ -138,7 +138,7 @@ class LineupDeployTest < Minitest::Test
   end
 
   def test_a_dated_shelf_waits_for_its_dates
-    develop, served = reader(POPULAR, CHRISTMAS), reader(POPULAR)
+    develop, served = reader(POPULAR, DATED_CHART), reader(POPULAR)
     refute needed?(develop, served, "2026-11-29")
     # The day before: 1 December has begun in UTC+14 by 10:00 UTC on the 30th.
     assert needed?(develop, served, "2026-11-30")
@@ -147,27 +147,27 @@ class LineupDeployTest < Minitest::Test
   end
 
   def test_a_published_shelf_needs_no_deploy_to_start_or_end
-    same = reader(POPULAR, CHRISTMAS)
+    same = reader(POPULAR, DATED_CHART)
     %w[2026-11-30 2026-12-01 2026-12-26 2026-12-27].each { |day| refute needed?(same, same, day), day }
   end
 
   def test_an_edit_to_an_undated_shelf_waits_for_the_manual_run
-    refute needed?(reader(CHRISTMAS), reader(POPULAR, CHRISTMAS), "2026-12-10")
+    refute needed?(reader(DATED_CHART), reader(POPULAR, DATED_CHART), "2026-12-10")
   end
 
   def test_a_dated_shelf_changed_or_dropped_while_on_show_is_due
-    assert needed?(reader(CHRISTMAS.merge("activeUntil" => "12-24")), reader(CHRISTMAS), "2026-12-10")
-    assert needed?(reader(POPULAR), reader(CHRISTMAS), "2026-12-10")
+    assert needed?(reader(DATED_CHART.merge("activeUntil" => "12-24")), reader(DATED_CHART), "2026-12-10")
+    assert needed?(reader(POPULAR), reader(DATED_CHART), "2026-12-10")
   end
 
   def test_a_dated_shelfs_set_counts_as_part_of_it
-    shelf = CHRISTMAS.merge("source" => { "kind" => "titles", "setRef" => "sets/x.json" })
+    shelf = DATED_CHART.merge("source" => { "kind" => "titles", "setRef" => "sets/x.json" })
     assert needed?(reader(shelf, sets: { "sets/x.json" => { "items" => [1] } }), reader(shelf, sets: { "sets/x.json" => { "items" => [2] } }), "2026-12-10")
   end
 
   def test_nothing_published_yet_is_an_empty_lineup
     refute needed?(reader(POPULAR), ->(_) {}, "2026-12-10")
-    assert needed?(reader(CHRISTMAS), ->(_) {}, "2026-12-10")
+    assert needed?(reader(DATED_CHART), ->(_) {}, "2026-12-10")
   end
 
   def test_a_window_that_wraps_the_year_end
