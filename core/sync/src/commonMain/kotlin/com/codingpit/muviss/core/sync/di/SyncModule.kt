@@ -10,7 +10,6 @@ import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.MuvissBuildConfig
-import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.NoOpTitleRefresher
 import com.codingpit.muviss.core.sync.OAuthRedirectTarget
@@ -27,6 +26,7 @@ import com.codingpit.muviss.core.sync.SyncRunner
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.TitleRefresher
+import com.codingpit.muviss.core.sync.UnboundAccountLocalDataEraser
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.NoOpCompanionBackend
 import com.codingpit.muviss.core.sync.supabase.SupabaseSyncBackend
@@ -62,7 +62,7 @@ val syncModule: Module = module {
     single<TitleRefresher> { NoOpTitleRefresher }
     // The same shape again, for the same reason: `:app:shared` binds the
     // settings feature's eraser over it (ADR 0019, "Deleting the account").
-    single<AccountLocalDataEraser> { NoOpAccountLocalDataEraser }
+    single<AccountLocalDataEraser> { UnboundAccountLocalDataEraser }
     single { SignInFeedback() }
     // The scheme-based default. :app:desktopApp rebinds this to its loopback
     // server (ADR 0017); Koin's last binding wins, the same way
