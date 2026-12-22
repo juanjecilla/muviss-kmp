@@ -457,18 +457,11 @@ internal fun DiscoverBrowse(
         if (muted.available) {
             FilterChip(selected = muted.shown, onClick = muted.onToggle, label = { Text(stringResource(Res.string.show_muted)) }, modifier = Modifier.testTag(SHOW_MUTED_CHIP_TAG))
         }
-        // "On my services" (#1136) follows For you, and leads when the Lineup has no For you.
-        val services: @Composable () -> Unit = { MediaCarousel(stringResource(Res.string.on_my_services), state.serviceShelf, onOpenDetail) }
-        if (shelves.rows.none { it is DiscoverRow.Builtin && it.section == BuiltinShelf.FOR_YOU }) services()
         shelves.rows.forEach { row ->
             key(row.id) {
                 when (row) {
                     is DiscoverRow.Titles -> TitlesRow(row, onSeeAll = { shelves.onSeeAll(row) }, onOpenDetail)
-
-                    is DiscoverRow.Builtin -> {
-                        BuiltinRow(row.section, state, onSelectGenre, onSelectServices, onOpenDetail)
-                        if (row.section == BuiltinShelf.FOR_YOU) services()
-                    }
+                    is DiscoverRow.Builtin -> BuiltinRow(row.section, state, onSelectGenre, onSelectServices, onOpenDetail)
                 }
             }
         }
@@ -503,6 +496,7 @@ private fun BuiltinRow(
     val services: ((MediaType) -> Unit)? = onSelectServices.takeIf { state.servicesAvailable }
     when (section) {
         BuiltinShelf.FOR_YOU -> PopularSection(stringResource(Res.string.carousel_for_you), state.forYou, state.forYouSkeleton, onOpenDetail)
+        BuiltinShelf.MY_SERVICES -> MediaCarousel(stringResource(Res.string.on_my_services), state.serviceShelf, onOpenDetail)
         BuiltinShelf.MOVIE_GENRES -> GenreSection(stringResource(Res.string.genres_movies), state.movieGenres, state.loading, onServices = services?.let { { it(MediaType.MOVIE) } }) { onSelectGenre(it, MediaType.MOVIE) }
         BuiltinShelf.TV_GENRES -> GenreSection(stringResource(Res.string.genres_tv), state.tvGenres, state.loading, onServices = services?.let { { it(MediaType.TV) } }) { onSelectGenre(it, MediaType.TV) }
         BuiltinShelf.POPULAR_MOVIES -> PopularSection(stringResource(Res.string.carousel_popular_movies), state.popularMovies, state.loading, onOpenDetail)

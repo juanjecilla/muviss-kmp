@@ -75,7 +75,8 @@ class HttpLineupRepositoryTest {
     fun the_built_in_lineup_reads_whole_and_is_todays_discover() = runTest {
         val bundled = (LineupParser.parse(BUNDLED_LINEUP) as LineupResult.Readable).lineup
 
-        assertEquals(BuiltinShelf.entries, bundled.shelves.map { (it.source as ShelfSource.Builtin).section })
+        // "On my services" is not in the file: the app adds it to any Lineup that does not name it.
+        assertEquals(BuiltinShelf.entries - BuiltinShelf.MY_SERVICES, bundled.shelves.map { (it.source as ShelfSource.Builtin).section })
         assertEquals(bundled, lineups.lineup())
         assertEquals(0, requests.size)
     }
@@ -187,7 +188,7 @@ class HttpLineupRepositoryTest {
         lineups.refreshIfStale()
 
         assertEquals(1, requests.size)
-        assertEquals(BuiltinShelf.entries.size, ids().size)
+        assertEquals((BuiltinShelf.entries - BuiltinShelf.MY_SERVICES).size, ids().size)
     }
 
     @Test

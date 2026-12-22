@@ -36,7 +36,7 @@ Sample files, the field names and the expected behaviour are in
 
 | Source kind | Fields | TMDB |
 |---|---|---|
-| `builtin` | `forYou`, `movieGenres`, `tvGenres`, `popularMovies`, `popularTv` | as today |
+| `builtin` | `forYou`, `myServices`, `movieGenres`, `tvGenres`, `popularMovies`, `popularTv` | as today |
 | `titles` | `items[]` or `setRef`, `sort` | summary per visible title |
 | `discover` | `mediaType`, `filters` | `discover/{movie,tv}` |
 | `person` | `personId`, `department?` | `person/{id}` |
@@ -46,6 +46,9 @@ Sample files, the field names and the expected behaviour are in
 
 `discover.filters` maps onto `DiscoverFilters` (`:core:network`), extended with
 keywords, companies, networks, cast and crew. TV discover has no person filter.
+
+`myServices` ("On my services", #1136) is on Discover whether or not the file names it: left out, it goes after
+`forYou`, or first when there is none. Name it to choose its place, dates or regions.
 
 Not available from TMDB: awards, box office, "born this week".
 
@@ -153,5 +156,5 @@ Wikidata, queried 2026-11-28:
 - Depends on EPIC 54 (`titles`, `setRef`, `ShelfRoute`).
 
 ## Later
-"On my services"; Snooze cards via `summary(id)`; a people row
+Snooze cards via `summary(id)`; a people row
 (`trending/person`); studio and network pages; a Supabase-hosted Lineup.

@@ -6,7 +6,22 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PersonId
 
 /** The shelves Discover shows, in order (EPIC 54, ADR 0040). Read from a published file by [LineupParser]. */
-data class Lineup(val shelves: List<Shelf>)
+data class Lineup(val shelves: List<Shelf>) {
+    /**
+     * [shelves], with "On my services" (#1136) in its usual place, after For you or else first, when the file does not
+     * name it. So a file published before the section had a name still shows it, and one that names it decides where,
+     * when and in which regions.
+     */
+    fun withMyServices(): List<Shelf> {
+        if (shelves.any { it.isBuiltin(BuiltinShelf.MY_SERVICES) }) return shelves
+        val services = Shelf(BuiltinShelf.MY_SERVICES.key, ShelfCategory.FOR_YOU, emptyMap(), window = null, regions = emptySet(), ShelfSource.Builtin(BuiltinShelf.MY_SERVICES), sourceKey = "")
+        // indexOfFirst is -1 with no For you, which puts it first.
+        val at = shelves.indexOfFirst { it.isBuiltin(BuiltinShelf.FOR_YOU) } + 1
+        return shelves.take(at) + services + shelves.drop(at)
+    }
+
+    private fun Shelf.isBuiltin(section: BuiltinShelf) = (source as? ShelfSource.Builtin)?.section == section
+}
 
 /** What kind of shelf it is. People will switch these off, not single shelves (#1134). */
 enum class ShelfCategory(val key: String) {
@@ -90,6 +105,9 @@ sealed interface ShelfSource {
 
 enum class BuiltinShelf(val key: String) {
     FOR_YOU("forYou"),
+
+    /** Titles on the streaming services of the Taste Profile (#1136). Draws nothing for a person with none. */
+    MY_SERVICES("myServices"),
     MOVIE_GENRES("movieGenres"),
     TV_GENRES("tvGenres"),
     POPULAR_MOVIES("popularMovies"),

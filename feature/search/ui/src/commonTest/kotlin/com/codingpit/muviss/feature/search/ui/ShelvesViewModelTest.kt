@@ -51,7 +51,8 @@ class ShelvesViewModelTest {
 
     private val rig = ShelvesRig()
 
-    private fun ids(viewModel: ShelvesViewModel) = viewModel.rows.value.map { it.id }
+    /** Without "On my services", which every Lineup shows; where it goes is [the_services_shelf_goes_where_the_lineup_puts_it]'s. */
+    private fun ids(viewModel: ShelvesViewModel) = viewModel.rows.value.map { it.id } - BuiltinShelf.MY_SERVICES.key
 
     private fun row(viewModel: ShelvesViewModel, id: String) = assertIs<DiscoverRow.Titles>(viewModel.rows.value.single { it.id == id })
 
@@ -64,6 +65,13 @@ class ShelvesViewModelTest {
         assertEquals(20, row(viewModel, "classics").items.size)
         assertEquals("classics title", row(viewModel, "classics").title)
         assertEquals(PersonId.tmdb("6817"), row(viewModel, "varda").person)
+    }
+
+    @Test
+    fun the_services_shelf_goes_where_the_lineup_puts_it() = runTest {
+        rig.lineups.fetched = listOf(rig.builtin(BuiltinShelf.FOR_YOU), rig.shelf("classics"), rig.builtin(BuiltinShelf.MY_SERVICES))
+
+        assertEquals(listOf("forYou", "classics", "myServices"), rig.viewModel().rows.value.map { it.id })
     }
 
     @Test
