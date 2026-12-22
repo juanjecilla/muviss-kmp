@@ -1,6 +1,7 @@
 require "minitest/autorun"
 require "date"
 require "json"
+require "open3"
 require "tmpdir"
 require_relative "../release_stages"
 
@@ -430,9 +431,177 @@ class ReleaseStagesTest < Minitest::Test
     path = File.join(Dir.tmpdir, "cut-in-slot-#{Process.pid}.json")
     File.write(path, JSON.generate("issues" => [release_issue("1.8.0", "2026-12-01")]))
     script = File.expand_path("../release_stages.rb", __dir__)
-    assert_equal "1.8.0\n", `ruby #{script} cut-in-slot #{path} 2026-11-30`
-    assert_equal "", `ruby #{script} cut-in-slot #{path} 2026-12-02`
+    # The exit status is checked too: a failing run that prints nothing must not pass (#1231).
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-11-30")
+    assert status.success?, err
+    assert_equal "1.8.0\n", out
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-12-02")
+    assert status.success?, err
+    assert_equal "", out
   ensure
     File.delete(path) if path && File.exist?(path)
+  end
+
+  # #1231: every reader of a hand-edited marker date. marker_date is the shared reader; the readers above
+  # and the ones in ios_train.rb and release_promote.rb use it. The render path must not raise on one.
+  def test_marker_date_reads_a_real_date_and_nothing_else
+    assert_equal Date.new(2026, 12, 6), ReleaseStages.marker_date("2026-12-06")
+    assert_nil ReleaseStages.marker_date("2026-13-01")
+    assert_nil ReleaseStages.marker_date("2026-02-30")
+    assert_nil ReleaseStages.marker_date("")
+    assert_nil ReleaseStages.marker_date(nil)
+    assert_nil ReleaseStages.marker_date(20_261_206)
+  end
+
+  def test_the_render_path_shows_an_impossible_ios_beta_done_on_instead_of_raising
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    state["ios"]["stage"] = "beta"
+    state["ios"]["beta_done_on"] = "2026-13-01"
+    body = ReleaseStages.render(state)
+    assert_includes body, "unreadable beta_done_on \"2026-13-01\""
+    assert_equal state, ReleaseStages.parse(body)
+  end
+
+  def test_unreadable_dates_names_each_impossible_date_and_ignores_absent_ones
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    assert_empty ReleaseStages.unreadable_dates(state, ReleaseStages::IOS_DATE_KEYS)
+    assert_nil ReleaseStages.unreadable_dates_reason(state, ReleaseStages::IOS_DATE_KEYS)
+
+    state["beta_on"] = "2026-13-01"
+    state["ios"]["beta_done_on"] = "2026-02-30"
+    state["ios"]["ramp"]["paused_on"] = "not a date"
+    assert_equal ['beta_on "2026-13-01"', 'ios.beta_done_on "2026-02-30"', 'ios.ramp.paused_on "not a date"'],
+                 ReleaseStages.unreadable_dates(state, ReleaseStages::IOS_DATE_KEYS)
+    reason = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::IOS_DATE_KEYS)
+    assert_includes reason, "beta_on"
+    assert_includes reason, "fix it so the train knows when this version is due"
+  end
+
+  # A date string longer than Ruby's parse limit raises a plain ArgumentError, not Date::Error. It is still
+  # a marker that does not read, so it must not raise out of the hold check either.
+  def test_a_date_string_too_long_to_parse_does_not_read_and_does_not_raise
+    long = "2" * 200
+    assert_nil ReleaseStages.marker_date(long)
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+    state["beta_on"] = long
+    assert_equal ["beta_on #{long.inspect}"], ReleaseStages.unreadable_dates(state, ReleaseStages::PLAY_DATE_KEYS)
+  end
+
+  # The table: each track holds only on the date keys its own decision reads, and on nothing else.
+  # Rows are dotted paths into the marker; the columns say whether Play and iOS read that key.
+  def test_each_track_holds_only_on_the_dates_it_reads
+    table = {
+      "beta_on" => { play: true, ios: true },
+      "beta_done_on" => { play: true, ios: false },
+      "ios.beta_done_on" => { play: false, ios: true },
+      "ios.ramp.paused_on" => { play: false, ios: true },
+      "cut_on" => { play: false, ios: false },
+      "ios.production_started_on" => { play: false, ios: false },
+    }
+    bad_values = ["2026-13-01", false, "2" * 200]
+    tracks = { play: ReleaseStages::PLAY_DATE_KEYS, ios: ReleaseStages::IOS_DATE_KEYS }
+    table.each do |path, reads|
+      tracks.each do |track, keys|
+        bad_values.each do |bad|
+          state = ReleaseStages.new_state("1.1.0", "2026-10-12")
+          parts = path.split(".")
+          owner = parts[0...-1].reduce(state) { |node, key| node[key] }
+          owner[parts.last] = bad
+          reason = ReleaseStages.unreadable_dates_reason(state, keys)
+          msg = "#{track} with #{path}=#{bad.inspect}"
+          if reads.fetch(track)
+            refute_nil reason, "#{msg} should hold"
+          else
+            assert_nil reason, "#{msg} should not hold"
+          end
+        end
+      end
+    end
+  end
+
+  # #1249, #1178, #1250 (the slot record). A new release issue records the slot it was cut for, and an adopted
+  # one (a branch made by hand, or one the train found without its issue) records that it was adopted. Only an
+  # issue that records this exact slot, and was not adopted, is that slot's cut. An issue without a slot
+  # field (written before this) keeps the cut_on rule. A release branch whose first commit records its slot
+  # (Muviss-Release-Slot) is that slot's cut even when its issue was never created (a retry, #1250).
+  def slot_issue(version, cut_on, slot, adopted: false)
+    state = ReleaseStages.new_state(version, cut_on, slot: slot, adopted: adopted)
+    { "title" => ReleaseStages.title(version), "body" => ReleaseStages.render(state) }
+  end
+
+  def test_a_new_state_records_its_slot_and_an_adoption
+    state = ReleaseStages.new_state("1.9.0", "2026-12-07", slot: "2026-12-07")
+    assert_equal "2026-12-07", state["slot"]
+    refute state.key?("adopted")
+    adopted = ReleaseStages.new_state("1.8.0", "2026-12-01", adopted: true)
+    assert_equal true, adopted["adopted"]
+    refute adopted.key?("slot")
+    assert_equal adopted, ReleaseStages.parse(ReleaseStages.render(adopted))
+    assert_equal state, ReleaseStages.parse(ReleaseStages.render(state))
+  end
+
+  def test_1249_an_issue_cut_later_for_another_slot_is_not_this_slots_cut
+    # Cut for the 11-23 slot; a manual cut on 12-01 gives it a cut_on after 11-30. Its slot says it is not 11-30's.
+    issues = [slot_issue("1.7.0", "2026-12-01", "2026-11-23")]
+    assert_nil ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+    assert_includes ReleaseStages.plan(open: ["1.7.0"], issues: issues)["hold"], "1.7.0 still in internal"
+  end
+
+  def test_1249_an_issue_that_records_this_slot_is_its_cut_whatever_its_cut_on
+    issues = [slot_issue("1.8.0", "2026-12-01", "2026-11-30")]
+    assert_equal "1.8.0", ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+  end
+
+  def test_1178_an_adopted_issue_is_not_a_cut_so_its_hold_is_reported_again
+    # A branch made by hand on the slot's day is adopted with that day as cut_on. Its first run reports the hold;
+    # a later run for the same slot must not read the adopted issue as the slot's cut and exit quietly.
+    issues = [slot_issue("1.8.0", "2026-11-30", nil, adopted: true)]
+    assert_nil ReleaseStages.cut_in_slot(issues: issues, slot: "2026-11-30")
+    assert_includes ReleaseStages.plan(open: ["1.8.0"], issues: issues)["hold"], "1.8.0 still in internal"
+    assert_nil ReleaseStages.cut_in_slot(issues: [slot_issue("1.8.0", "2026-11-30", "2026-11-30", adopted: true)],
+                                         slot: "2026-11-30")
+  end
+
+  def test_1250_a_branch_that_records_this_slot_is_its_cut_when_its_issue_never_landed
+    assert_equal "1.9.0", ReleaseStages.cut_in_slot(issues: [], slot: "2026-12-07", branch_slots: { "1.9.0" => "2026-12-07" })
+  end
+
+  def test_1250_a_branch_that_records_another_slot_is_not_this_slots_cut
+    assert_nil ReleaseStages.cut_in_slot(issues: [], slot: "2026-12-07", branch_slots: { "1.9.0" => "2026-11-30" })
+  end
+
+  def test_1250_the_cli_reads_the_branch_slots_from_the_input_file
+    path = File.join(Dir.tmpdir, "cut-in-slot-branches-#{Process.pid}.json")
+    File.write(path, JSON.generate("issues" => [], "branches" => { "1.9.0" => "2026-12-07" }))
+    script = File.expand_path("../release_stages.rb", __dir__)
+    out, err, status = Open3.capture3("ruby", script, "cut-in-slot", path, "2026-12-07")
+    assert status.success?, err
+    assert_equal "1.9.0\n", out
+  ensure
+    File.delete(path) if path && File.exist?(path)
+  end
+
+  # The readers and writers of a marker that carries the new fields keep them: the iOS track, the promote
+  # rewrite and the merge of two writers all go through the same hash, so an unknown key must survive each.
+  def test_the_slot_and_adopted_fields_survive_a_rewrite_by_another_writer
+    marker = base_state.merge("slot" => "2026-10-12", "adopted" => true)
+    issue = MarkerIssue.new(ReleaseStages.render(marker))
+    record = { "number" => 7, "body" => issue.body }
+    state = ReleaseStages.parse(issue.body).merge("stage" => "beta", "beta_done_on" => "2026-10-18")
+    ReleaseStages.save(issue, record, state)
+
+    written = ReleaseStages.parse(issue.body)
+    assert_equal "2026-10-12", written["slot"]
+    assert_equal true, written["adopted"]
+    assert_equal "beta", written["stage"]
+    assert_equal "2026-10-12", state["slot"]
+    assert_equal true, state["adopted"]
+    assert_empty ReleaseStages.unreadable_dates(written, ReleaseStages::PLAY_DATE_KEYS + ReleaseStages::IOS_DATE_KEYS)
+  end
+
+  def test_the_iOS_track_reads_a_marker_with_the_new_fields
+    marker = base_state.merge("slot" => "2026-10-12", "adopted" => true)
+    assert_equal "internal", ReleaseStages.ios_of(marker)["stage"]
+    assert_equal "internal", ReleaseStages.stage_of(ReleaseStages.render(marker))
   end
 end

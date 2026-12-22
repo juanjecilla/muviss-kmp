@@ -104,7 +104,7 @@ val settingsDataModule: Module = module {
     single<WatchProviderCatalog> { TmdbWatchProviderCatalog(get(), get()) }
     factory { LoadServiceCatalogUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
-    single<BackupRestorer> { SqlDelightBackupRestorer(get(), get()) }
+    single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
     single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
