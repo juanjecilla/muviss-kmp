@@ -240,10 +240,14 @@ class SqlDelightProgressRepository(
      * Writes a viewing and its tick with one stamp, later than both rows it may replace: the tick, and a removed
      * viewing with the same id being recorded again. Sync recognises the viewing a tick belongs to by that shared
      * stamp when the two arrive apart (`tombstoneStandInPlays`).
+     *
+     * A [rewatch] is also stamped after every viewing this device holds: when its clock is slow, that is how the merge
+     * after a pull knows a viewing dated later is the one it repeats (#1801).
      */
     private suspend fun recordViewing(episodeId: EpisodeId, watchedAtEpochMs: Long, now: Long, rewatch: Boolean = false) {
         val id = EpisodePlay.idOf(episodeId, watchedAtEpochMs)
-        val stamp = laterStamp(laterStamp(now, tickStampOf(episodeId)), playQueries.selectById(id).awaitAsOneOrNull()?.updatedAtEpochMs)
+        val replaced = laterStamp(laterStamp(now, tickStampOf(episodeId)), playQueries.selectById(id).awaitAsOneOrNull()?.updatedAtEpochMs)
+        val stamp = if (rewatch) laterStamp(replaced, playQueries.selectForEpisode(episodeId.toString()).awaitAsList().maxOfOrNull { it.updatedAtEpochMs }) else replaced
         playQueries.upsert(
             id = id,
             episodeId = episodeId.toString(),

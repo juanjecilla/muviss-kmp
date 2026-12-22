@@ -488,7 +488,9 @@ duplicate plays of one episode from different devices (within 5 minutes) are
 merged down to the earliest, so a race between two unsynced ticks does not
 read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment), except a
 play recorded with "watched again", which always stays, and the earliest play
-without that mark, which a rewatch from a slow clock can precede (#1680); and
+without that mark, which a rewatch from a slow clock can precede (#1680), and
+one a rewatch dated before it was recorded on top of, known by the rewatch's
+later stamp (#1801); and
 `airedEpisodes` is raised to the number ticked. Only then do the six cursors
 move, in one transaction. A pull that fails anywhere moves none of them.
 

@@ -16,6 +16,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val MINUTE = 60_000L
+private const val DAY = 24 * 60 * MINUTE
 
 /**
  * Two devices, each with its own real database and the app's real repositories,
@@ -405,6 +406,65 @@ class SyncIntegrationTest {
         }
 
         listOf(a, b).forEach { assertViewings(it, MINUTE, 5 * MINUTE) }
+    }
+
+    /** #1801: a third device brings a viewing from days ago, so the one repeated today is no longer the earliest unmarked one. */
+    @Test
+    fun an_older_viewing_that_arrives_later_does_not_cost_the_viewing_a_slow_rewatch_repeats() = runTest {
+        val (server, a, b) = newSetup()
+        rewatchDatedBeforeTheTick(a, b)
+        val c = AppDevice(server).apply { at(-3 * DAY) }
+        c.collection.upsertSnapshot(showDetails(aired = 1))
+        c.progress.setSeen(episodeIds(1).single(), true)
+        c.at(40 * MINUTE)
+        repeat(2) { listOf(b, c, a).forEach { it.sync() } }
+
+        listOf(a, b, c).forEach { assertViewings(it, -3 * DAY, 27 * MINUTE, 30 * MINUTE) }
+    }
+
+    @Test
+    fun another_devices_tick_just_after_a_rewatch_of_an_old_viewing_merges_into_it() = runTest {
+        val (_, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(-3 * DAY)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.progress.setSeen(episode, true)
+        a.at(5 * MINUTE)
+        a.progress.recordPlay(episode)
+        b.at(8 * MINUTE)
+        b.progress.setSeen(episode, true)
+        repeat(2) {
+            a.sync()
+            b.sync()
+        }
+
+        listOf(a, b).forEach { assertViewings(it, -3 * DAY, 5 * MINUTE) }
+    }
+
+    @Test
+    fun two_devices_first_ticks_are_one_viewing_with_a_slow_rewatch_dated_between_them() = runTest {
+        val (server, a, b) = newSetup()
+        rewatchDatedBeforeTheTick(a, b)
+        val c = AppDevice(server).apply { at(26 * MINUTE) }
+        c.collection.upsertSnapshot(showDetails(aired = 1))
+        c.progress.setSeen(episodeIds(1).single(), true)
+        repeat(2) { listOf(b, c, a).forEach { it.sync() } }
+
+        listOf(a, b, c).forEach { assertViewings(it, 26 * MINUTE, 27 * MINUTE) }
+    }
+
+    /** The server caps a tick and its viewing separately, so the viewing can hold the later stamp. */
+    @Test
+    fun a_rewatch_is_stamped_after_every_viewing_this_device_holds() = runTest {
+        val (_, a, _) = newSetup()
+        val start = TODAY_EPOCH_DAY * 86_400_000L
+        a.device.tick(SHOW.toString(), episode = 1, updatedAt = start + 31 * MINUTE)
+        a.device.play(SHOW.toString(), episode = 1, watchedAt = start + 33 * MINUTE, updatedAt = start + 32 * MINUTE)
+        a.at(30 * MINUTE)
+        a.progress.recordPlay(episodeIds(1).single())
+
+        val rewatch = a.device.livePlays(SHOW.toString()).single { it.rewatch }
+        assertEquals(start + 32 * MINUTE + 1, rewatch.updatedAtEpochMs)
     }
 
     private fun assertViewings(device: AppDevice, vararg watchedAt: Long) = assertEquals(

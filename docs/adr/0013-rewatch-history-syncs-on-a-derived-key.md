@@ -225,9 +225,21 @@ devices ticking the same episode still end with one viewing.
 
 That exception is for a slow clock. A rewatch logged on a device three minutes
 behind can be dated before the tick it repeats and sort first, and the merge would
-then delete the original. The earliest unmarked play is therefore always kept. The
-cost: if the original was removed by hand and only the rewatch is left, another
-device's unsent tick just after it stays as a second viewing.
+then delete the original. The earliest unmarked play is therefore always kept.
+
+**That was not enough (#1801).** An older unmarked play, for example one a third
+device had not sent, takes that protection. The rows are then an old play, the
+rewatch, and an unmarked play just after it, which is also what another device's tick
+of the same rewatch looks like. The stamps tell them apart: a rewatch is stamped after
+every viewing its device held (see the #1681 amendment for the shared stamp), so an
+unmarked play with an earlier or equal stamp than the rewatch was already there and is
+kept, unless an unmarked play within five minutes before it is the same viewing.
+
+The cost of the first rule: if the original was removed by hand and only the rewatch
+is left, another device's unsent tick just after it stays as a second viewing.
+The cost of the second: a rewatch can be given a later stamp than it was recorded with
+(#1800), and another device's unsent tick just after it then stays too. Both err
+towards an extra viewing, never a lost one.
 
 - **The mark is only ever set.** A device that pulls a tick before its plays
   rebuilds the viewing from the tick, with the same id and the same stamp and no
