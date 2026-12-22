@@ -46,8 +46,8 @@ publish `develop`'s Lineup over `main`'s site.
 - **TMDB is asked before publishing.** `deploy-pages.yml` runs `main`'s
   `scripts/lineup/live.rb` on `develop`'s Lineup with the `TMDB_READ_TOKEN`
   secret, which only that step receives, ahead of any dependency install. It
-  does not re-run the schema, which `main` may be behind on. No pull request
-  job gets the secret.
+  does not re-run the schema, which `main` may be behind on. This gives the
+  secret to no pull request job.
 - **A Lineup that does not pass is held, not the site.** Bad ids, TMDB down and
   an empty secret are treated alike: the deploy publishes the Lineup already
   being served (Pages replaces the whole site, so it is fetched first), or
