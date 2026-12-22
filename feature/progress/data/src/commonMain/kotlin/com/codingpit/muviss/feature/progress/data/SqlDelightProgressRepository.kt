@@ -8,6 +8,7 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOne
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.laterStamp
 import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.widget.OpenTransaction
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
@@ -245,7 +246,8 @@ class SqlDelightProgressRepository(
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
             watchedAtEpochMs = watchedAtEpochMs,
-            updatedAtEpochMs = updatedAtEpochMs,
+            // The id may be a removed viewing's, being recorded again.
+            updatedAtEpochMs = laterStamp(updatedAtEpochMs, playQueries.selectById(EpisodePlay.idOf(episodeId, watchedAtEpochMs)).awaitAsOneOrNull()?.updatedAtEpochMs),
             isDirty = true,
             deleted = false,
         )
@@ -258,7 +260,7 @@ class SqlDelightProgressRepository(
             seasonNumber = episodeId.seasonNumber.toLong(),
             episodeNumber = episodeId.episodeNumber.toLong(),
             seen = seen,
-            updatedAtEpochMs = now,
+            updatedAtEpochMs = laterStamp(now, queries.selectByEpisodeId(episodeId.toString()).awaitAsOneOrNull()?.updatedAtEpochMs),
             isDirty = true,
         )
     }

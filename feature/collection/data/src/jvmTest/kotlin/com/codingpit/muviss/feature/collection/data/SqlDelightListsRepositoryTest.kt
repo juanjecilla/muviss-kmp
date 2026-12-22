@@ -270,4 +270,52 @@ class SqlDelightListsRepositoryTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    /** #1681: the clock went back, as it does for a row pulled from a device whose clock is ahead. */
+    @Test
+    fun every_edit_is_stamped_after_the_row_it_edits() = runTest {
+        val list = repository.createList("Marathon")
+        repository.addEntry(list.id, matrix)
+        clock.advanceTo(10L)
+        val listStamps = mutableListOf(1_000L)
+        val entryStamps = mutableListOf(1_000L)
+        suspend fun record() {
+            listStamps += listQueries.selectListById(list.id).executeAsOne().updatedAtEpochMs
+            entryStamps += listQueries.selectEntry(list.id, matrix.toString()).executeAsOne().updatedAtEpochMs
+        }
+
+        repository.renameList(list.id, "Weekend")
+        repository.removeEntry(list.id, matrix)
+        record()
+        repository.addEntry(list.id, matrix)
+        val deletedAt = repository.deleteList(list.id)
+        record()
+        repository.restoreList(list.id, deletedAt)
+        record()
+
+        assertEquals(listStamps.distinct().sorted(), listStamps)
+        assertEquals(entryStamps.distinct().sorted(), entryStamps)
+        assertEquals(1_000L, listQueries.selectEntry(list.id, matrix.toString()).executeAsOne().addedAtEpochMs)
+    }
+
+    /** One stamp covers the whole delete, so undo finds an entry stamped ahead of the clock, and not one removed before. */
+    @Test
+    fun restoreList_finds_its_entries_when_they_were_stamped_ahead_of_the_clock() = runTest {
+        saveSnapshot(matrix)
+        saveSnapshot(show)
+        val list = repository.createList("Marathon")
+        clock.advanceTo(5_000L)
+        repository.addEntry(list.id, matrix)
+        repository.addEntry(list.id, show)
+        clock.advanceTo(8_000L)
+        repository.removeEntry(list.id, show)
+        clock.advanceTo(2_000L)
+
+        val deletedAt = repository.deleteList(list.id)
+        repository.restoreList(list.id, deletedAt)
+
+        assertEquals(8_001L, deletedAt)
+        assertEquals(false, listQueries.selectEntry(list.id, matrix.toString()).executeAsOne().deleted)
+        assertEquals(true, listQueries.selectEntry(list.id, show.toString()).executeAsOne().deleted)
+    }
 }

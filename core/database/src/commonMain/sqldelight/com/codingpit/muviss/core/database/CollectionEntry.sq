@@ -131,9 +131,15 @@ INSERT OR REPLACE INTO collectionEntry(
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Every edit below stamps after the version it edits, not only at the device's
+-- clock: `MAX(:now, updatedAtEpochMs + 1)` (#1681, ADR 0020). That version may
+-- be another device's, from a faster clock, and the server silently discards a
+-- write older than the row it holds. The other synced tables' edits do the same;
+-- `upsert` takes the stamp it is given, since a pull and a restore write
+-- somebody else's, and a local caller computes it with `AppClock.stampAfter`.
 setFavorite:
 UPDATE collectionEntry
-SET favorite = :favorite, updatedAtEpochMs = :now, isDirty = 1
+SET favorite = :favorite, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 setNotificationsMuted:
@@ -145,36 +151,36 @@ WHERE mediaId = :mediaId;
 -- here — see `SetRatingUseCase`).
 setRating:
 UPDATE collectionEntry
-SET rating = :rating, updatedAtEpochMs = :now, isDirty = 1
+SET rating = :rating, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 setNote:
 UPDATE collectionEntry
-SET note = :note, updatedAtEpochMs = :now, isDirty = 1
+SET note = :note, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 -- EPIC 41. Null clears the answer back to "never asked", which is why the
 -- push has to send it explicitly (`explicitNulls = true`, ADR 0020).
 setRevisitWillingness:
 UPDATE collectionEntry
-SET revisitWillingness = :willing, updatedAtEpochMs = :now, isDirty = 1
+SET revisitWillingness = :willing, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 setCoWatchPinned:
 UPDATE collectionEntry
-SET coWatchPinned = :pinned, updatedAtEpochMs = :now, isDirty = 1
+SET coWatchPinned = :pinned, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 softDelete:
 UPDATE collectionEntry
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 -- Soft-deletes only the entry added at [addedAtEpochMs] (#1213): the stamp comparison and the delete are one statement,
 -- so a remove and re-add of the title between a caller's read of the stamp and this write cannot be undone by it.
 softDeleteIfAddedAt:
 UPDATE collectionEntry
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId AND addedAtEpochMs = :addedAtEpochMs AND deleted = 0;
 
 -- Undoing a removal (#721): brings the soft-deleted row back exactly as it was. Unlike `upsert`, it keeps the
@@ -182,7 +188,7 @@ WHERE mediaId = :mediaId AND addedAtEpochMs = :addedAtEpochMs AND deleted = 0;
 -- would let seen exceed aired.
 undelete:
 UPDATE collectionEntry
-SET deleted = 0, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 0, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId AND deleted = 1;
 
 selectDirty:

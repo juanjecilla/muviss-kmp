@@ -5,6 +5,7 @@ import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.stampAfter
 import com.codingpit.muviss.core.database.TasteProfile
 import com.codingpit.muviss.core.database.TasteProfileQueries
 import com.codingpit.muviss.feature.settings.api.TasteItem
@@ -42,7 +43,7 @@ class SqlDelightTasteProfileRepository(
                 kind = item.kind.name,
                 itemValue = item.value,
                 label = item.label,
-                updatedAtEpochMs = clock.nowEpochMs(),
+                updatedAtEpochMs = clock.stampAfter(existing?.updatedAtEpochMs),
                 isDirty = true,
                 deleted = false,
             )
