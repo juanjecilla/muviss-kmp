@@ -5,4 +5,4 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.notification
 import org.jetbrains.compose.resources.StringResource
 
 /** The web build has no notifier at all; the preference is stored and unused. */
-actual val notificationsSupportNote: StringResource = Res.string.notifications_note_web
+actual fun notificationsSupportNote(ownTmdbKey: Boolean): StringResource = Res.string.notifications_note_web

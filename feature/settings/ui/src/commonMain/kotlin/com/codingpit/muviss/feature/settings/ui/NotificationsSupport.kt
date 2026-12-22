@@ -15,5 +15,8 @@ import org.jetbrains.compose.resources.StringResource
  * with the app shut; macOS and Linux do it through an OS schedule registered when
  * the switch is turned on (ADR 0042); Windows only checks while a window is open; the web build has no notifier
  * at all.
+ *
+ * [ownTmdbKey]: the person uses their own TMDB key. The desktop schedule never reads it (ADR 0042), so it checks
+ * nothing for them and the copy must not promise that it does (#1803).
  */
-expect val notificationsSupportNote: StringResource
+expect fun notificationsSupportNote(ownTmdbKey: Boolean): StringResource

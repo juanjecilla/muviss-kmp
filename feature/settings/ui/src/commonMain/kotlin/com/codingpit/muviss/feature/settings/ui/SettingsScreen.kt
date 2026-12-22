@@ -57,6 +57,7 @@ import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.nextpick.api.ResultMode
 import com.codingpit.muviss.feature.nextpick.api.SessionLength
+import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
@@ -153,6 +154,7 @@ fun SettingsScreen(
     val exporter = rememberDataExporter()
     val uriHandler = LocalUriHandler.current
     val systemDefault = stringResource(Res.string.system_default)
+    val keyState = tmdbKey?.state?.collectAsStateWithLifecycle()?.value
 
     LaunchedEffect(state.exportJson) {
         val json = state.exportJson ?: return@LaunchedEffect
@@ -191,7 +193,7 @@ fun SettingsScreen(
         ThemeRow(state.settings.theme, viewModel::onThemeSelected)
         SwitchRow(
             label = stringResource(Res.string.notifications),
-            description = stringResource(notificationsSupportNote),
+            description = stringResource(notificationsSupportNote(ownTmdbKey = keyState?.source == TmdbDataSource.YOURS)),
             checked = state.settings.notificationsEnabled,
             onToggle = viewModel::onNotificationsToggled,
         )
@@ -245,12 +247,9 @@ fun SettingsScreen(
             checked = state.countSpecialsTowardProgress,
             onToggle = viewModel::onCountSpecialsToggled,
         )
-        if (tmdbKey != null) {
-            val keyState by tmdbKey.state.collectAsStateWithLifecycle()
-            if (keyState.visible) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                TmdbKeyRow(keyState, onSave = tmdbKey::save, onUseMuviss = tmdbKey::useMuvissKey, onDismiss = tmdbKey::dismissProblem)
-            }
+        if (tmdbKey != null && keyState?.visible == true) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            TmdbKeyRow(keyState, onSave = tmdbKey::save, onUseMuviss = tmdbKey::useMuvissKey, onDismiss = tmdbKey::dismissProblem)
         }
 
         SectionOverline(stringResource(Res.string.section_triage), topPadding = true)
