@@ -76,7 +76,7 @@ module ReleaseMergeability
     def judge(version, base, head)
       merged = @git.merge_commit(base, head, message: "Merge release/#{version} into main (nightly check, not pushed)")
       if merged[:commit].nil?
-        sync = sync_result(version, head)
+        sync = sync_result(version, head, base)
         return [sync, base] if sync
 
         [Result.new(version, :blocked, merged[:conflicts], "conflicts in #{merged[:conflicts].join(', ')}"), base]
@@ -94,9 +94,13 @@ module ReleaseMergeability
     # main by a merge the nightly builds and the approver recomputes. nil when a person must judge it.
     # Only a conflict with main itself is a sync. When release/X merges cleanly into main and only collides with an
     # earlier version in the chain, main is not the cause, and a sync would not clear it: that stays blocked.
-    def sync_result(version, head)
+    # Once an earlier release is merged into the base, the sync must also merge onto that base. A collision with a
+    # predecessor is not main's doing, and a sync built on main alone would leave it in place (review on #1577).
+    # An ADR-only conflict with main still syncs: the sync merge merges onto the base cleanly.
+    def sync_result(version, head, base)
       built = @git.sync_merge(head, @main, message: "Merge main into release/#{version} (sync, nightly)")
       return nil if built[:commit].nil? || built[:conflicts].empty?
+      return nil unless base == @main || @git.merge_commit(base, built[:commit], message: "sync onto the chain")[:commit]
 
       Result.new(version, :sync, built[:conflicts], nil, built[:commit])
     end
@@ -111,6 +115,8 @@ module ReleaseMergeability
         clear_blocker(result.version)
         result
       when :sync then apply_sync(result)
+      # Unknown is reported and the run fails, but it clears nothing and raises no blocker: the check could not judge it.
+      when :unknown then result
       end
     end
 
@@ -120,8 +126,8 @@ module ReleaseMergeability
     def apply_sync(result)
       branch = "sync/main-into-release-#{result.version}"
       current = @git.fetched_branch_sha(branch)
-      if current.nil? || current != result.commit
-        unless current.nil? || own_sync?(current)
+      if current.nil? || !same_merge?(current, result.commit)
+        unless current.nil? || own_sync?(current, @git.rev_parse("origin/release/#{result.version}"))
           blocked = Result.new(result.version, :blocked, result.paths,
                                "#{branch} holds a commit that is not the nightly's own merge; a person judges it")
           raise_blocker(blocked)
@@ -135,10 +141,19 @@ module ReleaseMergeability
       result
     end
 
-    # Whether a sync branch's commit is exactly the nightly's merge of its own two parents.
-    def own_sync?(sha)
+    # The same parents and the same tree. The nightly rebuilds the merge each run and git stamps a new time on it, so
+    # an identical merge has a new sha: comparing shas would push every night (review on #1577).
+    def same_merge?(sha, commit)
+      @git.parents_of(sha) == @git.parents_of(commit) && @git.tree_of(sha) == @git.tree_of(commit)
+    end
+
+    # Whether a sync branch's commit is the nightly's merge of its own two parents, and its first parent is the
+    # release head or one of its earlier heads. A merge whose first parent is a commit made on top of the release
+    # is a person's edit, and replacing it would drop that edit (review on #1577).
+    def own_sync?(sha, release_head)
       parents = @git.parents_of(sha)
       return false unless parents.size == 2
+      return false unless @git.ancestor?(parents[0], release_head)
 
       @git.verify_sync(sha, release: parents[0], main: parents[1]).nil?
     end

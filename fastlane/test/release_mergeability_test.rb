@@ -215,9 +215,88 @@ class ReleaseMergeabilityTest < Minitest::Test
     main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
     verdicts
+    before = git_remote_sha("sync/main-into-release-1.3.0")
     @issues.calls.clear
+    # A later committer time gives the rebuilt merge a new sha, so only the parents-and-tree check keeps it in place.
+    later = ENV["GIT_COMMITTER_DATE"]
+    ENV["GIT_COMMITTER_DATE"] = "2030-01-01T00:00:00Z"
     assert_equal({ "1.3.0" => :sync }, verdicts)
     assert_equal [], @issues.calls.select { |c| c.first == :open_sync_pr }
+    assert_equal before, git_remote_sha("sync/main-into-release-1.3.0"), "same parents and tree: no push on a rerun"
+  ensure
+    ENV["GIT_COMMITTER_DATE"] = later
+  end
+
+  # Round 2 of #1577: a second version whose only conflict with main is an ADR still syncs on a chain base.
+  def test_a_second_version_with_only_an_adr_conflict_still_syncs
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", "F.txt" => "x\nA\n")
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.3.0" => :clean, "1.4.0" => :sync }, verdicts(issues: issues))
+  end
+
+  # Round 1 of #1577: a predecessor's collision is not main's, so a sync does not clear it.
+  def test_a_predecessor_code_collision_with_an_adr_conflict_stays_blocked
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", "F.txt" => "x\nA\n")
+    release("1.4.0", "F.txt" => "x\nB\n", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    result = verdicts(issues: issues)
+    assert_equal :clean, result["1.3.0"]
+    assert_equal :blocked, result["1.4.0"]
+    assert_equal [], issues.calls.select { |c| c.first == :open_sync_pr }
+  end
+
+  # Round 1 of #1577: an unknown judgment is reported, raises no blocker, and does not stop the later versions.
+  def test_an_unknown_judgment_is_reported_and_the_later_versions_are_still_judged
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", "app.txt" => "one\n")
+    release("1.4.0", "F.txt" => "x\ny\n")
+    c = checker(issues: issues)
+    repo = c.instance_variable_get(:@git)
+    original = repo.method(:merge_commit)
+    repo.define_singleton_method(:merge_commit) do |base, head, **kw|
+      raise "boom" if head == git("rev-parse", "origin/release/1.3.0")
+
+      original.call(base, head, **kw)
+    end
+    results = c.run
+    assert_equal :unknown, results.find { |r| r.version == "1.3.0" }.verdict
+    assert_equal :clean, results.find { |r| r.version == "1.4.0" }.verdict
+    assert_equal [], issues.blockers
+    assert c.failed?(results)
+  end
+
+  # Round 1 of #1577: a person's merge whose first parent is a commit made on top of the release is not replaced.
+  def test_a_person_edit_under_the_sync_merge_is_not_replaced
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release_head = git("rev-parse", "origin/release/1.3.0")
+    git("switch", "-q", "--detach", release_head)
+    write("hand.txt", "a person's change on the branch\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "hand change on top of the release")
+    hand = git("rev-parse", "HEAD")
+    merged = LocalRepo.new(dir: @dir).sync_merge(hand, git("rev-parse", "origin/main"), message: "hand sync")[:commit]
+    git("push", "-q", "origin", "#{merged}:refs/heads/sync/main-into-release-1.3.0")
+    git("switch", "-q", "develop")
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    assert_equal merged, git_remote_sha("sync/main-into-release-1.3.0")
+    assert_match(/not the nightly's own merge/, @issues.open_blocker("1.3.0")["body"])
+  end
+
+  # Round 1 of #1577: an absent branch is pushed with a lease that requires it to stay absent.
+  def test_a_sync_push_to_an_absent_branch_refuses_a_branch_another_writer_made
+    git("push", "-q", "origin", "#{@base}:refs/heads/sync/main-into-release-1.3.0")
+    git("switch", "-q", "--detach", @base)
+    write("other.txt", "one more\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "a new commit")
+    sha = git("rev-parse", "HEAD")
+    git("switch", "-q", "develop")
+    assert_raises(RuntimeError) { LocalRepo.new(dir: @dir).push_sync(sha, "sync/main-into-release-1.3.0") }
+    assert_equal @base, git_remote_sha("sync/main-into-release-1.3.0")
   end
 
   def test_a_newer_main_moves_the_nightly_sync_branch_with_a_lease

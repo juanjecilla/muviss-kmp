@@ -276,12 +276,12 @@ module ReleaseMerge
 
     # Pushes a sync merge to its own sync/main-into-release-X branch. With `expected`, the push is leased to that old
     # head (--force-with-lease), so a branch someone else moved is refused. Nothing else is ever written here.
+    # The lease is always explicit: an empty `expected` means the branch must still be absent. A plain push, sent when
+    # the branch looked absent, would move a tip another writer created in between (review on #1577).
     def push_sync(sha, branch, expected: nil)
       raise ArgumentError, "#{branch} is not a sync branch" unless SYNC_BRANCH.match?(branch)
 
-      args = ["push", "--quiet"]
-      args << "--force-with-lease=refs/heads/#{branch}:#{expected}" if expected
-      git(*args, "origin", "#{sha}:refs/heads/#{branch}")
+      git("push", "--quiet", "--force-with-lease=refs/heads/#{branch}:#{expected}", "origin", "#{sha}:refs/heads/#{branch}")
     end
 
     # Fetches commits by sha (and main by name) from origin, so a shallow checkout can read both parents of a sync merge.
