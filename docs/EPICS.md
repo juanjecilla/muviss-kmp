@@ -510,12 +510,15 @@ Open issues filed on 2026-12-22 that are not yet in a section above, grouped by 
 - **Two edge cases after #1686: a deleted-session retry and a clock offset after a clock change** (#1687, follow-up).
 - **Three coverage gaps around the newer sync tables** (#1698, follow-up).
 - **Gaps left after #1740, #1743 and #1744 in sync and co-watch** (#1752, follow-up).
+- **An interrupted push can still leave an extra viewing in three cases** (#1800, bug).
+- **An older unsynced viewing lets the merge delete today's original viewing** (#1801, bug). Applies once draft #1709 merges.
 
 #### Co-watch
 
 - **One row addressed to a deleted account blocks co-watch with everyone** (#1741, bug).
 - **A Companion known to be deleted is still shown as active** (#1775, bug).
 - **Smaller cowatch and web gaps left after #1739 and #1740** (#1742, follow-up).
+- **The co-watch cycle does not run after an account choice or a full resync** (#1802, follow-up). Applies once draft #1506 merges.
 
 #### Import
 
@@ -527,6 +530,7 @@ Open issues filed on 2026-12-22 that are not yet in a section above, grouped by 
 #### Library, progress and refresh
 
 - **A refused Rewatch still adds the title to the library** (#1776, bug).
+- **A Rewatch of an unaired episode is accepted when the stored catalog lacks it** (#1805, bug). Applies once draft #1743 merges.
 - **Library pull-to-refresh says nothing when offline** (#1675, bug).
 - **Pull-to-refresh never retries a show whose episode catalog failed to load** (#1672, bug).
 - **A 404 on one season makes the whole show look removed** (#1781, bug).
@@ -564,6 +568,8 @@ Open issues filed on 2026-12-22 that are not yet in a section above, grouped by 
 #### Desktop
 
 - **Desktop closed-app episode check: remaining gaps (Windows, notification name, opt-in, uninstall)** (#1779, follow-up).
+- **People with their own TMDB key get no episode check while Muviss is closed** (#1803, follow-up). Applies to draft #1761.
+- **The OS key store is probed on every desktop launch** (#1804, follow-up).
 
 #### Privacy and crash reporting
 
@@ -597,6 +603,7 @@ Open issues filed on 2026-12-22 that are not yet in a section above, grouped by 
 - **A genuinely empty cherry-pick with an unrelated untracked file is reported as refused** (#1696).
 - **An ADR union that equals the target leaves nothing to commit and ends the run without an owner issue** (#1695).
 - **Forward conflict classification reads the post-pick attributes, not the merge-time ones** (#1694).
+- **A conflicting forward from main or a release branch still opens as an empty, mergeable PR** (#1807, bug).
 
 #### Build, CI and tests
 
@@ -609,6 +616,7 @@ Open issues filed on 2026-12-22 that are not yet in a section above, grouped by 
 - **Lane filter misses detekt-rules/ and kotlin-js-store/** (#1664, bug).
 - **Website build does not type-check translations** (#1665, bug).
 - **No job runs verifyComposeStringEscapes** (#1663, bug).
+- **The licenses-filtered golden shows 24 results while the list has 29** (#1806, bug).
 
 ### 2026-11-16
 - **Back-merge PRs never got an approval** — #890: `back-merge-auto.yml` approves an untouched `back-merge/vX.Y.Z` PR as a second App (its key fenced in a `develop`-only environment) and merges it with a merge commit as the release App; the nightly train run flags one open for more than a day (ADR 0030, amendment of 2026-11-16). First live run is the 1.5.0 back-merge.
