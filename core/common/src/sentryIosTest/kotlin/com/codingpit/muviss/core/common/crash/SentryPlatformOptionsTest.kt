@@ -109,13 +109,17 @@ class SentryPlatformOptionsTest {
     @Test
     fun an_event_still_encodes_to_json_with_its_value_types() {
         // Parsed, so that the values are the ones Foundation makes and not Kotlin's.
-        val context = NSString.create(string = """{"app":{"flag":true,"count":3,"ratio":0.5},"other":{"detail":"$text"}}""")
+        val context = NSString.create(string = """{"app":{"flag":true,"count":3,"ratio":0.5,"device_app_hash":"marker-hash"},"other":{"detail":"$text"}}""")
             .dataUsingEncoding(NSUTF8StringEncoding)
             ?.let { NSJSONSerialization.JSONObjectWithData(it, 0u, null) } as Map<*, *>
-        val event = event().apply { setContext(context.toMap()) }
+        val event = event().apply {
+            setContext(context.toMap())
+            setServerName("marker-host")
+        }
 
         val fields = assertNotNull(assertNotNull(options.beforeSend()).invoke(event)).serialize()
 
+        assertFalse("marker-h" in fields.toString(), "$fields")
         assertTrue(NSJSONSerialization.isValidJSONObject(fields))
         val json = assertNotNull(NSJSONSerialization.dataWithJSONObject(fields, 0u, null)).let { NSString.create(it, NSUTF8StringEncoding) }.toString()
         listOf("\"flag\":true", "\"count\":3", "\"ratio\":0.5", "[redacted]").forEach { assertTrue(it in json, "$it is kept: $json") }

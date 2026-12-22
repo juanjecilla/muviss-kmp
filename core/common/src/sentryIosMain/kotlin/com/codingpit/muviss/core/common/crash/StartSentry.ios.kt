@@ -7,6 +7,8 @@ import io.sentry.kotlin.multiplatform.SentryEvent
 import io.sentry.kotlin.multiplatform.SentryOptions
 import io.sentry.kotlin.multiplatform.SentryPlatformOptions
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSMutableDictionary
+import platform.Foundation.addEntriesFromDictionary
 import cocoapods.Sentry.SentryBreadcrumb as CocoaBreadcrumb
 import cocoapods.Sentry.SentryEvent as CocoaSentryEvent
 import io.sentry.kotlin.multiplatform.protocol.Breadcrumb as KmpBreadcrumb
@@ -57,11 +59,24 @@ internal fun CocoaSentryEvent.applyScrubbed(scrubbed: SentryEvent): CocoaSentryE
             ?.zip(scrubbed.breadcrumbs) { breadcrumb, clean -> breadcrumb.applyScrubbed(clean) },
     )
     setTags(scrubbed.tags.toMap())
-    setContext(scrubbed.contexts.toMap())
+    // Only the kind of device is sent (model, OS), nothing that tells one from another.
+    setContext(
+        scrubbed.contexts.mapValues { (name, value) ->
+            if (name == "app" && value is Map<*, *>) value.without("device_app_hash") else value
+        },
+    )
+    setServerName(null)
     setExtra(extra?.let(::scrubMap))
     setRequest(null)
     setUser(null)
     return this
+}
+
+/** Removed in Foundation: a Kotlin copy of the map would turn its booleans into numbers. */
+@Suppress("UNCHECKED_CAST") // Only its keys are read here.
+private fun Map<*, *>.without(key: String): Any = NSMutableDictionary().also {
+    it.addEntriesFromDictionary(this as Map<Any?, *>)
+    it.removeObjectForKey(key)
 }
 
 @OptIn(ExperimentalForeignApi::class)

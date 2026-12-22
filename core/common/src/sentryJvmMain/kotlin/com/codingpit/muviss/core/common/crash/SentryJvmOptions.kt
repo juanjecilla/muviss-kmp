@@ -16,6 +16,8 @@ internal fun JvmSentryOptions.applyFrom(options: SentryOptions) {
     @Suppress("DEPRECATION") // its replacement, `dataCollection`, defaults to what this flag says
     isSendDefaultPii = options.sendDefaultPii
     isEnableAutoSessionTracking = options.enableAutoSessionTracking
+    // The report describes the kind of device, not the machine it ran on.
+    isAttachServerName = false
     // Off in the Java SDK by default, on in the multiplatform one.
     isAttachThreads = options.attachThreads
     setBeforeSend { event, _ ->
@@ -44,6 +46,14 @@ internal fun JvmSentryEvent.applyScrubbed(scrubbed: SentryEvent): JvmSentryEvent
         ?.zip(scrubbed.breadcrumbs) { breadcrumb, clean -> breadcrumb.applyScrubbed(clean) }
     tags = scrubbed.tags
     scrubbed.contexts.forEach { (name, value) -> contexts.set(name, value) }
+    // Only the kind of device is sent (model, OS), nothing that tells one from another.
+    serverName = null
+    contexts.device?.let { device ->
+        device.id = null
+        device.name = null
+        device.bootTime = null
+    }
+    contexts.app?.deviceAppHash = null
     extras = extras?.let(::scrubMap)
     request = null
     user = null

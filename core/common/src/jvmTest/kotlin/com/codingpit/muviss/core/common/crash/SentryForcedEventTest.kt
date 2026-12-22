@@ -2,10 +2,17 @@ package com.codingpit.muviss.core.common.crash
 
 import com.sun.net.httpserver.HttpServer
 import io.sentry.Breadcrumb
+import io.sentry.EventProcessor
+import io.sentry.Hint
 import io.sentry.Sentry
+import io.sentry.SentryEvent
+import io.sentry.protocol.App
+import io.sentry.protocol.Device
+import io.sentry.protocol.OperatingSystem
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.Date
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
@@ -82,6 +89,32 @@ class SentryForcedEventTest {
         listOf("IllegalStateException", "IOException", "SearchRoute", "harmless", "\"density\":3", "\"trace_id\"").forEach {
             assertTrue(it in report, "$it is kept: $report")
         }
+    }
+
+    @Test
+    fun a_sent_report_carries_the_device_model_and_os_version_only() {
+        Sentry.configureScope { scope ->
+            scope.addEventProcessor(
+                object : EventProcessor {
+                    override fun process(event: SentryEvent, hint: Hint) = event.apply { serverName = "marker-host" }
+                },
+            )
+            scope.contexts.setDevice(
+                Device().apply {
+                    id = "marker-id"
+                    name = "marker-name"
+                    bootTime = Date(0)
+                    model = "kept-model"
+                },
+            )
+            scope.contexts.setApp(App().apply { deviceAppHash = "marker-hash" })
+            scope.contexts.setOperatingSystem(OperatingSystem().apply { version = "kept-version" })
+        }
+        SentryBackend.capture(IllegalStateException("forced"))
+
+        val report = reportWith("forced")
+        listOf("marker-", "server_name", "boot_time").forEach { assertFalse(it in report, "$it was sent: $report") }
+        listOf("kept-model", "kept-version").forEach { assertTrue(it in report, "$it is kept: $report") }
     }
 
     @Test
