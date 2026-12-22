@@ -104,7 +104,9 @@ class SyncIdleBudgetTest {
         settle(maxWaitMs = 300) { false }
 
         val perTable = server.requests.filter { it.isSelect }.groupingBy { it.table }.eachCount()
-        assertEquals(SyncTable.entries.size, perTable.size, "every table is asked about: $perTable")
+        // The co-watch companion pulls its own link table after a gated cycle (#1437), so that one is asked about too.
+        assertEquals(SyncTable.entries.size + 1, perTable.size, "every table is asked about: $perTable")
+        assertTrue("cowatch_link" in perTable, "the companion's link table is pulled: $perTable")
         perTable.forEach { (table, count) -> assertEquals(1, count, "one pull request for $table") }
     }
 
