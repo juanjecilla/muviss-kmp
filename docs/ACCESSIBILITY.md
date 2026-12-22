@@ -5,8 +5,9 @@ numbers, so a future change can be re-verified rather than re-argued.
 
 ## Accessibility Test Framework on an emulator (#460)
 
-`feature/search/ui` (Search, Detail) and `feature/triage/ui` (the Triage deck) each have an
-`androidDeviceTest` source set. It renders the real screen and calls
+`feature/search/ui` (Search, Detail, the Image Viewer) and `feature/triage/ui` (the Triage deck,
+Skipped, Snoozed) each have an `androidDeviceTest` source set. Settings, Progress, Library, Profile
+and the Next Pick sheet are not covered yet (#1483). It renders the real screen and calls
 `tryPerformAccessibilityChecks()` on the root view, so the Accessibility Test Framework checks
 what is composed at runtime: a control with no speakable label, a target that is too small,
 text that is too faint. Lint and the JVM Compose tests cannot see those.

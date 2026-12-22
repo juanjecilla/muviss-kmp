@@ -6,6 +6,19 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.tryPerformAccessibilityChecks
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
+import com.codingpit.muviss.feature.triage.api.TriageVerdict
+import com.codingpit.muviss.feature.triage.domain.ObserveSkippedUseCase
+import com.codingpit.muviss.feature.triage.domain.ObserveSnoozedUseCase
+import com.codingpit.muviss.feature.triage.domain.RestoreDecisionUseCase
+import com.codingpit.muviss.feature.triage.domain.TriageDecision
+import com.codingpit.muviss.feature.triage.domain.TriageSnooze
+import com.codingpit.muviss.feature.triage.domain.UnsnoozeUseCase
+import com.codingpit.muviss.feature.triage.ui.FakeTriageDecisionRepository
+import com.codingpit.muviss.feature.triage.ui.FakeTriageSnoozeRepository
+import com.codingpit.muviss.feature.triage.ui.SkippedScreen
+import com.codingpit.muviss.feature.triage.ui.SkippedViewModel
+import com.codingpit.muviss.feature.triage.ui.SnoozedScreen
+import com.codingpit.muviss.feature.triage.ui.SnoozedViewModel
 import com.codingpit.muviss.feature.triage.ui.TriageHarness
 import com.codingpit.muviss.feature.triage.ui.TriageScreen
 import com.codingpit.muviss.feature.triage.ui.movie
@@ -44,6 +57,42 @@ class TriageAccessibilityTest {
         compose.waitForIdle()
         // A check over a screen with nothing clickable would pass for the wrong reason.
         assertTrue(compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty(), "the deck has no clickable node")
+        compose.onRoot().tryPerformAccessibilityChecks()
+    }
+
+    @Test
+    fun skippedScreenPassesAccessibilityChecks() {
+        val repository = FakeTriageDecisionRepository()
+        val skipped = movie("3")
+        repository.decisions.value = mapOf(
+            skipped.id to TriageDecision(skipped.id, TriageVerdict.SKIP, skipped.title, null, decidedAtEpochMs = 0L),
+        )
+        val viewModel = SkippedViewModel(ObserveSkippedUseCase(repository), RestoreDecisionUseCase(repository))
+        compose.waitUntil(LOAD_TIMEOUT_MS) { !viewModel.state.value.loading }
+        compose.setContent {
+            MuvissTheme(darkTheme = false) {
+                SkippedScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {})
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty(), "the Skipped list has no clickable node")
+        compose.onRoot().tryPerformAccessibilityChecks()
+    }
+
+    @Test
+    fun snoozedScreenPassesAccessibilityChecks() {
+        val repository = FakeTriageSnoozeRepository()
+        val snoozed = movie("4")
+        repository.snoozes.value = mapOf(snoozed.id to TriageSnooze.of(snoozed, nowEpochMs = 0L, dueAtEpochDay = 20_007L))
+        val viewModel = SnoozedViewModel(ObserveSnoozedUseCase(repository), UnsnoozeUseCase(repository))
+        compose.waitUntil(LOAD_TIMEOUT_MS) { !viewModel.state.value.loading }
+        compose.setContent {
+            MuvissTheme(darkTheme = false) {
+                SnoozedScreen(viewModel = viewModel, onBack = {}, onOpenDetail = {})
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty(), "the Snoozed list has no clickable node")
         compose.onRoot().tryPerformAccessibilityChecks()
     }
 
