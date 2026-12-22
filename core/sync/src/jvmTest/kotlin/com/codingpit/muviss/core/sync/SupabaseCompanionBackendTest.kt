@@ -5,8 +5,6 @@ import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
-import com.codingpit.muviss.core.sync.companion.CompanionTable
-import com.codingpit.muviss.core.sync.supabase.SupabaseSyncBackend
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -26,7 +24,7 @@ class SupabaseCompanionBackendTest {
 
     private val server = FakeSupabaseServer()
 
-    private fun TestDevice.companion(): CompanionBackend = (backend as SupabaseSyncBackend).companionBackend()
+    private fun TestDevice.companion(): CompanionBackend = backend.companionBackend()
 
     private suspend fun CompanionBackend.pullAll(): List<CompanionPage> {
         val pages = mutableListOf<CompanionPage>()
