@@ -109,6 +109,14 @@ class SyncCoordinator(
     /** A timer or OS tick. Not subject to the skip window. */
     suspend fun runPeriodic(): SyncOutcome = runner.syncNow(SyncTrigger.Periodic).also(::noteOutcome)
 
+    /**
+     * A run the person asked for: "Sync now", a full resync, an account choice, the sync that ends a sign-in. The
+     * engine never refuses those for the switch, so nothing here decides anything; [run] goes through the coordinator
+     * only so that an edit made while it was sending is looked for afterwards, as after any other run (#1707). With
+     * automatic sync off nobody is watching, and that edit waits for the next manual run.
+     */
+    suspend fun runManual(run: suspend () -> SyncOutcome): SyncOutcome = run().also(::noteOutcome)
+
     // --- foreground -------------------------------------------------------------
 
     private fun requestSkippable(trigger: SyncTrigger) {

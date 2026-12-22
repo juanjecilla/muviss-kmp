@@ -67,6 +67,23 @@ class SyncOwnershipTest {
         assertEquals(0L, device.countRows("companionPoolIn"))
     }
 
+    /** Neither is synced, but both were made for the library being replaced (#1707). */
+    @Test
+    fun replacing_with_the_new_account_clears_the_deck_position_and_the_for_you_copy() = runTest {
+        val server = FakeSupabaseServer()
+        val device = TestDevice(server)
+        device.sync()
+        device.database.triageDeckCursorQueries.upsert("deck", 4L, 5L, 2L, 3L, 1_000L)
+        device.database.forYouCacheQueries.upsert("foryou:1", "{}")
+
+        device.signInAs("bob")
+        val resolved = device.engine.resolveAccountChange(AccountChangeResolution.DiscardLocalData)
+
+        assertIs<SyncOutcome.Success>(resolved)
+        assertEquals(0L, device.countRows("triageDeckCursor"))
+        assertEquals(0L, device.countRows("forYouCache"))
+    }
+
     /** Counts every row, tombstones included. */
     private fun TestDevice.countRows(table: String): Long = driver.executeQuery(
         identifier = null,

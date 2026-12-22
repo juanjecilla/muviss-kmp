@@ -141,7 +141,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
     }
 
     /**
-     * Deletes every user-owned row. The `episode` catalog is not among them: it
+     * Deletes every user-owned row, and what this device derived from them. The `episode` catalog is not among them: it
      * is TMDB's data rather than the user's (ADR 0015), and is not what an
      * account switch is about.
      */
@@ -159,6 +159,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.triageSnoozeQueries.deleteAll()
         database.episodePlayQueries.deleteAll()
         database.tasteProfileQueries.deleteAll()
+        // Not synced, but made for the library being left: the deck's saved position and the For you copy (#1707).
+        database.triageDeckCursorQueries.deleteAll()
+        database.forYouCacheQueries.deleteAll()
     }
 }
 

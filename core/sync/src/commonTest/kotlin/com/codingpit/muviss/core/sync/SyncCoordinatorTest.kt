@@ -210,6 +210,39 @@ class SyncCoordinatorTest {
     }
 
     @Test
+    fun an_edit_that_holds_the_count_at_one_during_a_manual_run_is_sent_too() = runTest {
+        val rig = rig().also { it.start() }
+        rig.runner.outcome = { trigger -> if (trigger == SyncTrigger.Change) SyncOutcome.NotSignedIn else FakeRunner.OK }
+        runCurrent()
+        rig.pending.value = 1
+        rig.advanceBy(2.minutes) // the change run found nobody signed in, and nothing retries it
+        assertEquals(1, rig.runner.changeCalls().size)
+
+        rig.runner.outcome = { FakeRunner.OK }
+        rig.runner.clearsPending = false
+        val outcome = rig.coordinator.runManual { rig.runner.syncNow(SyncTrigger.Manual) }
+        rig.runner.clearsPending = true
+        rig.advanceBy(1.minutes)
+
+        assertEquals(FakeRunner.OK, outcome, "the caller still gets the run's own outcome")
+        assertEquals(2, rig.runner.changeCalls().size)
+        assertEquals(0L, rig.pending.value)
+    }
+
+    @Test
+    fun a_manual_run_with_the_switch_off_is_followed_by_nothing() = runTest {
+        val rig = rig(enabled = false).also { it.start() }
+        rig.runner.clearsPending = false
+        runCurrent()
+        rig.pending.value = 1
+
+        rig.coordinator.runManual { rig.runner.syncNow(SyncTrigger.Manual) }
+        rig.advanceBy(1.hours)
+
+        assertEquals(listOf(SyncTrigger.Manual), rig.runner.calls.map { it.trigger })
+    }
+
+    @Test
     fun rows_a_successful_run_cannot_send_do_not_keep_it_running() = runTest {
         val rig = rig().also { it.start() }
         rig.runner.clearsPending = false

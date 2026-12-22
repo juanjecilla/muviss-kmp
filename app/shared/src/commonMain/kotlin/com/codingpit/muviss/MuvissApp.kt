@@ -283,6 +283,7 @@ private fun RefreshRemoteConfigOnForeground() {
 private fun CompleteOAuthOnRedirect(authCode: String?, onConsumed: () -> Unit) {
     val backend = koinInject<SyncBackend>()
     val syncEngine = koinInject<SyncEngine>()
+    val coordinator = koinInject<SyncCoordinator>()
     val feedback = koinInject<SignInFeedback>()
     // The exchange deliberately runs in the composition's scope rather than the
     // effect's own. Consuming the code clears the state this effect is keyed
@@ -299,7 +300,7 @@ private fun CompleteOAuthOnRedirect(authCode: String?, onConsumed: () -> Unit) {
         onConsumed()
         scope.launch {
             backend.completeOAuth(code)
-                .onSuccess { syncEngine.syncNow() }
+                .onSuccess { coordinator.runManual { syncEngine.syncNow() } }
                 // Reported rather than swallowed: this is the only place that
                 // knows why sign-in failed, and the profile screen is the only
                 // place that can say so. Fixed copy, not `it.message` — the

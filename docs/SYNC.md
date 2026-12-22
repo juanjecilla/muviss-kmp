@@ -538,7 +538,7 @@ always runs** (it skips the first two layers only).
 
 | Trigger source | Mechanism | Limits |
 |---|---|---|
-| Local writes, all platforms | `SyncCoordinator` watches the dirty-row count, and rechecks it after every run that sent something (an edit to a row being pushed leaves the count unchanged) | 5 s debounce; at most one change run per 30 s; backoff `30 s * 2^n` capped at 15 min; only while the process is alive |
+| Local writes, all platforms | `SyncCoordinator` watches the dirty-row count, and rechecks it after every run that sent something, a manual one included (an edit to a row being pushed leaves the count unchanged) | 5 s debounce; at most one change run per 30 s; backoff `30 s * 2^n` capped at 15 min; only while the process is alive |
 | App foreground, all platforms | `MuvissApp`'s `AutoSyncOnForeground` -> `SyncCoordinator.onForeground()` on `ON_START` and `ON_RESUME` | skipped if a cycle finished under 60 s ago |
 | Android | `SyncWorker` (WorkManager) | 1 h, unique work `background_sync`, `KEEP`, `CONNECTED` + battery not low. Scheduled and cancelled as the switch flips |
 | iOS | inside `IosBackgroundRefresh.handle`, before the episode refresh | best effort, the system chooses when; no new `Info.plist` identifier |
