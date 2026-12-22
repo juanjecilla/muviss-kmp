@@ -35,7 +35,7 @@ val commonModule: Module = module {
     single<AppDispatchers> { DefaultAppDispatchers() }
     // Delete all data's fence (#965): shared by the eraser and every writer of local data a request fetched.
     single { DataEraseFence() }
-    // Android overrides this from MuvissApplication: its export is a file in the app's cache (#1547).
+    // Android and iOS bind a real one from their host: their export is a file the app keeps (#1547, #1693).
     single<ExportedFiles> { ExportedFiles.None }
     single<AppClock> { SystemClock() }
     single { AppVersion.current }

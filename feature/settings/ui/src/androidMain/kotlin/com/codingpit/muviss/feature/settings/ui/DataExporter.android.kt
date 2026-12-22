@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 
 /**
  * Writes the JSON to a file in the app's cache and shares its `content://` URI
@@ -22,8 +23,9 @@ import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
 private class AndroidDataExporter(private val context: Context) : DataExporter {
     private val files = AndroidExportedFiles(context.cacheDir)
 
-    override suspend fun export(json: String, fileName: String) {
-        val file = files.write(json, fileName)
+    override suspend fun export(export: DataEraseFence.Guarded<String>, fileName: String) {
+        // Erased since it was read: there is nothing left to hand over.
+        val file = files.write(export, fileName) ?: return
         // The authority is declared in :app:androidApp's manifest, on the export provider.
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
