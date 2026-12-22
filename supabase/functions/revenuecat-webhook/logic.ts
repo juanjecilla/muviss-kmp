@@ -308,3 +308,9 @@ export function rowFromCustomerInfo(
     row: { user_id: userId, active, expires_at: expiresAt, source_event: sourceEvent, source_event_at: readAtIso },
   };
 }
+
+/** Whether two reads of one user say the same. The end of a grant that is over is left out: with no entitlement it is the time of the read. */
+export function sameAccess(a: Snapshot, b: Snapshot): boolean {
+  if (a.kind === "skip" || b.kind === "skip") return a.kind === b.kind;
+  return a.row.active === b.row.active && (!a.row.active || a.row.expires_at === b.row.expires_at);
+}

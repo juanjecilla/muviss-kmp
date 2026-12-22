@@ -102,7 +102,8 @@ Deno.test("handle: a transfer writes both sides from RevenueCat", async () => {
   const { rc, reads } = fakeRevenueCat({ [U1]: customerInfo({ sync: null }), [U2]: customerInfo() });
   const res = await handle(req(ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2] })), deps(store, rc));
   assertEquals(await res.json(), { applied: 2 });
-  assertEquals(reads.sort(), [U1, U2]);
+  // Two passes, because one cannot show that both answers held at the same moment.
+  assertEquals(reads.sort(), [U1, U1, U2, U2]);
   assertEquals(writes.map((w) => [w.user_id, w.active, w.expires_at]), [
     [U1, false, iso(READ)],
     [U2, true, iso(EXP)],
@@ -253,6 +254,47 @@ Deno.test("a renewal racing a transfer: the destination keeps the renewed expiry
     assertEquals(access(U2), [true, iso(LATER)]);
     assertEquals(access(U1)[0], false);
   }
+});
+
+/** Moves the purchase from U1 to U2 right after the first read, so the two reads of the first pass straddle it. */
+function transferDuringFirstPass(): RevenueCat {
+  const { rc, state } = liveRevenueCat({ [U1]: yearly, [U2]: null });
+  let reads = 0;
+  return {
+    customerInfo: async (u) => {
+      const info = await rc.customerInfo(u);
+      if (++reads === 1) Object.assign(state, { [U1]: null, [U2]: yearly });
+      return info;
+    },
+  };
+}
+
+Deno.test("a transfer applied between the two reads never leaves both sides, or neither, with access", async () => {
+  // The second event is about an earlier move, U2 to U1, still being read as the purchase moves back.
+  for (const [from, to] of [[U1, U2], [U2, U1]]) {
+    const { store, access } = fakeTable();
+    const rc = transferDuringFirstPass();
+    const res = await handle(req(ev({ type: "TRANSFER", transferred_from: [from], transferred_to: [to] })), deps(store, rc));
+    assertEquals(res.status, 200);
+    assertEquals([access(U1)[0], access(U2)], [false, [true, iso(EXP)]]);
+  }
+});
+
+Deno.test("a transfer whose sides keep changing writes nothing, so RevenueCat retries it", async () => {
+  const { store, writes } = fakeStore();
+  let expires = EXP;
+  const rc: RevenueCat = {
+    customerInfo: () => Promise.resolve(customerInfo({ sync: { ...monthly, expires_date: iso(expires += 1_000) } })),
+  };
+  await assertRejects(() => handle(req(ev({ type: "TRANSFER", transferred_from: [U1], transferred_to: [U2] })), deps(store, rc)));
+  assertEquals(writes.length, 0);
+});
+
+Deno.test("an event about one user is answered with one read", async () => {
+  const { store } = fakeTable();
+  const { rc, reads } = fakeRevenueCat({ [U1]: customerInfo() });
+  await handle(req(ev({ type: "RENEWAL" })), deps(store, rc));
+  assertEquals(reads, [U1]);
 });
 
 // ------------------------------------------------------ RevenueCat client ---
