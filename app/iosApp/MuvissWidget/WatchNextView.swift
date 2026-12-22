@@ -146,12 +146,19 @@ private struct WatchNextRowView: View {
         if isJustTicked, let ticked = justTicked {
             Button(intent: UndoTickIntent(episodeId: ticked)) { pill("Undo") }
                 .buttonStyle(.plain)
+                .padding(.vertical, -pillOverhang)
         } else if let episodeId = row.episodeId {
             Button(intent: TickEpisodeIntent(episodeId: episodeId)) { pill("Seen") }
                 .buttonStyle(.plain)
+                .padding(.vertical, -pillOverhang)
         }
     }
 
+    /// How far the 44 pt tap target reaches past the two lines of text into the row's own padding, so that
+    /// the row does not grow.
+    private var pillOverhang: CGFloat { 3 }
+
+    /// A small capsule inside a 44 pt tap target, so a near miss ticks rather than opens the app.
     private func pill(_ label: LocalizedStringKey) -> some View {
         Text(label)
             .font(.caption.weight(.medium))
@@ -159,5 +166,7 @@ private struct WatchNextRowView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(MuvissWidgetColors.primary, in: Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 }

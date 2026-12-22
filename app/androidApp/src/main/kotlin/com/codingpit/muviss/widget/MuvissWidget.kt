@@ -25,6 +25,7 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
@@ -183,12 +184,14 @@ private fun EmptyView(ui: WatchNextWidgetUi.Empty) {
 
 @Composable
 private fun WidgetRowView(row: WidgetRow) {
+    // A button brings its own height, so it takes that space from the row's padding and the row does not grow.
+    val verticalPadding = if (row.undoable != null || row.tickable != null) 4.dp else 10.dp
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()
             .background(GlanceTheme.colors.surfaceVariant)
             .cornerRadius(12.dp)
-            .padding(10.dp)
+            .padding(horizontal = 10.dp, vertical = verticalPadding)
             .clickable(
                 actionStartActivity<MainActivity>(
                     // Reuses the extra EPIC 5's notifications already send, so
@@ -235,18 +238,25 @@ private fun RowAction(row: WidgetRow) {
     }
 }
 
+/** A small pill inside a tap target of the minimum size, so a near miss ticks rather than opens the app. */
 @Composable
 private fun WidgetButton(label: String, onClick: Action) {
-    Text(
-        label,
-        style = TextStyle(color = GlanceTheme.colors.onPrimary, fontWeight = FontWeight.Medium, fontSize = 12.sp),
-        modifier = GlanceModifier
-            .background(GlanceTheme.colors.primary)
-            .cornerRadius(12.dp)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clickable(onClick),
-    )
+    Box(
+        modifier = GlanceModifier.height(MinTouchTarget).clickable(onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = TextStyle(color = GlanceTheme.colors.onPrimary, fontWeight = FontWeight.Medium, fontSize = 12.sp),
+            modifier = GlanceModifier
+                .background(GlanceTheme.colors.primary)
+                .cornerRadius(12.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
 }
+
+private val MinTouchTarget = 48.dp
 
 /**
  * The line under the title. The row that was just ticked names the episode it
