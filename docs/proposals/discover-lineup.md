@@ -2,9 +2,10 @@
 
 Status: agreed in a grilling session on 2026-11-28. **This file governs**: where an
 epic's issue body differs, follow this file, and change it in the PR that changes
-the plan. What is built is on the epics' issues, not here. Two things have moved
-since the session: "On my services" below is no longer deferred (#1136), and the
-taste blend (#1347) builds on #406. Vocabulary is in
+the plan. What is built is on the epics' issues, not here. Three things have moved
+since the session: the chip search section below is replaced by the decisions of
+2026-12-22 on #1133 (#1797 rewrites it), "On my services" is no longer deferred
+(#1136), and the taste blend (#1347) builds on #406. Vocabulary is in
 `CONTEXT.md` (Shelf, Shelf Source, Lineup, Set); the hosting decision is ADR 0040;
 the later Supabase option is `docs/proposals/lineup-backend.md`.
 
