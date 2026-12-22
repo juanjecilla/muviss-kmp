@@ -58,6 +58,11 @@ case "$pem" in /*) ;; *) pem="$PWD/$pem" ;; esac
 openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
   || { echo "refused: the key does not parse as an unencrypted RSA private key" >&2; exit 1; }
 
+# The public key's SHA-256, recorded beside each environment's key (#1605). A secret's value cannot be read back, but this
+# variable can: after both writes the completion claims the environments hold the same key only when each shows it.
+fingerprint="$(openssl rsa -in "$pem" -passin pass: -pubout -outform DER 2>/dev/null | openssl dgst -sha256 | awk '{print $NF}')"
+[ -n "$fingerprint" ] || { echo "refused: the key's fingerprint could not be computed" >&2; exit 1; }
+
 # GH_REPO makes gh name another repository; the App ID and key would then be written to it, and its environments read.
 # Refused before any gh call. The key itself is never printed: the output names no path or key content (#1574 round 7).
 [ -z "${GH_REPO:-}" ] || { echo "refused: GH_REPO is set in the environment; unset it, so the repository is this checkout's" >&2; exit 1; }
@@ -167,13 +172,25 @@ for env in "${APPROVER_ENVS[@]}"; do
   fi
   gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null \
     || { echo "failed: could not set APPROVER_APP_PRIVATE_KEY in $env; $left. Rerun this script with the same arguments." >&2; exit 1; }
+  gh variable set APPROVER_KEY_FINGERPRINT --repo "$REPO" --env "$env" --body "$fingerprint" >/dev/null \
+    || { echo "failed: could not record the key fingerprint in $env; $env holds the new key, unproven. Rerun this script with the same arguments." >&2; exit 1; }
   echo "written: $env"
 done
 
 for env in "${APPROVER_ENVS[@]}"; do
   assert_env_ready "$env" || exit 1
 done
-echo "after: both environments hold the new key and allow only $APPROVER_BRANCH"
+# The check reads each environment's fingerprint back. Only a match on both is reported as the same key; anything else
+# is reported as not shown, and the run fails (#1605).
+for env in "${APPROVER_ENVS[@]}"; do
+  shown="$(gh variable list --repo "$REPO" --env "$env" --json name,value \
+    --jq '.[] | select(.name == "APPROVER_KEY_FINGERPRINT") | .value' 2>/dev/null)" || shown=""
+  if [ "$shown" != "$fingerprint" ]; then
+    echo "failed: could not show that $env holds this key (fingerprint $fingerprint); the environments may hold different keys. Rerun this script with the same key." >&2
+    exit 1
+  fi
+done
+echo "after: both environments hold the new key (fingerprint $fingerprint, shown in each) and allow only $APPROVER_BRANCH; both environments hold the same key"
 echo
 echo "Still to do, by hand, in this order:"
 echo "  1. Let the approval jobs that started before this rotation finish, or cancel and rerun them now:"
