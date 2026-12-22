@@ -4,6 +4,7 @@ import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 
 /**
  * Merges pulled rows into the local database (ADR 0020).
@@ -83,9 +84,11 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         chunks.forEachIndexed { index, mediaIds ->
             database.transaction {
                 if (mediaIds.isNotEmpty()) {
-                    // An un-tick wins over a play that outlived it; then near-simultaneous
-                    // duplicates collapse; then a tick with no play gets one.
+                    // An un-tick wins over a play that outlived it; then a stand-in gives way
+                    // to the viewing it stood in for; then near-simultaneous duplicates
+                    // collapse; then a tick with no play gets a stand-in.
                     database.episodePlayQueries.tombstonePlaysForUnseen(mediaIds)
+                    database.episodePlayQueries.tombstoneStandInPlays(updatedAtEpochMs = clock.nowEpochMs(), mediaIds = mediaIds)
                     mergeDuplicatePlays(mediaIds)
                     database.episodePlayQueries.insertMissingPlaysForSeen(mediaIds)
                     database.collectionEntryQueries.raiseAiredToSeen(mediaIds)
@@ -109,19 +112,11 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * this table — `minSdk 24` ships SQLite 3.9, and window functions need
      * 3.25. So it reads the candidates and decides in Kotlin instead.
      *
-     * For each episode among [mediaIds]'s live plays, sorted by
-     * `watchedAtEpochMs` (ties broken by `id`, the same tiebreak
-     * `rewatchCountsByMedia` uses), a play starts a new anchor unless it
-     * lands within [MERGE_WINDOW_MS] of the *current* anchor — not the
-     * previous play — so the window does not chain past 5 minutes one
-     * duplicate at a time. A genuine rewatch days later starts its own anchor
-     * and is left alone; only the anchor of each cluster survives. A play
-     * marked `rewatch` always starts its own anchor, however close it is to
-     * the one before: the person said it was another viewing (#1680).
-     *
-     * The earliest unmarked play is never merged away either. A marked play
-     * repeats an earlier viewing, so one that sorts first was dated by a slow
-     * clock, and the first unmarked play after it is the viewing it repeats.
+     * Each episode's live plays are walked in `watchedAtEpochMs` order (ties
+     * broken by `id`, the same tiebreak `rewatchCountsByMedia` uses), and each
+     * is compared with the plays already *kept* within [MERGE_WINDOW_MS]
+     * before it. Kept ones only, so the window does not chain past 5 minutes
+     * one duplicate at a time. See [repeatsOneOf] for what is a duplicate.
      *
      * Both devices sort the same live rows the same way, so they tombstone
      * the same duplicates independently. Convergence comes from that
@@ -133,16 +128,36 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         val now = clock.nowEpochMs()
         live.groupBy { it.episodeId }.values.forEach { plays ->
             val sorted = plays.sortedWith(compareBy({ it.watchedAtEpochMs }, { it.id }))
-            var anchorTime = sorted.first().watchedAtEpochMs
-            var unmarkedKept = !sorted.first().rewatch
-            sorted.drop(1).forEach { play ->
-                if (!play.rewatch && unmarkedKept && play.watchedAtEpochMs - anchorTime <= MERGE_WINDOW_MS) {
+            val kept = mutableListOf<EpisodePlayRow>()
+            sorted.forEach { play ->
+                if (play.repeatsOneOf(kept)) {
                     database.episodePlayQueries.tombstoneDuplicatePlay(id = play.id, updatedAtEpochMs = now)
                 } else {
-                    anchorTime = play.watchedAtEpochMs
-                    unmarkedKept = unmarkedKept || !play.rewatch
+                    kept += play
                 }
             }
+        }
+    }
+
+    /**
+     * Whether this play is the same viewing as one of [kept], the earlier plays that stay.
+     *
+     * A play marked `rewatch` never is, however close: the person said it was
+     * another viewing (#1680). An unmarked one is, when an unmarked one is
+     * near. Near a marked one only, it is another device's tick of that
+     * rewatch, or the viewing the rewatch repeats, dated later because the
+     * rewatch came from a slow clock. Two things say it is the second, and
+     * keep it: nothing unmarked comes before it, or the rewatch carries the
+     * later stamp (#1801). A rewatch is stamped after every viewing its device
+     * held, so it was recorded with this one in view.
+     */
+    private fun EpisodePlayRow.repeatsOneOf(kept: List<EpisodePlayRow>): Boolean {
+        val near = kept.filter { watchedAtEpochMs - it.watchedAtEpochMs <= MERGE_WINDOW_MS }
+        return when {
+            rewatch || near.isEmpty() -> false
+            near.any { !it.rewatch } -> true
+            kept.none { !it.rewatch } -> false
+            else -> near.none { it.updatedAtEpochMs >= updatedAtEpochMs }
         }
     }
 

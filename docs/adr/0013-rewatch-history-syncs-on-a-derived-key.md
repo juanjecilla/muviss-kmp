@@ -225,9 +225,21 @@ devices ticking the same episode still end with one viewing.
 
 That exception is for a slow clock. A rewatch logged on a device three minutes
 behind can be dated before the tick it repeats and sort first, and the merge would
-then delete the original. The earliest unmarked play is therefore always kept. The
-cost: if the original was removed by hand and only the rewatch is left, another
-device's unsent tick just after it stays as a second viewing.
+then delete the original. The earliest unmarked play is therefore always kept.
+
+**That was not enough (#1801).** An older unmarked play, for example one a third
+device had not sent, takes that protection. The rows are then an old play, the
+rewatch, and an unmarked play just after it, which is also what another device's tick
+of the same rewatch looks like. The stamps tell them apart: a rewatch is stamped after
+every viewing its device held (see the #1681 amendment for the shared stamp), so an
+unmarked play with an earlier or equal stamp than the rewatch was already there and is
+kept, unless an unmarked play within five minutes before it is the same viewing.
+
+The cost of the first rule: if the original was removed by hand and only the rewatch
+is left, another device's unsent tick just after it stays as a second viewing.
+The cost of the second: a rewatch can be given a later stamp than it was recorded with
+(#1800), and another device's unsent tick just after it then stays too. Both err
+towards an extra viewing, never a lost one.
 
 - **The mark is only ever set.** A device that pulls a tick before its plays
   rebuilds the viewing from the tick, with the same id and the same stamp and no
@@ -245,3 +257,27 @@ third device meets both plays in one pull and cannot tell them apart, and an
 interrupted pull loses the evidence on the others. Also rejected: **a device id on
 the row**, which would answer the question exactly but puts a device identifier on
 the server to settle something the person already said.
+
+## Amendment (2026-12-22, #1681): a stand-in gives way to the real viewing
+
+Ticks are pushed before viewings, so a push that stops in between leaves another
+device with a tick and no viewing. `insertMissingPlaysForSeen` writes one dated at
+the tick's stamp. While that stamp was also the moment watched, the real viewing had
+the same id and the two were one row. It is not when the tick is stamped just after
+the row it edits (ADR 0020), or when the viewing is dated earlier. The real viewing
+then arrived as a second one, beyond the five-minute merge.
+
+A viewing and its tick are now written with one stamp. A live viewing dated at
+another live viewing's stamp, and later than it, is therefore that one's stand-in,
+and `tombstoneStandInPlays` removes it before the near-duplicate merge. A real
+rewatch does not match, because each write to an episode takes a later stamp than
+the one before.
+
+**Not covered.** An edit that moves the tick without writing a viewing (removing the
+latest of several, or ticking an episode already seen) leaves no viewing with the
+tick's stamp. If none of that episode's viewings had been sent and the push stops
+there, the stand-in stays. The same goes for a device more than a minute fast, whose
+two stamps the server clamps at different moments.
+
+**Rejected: pushing viewings before ticks.** A device still holding the un-tick would
+tombstone the viewing on arrival.

@@ -1,10 +1,13 @@
 package com.codingpit.muviss.feature.collection.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.laterStamp
+import com.codingpit.muviss.core.common.stampAfter
 import com.codingpit.muviss.core.database.MediaListQueries
 import com.codingpit.muviss.feature.collection.domain.ListsRepository
 import com.codingpit.muviss.feature.collection.domain.MediaList
@@ -64,12 +67,12 @@ class SqlDelightListsRepository(
 
     /** Cascades into [MediaListQueries.softDeleteEntriesForList] inside one transaction — see [ListsRepository.deleteList]'s KDoc. */
     override suspend fun deleteList(listId: String): Long = withContext(dispatchers.io) {
-        val now = clock.nowEpochMs()
-        queries.transaction {
-            queries.softDeleteEntriesForList(now = now, listId = listId)
-            queries.softDeleteList(now = now, id = listId)
+        queries.transactionWithResult {
+            val stamp = clock.stampAfter(queries.latestStampOfList(listId).awaitAsOne().latest)
+            queries.softDeleteEntriesForList(now = stamp, listId = listId)
+            queries.softDeleteList(now = stamp, id = listId)
+            stamp
         }
-        now
     }
 
     override suspend fun restoreList(listId: String, deletedAtEpochMs: Long) = withContext(dispatchers.io) {
@@ -89,7 +92,7 @@ class SqlDelightListsRepository(
             listId = listId,
             mediaId = id,
             addedAtEpochMs = existing?.addedAtEpochMs ?: now,
-            updatedAtEpochMs = now,
+            updatedAtEpochMs = laterStamp(now, existing?.updatedAtEpochMs),
             isDirty = true,
             deleted = false,
         )

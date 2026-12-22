@@ -31,6 +31,20 @@ class SystemClock : AppClock {
     override fun utcOffsetMsAt(epochMs: Long): Long = TimeZone.currentSystemDefault().offsetAt(Instant.fromEpochMilliseconds(epochMs)).totalSeconds * 1_000L
 }
 
+/**
+ * The last-write-wins stamp for an edit to a row last stamped [heldEpochMs], or null for a new row (#1681, ADR 0020).
+ *
+ * Now, unless the row already carries a later stamp, which another device's faster clock can have written: then just
+ * after it. An edit made on top of a version is newer than that version whatever this clock says, and the sync server
+ * drops a write older than the row it holds without reporting it.
+ *
+ * Only for that stamp. When something happened (a viewing, an add date) stays [AppClock.nowEpochMs].
+ */
+fun AppClock.stampAfter(heldEpochMs: Long?): Long = laterStamp(nowEpochMs(), heldEpochMs)
+
+/** [stampAfter], for a caller that read the clock once for several rows. */
+fun laterStamp(nowEpochMs: Long, heldEpochMs: Long?): Long = if (heldEpochMs == null) nowEpochMs else maxOf(nowEpochMs, heldEpochMs + 1)
+
 private const val MILLIS_PER_DAY = 86_400_000L
 
 /**

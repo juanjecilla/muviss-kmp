@@ -96,4 +96,20 @@ class SqlDelightTasteProfileRepositoryTest {
 
         assertEquals(1L, database.syncStateQueries.countDirtyRows().awaitAsOne())
     }
+
+    /** #1681: the clock went back, as it does for a row pulled from a device whose clock is ahead. */
+    @Test
+    fun every_edit_is_stamped_after_the_row_it_edits() = runTest {
+        val database = inMemoryDatabase()
+        val clock = FakeClock(7_000L)
+        val repository = SqlDelightTasteProfileRepository(database.tasteProfileQueries, dispatchers, clock)
+        suspend fun stamp() = database.tasteProfileQueries.selectById("SERVICE:8").awaitAsOne().updatedAtEpochMs
+        repository.setLiked(netflix, liked = true)
+        clock.epochMs = 5_000L
+
+        repository.setLiked(netflix, liked = false)
+        assertEquals(7_001L, stamp())
+        repository.setLiked(netflix, liked = true)
+        assertEquals(7_002L, stamp())
+    }
 }

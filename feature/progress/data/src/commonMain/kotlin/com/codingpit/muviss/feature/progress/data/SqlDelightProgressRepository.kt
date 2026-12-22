@@ -8,6 +8,7 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOne
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.laterStamp
 import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.widget.OpenTransaction
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
@@ -109,9 +110,7 @@ class SqlDelightProgressRepository(
     override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
-            // With no viewing yet this is a first watch, and another device's tick of it may still be the same one (#1680).
-            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now, rewatch = playCountOf(episodeId) > 0L)
-            upsertSeen(episodeId, seen = true, now = now)
+            recordViewing(episodeId, watchedAtEpochMs = now, now = now, rewatch = playCountOf(episodeId) > 0L)
             raiseSnapshots(listOf(episodeId), aired)
         }
     }
@@ -122,8 +121,7 @@ class SqlDelightProgressRepository(
         queries.transaction {
             episodeIds.forEach { episodeId ->
                 if (playCountOf(episodeId) == 0L) {
-                    insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
-                    upsertSeen(episodeId, seen = true, now = now)
+                    recordViewing(episodeId, watchedAtEpochMs = now, now = now)
                     written += episodeId
                 }
             }
@@ -153,8 +151,7 @@ class SqlDelightProgressRepository(
         val now = clock.nowEpochMs()
         queries.transaction {
             episodeIds.forEach { episodeId ->
-                if (playCountOf(episodeId) == 0L) insertPlay(episodeId, watchedAtEpochMs, updatedAtEpochMs = now)
-                upsertSeen(episodeId, seen = true, now = now)
+                recordFirstPlayIfUnseen(episodeId, now, watchedAtEpochMs)
             }
             raiseSnapshots(episodeIds, aired)
         }
@@ -208,9 +205,8 @@ class SqlDelightProgressRepository(
      * Re-asserting "seen" is not "watched again", so this is a no-op once the
      * episode has any history — the distinct action is [recordPlay].
      */
-    private suspend fun recordFirstPlayIfUnseen(episodeId: EpisodeId, now: Long) {
-        if (playCountOf(episodeId) == 0L) insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
-        upsertSeen(episodeId, seen = true, now = now)
+    private suspend fun recordFirstPlayIfUnseen(episodeId: EpisodeId, now: Long, watchedAtEpochMs: Long = now) {
+        if (playCountOf(episodeId) == 0L) recordViewing(episodeId, watchedAtEpochMs, now) else upsertSeen(episodeId, seen = true, now = now)
     }
 
     /**
@@ -240,27 +236,43 @@ class SqlDelightProgressRepository(
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
 
-    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long, rewatch: Boolean = false) {
+    /**
+     * Writes a viewing and its tick with one stamp, later than both rows it may replace: the tick, and a removed
+     * viewing with the same id being recorded again. Sync recognises the viewing a tick belongs to by that shared
+     * stamp when the two arrive apart (`tombstoneStandInPlays`).
+     *
+     * A [rewatch] is also stamped after every viewing this device holds: when its clock is slow, that is how the merge
+     * after a pull knows a viewing dated later is the one it repeats (#1801).
+     */
+    private suspend fun recordViewing(episodeId: EpisodeId, watchedAtEpochMs: Long, now: Long, rewatch: Boolean = false) {
+        val id = EpisodePlay.idOf(episodeId, watchedAtEpochMs)
+        val replaced = laterStamp(laterStamp(now, tickStampOf(episodeId)), playQueries.selectById(id).awaitAsOneOrNull()?.updatedAtEpochMs)
+        val stamp = if (rewatch) laterStamp(replaced, playQueries.selectForEpisode(episodeId.toString()).awaitAsList().maxOfOrNull { it.updatedAtEpochMs }) else replaced
         playQueries.upsert(
-            id = EpisodePlay.idOf(episodeId, watchedAtEpochMs),
+            id = id,
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
             watchedAtEpochMs = watchedAtEpochMs,
-            updatedAtEpochMs = updatedAtEpochMs,
+            updatedAtEpochMs = stamp,
             isDirty = true,
             deleted = false,
             rewatch = rewatch,
         )
+        writeSeen(episodeId, seen = true, stamp = stamp)
     }
 
-    private suspend fun upsertSeen(episodeId: EpisodeId, seen: Boolean, now: Long) {
+    private suspend fun upsertSeen(episodeId: EpisodeId, seen: Boolean, now: Long) = writeSeen(episodeId, seen, stamp = laterStamp(now, tickStampOf(episodeId)))
+
+    private suspend fun tickStampOf(episodeId: EpisodeId): Long? = queries.selectByEpisodeId(episodeId.toString()).awaitAsOneOrNull()?.updatedAtEpochMs
+
+    private suspend fun writeSeen(episodeId: EpisodeId, seen: Boolean, stamp: Long) {
         queries.upsert(
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
             seasonNumber = episodeId.seasonNumber.toLong(),
             episodeNumber = episodeId.episodeNumber.toLong(),
             seen = seen,
-            updatedAtEpochMs = now,
+            updatedAtEpochMs = stamp,
             isDirty = true,
         )
     }

@@ -8,6 +8,7 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.epochMsAtStartOfDay
+import com.codingpit.muviss.core.common.laterStamp
 import com.codingpit.muviss.core.common.localEpochDayOf
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.common.widget.AppWidgets
@@ -134,7 +135,7 @@ class SqlDelightCollectionRepository(
             // (`restore`) keeps the original stamp, which is the path that is meant to.
             addedAtEpochMs = now,
             // A genuine user action — a new title, or a removed one added back — so it is stamped and synced.
-            updatedAtEpochMs = now,
+            updatedAtEpochMs = laterStamp(now, existing?.updatedAtEpochMs),
             isDirty = true,
             deleted = false,
             notificationsMuted = existing?.notificationsMuted ?: false,

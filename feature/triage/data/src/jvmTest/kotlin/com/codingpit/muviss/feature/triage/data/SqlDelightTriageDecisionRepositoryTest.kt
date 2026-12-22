@@ -163,4 +163,19 @@ class SqlDelightTriageDecisionRepositoryTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    /** #1681: the clock went back, as it does for a row pulled from a device whose clock is ahead. */
+    @Test
+    fun `every edit is stamped after the row it edits`() = runTest {
+        fun stamp() = database.triageDecisionQueries.selectById(matrix.toString()).executeAsOne().updatedAtEpochMs
+        repository.record(decision(matrix, TriageVerdict.SKIP, resolved = false))
+        clock.advanceBy(-1_000)
+
+        repository.markResolved(matrix, resolved = true)
+        assertEquals(NOW_EPOCH_MS + 1, stamp())
+        repository.restore(matrix)
+        assertEquals(NOW_EPOCH_MS + 2, stamp())
+        repository.record(decision(matrix, TriageVerdict.LATER))
+        assertEquals(NOW_EPOCH_MS + 3, stamp())
+    }
 }

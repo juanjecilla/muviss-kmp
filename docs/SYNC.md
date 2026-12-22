@@ -466,6 +466,13 @@ a column. A chunk is marked clean only if the row is unchanged since it was
 read (`clearDirty ... AND updatedAtEpochMs = :pushedAt`), so an edit made while
 the request was on the wire is sent next time.
 
+**Stamps.** A local edit is stamped `max(now, the row's stamp + 1)`, so an edit made
+after seeing another device's is the later one even on a slow clock (#1681). A new
+query that edits a synced row must do the same (`MAX(:now, updatedAtEpochMs + 1)`, or
+`AppClock.stampAfter` before a shared `upsert`): the server discards an older write
+with a `2xx`, so nothing reports the loss. A viewing and its tick share one stamp, which is
+how a stand-in viewing is recognised when a push stops between the two (ADR 0013).
+
 **Pull.** Per table, `order=server_seq.asc&limit=500&server_seq=gt.<cursor>`,
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
 so a short page does not mean finished. Each page is applied in one
@@ -481,7 +488,9 @@ duplicate plays of one episode from different devices (within 5 minutes) are
 merged down to the earliest, so a race between two unsynced ticks does not
 read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment), except a
 play recorded with "watched again", which always stays, and the earliest play
-without that mark, which a rewatch from a slow clock can precede (#1680); and
+without that mark, which a rewatch from a slow clock can precede (#1680), and
+one a rewatch dated before it was recorded on top of, known by the rewatch's
+later stamp (#1801); and
 `airedEpisodes` is raised to the number ticked. Only then do the six cursors
 move, in one transaction. A pull that fails anywhere moves none of them.
 
