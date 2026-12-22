@@ -97,6 +97,120 @@ class SentryJsInitTest {
             eventSentFor("""{"breadcrumbs":[{"message":"token=x"}]}"""),
         )
     }
+
+    @Test
+    fun primitives_and_null_are_kept() {
+        assertEquals("""{"n":1,"b":true,"z":null}""", scrubbedCopyOf("""({n: 1, b: true, z: null, u: undefined})"""))
+    }
+
+    @Test
+    fun strings_in_arrays_are_scrubbed() {
+        assertEquals("""["token=[redacted]"]""", scrubbedCopyOf("""["token=x"]"""))
+    }
+
+    @Test
+    fun symbol_values_are_scrubbed_as_text() {
+        assertEquals("""{"s":"Symbol(token=[redacted])"}""", scrubbedCopyOf("""({s: Symbol("token=x")})"""))
+    }
+
+    @Test
+    fun symbol_keys_are_dropped() {
+        assertEquals("""{"s":"a"}""", scrubbedCopyOf("""({[Symbol("token=x")]: 1, s: "a"})"""))
+    }
+
+    @Test
+    fun class_instance_fields_are_scrubbed() {
+        assertEquals("""{"value":"token=[redacted]"}""", scrubbedCopyOf("""new (function Holder() { this.value = "token=x"; })()"""))
+    }
+
+    @Test
+    fun error_name_message_and_stack_are_scrubbed() {
+        assertEquals("""{"name":"Error","message":"token=[redacted]","stack":"token=[redacted]"}""", scrubbedCopyOf("""(function () { var e = new Error("token=x"); e.stack = "token=x"; return e; })()"""))
+    }
+
+    @Test
+    fun map_and_set_entries_are_scrubbed() {
+        assertEquals("""[[["k","token=[redacted]"]],["token=[redacted]"]]""", scrubbedCopyOf("""[new Map([["k", "token=x"]]), new Set(["token=x"])]"""))
+    }
+
+    @Test
+    fun regexp_fields_are_not_sent() {
+        assertEquals(""""/abc/g"""", scrubbedCopyOf("""Object.assign(/abc/g, {t: "token=x"})"""))
+    }
+
+    @Test
+    fun regexp_source_is_scrubbed() {
+        assertEquals(""""/token=[redacted]"""", scrubbedCopyOf("""new RegExp("token=x")"""))
+    }
+
+    @Test
+    fun date_is_kept_for_sentry_to_serialize() {
+        assertEquals(""""1970-01-01T00:00:00.000Z"""", scrubbedCopyOf("""new Date(0)"""))
+    }
+
+    @Test
+    fun function_is_named_and_its_fields_are_not_sent() {
+        assertEquals(""""[Function f]"""", scrubbedCopyOf("""Object.assign(function f() {}, {t: "token=x"})"""))
+    }
+
+    @Test
+    fun throwing_getter_is_marked_and_the_rest_is_scrubbed() {
+        assertEquals("""{"g":"[Unreadable]","s":"token=[redacted]"}""", scrubbedCopyOf("""({get g() { throw new Error("boom"); }, s: "token=x"})"""))
+    }
+
+    @Test
+    fun getter_returning_a_secret_is_scrubbed() {
+        assertEquals("""{"g":"token=[redacted]"}""", scrubbedCopyOf("""({get g() { return "token=x"; }})"""))
+    }
+
+    @Test
+    fun own_proto_key_is_kept_as_data() {
+        assertEquals("""{"__proto__":{"t":"token=[redacted]"}}""", scrubbedCopyOf("""JSON.parse('{"__proto__":{"t":"token=x"}}')"""))
+    }
+
+    @Test
+    fun null_prototype_objects_are_scrubbed() {
+        assertEquals("""{"s":"token=[redacted]"}""", scrubbedCopyOf("""Object.assign(Object.create(null), {s: "token=x"})"""))
+    }
+
+    @Test
+    fun frozen_objects_are_scrubbed() {
+        assertEquals("""{"s":"token=[redacted]"}""", scrubbedCopyOf("""Object.freeze({s: "token=x"})"""))
+    }
+
+    @Test
+    fun typed_arrays_and_promises_carry_no_text() {
+        assertEquals("""[{"0":1,"1":2},{}]""", scrubbedCopyOf("""[new Uint8Array([1, 2]), new Promise(function () {})]"""))
+    }
+
+    @Test
+    fun cycle_becomes_a_marker() {
+        assertEquals("""{"s":"token=[redacted]","self":"[Circular]"}""", scrubbedCopyOf("""(function () { var o = {s: "token=x"}; o.self = o; return o; })()"""))
+    }
+
+    @Test
+    fun shared_reference_is_copied_at_each_site() {
+        assertEquals("""{"left":{"s":"token=[redacted]"},"right":{"s":"token=[redacted]"}}""", scrubbedCopyOf("""(function () { var c = {s: "token=x"}; return {left: c, right: c}; })()"""))
+    }
+
+    @Test
+    fun deep_chain_is_truncated_without_sending_the_secret() {
+        val copy = scrubbedCopyOf("""(function () { var o = {s: 'token=x'}; for (var i = 0; i < 60; i++) o = {c: o}; return o; })()""")
+        assertTrue(copy.contains("[Truncated]"))
+        assertFalse(copy.contains("token=x"))
+    }
+
+    @Test
+    fun wide_array_is_truncated_at_the_node_budget() {
+        val copy = scrubbedCopyOf("""Array.from({length: 10005}, function (_, i) { return {i: i}; })""")
+        assertTrue(copy.contains("[Truncated]"))
+        assertFalse(copy.contains("token=x"))
+    }
+
+    @Test
+    fun shared_graph_of_21_levels_stays_linear() {
+        assertFalse(rawTokenSurvives("""(function () { var c = {s: 'token=x'}; for (var i = 0; i < 21; i++) c = {left: c, right: c}; return c; })()"""))
+    }
 }
 
 private fun installFakeSentry(): Unit = js(
@@ -154,5 +268,31 @@ private fun scrubbedErrorMessage(): String = js(
         var e = new Error("token=x");
         var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [e] } });
         return r.data.arguments[0].message;
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun scrubbedCopyOf(expr: String): String = js(
+    """(function () {
+        var arg = (0, eval)(expr);
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [arg] } });
+        return String(JSON.stringify(r.data.arguments[0]));
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun rawTokenSurvives(expr: String): Boolean = js(
+    """(function () {
+        var arg = (0, eval)(expr);
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [arg] } });
+        var seen = new Set();
+        var raw = false;
+        (function walk(o) {
+            if (typeof o === "string") { if (o.indexOf("token=x") >= 0) raw = true; return; }
+            if (!o || typeof o !== "object" || seen.has(o)) return;
+            seen.add(o);
+            Object.keys(o).forEach(function (k) { walk(o[k]); });
+        })(r.data.arguments[0]);
+        return raw;
     })()""",
 )

@@ -87,26 +87,65 @@ private fun sentryInit(
 ): Unit = js(
     """(function () {
         function scrubText(v) { return (typeof v === "string") ? scrub(v) : v; }
-        // Returns a scrubbed copy and never writes into `v`: breadcrumb data holds the
-        // caller's own console arguments, including class instances, which are copied
-        // into plain objects. `ancestors` breaks cycles ("[Circular]").
-        function scrubCopy(v, skippedKey, ancestors) {
+        // Returns a scrubbed copy and never writes into the caller's objects: breadcrumb
+        // data holds their own console arguments. Each kind of value has a branch here:
+        // primitives, strings, symbols (scrubbed as text), functions and RegExp (named,
+        // scrubbed), Date (kept, Sentry serializes it by toJSON), Map and Set (entries),
+        // arrays, plain and class objects (own enumerable fields), Error (name, message,
+        // stack). A shared reference is copied once (`done`); a cycle becomes
+        // "[Circular]"; past MAX_DEPTH or MAX_NODES a branch becomes "[Truncated]";
+        // a throwing getter or proxy becomes "[Unreadable]".
+        var MAX_DEPTH = 50;
+        var MAX_NODES = 10000;
+        function read(o, k) { try { return o[k]; } catch (e) { return "[Unreadable]"; } }
+        function setOwn(o, k, v) {
+            Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+        }
+        function scrubCopy(v, skippedKey) {
+            return copyValue(v, skippedKey, { done: new Map(), ancestors: [], nodes: 0 });
+        }
+        function copyValue(v, skippedKey, ctx) {
             if (typeof v === "string") return scrubText(v);
+            if (typeof v === "symbol") return scrubText(String(v));
+            if (typeof v === "function") return "[Function " + scrubText(String(v.name || "anonymous")) + "]";
             if (!v || typeof v !== "object") return v;
-            if (ancestors.indexOf(v) >= 0) return "[Circular]";
-            if (v instanceof Date || v instanceof RegExp) return v;
-            ancestors.push(v);
+            if (v instanceof Date) return v;
+            if (v instanceof RegExp) return scrubText(String(v));
+            if (ctx.done.has(v)) return ctx.done.get(v);
+            if (ctx.ancestors.indexOf(v) >= 0) return "[Circular]";
+            if (ctx.ancestors.length >= MAX_DEPTH || ctx.nodes >= MAX_NODES) return "[Truncated]";
+            ctx.nodes++;
+            ctx.ancestors.push(v);
+            var out;
+            try { out = copyObject(v, skippedKey, ctx); }
+            catch (e) { out = "[Unreadable]"; }
+            finally { ctx.ancestors.pop(); }
+            ctx.done.set(v, out);
+            return out;
+        }
+        function copyObject(v, skippedKey, ctx) {
+            if (v instanceof Map) {
+                var entries = [];
+                v.forEach(function (val, key) {
+                    entries.push([copyValue(key, undefined, ctx), copyValue(val, undefined, ctx)]);
+                });
+                return entries;
+            }
+            if (v instanceof Set) {
+                var items = [];
+                v.forEach(function (val) { items.push(copyValue(val, undefined, ctx)); });
+                return items;
+            }
             var out = Array.isArray(v) ? [] : {};
-            // An Error keeps its message and stack outside Object.keys, so copy them explicitly.
             if (v instanceof Error) {
-                out.name = scrubText(v.name);
-                out.message = scrubText(v.message);
-                out.stack = scrubText(v.stack);
+                setOwn(out, "name", scrubText(read(v, "name")));
+                setOwn(out, "message", scrubText(read(v, "message")));
+                setOwn(out, "stack", scrubText(read(v, "stack")));
             }
             Object.keys(v).forEach(function (k) {
-                out[k] = (k === skippedKey) ? v[k] : scrubCopy(v[k], undefined, ancestors);
+                var value = read(v, k);
+                setOwn(out, k, (k === skippedKey) ? value : copyValue(value, undefined, ctx));
             });
-            ancestors.pop();
             return out;
         }
         function isNetworkCrumb(b) { return isNetwork(b.type || "", b.category || ""); }
@@ -122,13 +161,13 @@ private fun sentryInit(
                 // Retained breadcrumbs were scrubbed in beforeBreadcrumb; scrub again as a backstop.
                 event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); }).map(function (b) {
                     if (b.message) b.message = scrubText(b.message);
-                    if (b.data) b.data = scrubCopy(b.data, undefined, []);
+                    if (b.data) b.data = scrubCopy(b.data);
                     return b;
                 });
             }
-            if (event.tags) event.tags = scrubCopy(event.tags, undefined, []);
-            if (event.contexts) event.contexts = scrubCopy(event.contexts, "trace", []);
-            if (event.extra) event.extra = scrubCopy(event.extra, undefined, []);
+            if (event.tags) event.tags = scrubCopy(event.tags);
+            if (event.contexts) event.contexts = scrubCopy(event.contexts, "trace");
+            if (event.extra) event.extra = scrubCopy(event.extra);
             return event;
         }
         window.Sentry.init({
@@ -148,7 +187,7 @@ private fun sentryInit(
             beforeBreadcrumb: function (breadcrumb) {
                 if (isNetworkCrumb(breadcrumb)) return null;
                 if (breadcrumb.message) breadcrumb.message = scrubText(breadcrumb.message);
-                if (breadcrumb.data) breadcrumb.data = scrubCopy(breadcrumb.data, undefined, []);
+                if (breadcrumb.data) breadcrumb.data = scrubCopy(breadcrumb.data);
                 return breadcrumb;
             },
         });
