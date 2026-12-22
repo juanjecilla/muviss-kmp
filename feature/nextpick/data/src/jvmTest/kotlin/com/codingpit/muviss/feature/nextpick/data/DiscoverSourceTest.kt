@@ -124,6 +124,14 @@ class DiscoverSourceTest {
     }
 
     @Test
+    fun `a_saved_amazon_9_sends_its_spanish_id_119_to_discover_in_spain`() = runTest {
+        // discoverWith's region is ES, where Amazon is 119 (#1297).
+        val catalogue = discoverWith(services = listOf(9))
+
+        assertEquals(setOf(9, 119), catalogue.filters.getValue(MediaType.MOVIE).watchProviderIds)
+    }
+
+    @Test
     fun `only my services sends the services and the region to discover`() = runTest {
         val catalogue = discoverWith(services = listOf(8, 337))
 

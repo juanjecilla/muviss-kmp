@@ -13,6 +13,7 @@ import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.SettingsApi
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
@@ -81,6 +82,8 @@ data class OnboardingUiState(
     val likedTaste: Set<String> = emptySet(),
     /** [TasteItem.id]s whose write is still in flight; their chips are disabled until it lands, so a second tap cannot race it. */
     val tastePending: Set<String> = emptySet(),
+    /** The services the Taste page offers: the device region's list (#1298), fixed at construction. */
+    val services: List<TasteItem> = emptyList(),
 ) {
     val page: OnboardingPage? get() = pages.getOrNull(index)
     val isFirst: Boolean get() = index == 0
@@ -104,7 +107,7 @@ class OnboardingViewModel(
     private val canBackUp: Boolean = platformCanBackUp,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(OnboardingUiState())
+    private val _state = MutableStateFlow(OnboardingUiState(services = TasteChoices.servicesFor(settings.deviceServiceRegion())))
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
 
     /**

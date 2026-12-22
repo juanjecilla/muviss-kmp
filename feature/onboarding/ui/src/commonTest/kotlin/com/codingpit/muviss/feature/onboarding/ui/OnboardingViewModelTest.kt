@@ -64,6 +64,17 @@ class OnboardingViewModelTest {
     }
 
     @Test
+    fun the_taste_page_offers_the_services_of_the_device_region_not_the_US_list() {
+        settings.serviceRegion = "ES"
+        val ids = viewModel().state.value.services.map { it.value }
+
+        assertEquals(TasteChoices.servicesFor("ES").map { it.value }, ids)
+        // Amazon is 119 in Spain and 9 is not listed there (#1298).
+        assertTrue("119" in ids)
+        assertFalse("9" in ids)
+    }
+
+    @Test
     fun the_taste_page_shows_what_is_already_liked_and_writes_each_tap_straight_away() = runTest {
         val vm = viewModel()
         val movies = TasteChoices.formats.first()
