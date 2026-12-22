@@ -9,8 +9,10 @@
 -- `triage_snooze`'s: a hard delete leaves no timestamp for last-write-wins to compare, so a device holding an older
 -- live row would push it back and re-mute a genre another device unmuted.
 --
--- Both are single-owner tables with the flat "own rows only" policy, the LWW trigger that stamps and clamps (ADR
--- 0020) and a `(user_id, server_seq)` paging index. The sync-entitlement gate (PR #283) is a separate change.
+-- Both are single-owner tables with the LWW trigger that stamps and clamps (ADR 0020), a `(user_id, server_seq)`
+-- paging index and the paid-entitlement gate every synced table has (#799, ADR 0019,
+-- 20261126000100_sync_requires_entitlement.sql): the owner's row, and the `sync_until` claim, failing closed without
+-- it. The gate and the explicit privileges are made here, with the tables, so neither ever exists without them.
 create table if not exists public.muted_genre_choice (
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade primary key,
   defaults_at_choice text not null,
@@ -32,11 +34,21 @@ create table if not exists public.muted_genre (
 alter table public.muted_genre_choice enable row level security;
 alter table public.muted_genre enable row level security;
 
-create policy "own rows only" on public.muted_genre_choice
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own rows while entitled" on public.muted_genre_choice
+  for all to authenticated
+  using (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now())
+  with check (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now());
+revoke all on table public.muted_genre_choice from anon, authenticated, public;
+grant select, insert, update, delete on table public.muted_genre_choice to authenticated;
+grant all on table public.muted_genre_choice to service_role;
 
-create policy "own rows only" on public.muted_genre
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own rows while entitled" on public.muted_genre
+  for all to authenticated
+  using (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now())
+  with check (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now());
+revoke all on table public.muted_genre from anon, authenticated, public;
+grant select, insert, update, delete on table public.muted_genre to authenticated;
+grant all on table public.muted_genre to service_role;
 
 drop trigger if exists muted_genre_choice_lww on public.muted_genre_choice;
 create trigger muted_genre_choice_lww

@@ -8,9 +8,11 @@
 -- Every member is NOT NULL and always sent, so none has a default. Device switches (notifications, sync,
 -- crash reports, OS backup, the one-time introductions) are not here on purpose: they describe this device.
 --
--- Same last-write-wins stamping, clamping and `server_seq` as every other single-owner table (ADR 0020),
--- and the same flat "own rows only" policy as `triage_snooze`. The sync-entitlement gate (PR #283) is a
--- separate change and is not made here; see docs/SYNC.md.
+-- Same last-write-wins stamping, clamping and `server_seq` as every other single-owner table (ADR 0020), and
+-- the same paid-entitlement gate (#799, ADR 0019, 20261126000100_sync_requires_entitlement.sql): the owner's
+-- row, and the `sync_until` claim the token hook stamps. A token without the claim casts to null, which RLS
+-- treats as false. The gate is made here, with the table, so the table never exists without it. Privileges are
+-- explicit, because `auto_expose_new_tables = false` must not decide what the table grants.
 create table if not exists public.display_preferences (
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade primary key,
   theme text not null,
@@ -29,8 +31,13 @@ create table if not exists public.display_preferences (
 
 alter table public.display_preferences enable row level security;
 
-create policy "own rows only" on public.display_preferences
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own rows while entitled" on public.display_preferences
+  for all to authenticated
+  using (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now())
+  with check (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now());
+revoke all on table public.display_preferences from anon, authenticated, public;
+grant select, insert, update, delete on table public.display_preferences to authenticated;
+grant all on table public.display_preferences to service_role;
 
 drop trigger if exists display_preferences_lww on public.display_preferences;
 create trigger display_preferences_lww

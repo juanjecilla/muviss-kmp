@@ -2,7 +2,7 @@
 -- supabase/ change against the migrations from empty. One transaction, rolled back, as sync_rls.test.sql does.
 begin;
 
-select plan(13);
+select plan(20);
 
 select has_trigger('public', 'muted_genre', 'muted_genre_lww', 'muted_genre has the LWW / server_seq trigger');
 select has_trigger('public', 'muted_genre_choice', 'muted_genre_choice_lww', 'muted_genre_choice has it too');
@@ -73,12 +73,42 @@ select is(
   'an older write to a decision is discarded'
 );
 
+-- The paid gate (#799, ADR 0019): the same account with no `sync_until` claim, as a lapsed account's token has none.
+select policies_are('public', 'muted_genre', array['own rows while entitled'], 'the decisions have only the entitled policy');
+select policies_are('public', 'muted_genre_choice', array['own rows while entitled'], 'and so has the marker');
+select set_config('request.jwt.claims',
+  '{"sub":"00000000-0000-0000-0000-0000000000a3","role":"authenticated"}', true);
+set local role authenticated;
+select is((select count(*)::int from public.muted_genre), 0, 'a lapsed account reads no decisions, not even its own');
+select is((select count(*)::int from public.muted_genre_choice), 0, 'nor its marker');
+select throws_ok(
+  $$insert into public.muted_genre (media_type, genre_id, name, deleted, updated_at_epoch_ms)
+    values ('tv', 10763, 'News', false, 2000)$$,
+  '42501', null,
+  'a lapsed account cannot write a decision'
+);
+reset role;
+select set_config('request.jwt.claims',
+  '{"sub":"00000000-0000-0000-0000-0000000000b3","role":"authenticated"}', true);
+set local role authenticated;
+select throws_ok(
+  $$insert into public.muted_genre_choice (defaults_at_choice, updated_at_epoch_ms) values ('x', 1000)$$,
+  '42501', null,
+  'an unentitled account cannot write a marker of its own'
+);
+reset role;
+select is(
+  (select count(*)::int from public.muted_genre where user_id = '00000000-0000-0000-0000-0000000000a3'),
+  2,
+  'the lapsed account''s decisions are kept'
+);
+
 -- Anonymous: no read and no write.
 select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
-select is((select count(*)::int from public.muted_genre), 0, 'anon reads no decisions');
-select is((select count(*)::int from public.muted_genre_choice), 0, 'anon reads no marker');
+select throws_ok($$select count(*) from public.muted_genre$$, '42501', null, 'anon reads no decisions');
+select throws_ok($$select count(*) from public.muted_genre_choice$$, '42501', null, 'anon reads no marker');
 select throws_ok(
   $$insert into public.muted_genre_choice (user_id, defaults_at_choice, updated_at_epoch_ms)
     values ('00000000-0000-0000-0000-0000000000b3', 'x', 1000)$$,

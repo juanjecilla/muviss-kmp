@@ -447,14 +447,16 @@ Notes:
   group of `appSettings` as **one row per account**, primary key `user_id`:
   the ten members, one `updated_at_epoch_ms` stamp for the group, and no
   `deleted` column, since the group is never removed. Device switches are not in
-  it. Migration `20261201000000_display_preferences_sync.sql`; pgTAP in
+  it. Migration `20261201000000_display_preferences_sync.sql`, which also makes
+  the entitlement gate and the privileges (#799); pgTAP in
   `supabase/tests/database/display_preferences_rls.test.sql`.
 - `muted_genre_choice` and `muted_genre` (EPIC 51, ADR 0036, #644) are the Muted
   Genres marker and decisions. The marker is one row per account with no
   `deleted`: it is never removed, only written again. A decision is keyed by
   `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
   travel as a row, because a plain delete leaves no timestamp for the other device to
-  lose to. Migration `20261201000100_muted_genres_sync.sql`; pgTAP in
+  lose to. Migration `20261201000100_muted_genres_sync.sql`, gate and
+  privileges included (#799); pgTAP in
   `supabase/tests/database/muted_genres_rls.test.sql`. The marker keeps the **earliest**
   choice, not the latest (#813): `discard_later_choice()` (migration
   `20261203000000_muted_genre_choice_earliest.sql`, pgTAP in
@@ -753,15 +755,21 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   /functions/v1/delete-account` with that account's token; if another account
   has signed in by then, nothing is sent. On 200 the session is cleared
   **locally** if it is still that account's (no `/logout`: the user is gone), and then this
-  device's library is **erased**, whoever owns it (it can be another account's,
-  signed in over and not yet resolved; what that account uploaded stays on the
-  server for it), through `AccountLocalDataEraser` — the same
+  device's library is **erased** if it belongs to the account being deleted. If it
+  belongs to another account (signed in over and not yet resolved), nothing local
+  is erased and the library keeps its owner (`DeletedOtherAccountsLibraryKept`):
+  that account can still sync and its unsent edits are not lost (#1372). Only the
+  last failure is cleared, so a session-expired notice does not outlive the
+  deleted sign-in. The
+  erase goes through `AccountLocalDataEraser` — the same
   erase as Settings' "Delete all data" (`DeleteAllDataUseCase`, bound by
   `accountDeletionBridgeModule` in `:app:shared`, the same join as
   `TitleRefresher`; `:core:sync` cannot depend on settings). Erasing clears the
   library, the sync cursors and the `syncState` row, so the next sign-in is a
   first sync with nothing to ask about. The person must be told before this
-  runs: the confirmation copy is the calling UI's (none exists yet).
+  runs, and the confirmation must say whether the library on this device is
+  theirs (erased) or another account's (kept): the copy is the calling UI's
+  (none exists yet). Tracked for the UI in a follow-up issue.
   Before the request goes out, a library that never synced is adopted by the
   account that asked (owner recorded, every row marked for upload: what its
   first sync would do), so the library has an owner on disk whatever happens
@@ -776,7 +784,8 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   library keeps its owner: any other account that signs in next gets
   `AccountChanged` and chooses; it never adopts and uploads the leftover
   library unasked. The outcome is `AccountDeletionOutcome`: `Deleted`,
-  `DeletedLocalDataNotErased(reason)`, `NotSignedIn`, `AccountChanged` (another
+  `DeletedLocalDataNotErased(reason)`, `DeletedOtherAccountsLibraryKept`,
+  `NotSignedIn`, `AccountChanged` (another
   account signed in before the deletion could start; nothing was deleted, so
   ask again for the account now signed in) or `Failed(reason)`. None carries
   text to show.
