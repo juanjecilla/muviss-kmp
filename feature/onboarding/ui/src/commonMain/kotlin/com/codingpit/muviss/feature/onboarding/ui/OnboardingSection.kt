@@ -13,10 +13,17 @@ import org.koin.compose.viewmodel.koinViewModel
 fun NavGraphBuilder.onboardingSection(
     onFinished: (replay: Boolean) -> Unit,
     onOpenImport: () -> Unit,
+    onLeave: () -> Unit = {},
 ) {
     composable<OnboardingRoute> { entry ->
         val route = entry.toRoute<OnboardingRoute>()
         val viewModel = koinViewModel<OnboardingViewModel>()
-        OnboardingScreen(viewModel, onFinished = { onFinished(route.replay) }, onOpenImport = onOpenImport)
+        OnboardingScreen(
+            viewModel,
+            onFinished = { onFinished(route.replay) },
+            onOpenImport = onOpenImport,
+            replay = route.replay,
+            onLeave = onLeave,
+        )
     }
 }

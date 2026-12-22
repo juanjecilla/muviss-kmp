@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -131,6 +132,7 @@ fun EpisodeDetailScreen(
                     onRetryLibrary = viewModel::retryLibrary,
                     onOpenImage = onOpenImage,
                     onOpenPerson = onOpenPerson,
+                    topInset = topInset,
                 )
             }
 
@@ -169,42 +171,53 @@ internal fun EpisodeBody(
     // The still follows the Image Viewer into the side bands of a landscape cutout (#1089). A parameter because Skiko
     // reports zero insets: tests pass a synthetic cutout.
     horizontalInsets: WindowInsets = immersiveSideInsets(),
+    // Raw, as the still's is: the band the screen extends up into. A parameter because Skiko reports zero insets.
+    topInset: Dp = immersiveTopPadding(),
+    // Injected so a test can start the body scrolled past the still; the screen never passes one.
+    scroll: ScrollState = rememberScrollState(),
 ) {
-    val scroll = rememberScrollState()
     // The scrolling column clips what it draws, so it runs into the side bands itself and pads its text back inside
     // the safe area, as DetailList does; only the still draws into the bands (#1089).
     val sides = sideBandsOf(horizontalInsets)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .extendIntoSideInsets(left = sides.left, right = sides.right)
-            .verticalScroll(scroll)
-            .padding(bottom = MuvissSpacing.bottomContent),
-    ) {
-        EpisodeStill(details, onOpenImage, sideBands = sides.left + sides.right)
+    // Past the still is the hero gone: the text below runs under the status bar and the back control (#1221).
+    val artwork = LocalImmersiveArtwork.current ?: remember { ImmersiveArtwork() }
+    val scrolled by remember(scroll) { derivedStateOf { scroll.value > 0 } }
+    val isScrolled = scrolled
+    SideEffect { artwork.reportScrolled(isScrolled) }
+    Box(Modifier.fillMaxSize()) {
         Column(
             Modifier
-                .padding(start = sides.start + MuvissSpacing.l, end = sides.end + MuvissSpacing.l)
-                .padding(top = MuvissSpacing.m),
-            verticalArrangement = Arrangement.spacedBy(MuvissSpacing.m),
+                .fillMaxSize()
+                .extendIntoSideInsets(left = sides.left, right = sides.right)
+                .verticalScroll(scroll)
+                .padding(bottom = MuvissSpacing.bottomContent),
         ) {
-            Text(
-                stringResource(Res.string.episode_code, details.seasonNumber, details.episodeNumber),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(details.name, Modifier.testTag(EPISODE_TITLE_TAG), style = MaterialTheme.typography.headlineSmall)
-            EpisodeMetadataLine(details)
+            EpisodeStill(details, onOpenImage, sideBands = sides.left + sides.right, topInset = topInset)
+            Column(
+                Modifier
+                    .padding(start = sides.start + MuvissSpacing.l, end = sides.end + MuvissSpacing.l)
+                    .padding(top = MuvissSpacing.m),
+                verticalArrangement = Arrangement.spacedBy(MuvissSpacing.m),
+            ) {
+                Text(
+                    stringResource(Res.string.episode_code, details.seasonNumber, details.episodeNumber),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(details.name, Modifier.testTag(EPISODE_TITLE_TAG), style = MaterialTheme.typography.headlineSmall)
+                EpisodeMetadataLine(details)
 
-            details.overview?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                details.overview?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                WatchHistorySection(state, onWatchedAgain, onUndoLatest, onClearHistory, onRetryLibrary)
+
+                CreditRow(stringResource(Res.string.guest_stars), details.guestStars, onOpenPerson) { it.character }
+                CreditRow(stringResource(Res.string.crew), details.crew, onOpenPerson) { it.job }
             }
-
-            WatchHistorySection(state, onWatchedAgain, onUndoLatest, onClearHistory, onRetryLibrary)
-
-            CreditRow(stringResource(Res.string.guest_stars), details.guestStars, onOpenPerson) { it.character }
-            CreditRow(stringResource(Res.string.crew), details.crew, onOpenPerson) { it.job }
         }
+        ScrolledTopBar(artwork, topInset)
     }
 }
 
