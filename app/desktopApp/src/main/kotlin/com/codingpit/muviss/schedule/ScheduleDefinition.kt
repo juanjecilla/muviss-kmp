@@ -32,6 +32,7 @@ const val LAUNCH_AGENT_LABEL = "com.codingpit.muviss.episodecheck"
 const val SYSTEMD_UNIT = "muviss-episode-check"
 const val WINDOWS_TASK_NAME = "Muviss episode check"
 private const val INTERVAL_HOURS = 12
+private val UTF_16LE_BOM = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
 
 fun scheduleDefinition(os: DesktopOs, launcher: String, locations: ScheduleLocations): ScheduleDefinition = when (os) {
     DesktopOs.MAC -> launchAgent(launcher, locations)
@@ -163,8 +164,8 @@ private fun scheduledTask(launcher: String, locations: ScheduleLocations): Sched
     val systemRoot = locations.environment["SystemRoot"] ?: "C:\\Windows"
     val schtasks = "$systemRoot\\System32\\schtasks.exe"
     return ScheduleDefinition(
-        // schtasks reads /XML as UTF-16 with a byte order mark, which this charset writes.
-        files = listOf(DefinitionFile(file, content.toByteArray(Charsets.UTF_16))),
+        // Little-endian with its byte order mark, as Task Scheduler exports it. `Charsets.UTF_16` writes big-endian.
+        files = listOf(DefinitionFile(file, UTF_16LE_BOM + content.toByteArray(Charsets.UTF_16LE))),
         register = listOf(ScheduleCommand(listOf(schtasks, "/Create", "/TN", WINDOWS_TASK_NAME, "/XML", file.absolutePath, "/F"))),
         unregister = listOf(ScheduleCommand(listOf(schtasks, "/Delete", "/TN", WINDOWS_TASK_NAME, "/F"), required = false)),
     )

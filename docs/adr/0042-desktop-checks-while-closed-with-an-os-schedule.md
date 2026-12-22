@@ -44,6 +44,7 @@ nobody chose, and an agent that runs in the background must not follow from it.
 
 - Only a packaged app registers. An unpackaged run, or a macOS app opened from
   its disk image, has no path that will still be there.
+- macOS shows an `osascript` notification under Script Editor, not Muviss.
 - Removing the app without turning notifications off first leaves a schedule that
   points at nothing and fails quietly.
 - A schedule the OS refuses (a Linux without systemd) is not reported in the app.

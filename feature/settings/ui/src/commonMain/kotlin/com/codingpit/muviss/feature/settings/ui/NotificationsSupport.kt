@@ -12,7 +12,7 @@ import org.jetbrains.compose.resources.StringResource
  *
  * The difference is not cosmetic, so the copy carries it. Android and iOS
  * schedule real background work (WorkManager, `BGTaskScheduler`) and notify
- * with the app shut; desktop can only check while a window is open; the web
- * build has no notifier at all.
+ * with the app shut; desktop does it through an OS schedule it registers when the
+ * switch is turned on (ADR 0042); the web build has no notifier at all.
  */
 expect val notificationsSupportNote: StringResource

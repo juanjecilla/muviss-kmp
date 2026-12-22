@@ -93,6 +93,19 @@ class EpisodeCheckScheduleTest {
     }
 
     @Test
+    fun `a refused repair is tried again at the next startup`() {
+        installStale()
+        refuses = setOf("register")
+        follow(true)
+        assertEquals("v1", file.readText())
+
+        refuses = emptySet()
+        follow(true)
+
+        assertEquals("v2", file.readText())
+    }
+
+    @Test
     fun `a refused registration leaves nothing behind`() {
         refuses = setOf("register")
 

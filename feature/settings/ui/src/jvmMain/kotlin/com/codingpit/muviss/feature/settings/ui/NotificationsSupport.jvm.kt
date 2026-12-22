@@ -5,8 +5,8 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.notification
 import org.jetbrains.compose.resources.StringResource
 
 /**
- * Desktop checks on a timer inside the running app (`DesktopEpisodeRefresh`)
- * because there is no WorkManager or `BGTaskScheduler` to hand the job to. The
- * caveat is in the copy rather than left for the user to discover.
+ * Desktop checks on a timer while a window is open, and from an OS schedule while
+ * it is closed (ADR 0042). The copy says that turning the switch on is what
+ * registers the schedule.
  */
 actual val notificationsSupportNote: StringResource = Res.string.notifications_note_desktop

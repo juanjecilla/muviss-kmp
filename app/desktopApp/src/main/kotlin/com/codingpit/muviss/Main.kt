@@ -19,6 +19,7 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
+import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.core.sync.OAuthRedirectTarget
 import com.codingpit.muviss.core.sync.SyncCoordinator
@@ -66,6 +67,8 @@ import kotlin.time.Duration.Companion.minutes
  */
 private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+private val SCHEDULED_CHECK_TIMEOUT = 5.minutes
+
 /**
  * Quit as soon as the app has drawn once. Set by CI's headless smoke step
  * (`MUVISS_EXIT_AFTER_FIRST_FRAME=1` under Xvfb), which asks the one question no
@@ -82,13 +85,11 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  * built and run. A frame on screen means the graph resolved, the driver opened
  * the database, and the theme composed.
  */
-private val SCHEDULED_CHECK_TIMEOUT = 5.minutes
-
 private val exitAfterFirstFrame: Boolean = System.getenv("MUVISS_EXIT_AFTER_FIRST_FRAME") == "1"
 
 fun main(args: Array<String>) {
     if (REFRESH_ONCE_ARGUMENT in args) {
-        runScheduledCheck()
+        runCatching { runScheduledCheck() }.onFailure(CrashReporter::recordException)
         // Explicit: the HTTP client and secret store can leave threads that would keep the process alive.
         exitProcess(0)
     }
@@ -269,8 +270,8 @@ private fun followScheduleSetting(settingsApi: SettingsApi) {
 
 /** What the OS scheduler runs: one episode check, no window, then exit. */
 private fun runScheduledCheck() {
-    // No Dock icon on macOS for a process that only posts a notification. Before anything touches AWT.
-    System.setProperty("apple.awt.UIElement", "true")
+    // Before anything touches AWT: this process has no UI, and on macOS that also keeps it out of the Dock.
+    System.setProperty("java.awt.headless", "true")
     val factory = DatabaseDriverFactory()
     // Creating and migrating are the window's job. Checked before crash reporting, which opens the database.
     if (!factory.isSchemaCurrent()) return

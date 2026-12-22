@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 /**
@@ -23,13 +24,17 @@ class EpisodeCheckSchedule(private val definition: ScheduleDefinition, private v
         return registered
     }
 
-    /** Rewrites an existing schedule that no longer matches (the app moved, say). Never creates one. */
+    /**
+     * Rewrites an existing schedule that no longer matches (the app moved, say). Never creates one. A refused
+     * registration puts the old files back, so the next launch sees them as stale and tries again.
+     */
     fun repair() {
         if (!isInstalled) return
         val current = definition.files.all { it.file.exists() && it.file.readBytes().contentEquals(it.content) }
         if (current) return
+        val previous = definition.files.map { it.file to it.file.takeIf(File::exists)?.readBytes() }
         write()
-        register()
+        if (!register()) previous.forEach { (file, bytes) -> if (bytes == null) file.delete() else file.writeBytes(bytes) }
     }
 
     fun remove() {

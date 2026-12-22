@@ -62,7 +62,7 @@ class ScheduleDefinitionTest {
         val task = definition.files.single()
 
         assertEquals(File(home, "data/episode-check-task.xml"), task.file)
-        assertTrue(task.content[0] == 0xFE.toByte() && task.content[1] == 0xFF.toByte(), "no byte order mark")
+        assertTrue(task.content[0] == 0xFF.toByte() && task.content[1] == 0xFE.toByte(), "no little-endian byte order mark")
         val document = parse(task.content)
         fun text(tag: String) = document.getElementsByTagName(tag).item(0).textContent
         assertEquals(awkward, text("Command"))
