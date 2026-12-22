@@ -374,6 +374,7 @@ fun SettingsScreen(
         if (state.deletedAll) {
             Text(stringResource(Res.string.delete_all_done), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        state.deleteError?.let { Text(it.resolve(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (state.confirmingDeleteAll) {
             DeleteAllDialog(onConfirm = viewModel::onDeleteAllConfirmed, onDismiss = viewModel::onDeleteAllDismissed)
         }
