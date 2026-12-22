@@ -223,6 +223,20 @@ class TickAddingToLibraryCatalogTest {
         assertEquals(1, rig.playsOf(id(3)))
     }
 
+    /** Episode Detail sends no show details for a saved show, so a stored date older than the screen's is all there is. */
+    @Test
+    fun a_rewatch_of_an_episode_already_watched_is_written_whatever_the_stored_date() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        rig.recordPlay(id(3))
+        rig.store.save(show, listOf(mixed))
+        clock.advanceBy(1)
+
+        val result = rig.tick(show, null, LibraryTick.Rewatch(id(3)))
+
+        assertEquals(listOf(id(3)), checkNotNull(result).written)
+        assertEquals(2, rig.playsOf(id(3)))
+    }
+
     @Test
     fun a_tick_publishes_the_displayed_catalog_to_what_is_next() = runTest {
         val library = StubLibrary(LibraryState.ABSENT)

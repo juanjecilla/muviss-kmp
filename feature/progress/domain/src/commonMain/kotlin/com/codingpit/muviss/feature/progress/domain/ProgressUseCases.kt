@@ -151,13 +151,14 @@ class UndoBulkMarkUseCase(private val repository: ProgressRepository) {
 /**
  * "I watched this again": records another viewing without disturbing the ones before it.
  *
- * Refuses an episode the stored catalog says has not aired, so seen cannot pass aired whichever surface asks
- * (ADR 0005, #1615). [shown], what the caller's screen knows has aired, wins over an older stored date.
+ * Refuses a first viewing of an episode the stored catalog says has not aired, so seen cannot pass aired whichever
+ * surface asks (ADR 0005, #1615). [shown], what the caller's screen knows has aired, wins over an older stored date.
+ * An episode already watched is not refused: another viewing leaves the seen count as it is.
  * Returns whether the viewing was written.
  */
 class RecordPlayUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
     suspend operator fun invoke(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean {
-        if (episodeId !in shown && coverage.knowsUnaired(episodeId)) return false
+        if (episodeId !in shown && coverage.knowsUnaired(episodeId) && !repository.hasPlay(episodeId)) return false
         repository.recordPlay(episodeId, coverage.of(episodeId.show, listOf(episodeId)))
         return true
     }

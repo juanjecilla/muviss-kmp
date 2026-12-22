@@ -50,6 +50,9 @@ interface ProgressRepository {
     /** Every rewatch's timestamp since [sinceEpochMs], across all titles. */
     fun observeRewatchTimestamps(sinceEpochMs: Long): Flow<List<Long>>
 
+    /** Whether [episodeId] has a live viewing. Safe inside [inTransaction]. */
+    suspend fun hasPlay(episodeId: EpisodeId): Boolean = false
+
     /** Adds a viewing and ticks the episode. */
     suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>? = null)
 
