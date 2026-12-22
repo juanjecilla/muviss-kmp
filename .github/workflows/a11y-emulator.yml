@@ -1,8 +1,8 @@
 name: Accessibility (emulator)
 
 # The Accessibility Test Framework (#460) over the screens a reader meets first: Search,
-# Detail and the Image Viewer (feature/search/ui), and the Triage deck, Skipped and Snoozed
-# (feature/triage/ui). Settings, Progress, Library, Profile and Next Pick are tracked in #1483.
+# Detail and the Image Viewer (feature/search/ui), the Triage deck, Skipped and Snoozed
+# (feature/triage/ui), and Settings, Progress, Library, Profile and Next Pick (their own ui modules).
 # Their device tests (`androidDeviceTest`) run on an x86_64 emulator, because the framework is Android-only;
 # lint and the JVM Compose tests cannot see labels, contrast or touch targets at runtime.
 #
@@ -70,7 +70,7 @@ jobs:
           disable-animations: true
           disable-spellchecker: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim
-          script: ./gradlew :feature:search:ui:connectedAndroidDeviceTest :feature:triage:ui:connectedAndroidDeviceTest --max-workers=2 --stacktrace
+          script: ./gradlew :feature:search:ui:connectedAndroidDeviceTest :feature:triage:ui:connectedAndroidDeviceTest :feature:settings:ui:connectedAndroidDeviceTest :feature:progress:ui:connectedAndroidDeviceTest :feature:collection:ui:connectedAndroidDeviceTest :feature:profile:ui:connectedAndroidDeviceTest :feature:nextpick:ui:connectedAndroidDeviceTest --max-workers=2 --stacktrace
 
       # The XML reports are the evidence: a lane that is green but ran no checks would show zero cases here.
       - name: Keep the instrumentation reports
@@ -81,5 +81,10 @@ jobs:
           path: |
             feature/search/ui/build/outputs/androidTest-results/connected/
             feature/triage/ui/build/outputs/androidTest-results/connected/
+            feature/settings/ui/build/outputs/androidTest-results/connected/
+            feature/progress/ui/build/outputs/androidTest-results/connected/
+            feature/collection/ui/build/outputs/androidTest-results/connected/
+            feature/profile/ui/build/outputs/androidTest-results/connected/
+            feature/nextpick/ui/build/outputs/androidTest-results/connected/
           if-no-files-found: ignore
           retention-days: 14
