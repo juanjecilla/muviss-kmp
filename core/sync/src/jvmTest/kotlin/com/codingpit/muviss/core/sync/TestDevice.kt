@@ -73,12 +73,14 @@ internal fun sessionFor(userId: String, accessToken: String = FakeSupabaseServer
  * [SyncEngine] against a [FakeSupabaseServer] it shares with the other
  * devices in the test.
  */
+@Suppress("LongParameterList") // one installation's knobs: each is a named default a test may override
 internal class TestDevice(
     val server: FakeSupabaseServer,
     val userId: String = "alice",
     startMillis: Long = 1_000L,
     wrapDriver: (SqlDriver) -> SqlDriver = { it },
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
+    private val preparations: List<SyncPreparation> = emptyList(),
     /** Whether [userId] has paid: an `entitlement` row on the server and a `sync_until` claim in the stored token. */
     entitled: Boolean = true,
 ) {
@@ -125,6 +127,7 @@ internal class TestDevice(
         ImmediateDispatchers(UnconfinedTestDispatcher()),
         clock,
         titleRefresher = titleRefresher,
+        preparations = preparations,
         localDataEraser = localDataEraser,
     )
 
