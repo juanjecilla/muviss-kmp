@@ -126,7 +126,7 @@ copy is yours, not Muviss's.
 
 4. **muvissapp.com (the shelves on Discover)** — when Discover opens or you
    return to it, Muviss downloads a small public file from its own website that
-   says which shelves to show, such as Christmas films, and when. It normally
+   says which shelves to show, such as seasonal films, and when. It normally
    does this at most once every 6 hours; a download that failed is tried again
    sooner. Everyone gets the same file and **nothing about you is sent**: no
    identifier, no library, no settings. Which shelves suit today's date and your
