@@ -38,14 +38,39 @@ wait_enter() { read -r -p "    Press Enter when done (or type 'skip')... " a; [ 
 # The record's status, grep's: 0 the mark is there, 1 it is not, 2 the record cannot be read. Only 1 may count as clear;
 # an unreadable record can hide an unfinished repair, so it is never read as "absent" (#1574 round 8).
 marked() { grep -qx "$1" "$DONE_FILE"; }
+# The record is read and replaced by one wizard run at a time (#1654): two runs in one clone must not lose each other's
+# marks. The lock is a directory, made atomically; a run that cannot get it within the wait refuses to touch the record.
+RECORD_LOCK_HELD=0
+record_lock() {
+  local lock="$DONE_FILE.lock" tries=0
+  until mkdir "$lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge "${RECORD_LOCK_TRIES:-100}" ]; then
+      echo "the repair record is locked by another wizard run ($lock); if no run is active, remove that directory" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  RECORD_LOCK_HELD=1
+}
+record_unlock() {
+  [ "${RECORD_LOCK_HELD:-0}" -eq 1 ] || return 0
+  rmdir "$DONE_FILE.lock" 2>/dev/null
+  RECORD_LOCK_HELD=0
+}
+trap record_unlock EXIT
 # Adds the mark unless it is there. An unreadable record fails here too, so nothing is written past it.
 mark() {
+  local rc
+  record_lock || return 1
   marked "$1"
   case $? in
-    0) return 0 ;;
-    1) echo "$1" >>"$DONE_FILE" ;;
-    *) return 1 ;;
+    0) rc=0 ;;
+    1) echo "$1" >>"$DONE_FILE"; rc=$? ;;
+    *) rc=1 ;;
   esac
+  record_unlock
+  return "$rc"
 }
 has_secret() { gh secret list --repo "$REPO" --json name --jq '.[].name' | grep -qx "$1"; }
 has_var() { gh variable list --repo "$REPO" --json name --jq '.[].name' | grep -qx "$1"; }
@@ -74,7 +99,8 @@ do_develop() {
 }
 
 # --- 2. labels the workflows use --------------------------------------------
-check_labels() { gh label list --repo "$REPO" --limit 200 --json name --jq '.[].name' | grep -qx no-landing; }
+# GitHub label names are case-insensitive: a label created as No-Landing is the one the workflows use (#1649).
+check_labels() { gh label list --repo "$REPO" --limit 200 --json name --jq '.[].name' | grep -qixF no-landing; }
 do_labels() {
   gh label create no-landing --repo "$REPO" --color c5def5 \
     --description "feat PR with nothing for the landing (paid, invisible, not user-facing)" >/dev/null
@@ -213,12 +239,15 @@ approver_repair_begin() { mark "$APPROVER_REPAIR_MARK"; }
 # Removes one record line. Each step's status is checked: a record that cannot be cleared must not be reported as cleared
 # (grep's 1 is "no line kept", which is fine).
 record_clear() {
-  local kept="$DONE_FILE.tmp" rc
-  : >"$kept" || return 1
-  grep -vx "$1" "$DONE_FILE" >>"$kept"
-  rc=$?
-  [ "$rc" -le 1 ] || return 1
-  mv "$kept" "$DONE_FILE"
+  local kept="$DONE_FILE.tmp" rc=1 kept_rc
+  record_lock || return 1
+  if : >"$kept"; then
+    # grep's 1 is "no line kept", which is fine; anything above 1 is a read failure.
+    grep -vx "$1" "$DONE_FILE" >>"$kept"; kept_rc=$?
+    if [ "$kept_rc" -le 1 ]; then mv "$kept" "$DONE_FILE"; rc=$?; fi
+  fi
+  record_unlock
+  return "$rc"
 }
 approver_repair_end() { record_clear "$APPROVER_REPAIR_MARK"; }
 check_approver() {
@@ -227,6 +256,18 @@ check_approver() {
   # The flag makes the step run the repair even when the environments look ready (another machine has no record).
   [ "$ALLOW_DIFFERENT_APP" -eq 1 ] && [ "$APPROVER_REPAIR_RAN" -eq 0 ] && return 1
   for env in "${APPROVER_ENVS[@]}"; do approver_env_ready "$env" || return 1; done
+}
+# Removes what one failed write attempt created in an environment, and nothing it found there (#1603). `prior` is the
+# secret names the environment held before the attempt; a name in it is never deleted, since its value may have been
+# replaced but cannot be restored. The key is removed only when its write was attempted (the ID write came first).
+approver_undo_attempt() { # env prior-names attempted-key
+  local env="$1" prior="$2" attempted_key="$3"
+  if ! grep -qx APPROVER_APP_ID <<<"$prior"; then
+    gh secret delete APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+  fi
+  if [ "$attempted_key" -eq 1 ] && ! grep -qx APPROVER_APP_PRIVATE_KEY <<<"$prior"; then
+    gh secret delete APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
+  fi
 }
 do_approver() {
   # An unreadable record cannot rule out an unfinished repair: refuse before any prompt (#1574 round 8).
@@ -320,12 +361,7 @@ do_approver() {
       gh secret set APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" <"$pem" >/dev/null && continue
     fi
     say "Storing the approver's secrets in $env failed."
-    if ! grep -qx APPROVER_APP_ID <<<"$prior"; then
-      gh secret delete APPROVER_APP_ID --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
-    fi
-    if [ "$attempted_key" -eq 1 ] && ! grep -qx APPROVER_APP_PRIVATE_KEY <<<"$prior"; then
-      gh secret delete APPROVER_APP_PRIVATE_KEY --repo "$REPO" --env "$env" >/dev/null 2>&1 || true
-    fi
+    approver_undo_attempt "$env" "$prior" "$attempted_key"
     say "Secrets already stored in $env were left in place and may have been replaced. The unfinished repair is recorded"
     say "in $DONE_FILE, so the wizard will not report the approver ready until it completes. Run the wizard again with"
     say "--allow-different-app and the same App's current .pem. On another machine, which has no record, run that too."

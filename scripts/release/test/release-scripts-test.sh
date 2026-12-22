@@ -1552,9 +1552,9 @@ STUB
     sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^marked()/p;/^mark()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_repair_pending()/p;/^approver_repair_clear()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^record_clear()/,/^}/p;/^approver_repair_end()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_lock()/,/^}/p;/^record_unlock()/,/^}/p;/^record_clear()/,/^}/p;/^approver_repair_end()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^check_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^do_approver()/,/^}/p;/^approver_undo_attempt()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'wait_enter() { read -r a || true; return 0; }'
     echo 'open_url() { :; }'
@@ -1764,7 +1764,7 @@ STUB
     echo 'REPO=muviss/app'
     echo 'DONE_FILE="$AP_STATE/done"; touch "$DONE_FILE"; RELEASE_APP_REPAIR_MARK=release-app-repair-pending'
     sed -n '/^marked()/p;/^mark()/,/^}/p;/^has_secret()/p;/^has_var()/p;/^release_app_repair_clear()/p;/^check_app()/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^record_clear()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_lock()/,/^}/p;/^record_unlock()/,/^}/p;/^record_clear()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^do_app()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'open_url() { :; }'
@@ -1873,7 +1873,7 @@ STUB
     echo 'REPO=muviss/app'
     echo 'DONE_FILE="$DK_STATE/done"; touch "$DONE_FILE"; KEYSTORE_REPAIR_MARK=keystore-repair-pending'
     sed -n '/^marked()/p;/^mark()/,/^}/p;/^has_secret()/p' "$SCRIPTS/owner-setup.sh"
-    sed -n '/^record_clear()/,/^}/p;/^release_keystore_repair_clear()/p;/^check_keystore()/p;/^do_keystore()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_lock()/,/^}/p;/^record_unlock()/,/^}/p;/^record_clear()/,/^}/p;/^release_keystore_repair_clear()/p;/^check_keystore()/p;/^do_keystore()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     echo 'say() { printf "    %s\n" "$*"; }'
     echo 'if [ "${1:-}" != check ]; then do_keystore; echo "exit=$?"; fi'
     echo 'check_keystore; echo "ready=$?"'
@@ -2908,6 +2908,70 @@ expect_eq "--check-only without --app-id passes and writes nothing" "$rc$(ls "$r
 out="$(run_rot 2>&1)" && rc=0 || rc=$?
 expect_eq "no --pem is a usage error" "$rc" "2"
 rm -rf "$rk"
+
+# ---- owner-setup.sh: label match, the repair record, and the cleanup of a failed write (#1649, #1654, #1603) -----
+OS_T="$(mktemp -d)"
+mkdir -p "$OS_T/bin"
+
+# #1649: GitHub label names are case-insensitive, so a label created as No-Landing is the one the workflows use.
+cat >"$OS_T/bin/gh" <<'STUB'
+#!/bin/sh
+printf 'No-Landing\nbug\n'
+STUB
+chmod +x "$OS_T/bin/gh"
+{ echo 'REPO=muviss/app'; sed -n '/^check_labels()/p' "$SCRIPTS/owner-setup.sh"; echo 'check_labels; echo "present=$?"'; } >"$OS_T/labels.sh"
+expect_eq "a no-landing label created with other case counts as present" "$(PATH="$OS_T/bin:$PATH" bash "$OS_T/labels.sh")" "present=0"
+
+# #1654: the repair record is read and replaced by one wizard run at a time. A held lock refuses the clear and keeps
+# every mark; concurrent marks and clears lose none.
+{
+  echo 'DONE_FILE="$1"'
+  sed -n '/^marked()/p;/^mark()/,/^}/p;/^record_lock()/,/^}/p;/^record_unlock()/,/^}/p;/^record_clear()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+  echo 'case "$2" in mark) mark "$3" ;; clear) record_clear "$3" ;; esac; echo "rc=$?"'
+} >"$OS_T/record.sh"
+rec="$OS_T/done-held"
+printf 'coderabbit\nengaged-marker\n' >"$rec"
+mkdir "$rec.lock"
+out="$(RECORD_LOCK_TRIES=2 bash "$OS_T/record.sh" "$rec" clear engaged-marker 2>&1)"
+expect_eq "a record clear waits out a held lock and refuses" "$(grep -c 'rc=1' <<<"$out")" "1"
+expect_eq "and the marks stay when the lock is held" "$(cat "$rec" | tr '\n' ' ')" "coderabbit engaged-marker "
+rmdir "$rec.lock"
+
+rec="$OS_T/done-race"
+lost=0
+for round in 1 2 3; do
+  : >"$rec"
+  for i in $(seq 1 25); do
+    bash "$OS_T/record.sh" "$rec" mark "mark-$round-$i" >/dev/null 2>&1 &
+    bash "$OS_T/record.sh" "$rec" clear "gone-$round-$i" >/dev/null 2>&1 &
+  done
+  wait
+  for i in $(seq 1 25); do grep -qx "mark-$round-$i" "$rec" || lost=$((lost + 1)); done
+done
+expect_eq "concurrent marks and clears lose no mark" "$lost" "0"
+expect_eq "and the lock is released after them" "$([ -d "$rec.lock" ] && echo held || echo free)" "free"
+
+# #1603: a failed write removes only the secrets this attempt created, never one that was stored before it.
+{
+  echo 'REPO=muviss/app'
+  sed -n '/^approver_undo_attempt()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+  echo 'approver_undo_attempt "$1" "$2" "$3"; echo "undone"'
+} >"$OS_T/undo.sh"
+cat >"$OS_T/bin/gh" <<'STUB'
+#!/bin/sh
+echo "$*" >>"$UNDO_LOG"
+STUB
+undo_log="$OS_T/undo.log"
+run_undo() { : >"$undo_log"; (UNDO_LOG="$undo_log" PATH="$OS_T/bin:$PATH" bash "$OS_T/undo.sh" "$@" >/dev/null 2>&1); }
+run_undo back-merge "" 1
+expect_eq "a failed write with nothing stored removes both secrets it attempted" "$(grep -c 'secret delete' "$undo_log")" "2"
+run_undo back-merge "$(printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY')" 1
+expect_eq "a failed write over stored secrets removes neither" "$(grep -c 'secret delete' "$undo_log")" "0"
+run_undo back-merge "$(printf 'APPROVER_APP_ID')" 1
+expect_eq "a stored App ID survives; an absent key that was attempted is removed" "$(grep 'secret delete' "$undo_log" | grep -c APPROVER_APP_PRIVATE_KEY)" "1"
+run_undo back-merge "" 0
+expect_eq "a key that was never attempted is not removed" "$(grep -c APPROVER_APP_PRIVATE_KEY "$undo_log")" "0"
+rm -rf "$OS_T"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi
