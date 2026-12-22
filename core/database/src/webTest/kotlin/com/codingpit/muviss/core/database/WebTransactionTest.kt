@@ -100,4 +100,47 @@ class WebTransactionTest {
         aTransactionCanRollBackAndCommit(driver)
         driver.close()
     }
+
+    /** #1742: they used to share one transaction, and the first one's rollback undid the second one's write. */
+    @Test
+    fun a_transaction_that_overlaps_a_failing_one_keeps_its_write() = runTest {
+        val driver = openDriver()
+        val written = CompletableDeferred<Unit>()
+        val mayFail = CompletableDeferred<Unit>()
+        val failing = launch(start = CoroutineStart.UNDISPATCHED) {
+            assertFailsWith<BodyFailure> {
+                Transactions(driver).transaction {
+                    driver.run("INSERT INTO transactionTest VALUES(1, NULL);")
+                    written.complete(Unit)
+                    mayFail.await()
+                    throw BodyFailure()
+                }
+            }
+        }
+        written.await()
+        val overlapping = launch(start = CoroutineStart.UNDISPATCHED) {
+            Transactions(driver).transaction { driver.run("INSERT INTO transactionTest VALUES(2, NULL);") }
+        }
+        mayFail.complete(Unit)
+        failing.join()
+        overlapping.join()
+
+        assertEquals(listOf(2L), driver.ids())
+        aTransactionCanRollBackAndCommit(driver)
+        driver.close()
+    }
+
+    /** The first use of the database, from two callers at once: the schema's own transaction must not wait for theirs. */
+    @Test
+    fun a_first_transaction_and_a_first_query_do_not_block_each_other() = runTest {
+        val driver = DatabaseDriverFactory().create()
+
+        val query = launch(start = CoroutineStart.UNDISPATCHED) { driver.run("SELECT 1;") }
+        val transaction = launch(start = CoroutineStart.UNDISPATCHED) { Transactions(driver).transaction { driver.run("SELECT 1;") } }
+        query.join()
+        transaction.join()
+
+        assertNull(driver.currentTransaction())
+        driver.close()
+    }
 }
