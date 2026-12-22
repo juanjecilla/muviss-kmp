@@ -4,6 +4,7 @@ import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.di.dropSharedSingletons
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.collection.api.LibraryState
@@ -72,6 +73,8 @@ class AtomicTickTest {
 
     @BeforeTest
     fun startGraph() {
+        // Before anything is resolved: a cached singleton belongs to whichever graph resolved it first (#1130).
+        dropSharedSingletons()
         directory = createTempDirectory("muviss-atomic-tick").toFile()
         val koin = startKoin {
             modules(
@@ -274,7 +277,7 @@ class AtomicTickTest {
 
         val result = progress.tickAddingToLibrary(movie, film, LibraryTick.Movie)
 
-        assertEquals(true, result.addedEntry)
+        assertEquals(true, checkNotNull(result).addedEntry)
         assertEquals(Completion(movie, CompletionKind.FINISHED), withTimeout(TIMEOUT_MS) { completion.await() })
     }
 
@@ -295,7 +298,7 @@ class AtomicTickTest {
 
         val result = progress.tickAddingToLibrary(show, details(episodes = 2), LibraryTick.Single(EpisodeId(show, 1, 1)))
 
-        assertEquals(false, result.addedEntry)
+        assertEquals(false, checkNotNull(result).addedEntry)
         assertEquals(WatchStatus.WATCHING, entry().status)
     }
 
@@ -311,7 +314,7 @@ class AtomicTickTest {
         val renamed = details(episodes = 2).copy(summary = MediaSummary(show, "Renamed show"))
         val result = progress.tickAddingToLibrary(show, renamed, LibraryTick.Single(EpisodeId(show, 1, 1)))
 
-        assertEquals(true, result.addedEntry, "a restore is an entry the tick put back, so undo may take it again")
+        assertEquals(true, checkNotNull(result).addedEntry, "a restore is an entry the tick put back, so undo may take it again")
         val after = entry()
         assertEquals("Show", after.title, "the removed row was rebuilt from the details on screen")
         assertEquals(before.addedAtEpochMs, after.addedAtEpochMs, "restoring must keep the original add stamp")
@@ -354,7 +357,7 @@ class AtomicTickTest {
 
         val result = progress.tickAddingToLibrary(show, null, LibraryTick.Single(EpisodeId(show, 1, 1)))
 
-        assertEquals(true, result.addedEntry)
+        assertEquals(true, checkNotNull(result).addedEntry)
         assertEquals(1, entry().seenEpisodes)
     }
 

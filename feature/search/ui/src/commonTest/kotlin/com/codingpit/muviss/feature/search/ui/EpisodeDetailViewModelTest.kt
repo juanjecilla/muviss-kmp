@@ -181,6 +181,44 @@ class EpisodeDetailViewModelTest {
         assertTrue(vm.state.value.seen)
     }
 
+    /**
+     * ADR 0037 (owner decision, #1315): "Undo last" takes back the viewing only. A tick that added the show to the library
+     * leaves it there, and so does one that restored a removed show.
+     */
+    @Test
+    fun undo_last_after_a_tick_that_added_the_show_leaves_the_show_in_the_library() = runTest {
+        val library = FakeCollectionApi()
+        val vm = viewModel(library = library)
+        advanceUntilIdle()
+        vm.recordRewatch()
+        advanceUntilIdle()
+        assertEquals(listOf(show), library.added)
+
+        vm.undoLatestPlay()
+        advanceUntilIdle()
+
+        assertTrue(library.removed.isEmpty(), "the show the tick added stays in the library")
+        assertFalse(vm.state.value.seen, "the viewing is what Undo took back")
+    }
+
+    @Test
+    fun undo_last_after_a_tick_that_restored_the_show_leaves_it_restored() = runTest {
+        val library = FakeCollectionApi()
+        library.remove(show)
+        val vm = viewModel(library = library)
+        advanceUntilIdle()
+        val removals = library.removed.size
+        vm.recordRewatch()
+        advanceUntilIdle()
+        assertEquals(listOf(show), library.restored)
+
+        vm.undoLatestPlay()
+        advanceUntilIdle()
+
+        assertEquals(removals, library.removed.size, "Undo does not remove the show the tick restored")
+        assertTrue(library.observeMembership(show).first() != null, "the restored show is still saved")
+    }
+
     @Test
     fun clearing_the_history_forgets_every_viewing() = runTest {
         val vm = viewModel()

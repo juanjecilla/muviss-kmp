@@ -1,4 +1,7 @@
 <resources>
+    <!-- The replay from Settings: its top bar and the close action that leaves it (#1226). -->
+    <string name="onboarding_introduction">Introducción</string>
+    <string name="onboarding_close">Cerrar</string>
     <string name="onboarding_skip">Omitir</string>
     <string name="onboarding_next">Siguiente</string>
     <string name="onboarding_back">Atrás</string>
