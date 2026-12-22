@@ -2,7 +2,7 @@ package com.codingpit.muviss.feature.triage.ui.accessibility
 
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.tryPerformAccessibilityChecks
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
