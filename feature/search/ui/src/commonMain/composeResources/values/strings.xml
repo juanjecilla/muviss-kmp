@@ -248,4 +248,22 @@
     <string name="studio_note_company">Titles that list this company as a producer, not everything it distributes.</string>
     <string name="studio_note_network">Shows that first aired on this network, according to TMDB.</string>
     <string name="studio_empty_body">Nothing is listed for it yet.</string>
+    <string name="chips_title">Filters</string>
+    <string name="chips_empty_body">Try taking a filter away.</string>
+    <string name="chips_filmography_note">TV shows with a person come from their list of work. Keyword, studio, language and service filters don't apply here.</string>
+    <string name="chips_open_studio">Open studio page</string>
+    <string name="chip_movies">Movies</string>
+    <string name="chip_tv">TV</string>
+    <string name="chip_genre">Genre</string>
+    <string name="chip_decade">Decade</string>
+    <string name="chip_decade_value">%1$ds</string>
+    <string name="chip_rating">Rating</string>
+    <string name="chip_rating_value">Rated %1$d+</string>
+    <string name="chip_language">Language</string>
+    <string name="chip_any">Any</string>
+    <string name="chip_remove">Remove %1$s</string>
+    <string name="found_people">People</string>
+    <string name="found_keywords">Keywords</string>
+    <string name="found_collections">Collections</string>
+    <string name="found_studios">Studios</string>
 </resources>

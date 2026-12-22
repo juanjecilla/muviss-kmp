@@ -122,7 +122,7 @@ One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a 
 _Avoid_: section, row (UI mechanics), collection (that is the user's library), list (a list is the user's own).
 
 **Studio page**:
-Everything one production company or one TV network has of one media type, opened from the header of that studio's Shelf. A company is who produced a title, not who distributed it.
+Everything one production company or one TV network has of one media type, opened from the header of that studio's Shelf, or from its Search Chip. A company is who produced a title, not who distributed it.
 _Avoid_: distributor page.
 
 **Search Chip**:

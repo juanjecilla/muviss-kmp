@@ -30,6 +30,10 @@ data class PersonRoute(val personId: String)
 @Serializable
 data class ShelfRoute(val shelfId: String)
 
-/** Everything one production company or TV network has of one media type (#1139). [name] is the shelf's title. */
+/** The films of one series, by its TMDB collection id (#1133). Not the library, which is the user's collection. */
+@Serializable
+data class FilmSeriesRoute(val id: Long, val name: String)
+
+/** Everything one production company or TV network has of one media type (#1139). [name] is the shelf's title, or the Search Chip's. */
 @Serializable
 data class StudioRoute(val id: Long, val mediaType: String, val isNetwork: Boolean, val name: String)

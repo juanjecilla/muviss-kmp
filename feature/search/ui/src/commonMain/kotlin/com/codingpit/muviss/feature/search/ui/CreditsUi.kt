@@ -223,7 +223,7 @@ internal fun PersonCard(
 }
 
 @Composable
-private fun Avatar(name: String, profileUrl: String?, sizeDp: Int) {
+internal fun Avatar(name: String, profileUrl: String?, sizeDp: Int) {
     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         if (profileUrl != null) {
             PosterImage(

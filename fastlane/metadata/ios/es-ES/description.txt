@@ -1,7 +1,7 @@
 Muviss es un gestor privado para seguir películas y series. Marca los episodios según los ves y Muviss se ocupa del resto: qué tienes a medias, qué toca ahora y qué está por llegar.
 
 SIGUE LO QUE VES
-• Busca cualquier película o serie, con carátulas, sinopsis, guía completa de episodios y dónde verla.
+• Busca cualquier película o serie, con carátulas, sinopsis, guía completa de episodios y dónde verla. Filtra por persona, tema, estudio, género, década, nota o idioma.
 • Toca un póster, un fondo o el fotograma de un episodio para verlo a pantalla completa: desliza entre las imágenes del mismo tipo (pósters, fondos o fotogramas de ese episodio) y pellizca o toca dos veces para ampliar.
 • Mira quién sale en una película o serie y quién la hizo. Abre a cualquier persona para ver su biografía y el resto de su trabajo, con los títulos que ya tienes marcados. Títulos y personas también enlazan con IMDb, Wikipedia y TMDB cuando esos sitios los tienen.
 • Marca episodios uno a uno, o una temporada entera ya emitida de golpe. Si marcas algo que aún no tienes, se añade a tu biblioteca.

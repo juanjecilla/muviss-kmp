@@ -257,7 +257,7 @@ class ShelvesViewModelTest {
         rig.lineups.fetched = listOf(rig.shelf("a24", ShelfSource.Discover(MediaType.MOVIE, ShelfFilters(companyIds = setOf(41077)))))
 
         assertEquals(10, row(rig.viewModel(), "a24").items.size)
-        val page = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", rig.repository).state.value
+        val page = NamedTitlesViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false).source, "A24", rig.repository).state.value
 
         assertEquals(20, page.items.size)
         assertEquals("A24", page.title)
@@ -265,7 +265,7 @@ class ShelvesViewModelTest {
 
     @Test
     fun a_studios_page_asks_for_the_whole_studio_keeps_its_grid_on_a_failure_and_retries() = runTest {
-        val viewModel = StudioViewModel(Studio(49, MediaType.TV, isNetwork = true), "HBO", rig.repository)
+        val viewModel = NamedTitlesViewModel(Studio(49, MediaType.TV, isNetwork = true).source, "HBO", rig.repository)
         rig.repository.answer = { Result.failure(IllegalStateException()) }
 
         viewModel.loadMore()

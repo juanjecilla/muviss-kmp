@@ -106,11 +106,25 @@ class DiscoverLineupTest {
 
     @Test
     fun a_studios_page_says_what_it_lists() = runComposeUiTest {
-        val viewModel = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", ShelvesRig().repository)
+        val viewModel = NamedTitlesViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false).source, "A24", ShelvesRig().repository)
         setContent { MuvissTheme(darkTheme = false) { StudioScreen(viewModel, isNetwork = false, onBack = {}, onOpenDetail = {}) } }
 
         onNodeWithText("A24").assertIsDisplayed()
         onNodeWithText("list this company as a producer", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun a_studios_note_scrolls_away_with_its_titles() = runComposeUiTest {
+        val rig = ShelvesRig()
+        rig.repository.answer = { page -> Result.success(PagedResult<MediaSummary>((page * 100..page * 100 + 19).map { film(it) }, page, 3)) }
+        val viewModel = NamedTitlesViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false).source, "A24", rig.repository)
+        setContent { MuvissTheme(darkTheme = false) { StudioScreen(viewModel, isNetwork = false, onBack = {}, onOpenDetail = {}) } }
+
+        onNodeWithText("list this company as a producer", substring = true).assertIsDisplayed()
+        onNodeWithTag(SHELF_GRID_TAG).performScrollToIndex(15)
+        waitForIdle()
+
+        onNodeWithText("list this company as a producer", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -129,7 +143,7 @@ class DiscoverLineupTest {
     fun an_empty_studio_page_does_not_tell_the_user_to_try_another_genre() = runComposeUiTest {
         val rig = ShelvesRig()
         rig.repository.answer = { _ -> Result.success(PagedResult<MediaSummary>(emptyList(), 1, 1)) }
-        val viewModel = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", rig.repository)
+        val viewModel = NamedTitlesViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false).source, "A24", rig.repository)
         setContent { MuvissTheme(darkTheme = false) { StudioScreen(viewModel, isNetwork = false, onBack = {}, onOpenDetail = {}) } }
 
         onNodeWithText("Nothing is listed for it yet.").assertIsDisplayed()

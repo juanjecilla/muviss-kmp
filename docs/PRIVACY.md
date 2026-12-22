@@ -35,9 +35,13 @@ copy is yours, not Muviss's.
 
 1. **TMDB (The Movie Database) API** — [themoviedb.org](https://www.themoviedb.org).
    Used to search for titles and fetch metadata: poster art, synopsis,
-   seasons/episodes, release dates. Requests include only the search
-   query/title id you're looking up and Muviss's API key — never anything
-   that identifies you personally. See [TMDB's own privacy
+   seasons/episodes, release dates. Requests include only what you're looking
+   up and Muviss's API key — never anything that identifies you personally.
+   What you're looking up is the text you type, which is also matched against
+   people, keywords, collections and studios, a title or person you open, or
+   the filters in use: people, keywords, studios, genres, decade, rating,
+   language, and, for "On my services", the services in your Taste Profile
+   with your region. See [TMDB's own privacy
    policy](https://www.themoviedb.org/privacy-policy) for how they handle
    that traffic.
 
