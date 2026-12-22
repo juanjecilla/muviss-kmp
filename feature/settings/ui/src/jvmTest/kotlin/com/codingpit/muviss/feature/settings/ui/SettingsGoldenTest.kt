@@ -65,7 +65,10 @@ private fun SettingsUnderTest(darkTheme: Boolean) {
  * Wider than the 0.5% default: the settings screen is section headers, labels
  * and supporting text from edge to edge, and Linux rasterises the bundled font
  * heavier than macOS. Measured on `ubuntu-latest` against the macOS recording
- * (#278): 2.596% light, 2.577% dark, every marked pixel a glyph edge. About
- * 1.5x that, and still far below what a moved or missing row costs.
+ * (#278): 2.596% light, 2.577% dark, every marked pixel a glyph edge. The two
+ * specials switches filled the frame with supporting text, and the same drift
+ * grew with it: 4.203% light, 4.236% dark (#1487), still glyph edges only, with
+ * macOS at 0.000% against the same goldens. About 1.2x that; a moved row costs
+ * more, and a changed colour is the palette check's to catch.
  */
-private const val SETTINGS_TOLERANCE = 0.04
+private const val SETTINGS_TOLERANCE = 0.05
