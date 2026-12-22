@@ -20,7 +20,7 @@ class LineupSamplesTest {
     fun `every shelf of the sample and of the published lineup is read`() {
         // The published file lands in its own PR, so it is read once it is there.
         val published = listOf("website/public/lineup/v1.json").filter { root.resolve(it).exists() }
-        (listOf("docs/samples/lineup/v1.json", "docs/samples/lineup/edge/year-wrap.json") + published).forEach { path ->
+        (listOf("docs/samples/lineup/v1.json", "docs/samples/lineup/people.json", "docs/samples/lineup/edge/year-wrap.json") + published).forEach { path ->
             val ids = Json.parseToJsonElement(root.resolve(path).readText()).jsonObject.getValue("shelves").jsonArray.map { it.jsonObject.getValue("id").toString().trim('"') }
             assertEquals(ids, shelves(path).map { it.id }, path)
         }

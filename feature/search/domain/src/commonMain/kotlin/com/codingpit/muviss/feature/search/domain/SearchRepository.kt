@@ -10,6 +10,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.TitleImages
 import com.codingpit.muviss.models.WatchProviders
 
@@ -76,4 +77,9 @@ interface SearchRepository {
      * (one per ui test suite) keep compiling; [TmdbSearchRepository][com.codingpit.muviss.feature.search.data.TmdbSearchRepository] overrides it.
      */
     suspend fun person(id: PersonId): Result<PersonDetails> = Result.failure(UnsupportedOperationException("This source has no person details"))
+
+    /**
+     * The people trending over [window] (#1138), always a current answer. Defaulted to a failure, as [person] is.
+     */
+    suspend fun trendingPeople(window: ShelfTrendingWindow): Result<List<PersonSummary>> = Result.failure(UnsupportedOperationException("This source has no trending people"))
 }

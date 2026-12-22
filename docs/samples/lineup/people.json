@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "shelves": [
+    {
+      "id": "trending-people",
+      "category": "charts",
+      "title": {
+        "en": "Trending people",
+        "es": "Personas en tendencia"
+      },
+      "source": {
+        "kind": "trendingPeople",
+        "window": "week"
+      }
+    }
+  ]
+}

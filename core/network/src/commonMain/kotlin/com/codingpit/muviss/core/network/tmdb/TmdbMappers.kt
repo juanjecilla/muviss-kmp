@@ -16,6 +16,7 @@ import com.codingpit.muviss.models.PersonAnchors
 import com.codingpit.muviss.models.PersonCredit
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.TitleImage
@@ -232,6 +233,11 @@ internal object TmdbMapper {
             crew = (dto.createdBy.map { it.toCredit() } + dto.aggregateCredits?.crew.orEmpty().mapNotNull { it.toCredit() }),
         )
     }
+
+    fun peopleToSummaries(dto: TmdbPeoplePageDto): List<PersonSummary> = dto.results
+        .filter { !it.adult && it.name.isNotBlank() }
+        .distinctBy { it.id }
+        .map { PersonSummary(PersonId.tmdb(it.id.toString()), it.name, imageUrl(it.profilePath)) }
 
     /**
      * A person's page. [fallbackBiography] is the English one, asked for only when the biography in the

@@ -41,6 +41,14 @@ class LineupParserTest {
     }
 
     @Test
+    fun a_people_row_names_its_window_and_is_skipped_without_a_known_one() {
+        assertEquals(ShelfSource.TrendingPeople(ShelfTrendingWindow.DAY), sourceOf("""{"kind":"trendingPeople","window":"day"}"""))
+        assertEquals(ShelfSource.TrendingPeople(ShelfTrendingWindow.WEEK), sourceOf("""{"kind":"trendingPeople","window":"week"}"""))
+        assertNull(sourceOf("""{"kind":"trendingPeople"}"""))
+        assertNull(sourceOf("""{"kind":"trendingPeople","window":"month"}"""))
+    }
+
+    @Test
     fun a_shelf_this_build_cannot_show_is_skipped_and_the_rest_are_kept() {
         val unreadable = listOf(
             shelf("""{"kind":"peopleRow"}"""),

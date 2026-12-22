@@ -194,6 +194,13 @@ data class PersonDetails(
     val credits: List<PersonCredit> = emptyList(),
 )
 
+/** A Person as a row of faces shows them. Held only while on screen or in memory, never stored. */
+data class PersonSummary(
+    val id: PersonId,
+    val name: String,
+    val profileUrl: String? = null,
+)
+
 /** Cross-source ids of a person, for links out. */
 @Serializable
 data class PersonAnchors(

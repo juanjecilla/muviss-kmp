@@ -10,6 +10,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
 import com.codingpit.muviss.models.WatchProvider
@@ -75,6 +76,9 @@ interface MetadataProvider {
 
     /** One of the source's own [charts][TitleChart], paged, past any in-memory cache. [region] matters to what is in cinemas. */
     suspend fun chart(chart: TitleChart, type: MediaType, page: Int, region: String): PagedResult<MediaSummary> = PagedResult(emptyList(), page = page, totalPages = page)
+
+    /** The people trending over [window], past any in-memory cache. Never anyone the source marks as adult. */
+    suspend fun trendingPeople(window: TrendingWindow): List<PersonSummary> = emptyList()
 
     /** The films of a series, in release order, past any in-memory cache. */
     suspend fun collection(id: Long): List<MediaSummary> = emptyList()
@@ -143,6 +147,9 @@ interface MetadataProvider {
      */
     suspend fun person(id: PersonId): PersonDetails? = null
 }
+
+/** The span a trending chart is counted over. */
+enum class TrendingWindow { DAY, WEEK }
 
 /** The charts TMDB keeps. Not every one exists for both types: cinemas are for films, airings for shows. */
 enum class TitleChart { TRENDING_DAY, TRENDING_WEEK, TOP_RATED, UPCOMING, NOW_PLAYING, AIRING_TODAY, ON_THE_AIR }

@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -69,6 +70,7 @@ import com.codingpit.muviss.core.designsystem.component.CarouselHeader
 import com.codingpit.muviss.core.designsystem.component.ChipSkeleton
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.ErrorState
+import com.codingpit.muviss.core.designsystem.component.FaceSkeleton
 import com.codingpit.muviss.core.designsystem.component.PosterCard
 import com.codingpit.muviss.core.designsystem.component.PosterCardSkeleton
 import com.codingpit.muviss.core.designsystem.component.PosterSkeleton
@@ -108,6 +110,7 @@ import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.PersonId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import org.jetbrains.compose.resources.stringResource
@@ -409,6 +412,8 @@ internal fun CarouselSkeletonRow(modifier: Modifier = Modifier, cardModifier: Mo
 internal fun carouselSkeletonCount(width: Dp): Int = ceil(width / (POSTER_CARD_WIDTH + MuvissSpacing.m)).toInt().coerceAtLeast(1)
 
 private val POSTER_CARD_WIDTH = 110.dp
+private val PERSON_CARD_WIDTH = 80.dp
+private val PERSON_FACE_SIZE = 64.dp
 private const val GENRE_SKELETON_CHIPS = 5
 
 /**
@@ -465,6 +470,8 @@ internal fun DiscoverBrowse(
                 when (row) {
                     is DiscoverRow.Titles -> TitlesRow(row, onSeeAll = { shelves.onSeeAll(row) }, onOpenDetail)
 
+                    is DiscoverRow.People -> PeopleRow(row, shelves.onOpenPerson)
+
                     is DiscoverRow.Builtin -> {
                         BuiltinRow(row.section, state, onSelectGenre, onSelectServices, onOpenDetail)
                         if (row.section == BuiltinShelf.FOR_YOU) services()
@@ -480,15 +487,64 @@ class DiscoverShelfRows(
     val rows: List<DiscoverRow> = DiscoverRow.BUILTIN,
     val onRefresh: () -> Unit = {},
     val onSeeAll: (DiscoverRow.Titles) -> Unit = {},
+    val onOpenPerson: (PersonId) -> Unit = {},
 ) {
     /** A shelf is still a placeholder, so the skeletons animate. */
-    internal val loading: Boolean get() = rows.any { it is DiscoverRow.Titles && it.loading && it.items.isEmpty() }
+    internal val loading: Boolean get() = rows.any {
+        when (it) {
+            is DiscoverRow.Titles -> it.loading && it.items.isEmpty()
+            is DiscoverRow.People -> it.loading && it.people.isEmpty()
+            is DiscoverRow.Builtin -> false
+        }
+    }
 }
 
 /** A shelf of the Lineup: its titles, a placeholder while they load, or nothing when there are too few to show. */
 @Composable
 private fun TitlesRow(row: DiscoverRow.Titles, onSeeAll: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
     if (row.items.isEmpty() && row.loading) CarouselSkeleton(row.title) else MediaCarousel(row.title, row.items, onOpenDetail, onSeeAll)
+}
+
+/**
+ * A shelf of faces (#1138): each opens that Person's page. There is no "See all", because a shelf's own page is a grid
+ * of titles. Placeholders while loading, nothing when there are too few to show.
+ */
+@Composable
+private fun PeopleRow(row: DiscoverRow.People, onOpenPerson: (PersonId) -> Unit) {
+    if (row.people.isEmpty() && !row.loading) return
+    Column {
+        CarouselHeader(row.title, modifier = Modifier.padding(bottom = MuvissSpacing.s))
+        if (row.people.isEmpty()) {
+            PeopleSkeletonRow()
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m)) {
+                items(row.people, key = { it.id.toString() }) { person ->
+                    PersonCard(person.name, person.profileUrl, subtitle = null, onClick = { onOpenPerson(person.id) })
+                }
+            }
+        }
+    }
+}
+
+/** Placeholders in the shape of the faces and two-line names, clipped at the edge as the loaded row is. */
+@Composable
+private fun PeopleSkeletonRow() {
+    BoxWithConstraints(Modifier.fillMaxWidth().clipToBounds()) {
+        val count = ceil(maxWidth / (PERSON_CARD_WIDTH + MuvissSpacing.m)).toInt().coerceAtLeast(1)
+        Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true), horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m)) {
+            repeat(count) {
+                Column(Modifier.width(PERSON_CARD_WIDTH), horizontalAlignment = Alignment.CenterHorizontally) {
+                    FaceSkeleton(Modifier.size(PERSON_FACE_SIZE))
+                    Text(
+                        "",
+                        style = MaterialTheme.typography.labelMedium,
+                        minLines = 2,
+                        modifier = Modifier.padding(top = MuvissSpacing.xs).clearAndSetSemantics { },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** One of the sections Discover fills itself. A section with nothing to show draws nothing. */

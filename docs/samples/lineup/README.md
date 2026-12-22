@@ -10,6 +10,7 @@ these files with it.
 
 | File | What a correct app does |
 |---|---|
+| `people.json` | A row of faces from `trending/person` (#1138). Apart from `v1.json` until the schema knows the kind |
 | `v1.json` | Renders every shelf that is in its date window and region |
 | `sets/criterion-sample.json` | The first Criterion spines (up to 40), sorted by `spine` |
 | `edge/unknown-kind.json` | Skips `from-the-future`, renders `still-renders` |

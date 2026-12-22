@@ -45,6 +45,7 @@ fun NavGraphBuilder.searchSection(
                 rows = rows,
                 onRefresh = shelves::refresh,
                 onSeeAll = { row -> navController.navigate(row.person?.let { PersonRoute(it.toString()) } ?: ShelfRoute(row.id)) },
+                onOpenPerson = { personId -> navController.navigate(PersonRoute(personId.toString())) },
             ),
             introVisible = introVisible,
             onIntroDismissed = intro::dismiss,

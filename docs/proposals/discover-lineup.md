@@ -43,6 +43,7 @@ Sample files, the field names and the expected behaviour are in
 | `tmdbCollection` | `id` | `collection/{id}` |
 | `tmdbList` | `id` | `list/{id}` |
 | `chart` | `trending_day`, `trending_week`, `top_rated`, `upcoming`, `now_playing`, `airing_today`, `on_the_air` + `mediaType` | chart endpoints |
+| `trendingPeople` | `window`: `day` or `week` | `trending/person/{window}` |
 
 `discover.filters` maps onto `DiscoverFilters` (`:core:network`), extended with
 keywords, companies, networks, cast and crew. TV discover has no person filter.

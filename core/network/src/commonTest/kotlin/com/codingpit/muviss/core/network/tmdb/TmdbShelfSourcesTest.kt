@@ -2,6 +2,7 @@ package com.codingpit.muviss.core.network.tmdb
 
 import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.core.network.TitleChart
+import com.codingpit.muviss.core.network.TrendingWindow
 import com.codingpit.muviss.models.MediaType
 import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.test.runTest
@@ -46,6 +47,21 @@ class TmdbShelfSourcesTest {
         assertEquals(listOf(MediaType.MOVIE, MediaType.TV), page.items.map { it.type })
         assertEquals(2 to 4, page.page to page.totalPages)
         assertEquals("2", fixture.requests.single().url.parameters["page"])
+    }
+
+    @Test
+    fun trending_people_leave_out_adults_and_the_nameless_and_keep_one_without_a_photo() = runTest {
+        val fixture = ProviderFixture(
+            handler = { respondJson("""{"page":1,"results":[{"id":1,"name":"A","profile_path":"/a.jpg"},{"id":2,"name":"B","profile_path":null},{"id":3,"name":"C","adult":true},{"id":4,"name":" "}]}""") },
+        )
+
+        val people = fixture.provider.trendingPeople(TrendingWindow.DAY)
+        fixture.provider.trendingPeople(TrendingWindow.WEEK)
+
+        assertEquals(listOf("1", "2"), people.map { it.id.external })
+        assertEquals(true, people[0].profileUrl?.endsWith("/a.jpg"))
+        assertNull(people[1].profileUrl)
+        assertEquals(listOf("/3/trending/person/day", "/3/trending/person/week"), fixture.requests.map { it.url.encodedPath })
     }
 
     @Test

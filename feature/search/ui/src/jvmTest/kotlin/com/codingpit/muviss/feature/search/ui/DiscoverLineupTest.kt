@@ -21,6 +21,7 @@ import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -100,6 +101,35 @@ class DiscoverLineupTest {
         waitForIdle()
 
         assertTrue(rig.repository.asked >= 2, "asked for ${rig.repository.asked} pages")
+    }
+
+    private val faces = DiscoverRow.People("people", "Trending people", (1..8).map { PersonSummary(PersonId.tmdb("$it"), "Person $it") }, loading = false)
+
+    @Test
+    fun a_face_opens_that_person_and_the_row_has_no_see_all() = runComposeUiTest {
+        val opened = mutableListOf<PersonId>()
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                DiscoverBrowse(SearchUiState(), onSelectGenre = { _, _ -> }, onOpenDetail = {}, onOpenTriage = {}, shelves = DiscoverShelfRows(listOf(faces), onOpenPerson = { opened += it }))
+            }
+        }
+
+        onNodeWithText("Trending people").assertIsDisplayed()
+        onNodeWithText("See all", substring = true).assertDoesNotExist()
+        onNodeWithText("Person 2").performClick()
+
+        assertEquals(listOf(PersonId.tmdb("2")), opened)
+    }
+
+    @Test
+    fun discover_with_people() = goldenPeople("discover-people", darkTheme = false)
+
+    @Test
+    fun discover_with_people_dark() = goldenPeople("discover-people-dark", darkTheme = true)
+
+    private fun goldenPeople(name: String, darkTheme: Boolean) = runComposeUiTest {
+        setContent { GoldenSurface { MuvissTheme(darkTheme = darkTheme) { Discover(listOf(faces)) } } }
+        assertMatchesGolden(name, tolerance = 0.04)
     }
 
     @Test
