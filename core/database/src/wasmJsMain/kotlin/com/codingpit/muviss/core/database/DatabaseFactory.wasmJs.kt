@@ -44,7 +44,7 @@ actual class DatabaseDriverFactory {
         observePersistence(it, status)
     }
 
-    actual fun create(): SqlDriver = SchemaEnsuringDriver(WebWorkerDriver(worker))
+    actual fun create(): SqlDriver = SchemaEnsuringDriver(WorkerTransactionDriver(WebWorkerDriver(worker)))
 
     actual val persistence: PersistenceStatus = status
 }

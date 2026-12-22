@@ -77,6 +77,10 @@ kotlin {
         iosMain.dependencies {
             implementation(libs.sqldelight.nativeDriver)
         }
+        // WorkerTransactionDriverTest cancels a caller mid-boundary.
+        jvmTest.dependencies {
+            implementation(libs.kotlinx.coroutinesTest)
+        }
         // The web driver's ordering test runs suspend `QueryResult`s, which
         // need a coroutine runner outside `commonTest`.
         matching { it.name == "webTest" }.configureEach {
