@@ -50,6 +50,7 @@ private class FakeProvider(
 
     override suspend fun trending(): List<MediaSummary> = results
 
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = MediaDetails(MediaSummary(id, "Title"))
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> {

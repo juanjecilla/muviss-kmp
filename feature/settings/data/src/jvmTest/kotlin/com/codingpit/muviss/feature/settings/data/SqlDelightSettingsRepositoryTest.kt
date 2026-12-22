@@ -6,6 +6,7 @@ import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.turbine.test
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.locale.SystemLocale
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
@@ -152,7 +153,7 @@ class SqlDelightSettingsRepositoryTest {
         }
 
         repository.setDeviceBackupEnabled(true)
-        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres)
+        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, NoLocale)
             .observeDeviceBackupEnabled().test {
                 assertEquals(true, awaitItem())
                 cancelAndIgnoreRemainingEvents()
@@ -160,10 +161,22 @@ class SqlDelightSettingsRepositoryTest {
     }
 
     @Test
+    fun deviceServiceRegion_is_the_device_region_when_services_are_listed_for_it_else_US() {
+        val tags = mapOf("es-ES" to "ES", "pt-BR" to "BR", "ja_JP" to "JP", "en-CA" to "US", "es" to "US", "en-419" to "US", null to "US")
+        for ((tag, expected) in tags) {
+            val locale = object : SystemLocale {
+                override val languageTag: String? = tag
+            }
+            val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, locale)
+            assertEquals(expected, api.deviceServiceRegion(), "for tag $tag")
+        }
+    }
+
+    @Test
     fun setCrashReportsEnabled_persists_and_reaches_the_api() = runTest {
         repository.setCrashReportsEnabled(false)
 
-        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres).observeCrashReportsEnabled().test {
+        DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, NoLocale).observeCrashReportsEnabled().test {
             assertEquals(false, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
@@ -348,6 +361,11 @@ class SqlDelightSettingsRepositoryTest {
     }
 }
 
+/** A device that reports no locale, so the API's region falls back to US (#1298). */
+private object NoLocale : SystemLocale {
+    override val languageTag: String? = null
+}
+
 /** A catalogue with nothing in it: these tests are about what the api does with settings. */
 private object NoGenres : GenreCatalog {
     override suspend fun genres(type: MediaType) = Result.success(emptyList<Genre>())
@@ -412,7 +430,7 @@ class MutedGenresSettingsTest {
     @Test
     fun the_api_lifts_muting_while_the_session_chip_shows_muted_and_puts_it_back() = runTest {
         val session = MutedGenresSession()
-        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), session, NoGenres)
+        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), session, NoGenres, NoLocale)
 
         val before = api.observeMuting().first()
         session.set(true)
@@ -426,7 +444,7 @@ class MutedGenresSettingsTest {
 
     @Test
     fun search_is_unmuted_unless_the_user_opted_in() = runTest {
-        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres)
+        val api = DefaultSettingsApi(repository, SetNotificationsEnabledUseCase(repository, NotificationPermissionRequester.Granted), MutedGenresSession(), NoGenres, NoLocale)
 
         assertEquals(emptySet(), api.observeMuting().first().forSearch.forType(MediaType.TV))
         repository.setMutedGenresInSearch(true)

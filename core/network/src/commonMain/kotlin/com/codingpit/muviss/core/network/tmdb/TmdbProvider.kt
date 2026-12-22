@@ -1,5 +1,6 @@
 package com.codingpit.muviss.core.network.tmdb
 
+import com.codingpit.muviss.core.common.SystemClock
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.network.DefaultMetadataLocale
 import com.codingpit.muviss.core.network.DiscoverFilters
@@ -21,6 +22,7 @@ import com.codingpit.muviss.models.PersonId
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
+import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -96,6 +98,7 @@ class TmdbProvider internal constructor(
     // the cache. Everything else is safe to serve from it.
     private val freshClient: HttpClient = client.withTmdbPolicy(retryPolicy, cached = false)
     private val inFlight = Semaphore(maxConcurrentRequests)
+    private val catalogCache = WatchProviderCatalogCache(SystemClock())
 
     override val source: SourceId = SourceId.TMDB
 
@@ -117,6 +120,23 @@ class TmdbProvider internal constructor(
     override suspend fun details(id: MediaId): MediaDetails = when (id.type) {
         MediaType.MOVIE -> movieDetails(id.external)
         MediaType.TV -> tvDetails(id.external)
+    }
+
+    /**
+     * One request for the bare title. Cached like search and discover, not fresh like [details]: a summary
+     * is not read to detect that TMDB changed, so a copy `HttpCache` may still hold is an acceptable answer.
+     * Reuses the details mapping, so a summary carries exactly what the details page's header does.
+     */
+    override suspend fun summary(id: MediaId): MediaSummary = when (id.type) {
+        MediaType.MOVIE -> {
+            val dto: TmdbMovieDetailDto = get("movie/${id.external}") { parameter("language", locale.language) }
+            TmdbMapper.movieToDetails(dto).summary
+        }
+
+        MediaType.TV -> {
+            val dto: TmdbTvDetailDto = get("tv/${id.external}") { parameter("language", locale.language) }
+            TmdbMapper.tvToDetails(dto, seasons = emptyList()).summary
+        }
     }
 
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> = discoverPage(type, page, DiscoverFilters(genreIds = setOfNotNull(genreId), excludedGenreIds = excludedGenreIds), fresh)
@@ -141,6 +161,11 @@ class TmdbProvider internal constructor(
     override suspend fun watchProviders(id: MediaId, region: String): WatchProviders {
         val dto: TmdbWatchProvidersResponseDto = get("${id.type.tmdbPath}/${id.external}/watch/providers")
         return TmdbMapper.watchProvidersToModel(dto.results[region])
+    }
+
+    override suspend fun watchProviderCatalog(type: MediaType, region: String): List<WatchProvider> = catalogCache.getOrFetch("${type.tmdbPath}:$region") {
+        val dto: TmdbWatchProviderCatalogDto = get("watch/providers/${type.tmdbPath}") { parameter("watch_region", region) }
+        TmdbMapper.watchProviderCatalogToModel(dto)
     }
 
     override suspend fun recommendations(id: MediaId, page: Int, fresh: Boolean): PagedResult<MediaSummary> {

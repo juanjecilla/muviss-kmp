@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.cowatch.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
@@ -39,6 +41,7 @@ private class WatchProvidersOnlyProvider(
 
     override suspend fun trending(): List<MediaSummary> = error("not part of this lookup")
 
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = error("not part of this lookup")
 
     override suspend fun watchProviders(id: MediaId, region: String): WatchProviders = onWatchProviders()
