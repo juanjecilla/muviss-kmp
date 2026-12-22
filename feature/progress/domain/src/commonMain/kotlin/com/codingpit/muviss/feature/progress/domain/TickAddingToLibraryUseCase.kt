@@ -63,15 +63,18 @@ class TickAddingToLibraryUseCase(
         // The catalog on screen can be newer than the stored one, so the tick raises the snapshot to it too (#1125).
         // Without details (Episode Detail, a saved or removed show that did not load), the stored catalog stands in.
         val seasons: List<Season> = details?.seasons ?: catalog.stored(mediaId)
-        val shown = EpisodeOrdering.airedBy(seasons, writes.clock.todayEpochDay())
+        val today = writes.clock.todayEpochDay()
+        val shown = EpisodeOrdering.airedBy(seasons, today)
+        // Only an episode the seasons list: one they leave out is not known to be unaired.
+        val shownUnaired = tick is LibraryTick.Rewatch && seasons.any { season -> season.episodes.any { it.id == tick.episodeId && !EpisodeOrdering.hasAired(it, today) } }
         var written = emptyList<EpisodeId>()
         var added = false
         val write: suspend () -> Unit = write@{
             val result = repository.inTransaction {
                 // Asked before the title is brought in: a refused tick adds and restores nothing (#1776).
-                if (tick is LibraryTick.Rewatch && writes.recordPlay.refuses(tick.episodeId, shown)) return@inTransaction null
+                if (tick is LibraryTick.Rewatch && writes.recordPlay.refuses(tick.episodeId, shown, shownUnaired)) return@inTransaction null
                 added = bringIntoLibrary(library, mediaId, details)
-                apply(mediaId, tick, shown)
+                apply(mediaId, tick, shown, shownUnaired)
             } ?: return@write
             written = result
             // The catalog the screen displayed is what What's next reads too (ADR 0037): publish it once the tick has
@@ -111,13 +114,13 @@ class TickAddingToLibraryUseCase(
         LibraryState.SAVED -> false
     }
 
-    private suspend fun apply(mediaId: MediaId, tick: LibraryTick, shown: List<EpisodeId>): List<EpisodeId> = when (tick) {
+    private suspend fun apply(mediaId: MediaId, tick: LibraryTick, shown: List<EpisodeId>, shownUnaired: Boolean): List<EpisodeId> = when (tick) {
         is LibraryTick.Single -> listOf(tick.episodeId).also { writes.toggle(tick.episodeId, true, shown) }
         LibraryTick.Movie -> listOf(EpisodeId.forMovie(mediaId)).also { writes.movie(mediaId, true) }
         is LibraryTick.SeasonAired -> writes.bulk.markSeasonAiredSeen(tick.season, tick.todayEpochDay)
         is LibraryTick.ShowAired -> writes.bulk.markShowAiredSeen(tick.seasons, tick.todayEpochDay)
         is LibraryTick.UpTo -> writes.bulk.markPreviousSeen(tick.seasons, tick.target)
-        is LibraryTick.Rewatch -> if (writes.recordPlay(tick.episodeId, shown)) listOf(tick.episodeId) else emptyList()
+        is LibraryTick.Rewatch -> if (writes.recordPlay(tick.episodeId, shown, shownUnaired)) listOf(tick.episodeId) else emptyList()
         LibraryTick.Add -> emptyList()
     }
 }

@@ -267,6 +267,44 @@ class TickAddingToLibraryCatalogTest {
         assertEquals(1, rig.playsOf(id(3)))
     }
 
+    /** The catalog is a cache, so it can lack an episode the screen shows with a future date or none (#1805). */
+    @Test
+    fun a_rewatch_the_screen_shows_as_unaired_is_refused_when_nothing_is_stored() = runTest {
+        for (state in LibraryState.entries) {
+            for (number in listOf(2, 3)) {
+                val library = StubLibrary(state)
+                val rig = Rig(library, NoNetwork)
+
+                val result = checkNotNull(rig.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(number))))
+
+                assertEquals(emptyList(), result.written, "$state: E$number")
+                assertEquals(0, rig.playsOf(id(number)), "$state: E$number")
+                assertEquals(state, library.state, "$state: E$number")
+            }
+        }
+    }
+
+    @Test
+    fun a_rewatch_neither_the_screen_nor_the_catalog_lists_is_written() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+
+        val result = rig.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(9)))
+
+        assertEquals(listOf(id(9)), checkNotNull(result).written)
+    }
+
+    @Test
+    fun a_rewatch_of_a_watched_episode_the_screen_shows_as_unaired_is_written() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        rig.recordPlay(id(3))
+        clock.advanceBy(1)
+
+        val result = rig.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(3)))
+
+        assertEquals(listOf(id(3)), checkNotNull(result).written)
+        assertEquals(2, rig.playsOf(id(3)))
+    }
+
     /** Episode Detail sends no show details for a saved show, so a stored date older than the screen's is all there is. */
     @Test
     fun a_rewatch_of_an_episode_already_watched_is_written_whatever_the_stored_date() = runTest {
