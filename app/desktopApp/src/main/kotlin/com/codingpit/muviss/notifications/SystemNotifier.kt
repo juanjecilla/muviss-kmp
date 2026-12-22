@@ -2,13 +2,12 @@ package com.codingpit.muviss.notifications
 
 import com.codingpit.muviss.schedule.CommandRunner
 import com.codingpit.muviss.schedule.DesktopOs
-import java.util.Base64
 
 /**
  * Posts a notification from a process with no tray icon (ADR 0042). Titles come from TMDB, so they only ever
- * travel as arguments or environment values, never inside script source.
+ * travel as arguments, never inside script source. Windows has no scheduled check, so nothing to post from.
  */
-class SystemNotifier(private val os: DesktopOs, private val runner: CommandRunner, private val environment: Map<String, String>) {
+class SystemNotifier(private val os: DesktopOs, private val runner: CommandRunner) {
 
     fun send(notification: EpisodeNotification): Boolean {
         val (title, message) = notification
@@ -32,34 +31,9 @@ class SystemNotifier(private val os: DesktopOs, private val runner: CommandRunne
             // Some servers read the body as markup.
             DesktopOs.LINUX -> runner.run(listOf("notify-send", "--app-name=Muviss", "--", title, escapeMarkup(message)))
 
-            DesktopOs.WINDOWS -> runner.run(
-                listOf(
-                    "${environment["SystemRoot"] ?: "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-EncodedCommand",
-                    Base64.getEncoder().encodeToString(BALLOON_SCRIPT.toByteArray(Charsets.UTF_16LE)),
-                ),
-                mapOf("MUVISS_TITLE" to title, "MUVISS_MESSAGE" to message),
-            )
+            DesktopOs.WINDOWS -> false
         }
     }
 
     private fun escapeMarkup(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    internal companion object {
-        /** A tray balloon, which needs no registered application id. The icon has to stay alive while it shows. */
-        val BALLOON_SCRIPT = """
-            Add-Type -AssemblyName System.Windows.Forms
-            Add-Type -AssemblyName System.Drawing
-            ${'$'}icon = New-Object System.Windows.Forms.NotifyIcon
-            ${'$'}icon.Icon = [System.Drawing.SystemIcons]::Information
-            ${'$'}icon.Visible = ${'$'}true
-            ${'$'}icon.ShowBalloonTip(10000, ${'$'}env:MUVISS_TITLE, ${'$'}env:MUVISS_MESSAGE, 'Info')
-            Start-Sleep -Seconds 10
-            ${'$'}icon.Dispose()
-        """.trimIndent()
-    }
 }

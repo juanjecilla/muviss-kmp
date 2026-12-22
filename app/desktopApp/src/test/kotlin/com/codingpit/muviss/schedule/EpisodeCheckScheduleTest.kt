@@ -18,7 +18,7 @@ class EpisodeCheckScheduleTest {
     private val file = File(directory, "nested/job")
     private val ran = mutableListOf<String>()
     private var refuses = emptySet<String>()
-    private val runner = CommandRunner { command, _ ->
+    private val runner = CommandRunner { command ->
         ran += command.single()
         command.single() !in refuses
     }

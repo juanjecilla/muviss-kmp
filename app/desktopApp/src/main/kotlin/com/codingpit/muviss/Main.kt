@@ -259,11 +259,11 @@ private fun followScheduleSetting(settingsApi: SettingsApi) {
         val home = File(System.getProperty("user.home"))
         val locations = ScheduleLocations(
             userHome = home,
-            appData = DatabaseDriverFactory().dataDirectory,
             environment = System.getenv(),
             userId = if (os == DesktopOs.MAC) Files.getAttribute(home.toPath(), "unix:uid") as Int else 0,
         )
-        val schedule = EpisodeCheckSchedule(scheduleDefinition(os, launcher, locations), ProcessCommandRunner)
+        val definition = scheduleDefinition(os, launcher, locations) ?: return@launch
+        val schedule = EpisodeCheckSchedule(definition, ProcessCommandRunner)
         followNotificationsSetting(settingsApi.observeNotificationsEnabled(), schedule)
     }
 }
@@ -281,7 +281,7 @@ private fun runScheduledCheck() {
         startDesktopKoin()
         val koin = GlobalContext.get()
         val refresh = koin.get<DesktopEpisodeRefresh>()
-        val notifier = SystemNotifier(DesktopOs.current, ProcessCommandRunner, System.getenv())
+        val notifier = SystemNotifier(DesktopOs.current, ProcessCommandRunner)
         runBlocking {
             withTimeoutOrNull(SCHEDULED_CHECK_TIMEOUT) {
                 headlessCheck(
