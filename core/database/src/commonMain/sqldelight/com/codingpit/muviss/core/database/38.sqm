@@ -1,0 +1,13 @@
+-- The Discover Lineup's cache (EPIC 54, #1132). The filename is the version this migrates FROM: 38.sqm takes a v38
+-- database to v39 (fixture 39.db).
+--
+-- NUMBERING: assigned after 34 (#1350), 35 (#1354), 36 (#1487) and 37 (#1709), which merge first, in that order.
+-- `verifyMigrations` cannot see a collision, so re-check this number against develop before merging.
+--
+-- A cache table that starts empty: until the first fetch the app shows the Lineup it ships with.
+CREATE TABLE lineupCache (
+    url TEXT NOT NULL PRIMARY KEY,
+    json TEXT,
+    etag TEXT,
+    checkedAtEpochMs INTEGER NOT NULL
+);

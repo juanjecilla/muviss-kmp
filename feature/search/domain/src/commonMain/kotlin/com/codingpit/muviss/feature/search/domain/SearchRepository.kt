@@ -40,6 +40,13 @@ interface SearchRepository {
      */
     suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = Result.failure(UnsupportedOperationException("This source has no services browse"))
 
+    /**
+     * One page of a Lineup shelf's titles (EPIC 54), in the configured region and always a current answer: the caller
+     * keeps its own copy. Defaulted to a failure, as [person] is. A [ShelfSource.Person] goes through [person] and a
+     * [ShelfSource.Builtin] has no titles of its own, so neither is answered here.
+     */
+    suspend fun shelf(source: ShelfSource, page: Int): Result<PagedResult<MediaSummary>> = Result.failure(UnsupportedOperationException("This source has no shelves"))
+
     /** Localized genre list for [type] (`fresh`: see [MetadataProvider.genres]), used to populate the discover chip rows. */
     suspend fun genres(type: MediaType, fresh: Boolean = false): Result<List<Genre>>
 
