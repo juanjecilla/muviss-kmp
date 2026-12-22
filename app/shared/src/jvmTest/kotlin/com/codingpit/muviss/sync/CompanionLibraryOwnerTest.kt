@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -58,17 +59,19 @@ class CompanionLibraryOwnerTest {
         return app
     }
 
-    /** How many requests co-watch made. The fake serves no co-watch table, so requests are what can be asserted. */
-    private fun coWatchRequests() = server.requests.count { it.table.orEmpty().startsWith("cowatch_") }
+    private fun recipients(table: String, author: String) = server.rows(table, author).map { it.getValue("recipient_id").jsonPrimitive.content }
 
     private suspend fun assertOnlyAliceSendsThem(app: SyncApp) {
         assertEquals(ALICE, app.owner(), "the library is still Alice's")
-        assertEquals(0, coWatchRequests())
+        assertEquals(emptyList(), recipients("cowatch_link", BOB))
+        assertEquals(emptyList(), recipients("cowatch_pool_entry", BOB))
         assertEquals(2, app.waiting(), "they wait for the account they belong to")
 
         app.signInAs(ALICE)
         assertIs<SyncOutcome.Success>(app.engine.syncNow())
-        assertTrue(server.requestsTo("cowatch_link", "POST").isNotEmpty(), "co-watch runs again for Alice")
+        assertEquals(listOf(CAROL), recipients("cowatch_link", ALICE))
+        assertEquals(listOf(CAROL), recipients("cowatch_pool_entry", ALICE))
+        assertEquals(0, app.waiting())
     }
 
     @Test
@@ -90,7 +93,6 @@ class CompanionLibraryOwnerTest {
     @Test
     fun co_watch_waits_when_another_account_signs_in_as_the_library_cycle_ends() = runTest {
         val app = aliceWithUnsentRows(UnconfinedTestDispatcher(testScheduler))
-        server.clearRecordedRequests()
         var switched = false
         // The library's last request: its cycle ends as a success for Alice, with Bob signed in.
         server.onRequest = { request ->

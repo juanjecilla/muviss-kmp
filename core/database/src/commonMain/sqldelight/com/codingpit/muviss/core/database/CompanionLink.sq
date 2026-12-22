@@ -71,6 +71,19 @@ UPDATE companionLink
 SET remoteState = :remoteState
 WHERE companionUserId = :companionUserId;
 
+-- Every link holding a statement of theirs, unlinked ones included: accepting
+-- a new invite from them would bring a stale one back with the row.
+selectAnswered:
+SELECT *
+FROM companionLink
+WHERE remoteState IS NOT NULL;
+
+-- Only for a row that holds nothing of ours, or one addressed to the signed-in
+-- account itself. Our own statement to anyone else goes through softDelete.
+delete:
+DELETE FROM companionLink
+WHERE companionUserId = :companionUserId;
+
 -- Unlink is unilateral and soft (ADR 0013's reasoning: last-write-wins cannot
 -- express a hard delete). Clearing what we published to them is a separate
 -- step, in the repository, in the same transaction.

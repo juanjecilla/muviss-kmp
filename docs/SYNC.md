@@ -547,7 +547,15 @@ always runs** (it skips the first two layers only).
 
 A weekly full pull bounds the sequence-gap risk from ADR 0020: once a week a cycle
 resets the cursors and pulls from the beginning. Its timestamp is the reserved
-`syncCursor` row `_lastFullPullAt`.
+`syncCursor` row `_lastFullPullAt`. Co-watch's own cycle does the same for its two
+tables, under `_lastCompanionFullPullAt`, and drops the cached pool rows and link
+statements the server no longer returns: deleting an account removes its rows with no
+tombstone, so only a complete pull shows that a Companion is gone (#1438). A row still
+waiting for that account is refused by the server's foreign key, with the whole request it
+is in. The rows then go again one recipient at a time, and the refused ones are marked
+sent, since nobody can receive them; the other Companions sync as usual (#1741). A link to
+the signed-in account itself, left by another account that used this device, is deleted before
+the push: the server refuses it (`cowatch_link_not_self`), again with the whole request.
 Co-watch's cycle checks `syncState.ownerAccountId` itself and waits, sending and reading
 nothing, until the library is the signed-in account's.
 

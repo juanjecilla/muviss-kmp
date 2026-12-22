@@ -45,7 +45,8 @@ internal class SupabaseCompanionBackend(
     /**
      * A row-level-security refusal is [SyncWriteRefusedException], as on the main backend: it is what the
      * server answers a push from a token without a live `sync_until` claim (ADR 0019), and the syncer
-     * decides whether it is the paywall.
+     * decides whether it is the paywall. A row for an account that does not exist is a
+     * [CompanionRecipientGoneException], which only that recipient's rows should pay for (#1741).
      */
     private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) {
         if (rows.isEmpty()) return
@@ -53,8 +54,11 @@ internal class SupabaseCompanionBackend(
             try {
                 tokens.withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
             } catch (refused: SupabaseHttpException) {
-                if (refused.isRowLevelSecurityRefusal) throw SyncWriteRefusedException(refused)
-                throw refused
+                throw when {
+                    refused.isRowLevelSecurityRefusal -> SyncWriteRefusedException(refused)
+                    refused.isMissingRecipient -> CompanionRecipientGoneException(refused)
+                    else -> refused
+                }
             }
         }
     }

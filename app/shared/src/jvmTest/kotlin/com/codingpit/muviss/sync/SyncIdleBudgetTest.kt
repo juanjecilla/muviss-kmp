@@ -4,6 +4,7 @@ package com.codingpit.muviss.sync
 
 import com.codingpit.muviss.core.sync.SyncOutcome
 import com.codingpit.muviss.core.sync.SyncTable
+import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -104,9 +105,9 @@ class SyncIdleBudgetTest {
         settle(maxWaitMs = 300) { false }
 
         val perTable = server.requests.filter { it.isSelect }.groupingBy { it.table }.eachCount()
-        // The co-watch companion pulls its own link table after a gated cycle (#1437), so that one is asked about too.
-        assertEquals(SyncTable.entries.size + 1, perTable.size, "every table is asked about: $perTable")
-        assertTrue("cowatch_link" in perTable, "the companion's link table is pulled: $perTable")
+        // The co-watch companion pulls its own two tables after a gated cycle (#1437), so those are asked about too.
+        assertEquals(SyncTable.entries.size + CompanionTable.entries.size, perTable.size, "every table is asked about: $perTable")
+        CompanionTable.entries.forEach { assertTrue(it.wireName in perTable, "the companion's ${it.wireName} is pulled: $perTable") }
         perTable.forEach { (table, count) -> assertEquals(1, count, "one pull request for $table") }
     }
 

@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.CoWatchSwitch
 import com.codingpit.muviss.core.sync.CompanionSync
+import com.codingpit.muviss.core.sync.FullPullSchedule
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncIdleLock
@@ -17,6 +18,7 @@ import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
+import com.codingpit.muviss.core.sync.companion.CompanionRecipientGoneException
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.sync.isSyncWriteRefusal
 import kotlinx.coroutines.CancellationException
@@ -27,6 +29,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.codingpit.muviss.core.database.CompanionLink as CompanionLinkRow
+import com.codingpit.muviss.core.database.CompanionPoolOut as CompanionPoolOutRow
 
 /** What one co-watch cycle came to. [NotEntitled] is the paywall, not a failure (ADR 0019). */
 sealed interface CompanionSyncResult {
@@ -91,6 +95,15 @@ internal class CompanionSyncer(
     private val pools = database.companionPoolQueries
     private val cursors = database.syncCursorQueries
 
+    /** What a pull from the beginning returned. Only once it is complete does it say what is gone. */
+    private class Served {
+        /** Authors of a link statement addressed to this account, a revoked one included. */
+        val links = mutableSetOf<String>()
+
+        /** Live pool rows addressed to this account, by author and media id. */
+        val pool = mutableSetOf<Pair<String, String>>()
+    }
+
     /** Dirty link statements and pool rows, counted together: the change trigger wakes on either (#1437). */
     override val pendingChanges: Flow<Long> = combine(
         links.selectDirty().asFlow().mapToList(dispatchers.io),
@@ -110,7 +123,10 @@ internal class CompanionSyncer(
     // newer edit before an earlier push of the older version lands and overwrites it on the server.
     private val cycleMutex = Mutex()
 
-    /** One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009). */
+    /**
+     * One cycle: push what changed, then pull and apply. Mirrors `SyncEngine.runSync`'s order, for the same reason (ADR 0009).
+     * Like the library, it pulls from the beginning once a week ([FullPullSchedule]); see [reconcile] for why.
+     */
     //
     // Runs under [syncIdle] as well (#1237). Delete all data and account deletion hold it, so a pull in flight
     // cannot apply companion rows after the erase has removed them. The engine calls this only after its own cycle
@@ -142,24 +158,35 @@ internal class CompanionSyncer(
         if (!accepted) return CompanionSyncResult.NotEntitled
         // Asked again before the push: the switch can turn off while the renewal above waits (#1158).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
-        push(me).exceptionOrNull()?.let { failure ->
+        val now = clock.nowEpochMs()
+        val fullPull = FullPullSchedule.isDue(cursors.selectByName(FULL_PULL_KEY).awaitAsOneOrNull()?.seq, now)
+        dropSelfLink(me)
+        val pushed = push(me)
+        pushed.exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
             // otherwise forbidden row, and stays a failure: the same answer, a different cause.
             if (failure.isSyncWriteRefusal()) {
                 ensureStillSignedIn(me)
                 if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
             }
-            throw failure
+            // A complete pull is what shows that a Companion is gone, so one that is due runs anyway and the failure
+            // waits for it. (A row addressed to one is not a failure: see [pushByRecipient].)
+            if (!fullPull || failure.isSyncWriteRefusal() || failure is CancellationException) throw failure
         }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158). It is
         // not asked between pages (#1360).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
-        pull(me).getOrThrow()
+        val served = Served()
+        pull(me, fullPull, served).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.
         ensureStillSignedIn(me)
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
-        // over a pull that could not see anything.
-        return if (credentialsGrantSync()) CompanionSyncResult.Synced else CompanionSyncResult.NotEntitled
+        // over a pull that could not see anything. Nor may a complete one be reconciled: without a grant it is
+        // `200 []`, which reads as "everything is gone".
+        if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+        if (fullPull) reconcile(served, now)
+        pushed.getOrThrow()
+        return CompanionSyncResult.Synced
     }
 
     /** The grant and the session are the signed-in account's; a verdict drawn from them is this cycle's only while that is still [me]. */
@@ -181,11 +208,63 @@ internal class CompanionSyncer(
         return credentialsGrantSync()
     }
 
+    /**
+     * Drops a link from this account to itself. `AcceptInviteUseCase` refuses one, but a link does not record which
+     * account wrote it: one that another account on this device made to [me] becomes a self-link when [me] takes the
+     * library over ("Add this device's library"), or signs back in to its own. The server refuses such a row, and
+     * the whole request with it, on every cycle (`cowatch_link_not_self`).
+     *
+     * [cycle] only gets here once the library is [me]'s; until the person chooses, the link is still the previous account's.
+     */
+    private suspend fun dropSelfLink(me: String) {
+        if (links.selectById(me).awaitAsOneOrNull() == null) return
+        database.transaction {
+            links.delete(me)
+            pools.deleteOutForCompanion(me)
+            pools.deleteInForCompanion(me)
+        }
+    }
+
     private suspend fun push(me: String): Result<Unit> {
         val dirtyLinks = links.selectDirty().awaitAsList()
         val dirtyPool = pools.selectDirtyOut().awaitAsList()
         if (dirtyLinks.isEmpty() && dirtyPool.isEmpty()) return Result.success(Unit)
 
+        val pushed = send(me, dirtyLinks, dirtyPool)
+        return if (pushed.exceptionOrNull() is CompanionRecipientGoneException) pushByRecipient(me, dirtyLinks, dirtyPool) else pushed
+    }
+
+    /**
+     * One row addressed to an account that is gone refuses the whole request, so the same rows go again one recipient
+     * at a time and only that recipient's are refused (#1741).
+     *
+     * Those are marked sent. Deleting the account took its rows off the server, so there is nothing left to tell or
+     * withdraw, and an id is never reused, so they could only be refused again every cycle. What this device holds of
+     * that Companion goes with them (#1775), in the same transaction: with nothing left to send, no later refusal
+     * would say it again. One nothing is addressed to is found by the next complete pull ([reconcile]).
+     *
+     * Any other failure stops here, as it does for a single request; the recipients already sent stay sent.
+     */
+    private suspend fun pushByRecipient(me: String, dirtyLinks: List<CompanionLinkRow>, dirtyPool: List<CompanionPoolOutRow>): Result<Unit> {
+        val linksFor = dirtyLinks.groupBy { it.companionUserId }
+        val poolFor = dirtyPool.groupBy { it.companionUserId }
+        (linksFor.keys + poolFor.keys).forEach { recipient ->
+            val theirLinks = linksFor[recipient].orEmpty()
+            val theirPool = poolFor[recipient].orEmpty()
+            send(me, theirLinks, theirPool).onFailure { failure ->
+                if (failure !is CompanionRecipientGoneException) return Result.failure(failure)
+                database.transaction {
+                    markSent(theirLinks, theirPool)
+                    pools.deleteInForCompanion(recipient)
+                    // Read now, not from the rows sent: the person can accept an invitation while it is refused.
+                    links.selectById(recipient).awaitAsOneOrNull()?.let { dropTheirStatement(it.companionUserId, it.state) }
+                }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    private suspend fun send(me: String, dirtyLinks: List<CompanionLinkRow>, dirtyPool: List<CompanionPoolOutRow>): Result<Unit> {
         val changes = CompanionChangeSet(
             links = dirtyLinks.map { row ->
                 CompanionLinkChange(
@@ -218,43 +297,74 @@ internal class CompanionSyncer(
             },
         )
 
-        return companionBackend.push(changes).onSuccess {
-            // Conditional on the stamp, like every other `clearDirty` since
-            // EPIC 39: the push is an awaited network call and the user can edit
-            // the same row while it is in flight. Clearing by key alone would
-            // mark that newer edit as sent and it would never go.
-            dirtyLinks.forEach { links.clearDirty(companionUserId = it.companionUserId, pushedAt = it.updatedAtEpochMs) }
-            dirtyPool.forEach {
-                pools.clearDirtyOut(
-                    companionUserId = it.companionUserId,
-                    mediaId = it.mediaId,
-                    pushedAt = it.updatedAtEpochMs,
-                )
-            }
+        return companionBackend.push(changes).onSuccess { markSent(dirtyLinks, dirtyPool) }
+    }
+
+    // Conditional on the stamp, like every other `clearDirty` since
+    // EPIC 39: the push is an awaited network call and the user can edit
+    // the same row while it is in flight. Clearing by key alone would
+    // mark that newer edit as sent and it would never go.
+    private suspend fun markSent(dirtyLinks: List<CompanionLinkRow>, dirtyPool: List<CompanionPoolOutRow>) {
+        dirtyLinks.forEach { links.clearDirty(companionUserId = it.companionUserId, pushedAt = it.updatedAtEpochMs) }
+        dirtyPool.forEach {
+            pools.clearDirtyOut(
+                companionUserId = it.companionUserId,
+                mediaId = it.mediaId,
+                pushedAt = it.updatedAtEpochMs,
+            )
         }
     }
 
-    private suspend fun pull(me: String): Result<Unit> {
-        val after = CompanionTable.entries.mapNotNull { table ->
-            cursors.selectAll().awaitAsList().firstOrNull { it.tableName == table.cursorKey }
-                ?.let { table to SyncCursor(it.seq) }
-        }.toMap()
-
-        return companionBackend.pull(after) { page -> applyPage(page, me) }
+    private suspend fun pull(me: String, fullPull: Boolean, served: Served): Result<Unit> {
+        val after = if (fullPull) {
+            emptyMap()
+        } else {
+            CompanionTable.entries.mapNotNull { table ->
+                cursors.selectAll().awaitAsList().firstOrNull { it.tableName == table.cursorKey }
+                    ?.let { table to SyncCursor(it.seq) }
+            }.toMap()
+        }
+        return companionBackend.pull(after) { page -> applyPage(page, me, served) }
     }
 
-    private suspend fun applyPage(page: CompanionPage, me: String) {
+    /**
+     * Drops what a complete pull no longer returned. Deleting an account cascades its rows with no tombstone, so an
+     * incremental pull never mentions them (#1341, #1438). Only cache is touched, so nothing here is stamped or sent:
+     *
+     * - a pool copy goes;
+     * - a link loses their statement and is as it was before they answered. Ours stays until this account unlinks;
+     * - an invitation this account never answered was nothing but their statement, so the row goes.
+     */
+    private suspend fun reconcile(served: Served, pulledAtEpochMs: Long) = database.transaction {
+        pools.selectAllIn().awaitAsList()
+            .filter { (it.companionUserId to it.mediaId) !in served.pool }
+            .forEach { pools.deleteIn(companionUserId = it.companionUserId, mediaId = it.mediaId) }
+        links.selectAnswered().awaitAsList().filter { it.companionUserId !in served.links }.forEach { dropTheirStatement(it.companionUserId, it.state) }
+        cursors.upsert(tableName = FULL_PULL_KEY, seq = pulledAtEpochMs)
+    }
+
+    /** Takes a Companion's statement off their link, which this account left in [state]. An invitation this account never answered was nothing else, so its row goes. */
+    private suspend fun dropTheirStatement(companionUserId: String, state: String) {
+        if (state == SqlDelightCoWatchRepository.STATE_INVITED) {
+            links.delete(companionUserId)
+        } else {
+            links.setRemoteState(remoteState = null, companionUserId = companionUserId)
+        }
+    }
+
+    private suspend fun applyPage(page: CompanionPage, me: String, served: Served) {
         // Rows are classified against `me`, and the cursor is shared: a page read under another
         // account's credentials would be filtered out here and then skipped for good.
         if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
-        page.changes.links.forEach { change -> applyLink(change, me) }
-        page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me) }
+        page.changes.links.forEach { change -> applyLink(change, me)?.let(served.links::add) }
+        page.changes.poolEntries.forEach { change -> applyPoolEntry(change, me)?.let(served.pool::add) }
         cursors.upsert(tableName = page.table.cursorKey, seq = page.cursor.position)
     }
 
-    private suspend fun applyLink(change: CompanionLinkChange, me: String) {
-        if (change.userId == me) return // our own statement, coming back
-        if (change.recipientId != me) return // not ours to hold — see the class KDoc
+    // Returns the companion whose statement it cached, so a complete pull knows who still has one.
+    private suspend fun applyLink(change: CompanionLinkChange, me: String): String? {
+        if (change.userId == me) return null // our own statement, coming back
+        if (change.recipientId != me) return null // not ours to hold — see the class KDoc
         val companionUserId = change.userId
         val existing = links.selectById(companionUserId).awaitAsOneOrNull()
         val remoteState = if (change.deleted) SqlDelightCoWatchRepository.STATE_REVOKED else change.state
@@ -277,15 +387,17 @@ internal class CompanionSyncer(
             // Cache only. Their statement never rewrites ours.
             links.setRemoteState(remoteState = remoteState, companionUserId = companionUserId)
         }
+        return companionUserId
     }
 
-    private suspend fun applyPoolEntry(change: CompanionPoolEntryChange, me: String) {
-        if (change.userId == me) return
-        if (change.recipientId != me) return
+    // Returns the companion and media id of a live row it cached, so a complete pull knows which copies are still served.
+    private suspend fun applyPoolEntry(change: CompanionPoolEntryChange, me: String): Pair<String, String>? {
+        if (change.userId == me) return null
+        if (change.recipientId != me) return null
         if (change.deleted) {
             // Cache has nothing to preserve, so a tombstone simply removes it.
             pools.deleteIn(companionUserId = change.userId, mediaId = change.mediaId)
-            return
+            return null
         }
         pools.upsertIn(
             companionUserId = change.userId,
@@ -301,7 +413,16 @@ internal class CompanionSyncer(
             publishedAtEpochMs = change.updatedAtEpochMs,
             flatrateProviderIds = change.flatrateProviderIds,
         )
+        return change.userId to change.mediaId
     }
 
     private val CompanionTable.cursorKey: String get() = wireName
+
+    private companion object {
+        /**
+         * When this device last completed a pull from the beginning, in `syncCursor` under a reserved name. Its own, not the
+         * library's `_lastFullPullAt`, so neither stands in for the other. `resetCursors()` clears it with the cursors.
+         */
+        const val FULL_PULL_KEY = "_lastCompanionFullPullAt"
+    }
 }

@@ -48,7 +48,7 @@ class CompanionSyncerOwnerTest {
         clock = FakeClock(1_000L),
     )
 
-    /** One row of ours to send, and one answered link with its cached copy. */
+    /** One row of ours to send, and one answered link with its cached copy, which a complete pull that omits them drops. */
     private suspend fun seedRows() {
         database.companionLinkQueries.upsert("friend", null, "nonce", "ACCEPTED", "ACCEPTED", 1L, 100L, true, false)
         database.companionPoolQueries.upsertOut("friend", "movie-1", "MOVIE", "Ours", null, "", null, false, false, false, 100L, true, false, "")
