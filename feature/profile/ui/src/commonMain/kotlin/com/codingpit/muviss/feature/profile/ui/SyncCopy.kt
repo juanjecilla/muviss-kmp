@@ -68,11 +68,9 @@ internal fun LastSynced.toUiText(): UiText = when (this) {
     is LastSynced.DaysAgo -> UiText.Resource(Res.string.sync_last_days_ago, days)
 }
 
-/** [SignInFailure.Declined.reason] is the identity provider's own text, already in its language, hence [UiText.Raw]. */
 internal fun SignInFailure.toUiText(): UiText = when (this) {
-    SignInFailure.Generic -> UiText.Resource(Res.string.sign_in_failure_generic)
+    SignInFailure.Generic, SignInFailure.Declined -> UiText.Resource(Res.string.sign_in_failure_generic)
     SignInFailure.Cancelled -> UiText.Resource(Res.string.sign_in_failure_cancelled)
     is SignInFailure.TimedOut -> UiText.Plural(Res.plurals.sign_in_failure_timed_out, minutes)
     SignInFailure.NoCode -> UiText.Resource(Res.string.sign_in_failure_no_code)
-    is SignInFailure.Declined -> reason?.takeIf { it.isNotBlank() }?.let(UiText::Raw) ?: UiText.Resource(Res.string.sign_in_failure_generic)
 }

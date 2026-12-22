@@ -98,7 +98,7 @@ enum class AccountChangeChoice {
 /**
  * Why a sign-in attempt did not finish, mirrored from
  * `core.sync.SignInFailure` for the same reason as [SyncAccountState]. The
- * wording is the UI's; [Declined.reason] is the identity provider's own text.
+ * wording is the UI's.
  */
 sealed interface SignInFailure {
     data object Generic : SignInFailure
@@ -109,5 +109,5 @@ sealed interface SignInFailure {
 
     data object NoCode : SignInFailure
 
-    data class Declined(val reason: String?) : SignInFailure
+    data object Declined : SignInFailure
 }

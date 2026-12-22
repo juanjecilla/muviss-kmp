@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.EntitlementGate
+import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.OAUTH_REDIRECT_URI
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.SignInFeedback
@@ -35,6 +36,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -81,14 +83,17 @@ class CoreSyncRepositoryGatingTest {
         expiresAtEpochMs = null,
     )
 
+    private val feedback = SignInFeedback()
+
     private fun repository(
         configured: Boolean = true,
         entitlement: Entitlement = Entitlement.Active,
         session: SyncSession? = signedIn,
         switchedOn: Boolean = true,
+        backendOverride: SyncBackend? = null,
     ): CoreSyncRepository {
         val database = inMemoryDatabase()
-        val backend = StubBackend(session)
+        val backend = backendOverride ?: StubBackend(session)
         val gate = EntitlementGate { entitlement.isEntitled }
         val clock = FakeClock(1_000L)
         val engine = SyncEngine(backend, database, ImmediateDispatchers(UnconfinedTestDispatcher()), clock, gate)
@@ -97,7 +102,7 @@ class CoreSyncRepositoryGatingTest {
             backend = backend,
             engine = engine,
             entitlements = StubEntitlements(entitlement),
-            signInFeedback = SignInFeedback(),
+            signInFeedback = feedback,
             redirectTarget = DeepLinkRedirectTarget(),
             flags = FakeFeatureFlags(),
             coordinator = idleCoordinator(engine, clock, CoroutineScope(Job())),
@@ -194,5 +199,22 @@ class CoreSyncRepositoryGatingTest {
         assertEquals("muviss://auth-callback", OAUTH_REDIRECT_URI)
         assertTrue(url.contains("redirect_to=$OAUTH_REDIRECT_URI"), "expected the redirect in: $url")
         assertTrue(url.contains("provider=github"), "expected the provider in: $url")
+    }
+
+    @Test
+    fun starting_a_sign_in_marks_one_as_pending() = runTest {
+        repository(session = null).beginSignIn(SyncProvider.GITHUB).getOrThrow()
+        feedback.redirectedWithoutCode(hasError = true)
+
+        assertEquals(com.codingpit.muviss.core.sync.SignInFailure.Declined, feedback.lastFailure.first())
+    }
+
+    @Test
+    fun a_build_without_sync_never_has_a_pending_sign_in() = runTest {
+        repository(configured = false, session = null, backendOverride = NoOpSyncBackend())
+            .beginSignIn(SyncProvider.GITHUB)
+        feedback.redirectedWithoutCode(hasError = true)
+
+        assertNull(feedback.lastFailure.first())
     }
 }

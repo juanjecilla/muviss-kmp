@@ -353,10 +353,10 @@ class ProfileViewModelTest {
         val vm = viewModel(syncRepository = repository)
         advanceUntilIdle()
 
-        repository.signInFailure.value = SignInFailure.Declined("code challenge does not match")
+        repository.signInFailure.value = SignInFailure.Declined
         advanceUntilIdle()
 
-        assertEquals("code challenge does not match", vm.state.value.sync.message.text())
+        assertEquals("Couldn't finish signing in", vm.state.value.sync.message.text())
     }
 
     @Test

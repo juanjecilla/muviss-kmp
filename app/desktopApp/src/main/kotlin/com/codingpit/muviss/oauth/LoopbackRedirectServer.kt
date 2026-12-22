@@ -135,7 +135,7 @@ class LoopbackRedirectServer(
             // user declines on the provider's page, or the flow state expired.
             else -> {
                 respond(callbackPage(signedIn = false))
-                signInFeedback.report(if (error != null) SignInFailure.Declined(error) else SignInFailure.NoCode)
+                signInFeedback.report(if (error != null) SignInFailure.Declined else SignInFailure.NoCode)
             }
         }
         release()

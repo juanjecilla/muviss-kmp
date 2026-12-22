@@ -297,6 +297,8 @@ private fun CompleteOAuthOnRedirect(authCode: String?, onConsumed: () -> Unit) {
         // Still consumed immediately: the code is single-use server-side, and
         // re-delivering the same intent must not redeem it twice.
         onConsumed()
+        // The redirect this sign-in was waiting for has arrived.
+        feedback.attemptFinished()
         scope.launch {
             backend.completeOAuth(code)
                 .onSuccess { syncEngine.syncNow() }

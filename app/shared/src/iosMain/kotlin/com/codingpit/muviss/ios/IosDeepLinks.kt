@@ -2,7 +2,6 @@ package com.codingpit.muviss.ios
 
 import com.codingpit.muviss.MuvissDeepLinks
 import com.codingpit.muviss.core.sync.OAUTH_REDIRECT_URI
-import com.codingpit.muviss.core.sync.SignInFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,8 +12,8 @@ import platform.Foundation.NSURLQueryItem
 /**
  * The single place a `muviss://` URL enters the app.
  *
- * Swift's `iOSApp.onOpenURL` hands the raw string here and nothing else —
- * parsing lives on this side so the `Shared` framework's Swift-facing surface
+ * Swift's `iOSApp.onOpenURL` hands the raw string to [IosAuthSession.openUrl],
+ * which calls [handle], and nothing else — parsing lives on this side so the `Shared` framework's Swift-facing surface
  * stays the flat strings ADR 0016's `IosWidgetBridge` note describes, rather
  * than growing route types.
  *
@@ -68,8 +67,8 @@ object IosDeepLinks {
     }
 
     /**
-     * Routes one incoming URL. Returns whether it was recognised, which is what
-     * Swift's `onOpenURL` needs to decide whether to hand it on.
+     * Routes one incoming URL. Returns whether it was recognised; a sign-in redirect
+     * without a code is not, and [IosAuthSession] reports why.
      *
      * Unknown schemes and hosts are ignored rather than throwing: iOS delivers
      * whatever the system was asked to open, and a malformed link should not
@@ -110,18 +109,17 @@ object IosDeepLinks {
         }
     }
 
-    /**
-     * Why an OAuth redirect that [handle] refused carried no code: the provider's own reason when it sent
-     * one, as desktop's loopback listener reports it.
-     */
-    internal fun authFailure(url: String): SignInFailure {
+    /** Whether [url] is the OAuth redirect, with or without a code. */
+    internal fun isAuthCallback(url: String): Boolean {
+        val components = runCatching { NSURLComponents(uRL = NSURL(string = url), resolvingAgainstBaseURL = false) }.getOrNull()
+        return components?.scheme == SCHEME && components.host == HOST_AUTH_CALLBACK
+    }
+
+    /** Whether an OAuth redirect that [handle] refused says the provider returned an error. Its text is not read. */
+    internal fun hasAuthError(url: String): Boolean {
         val items = runCatching { NSURLComponents(uRL = NSURL(string = url), resolvingAgainstBaseURL = false) }
             .getOrNull()?.queryItems?.filterIsInstance<NSURLQueryItem>().orEmpty()
-        val reason = listOf("error_description", "error").firstNotNullOfOrNull { name ->
-            // GoTrue form-encodes the text, and Foundation leaves "+" as it is.
-            items.firstOrNull { it.name == name }?.value?.replace('+', ' ')?.takeIf { it.isNotBlank() }
-        }
-        return if (reason != null) SignInFailure.Declined(reason) else SignInFailure.NoCode
+        return items.any { (it.name == "error_description" || it.name == "error") && !it.value.isNullOrBlank() }
     }
 
     /**

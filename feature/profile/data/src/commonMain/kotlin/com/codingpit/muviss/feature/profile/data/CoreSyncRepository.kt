@@ -130,6 +130,7 @@ class CoreSyncRepository(
      */
     override suspend fun beginSignIn(provider: SyncProvider): Result<String> = runCatching { redirectTarget.reserve() }
         .mapCatching { redirectUri -> backend.beginOAuth(provider = provider.toBackend(), redirectUri = redirectUri).getOrThrow() }
+        .onSuccess { signInFeedback.attemptStarted() }
         .onFailure { redirectTarget.release() }
 
     override suspend fun completeSignIn(authCode: String): Result<Unit> = backend.completeOAuth(authCode).map { }
@@ -174,7 +175,7 @@ class CoreSyncRepository(
         com.codingpit.muviss.core.sync.SignInFailure.Cancelled -> SignInFailure.Cancelled
         is com.codingpit.muviss.core.sync.SignInFailure.TimedOut -> SignInFailure.TimedOut(minutes)
         com.codingpit.muviss.core.sync.SignInFailure.NoCode -> SignInFailure.NoCode
-        is com.codingpit.muviss.core.sync.SignInFailure.Declined -> SignInFailure.Declined(reason)
+        com.codingpit.muviss.core.sync.SignInFailure.Declined -> SignInFailure.Declined
     }
 
     private fun summarise(outcome: SyncOutcome): SyncOutcomeSummary = when (outcome) {
