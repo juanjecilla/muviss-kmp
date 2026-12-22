@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
@@ -49,6 +50,8 @@ private class FakeSettingsRepository(initial: AppSettings = AppSettings()) : Set
     val flow = MutableStateFlow(initial)
     var exportResult: Result<String> = Result.success("""{"collection":[],"progress":[]}""")
 
+    var duringExport: suspend () -> Unit = {}
+
     var failure: Throwable? = null
 
     override fun observeSettings(): Flow<AppSettings> = failure?.let { kotlinx.coroutines.flow.flow { throw it } } ?: flow
@@ -85,7 +88,7 @@ private class FakeSettingsRepository(initial: AppSettings = AppSettings()) : Set
         flow.value = flow.value.copy(mutedGenresInSearch = enabled)
     }
 
-    override suspend fun exportData(): String = exportResult.getOrThrow()
+    override suspend fun exportData(): String = exportResult.getOrThrow().also { duringExport() }
 }
 
 private class FakeEraser : LocalDataEraser {
@@ -118,6 +121,8 @@ class SettingsViewModelTest {
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
 
+    private val erasures = DataEraseFence()
+
     private fun viewModel(
         repository: FakeSettingsRepository,
         remote: RemoteConfig = DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
@@ -131,7 +136,7 @@ class SettingsViewModelTest {
             SetNotificationsEnabledUseCase(repository, permission),
             SetCrashReportsEnabledUseCase(repository),
             MutedGenresActions(repository),
-            ExportDataUseCase(repository),
+            ExportDataUseCase(repository, erasures),
             SetDeviceBackupEnabledUseCase(repository),
         ),
         AppVersion(versionName = "1.0.0", versionCode = 42),
@@ -298,8 +303,33 @@ class SettingsViewModelTest {
 
         assertEquals("""{"collection":[],"progress":[]}""", vm.state.value.exportJson)
 
-        vm.exportHandled()
+        vm.exportHandled(Result.success(Unit))
         assertNull(vm.state.value.exportJson)
+        assertNull(vm.state.value.exportError)
+    }
+
+    @Test
+    fun an_erase_while_the_library_is_being_read_stops_the_export_from_being_written() = runTest {
+        val repository = FakeSettingsRepository().apply { duringExport = { erasures.erase { } } }
+        val vm = viewModel(repository)
+        advanceUntilIdle()
+
+        vm.exportData()
+        advanceUntilIdle()
+
+        assertEquals(false, vm.state.value.export?.write { })
+    }
+
+    @Test
+    fun a_failed_hand_off_clears_the_json_and_surfaces_exportError() = runTest {
+        val vm = viewModel(FakeSettingsRepository())
+        vm.exportData()
+        advanceUntilIdle()
+
+        vm.exportHandled(Result.failure(IllegalStateException("no space left")))
+
+        assertNull(vm.state.value.exportJson)
+        assertEquals("Something went wrong", vm.state.value.exportError?.resolveAsync())
     }
 
     @Test

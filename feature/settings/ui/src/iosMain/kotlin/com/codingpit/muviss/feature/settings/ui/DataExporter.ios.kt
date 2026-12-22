@@ -3,47 +3,32 @@ package com.codingpit.muviss.feature.settings.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.uikit.LocalUIViewController
+import com.codingpit.muviss.core.common.erase.DataEraseFence
+import com.codingpit.muviss.core.common.erase.IosExportedFiles
 import com.codingpit.muviss.core.designsystem.share.presentShareSheet
-import kotlinx.cinterop.ExperimentalForeignApi
-import platform.Foundation.NSString
-import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
-import platform.Foundation.NSUTF8StringEncoding
-import platform.Foundation.stringByAppendingPathComponent
-import platform.Foundation.writeToFile
 import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIViewController
 
 /**
- * Writes the export to a temp file and hands it to the system share sheet
+ * Writes the export to a temp file ([IosExportedFiles]) and hands it to the system share sheet
  * (`UIActivityViewController`) — same "let the OS pick a destination" as
  * the Android `ACTION_SEND` chooser, but sharing a real file (so the
  * receiving app/AirDrop/Files sees a proper `.json` with [fileName]) rather
  * than plain text.
  */
-@OptIn(ExperimentalForeignApi::class)
 private class IosDataExporter(private val host: UIViewController) : DataExporter {
-    override fun export(json: String, fileName: String) {
-        // `NSString` is a distinct Kotlin/Native declaration from `kotlin.String`
-        // even though they're ABI-compatible on Darwin, so these `NSString`
-        // extension functions need an explicit (always-succeeding) cast —
-        // the compiler's "can never succeed" warning is about the cast being
-        // redundant at the ABI level, not about it failing at runtime.
-        @Suppress("CAST_NEVER_SUCCEEDS")
-        val filePath = (NSTemporaryDirectory() as NSString).stringByAppendingPathComponent(fileName)
+    private val files = IosExportedFiles()
 
-        @Suppress("CAST_NEVER_SUCCEEDS")
-        val written = (json as NSString).writeToFile(
-            filePath,
-            atomically = true,
-            encoding = NSUTF8StringEncoding,
-            error = null,
-        )
-        if (!written) return
-
+    override suspend fun export(export: DataEraseFence.Guarded<String>, fileName: String) {
+        // Null when erased since it was read: there is nothing left to hand over.
+        val filePath = files.write(export, fileName) ?: return
         val fileUrl = NSURL.fileURLWithPath(filePath)
         // Anchored for iPad and presented from the top controller by the shared presenter.
-        presentShareSheet(UIActivityViewController(activityItems = listOf(fileUrl), applicationActivities = null), host)
+        // No usable window after the write: nothing was shown, so the hand-off failed and the screen says so.
+        check(presentShareSheet(UIActivityViewController(activityItems = listOf(fileUrl), applicationActivities = null), host)) {
+            "Could not present the share sheet"
+        }
     }
 }
 
