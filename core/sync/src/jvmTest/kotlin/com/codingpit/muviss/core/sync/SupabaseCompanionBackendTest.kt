@@ -6,7 +6,6 @@ import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
 import com.codingpit.muviss.core.sync.companion.CompanionRecipientGoneException
-import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
