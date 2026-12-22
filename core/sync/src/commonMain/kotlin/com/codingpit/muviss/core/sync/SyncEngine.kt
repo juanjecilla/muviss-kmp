@@ -171,15 +171,21 @@ class SyncEngine(
      * [SyncOutcome.NotSignedIn] / [SyncOutcome.NotEntitled]) having touched
      * neither the database nor the network.
      */
-    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome {
-        val outcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
-        // Any cycle that got past the policy gates: the library may still have failed (Failed), and co-watch runs anyway.
-        // Its own failures never reach the outcome, and the library's never reach it. It runs after serialised has
-        // released syncMutex, never inside it (CompanionSync). The build gate is checked here too, since a manual run
-        // skips the automatic switch and the build flag and would otherwise reach co-watch in a build with no sync.
-        val gatesPassed = outcome is SyncOutcome.Success || outcome is SyncOutcome.Failed
+    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }.alsoRunCompanion()
+
+    /**
+     * Runs co-watch's cycle after a library cycle that got past the policy gates, and hands the outcome back. Every
+     * path that runs a library cycle ends with this: [syncNow], [resolveAccountChange] and [resyncEverything] (#1802).
+     *
+     * The library may still have failed ([SyncOutcome.Failed]), and co-watch runs anyway. Its own failures never
+     * reach the outcome. It runs after [serialised] has released [syncMutex], never inside it ([CompanionSync]). The
+     * build gate is checked here too, since a manual run skips the automatic switch and the build flag and would
+     * otherwise reach co-watch in a build with no sync.
+     */
+    private suspend fun SyncOutcome.alsoRunCompanion(): SyncOutcome {
+        val gatesPassed = this is SyncOutcome.Success || this is SyncOutcome.Failed
         if (gatesPassed && availability.isConfigured()) runCompanionCycle()
-        return outcome
+        return this
     }
 
     /** Co-watch's own cycle. A failure here is co-watch's, not the library's: it is swallowed, and cancellation still propagates. */
@@ -247,7 +253,7 @@ class SyncEngine(
             }
             syncCycle(userId)
         }
-    }
+    }.alsoRunCompanion()
 
     /**
      * The repair path: forgets where every pull stopped, puts every local row
@@ -265,7 +271,7 @@ class SyncEngine(
                 }
             }
         }
-    }
+    }.alsoRunCompanion()
 
     /** Gates, then runs [block] with the signed-in account's id, one cycle at a time. */
     private suspend fun serialised(

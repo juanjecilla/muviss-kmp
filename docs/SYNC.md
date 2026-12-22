@@ -556,7 +556,9 @@ is in. The rows then go again one recipient at a time, and the refused ones are 
 sent, since nobody can receive them; the other Companions sync as usual (#1741). A link to
 the signed-in account itself, left by another account that used this device, is deleted before
 the push: the server refuses it (`cowatch_link_not_self`), again with the whole request.
-Co-watch's cycle checks `syncState.ownerAccountId` itself and waits, sending and reading
+Co-watch's cycle follows every library cycle that got past the gates: a trigger, an account
+choice or "Resync everything" (#1802).
+It checks `syncState.ownerAccountId` itself and waits, sending and reading
 nothing, until the library is the signed-in account's. Co-watch's actions follow the same
 rule: `SqlDelightCoWatchRepository` checks the owner in each write's transaction, and the
 co-watch screens show a short message instead of their content (`CoWatchAvailability`).
