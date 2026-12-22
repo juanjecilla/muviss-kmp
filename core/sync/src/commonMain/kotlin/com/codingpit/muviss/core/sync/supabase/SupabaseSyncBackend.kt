@@ -197,8 +197,12 @@ internal class SupabaseSyncBackend(
         }
     }
 
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = runCatching {
-        for (table in SyncTable.entries) {
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = pullTables(SyncTable.entries, after, accountId, onPage)
+
+    override suspend fun pullTable(table: SyncTable, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = pullTables(listOf(table), after = emptyMap(), accountId, onPage)
+
+    private suspend fun pullTables(tables: List<SyncTable>, after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = runCatching {
+        for (table in tables) {
             val start = after[table]?.position ?: 0L
             when (table) {
                 SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, accountId, onPage)

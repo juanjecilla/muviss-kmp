@@ -105,6 +105,16 @@ interface SyncBackend {
     suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit>
 
     /**
+     * Streams every row the account holds in one [table], from the beginning, by the same rules as [pull].
+     * A device joining an account reads its library this way before sending its own (#1677).
+     *
+     * The default reads everything and keeps [table]'s pages; a backend that can ask for one table should.
+     */
+    suspend fun pullTable(table: SyncTable, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = pull(after = emptyMap(), accountId = accountId) { page ->
+        if (page.table == table) onPage(page)
+    }
+
+    /**
      * Until when the grant carried by the current session's credentials runs,
      * **as the server will judge it**, in epoch milliseconds — or null when they
      * grant nothing, or there is no session. It is the grant's deadline, not the

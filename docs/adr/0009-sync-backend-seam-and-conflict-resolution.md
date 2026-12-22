@@ -22,6 +22,21 @@ Every synced row already carries `updatedAtEpochMs` (ADR 0002's reason for addin
 
 **Engine order is push, then pull** (`SyncEngine.syncNow`). A push is never gated on first reading the remote value — it would need a read-before-write round trip PostgREST doesn't give you cheaply. Instead, correctness under out-of-order pushes is enforced **server-side**: each synced table has a trigger that discards an incoming write whose `updated_at_epoch_ms` is older than what's already stored (see `docs/SYNC.md`'s schema). This keeps the client-side `SupabasePostgrestClient.upsert` a single unconditional `Prefer: resolution=merge-duplicates` POST — no read-modify-write — while still guaranteeing two devices converge on the row with the latest timestamp regardless of which one's push physically arrives first. The pull side enforces the same rule again, client-side, because pulling is inherently a compare-then-maybe-apply operation already (see `SyncEngine.applyRemote`).
 
+### Amendment (#1677): joining an account fills unset values, it does not erase set ones
+
+Whole-row last-write-wins reads an empty rating next to a filled one as a clear. Between two devices of one account that is right. When a device **joins** an account (its first sign-in, or "Add this device's library to this account") the two sides have never met, and an empty value there only means nobody has set it yet: adding a title on a new phone, with nothing said about it, was the later row and erased the rating and note the account held.
+
+So, only when joining, **an empty value never beats a filled one**. This covers the rating, the note, the favorite, the revisit answer and the co-watch pin, in both directions:
+
+- A value only one side set is kept, whichever row is later. A revisit answer of "no" is an answer, not an empty value.
+- A value both sides set goes to the later row, as before. So do the tombstone and the add date: a fill never brings back a removed title.
+- The merged row keeps the later row's own stamp. It is not an edit, and must not beat a real one made on another device.
+- After joining nothing changes: later edits and clears win as they always did, and "Resync everything" is not a join.
+
+To do this, the first cycle after adopting an account reads the account's titles before its first push (`AccountJoinMerge`), the one exception to "push, then pull" below. Until that merge has committed, a reserved `syncCursor` row (`_joinPending`) keeps the join open, so a failed read, a lapsed grant or a killed process cannot turn the next cycle into an ordinary push.
+
+Accepted limits: a value cleared *before* joining is recorded nowhere, so it looks unset and is filled; and an edit another device sends between that read and the push is settled by plain last-write-wins.
+
 Sync stays entirely optional: no `SUPABASE_URL`/`SUPABASE_ANON_KEY` in `local.properties` → `SyncAvailability.isConfigured()` is false → `di/SyncModule.kt` binds `NoOpSyncBackend` instead of `SupabaseSyncBackend`, and the profile screen hides the sync section entirely — the same "blank generated key, feature quietly absent" contract ADR 0007 established for the Sentry DSN.
 
 ## Consequences

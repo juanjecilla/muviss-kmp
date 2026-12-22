@@ -32,13 +32,22 @@ VALUES (?, ?);
 deleteAll:
 DELETE FROM syncCursor;
 
--- One row is not a table's cursor: `_lastFullPullAt`, whose `seq` is the epoch
+-- Two rows are not a table's cursor. `_lastFullPullAt` is one, whose `seq` is the epoch
 -- milliseconds at which this device last did a pull from the beginning
 -- (EPIC 40's weekly reconcile, ADR 0021). It lives here because that epic owns
 -- no schema number; `loadCursors` only reads the six table keys, so it never
 -- looks like a cursor, and `deleteAll` clearing it is right — a reset is
 -- followed by a pull from the beginning.
+--
+-- `_joinPending` is the other (#1677): present from the moment an account is
+-- made this library's owner until the account's own rows have been read and the
+-- two sides' unset values filled from each other. `deleteAll` clearing it is
+-- right too, so it is written after a reset, never before.
 selectByName:
 SELECT *
 FROM syncCursor
+WHERE tableName = ?;
+
+deleteByName:
+DELETE FROM syncCursor
 WHERE tableName = ?;

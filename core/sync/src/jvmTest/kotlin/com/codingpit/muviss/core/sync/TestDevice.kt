@@ -160,6 +160,8 @@ internal class TestDevice(
         mediaType: String = "MOVIE",
         isDirty: Boolean = true,
         deleted: Boolean = false,
+        revisitWillingness: Boolean? = null,
+        coWatchPinned: Boolean = false,
     ) {
         database.collectionEntryQueries.upsert(
             mediaId = mediaId,
@@ -180,8 +182,8 @@ internal class TestDevice(
             notificationsMuted = false,
             rating = rating?.toLong(),
             note = note,
-            revisitWillingness = null,
-            coWatchPinned = false,
+            revisitWillingness = revisitWillingness,
+            coWatchPinned = coWatchPinned,
         )
     }
 

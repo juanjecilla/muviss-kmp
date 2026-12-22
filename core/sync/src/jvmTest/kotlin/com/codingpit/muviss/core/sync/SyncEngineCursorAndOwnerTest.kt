@@ -248,7 +248,8 @@ class SyncEngineCursorAndOwnerTest {
         val outcome = switched.resolveAccountChange(AccountChangeResolution.MergeLocalDataIntoAccount)
 
         assertTrue(outcome is SyncOutcome.Success)
-        assertEquals(emptyMap(), other.pullRequests.single(), "a cursor into another account's sequence would skip rows of this one")
+        // The read that joining makes before its push (#1677), then the pull itself.
+        assertEquals(listOf(emptyMap(), emptyMap()), other.pullRequests, "a cursor into another account's sequence would skip rows of this one")
         // Theirs was seq 1; the two merged rows were pushed as 2 and 3.
         assertEquals(mapOf("collectionEntry" to 3L), cursors(), "only the new account's sequence is remembered")
         assertEquals(setOf("tmdb:movie:1", "tmdb:movie:2", "tmdb:movie:9"), localEntries().map { it.mediaId }.toSet(), "both libraries, merged")
