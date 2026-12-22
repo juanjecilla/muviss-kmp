@@ -5,9 +5,12 @@ numbers, so a future change can be re-verified rather than re-argued.
 
 ## Accessibility Test Framework on an emulator (#460)
 
-`feature/search/ui` (Search, Detail, the Image Viewer) and `feature/triage/ui` (the Triage deck,
-Skipped, Snoozed) each have an `androidDeviceTest` source set. Settings, Progress, Library, Profile
-and the Next Pick sheet are not covered yet (#1483). It renders the real screen and calls
+`feature/search/ui` (Search, Detail, the Image Viewer), `feature/triage/ui` (the Triage deck,
+Skipped, Snoozed), `feature/settings/ui` (the root), `feature/progress/ui` (Watch Next),
+`feature/collection/ui` (the Library), `feature/profile/ui` (the sync rows, the paywall row and its
+sheet) and `feature/nextpick/ui` (the first question) each have an `androidDeviceTest` source set
+(#1483). A test checks what is composed, so a list's rows below the fold are checked only where the
+test scrolls to them. It renders the real screen and calls
 `tryPerformAccessibilityChecks()` on the root view, so the Accessibility Test Framework checks
 what is composed at runtime: a control with no speakable label, a target that is too small,
 text that is too faint. Lint and the JVM Compose tests cannot see those.
@@ -21,10 +24,10 @@ text that is too faint. Lint and the JVM Compose tests cannot see those.
   rule (2026-12-12, #1359): same finding, same bounds.
 - Why the test code looks the way it does:
   - Device tests take the fixtures only, not all of `commonTest`: backticked test names with
-    spaces are rejected by DEX (`Space characters in SimpleName`). Both modules keep their fixtures
+    spaces are rejected by DEX (`Space characters in SimpleName`). These modules keep their fixtures
     in `src/commonTestSupport` (search's were moved there in #1357), and neither device compilation
     sees `commonTest`.
-  - Both device suites use the v2 rule, `androidx.compose.ui.test.junit4.v2.createComposeRule`
+  - The device suites use the v2 rule, `androidx.compose.ui.test.junit4.v2.createComposeRule`
     (#1359), not the deprecated v1 one. ATF still runs on it: the Detail red proof below fails on v2.
   - Do not `Dispatchers.setMain(...)` in these tests, whatever the dispatcher (#1358). Probed on
     the Pixel_9a emulator (2026-12-12), v2 rule: the Triage deck with no `setMain` settles;

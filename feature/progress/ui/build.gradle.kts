@@ -4,6 +4,29 @@ plugins {
 }
 
 kotlin {
+    // Instrumented tests (#1483): the Accessibility Test Framework runs on a device or emulator. The device
+    // compilation takes the fixtures (src/commonTestSupport), not all of commonTest, whose backticked names DEX rejects.
+    android {
+        withDeviceTestBuilder {}.configure {
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+            instrumentationRunnerArguments["package"] = "com.codingpit.muviss.feature.progress.ui.accessibility"
+        }
+    }
+    sourceSets {
+        val fixtures = project.file("src/commonTestSupport/kotlin")
+        commonTest.get().kotlin.srcDir(fixtures)
+        getByName("androidDeviceTest").kotlin.srcDir(fixtures)
+        getByName("androidDeviceTest").dependencies {
+            implementation(projects.core.testing)
+            implementation(libs.kotlinx.coroutinesTest)
+            implementation(libs.turbine)
+            implementation(libs.androidx.compose.uiTestJunit4)
+            implementation(libs.androidx.compose.uiTestJunit4Accessibility)
+            implementation(libs.androidx.test.runner)
+            runtimeOnly(libs.androidx.compose.uiTestManifest)
+        }
+    }
+
     sourceSets {
         commonMain.dependencies {
             implementation(projects.feature.progress.domain)
