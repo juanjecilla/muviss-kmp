@@ -299,7 +299,10 @@ private fun CompleteOAuthOnRedirect(authCode: String?, onConsumed: () -> Unit) {
         onConsumed()
         scope.launch {
             backend.completeOAuth(code)
-                .onSuccess { syncEngine.syncNow() }
+                .onSuccess {
+                    feedback.attemptFinished()
+                    syncEngine.syncNow()
+                }
                 // Reported rather than swallowed: this is the only place that
                 // knows why sign-in failed, and the profile screen is the only
                 // place that can say so. Fixed copy, not `it.message` — the

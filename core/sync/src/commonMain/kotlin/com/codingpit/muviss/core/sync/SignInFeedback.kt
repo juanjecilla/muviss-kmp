@@ -20,24 +20,47 @@ import kotlinx.coroutines.flow.asStateFlow
  * not been tried: the user returns to the app, still signed out, with nothing
  * on screen. See ADR 0014.
  *
- * A typed [SignInFailure] rather than a string, so the screen that shows it
- * owns the wording (and its translation) and nothing here is copy. The one
- * free-text field, [SignInFailure.Declined.reason], is the identity provider's
- * own `error_description` from the redirect URL, never an exception's text:
- * an OAuth code exchange can fail with a Ktor/Supabase exception whose
- * message embeds the request URL, the same leak EPIC 27 swept out of every
- * other view model (see CLAUDE.md, "Network errors are `MetadataError`, never
- * exception text"; issue #90 was this constructor's own corner of it). Report
- * [SignInFailure.Generic] when there is nothing of your own to say.
+ * A typed [SignInFailure] with no free text, so the screen that shows it owns
+ * the wording (and its translation). Nothing from a redirect URL or an
+ * exception travels through here: an OAuth code exchange can fail with a
+ * Ktor/Supabase exception whose message embeds the request URL (see CLAUDE.md,
+ * "Network errors are `MetadataError`, never exception text", and issue #90).
+ * Report [SignInFailure.Generic] when there is nothing more precise to say.
+ *
+ * It also knows whether a sign-in this app started is still pending, in memory
+ * like the PKCE verifier: a redirect without a code is reported only then.
  */
 class SignInFeedback {
     private val state = MutableStateFlow<SignInFailure?>(null)
+    private val pending = MutableStateFlow(false)
 
     /** The last failure, or null when there is nothing to report. Cleared by [consume] once shown. */
     val lastFailure: Flow<SignInFailure?> = state.asStateFlow()
 
+    /** A sign-in page is about to open. */
+    fun attemptStarted() {
+        pending.value = true
+    }
+
+    /** The pending sign-in ended with nothing to report. */
+    fun attemptFinished() {
+        pending.value = false
+    }
+
+    /** Reports a failure of this app's own sign-in, which ends it. */
     fun report(failure: SignInFailure = SignInFailure.Generic) {
+        pending.value = false
         state.value = failure
+    }
+
+    /**
+     * A redirect came back with no authorization code. Reported only while a sign-in is pending,
+     * and only once for it.
+     */
+    fun redirectedWithoutCode(hasError: Boolean) {
+        if (pending.compareAndSet(expect = true, update = false)) {
+            state.value = if (hasError) SignInFailure.Declined else SignInFailure.NoCode
+        }
     }
 
     /** Called once the failure has been shown, so it is not repeated on the next recomposition. */
@@ -60,6 +83,6 @@ sealed interface SignInFailure {
     /** The redirect came back without an authorization code. */
     data object NoCode : SignInFailure
 
-    /** The provider sent the person back with an error; [reason] is its own `error_description` or `error`, or null. */
-    data class Declined(val reason: String?) : SignInFailure
+    /** The provider sent the person back with an error instead of a code. */
+    data object Declined : SignInFailure
 }

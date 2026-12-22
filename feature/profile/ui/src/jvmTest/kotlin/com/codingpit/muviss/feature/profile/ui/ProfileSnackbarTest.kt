@@ -61,16 +61,16 @@ class ProfileSnackbarTest {
 
     @Test
     fun the_sync_message_does_not_cover_the_last_row_when_scrolled_to_its_end() = runComposeUiTest {
-        showSyncMessageAndScrollToEnd(message = "Sign-in was cancelled.", width = WINDOW_WIDTH, fontScale = 1f)
+        showSyncMessageAndScrollToEnd(failure = SignInFailure.Cancelled, width = WINDOW_WIDTH, fontScale = 1f)
     }
 
     /** A long message in a narrow column at a large font wraps to several lines, so the snackbar is taller than one line. */
     @Test
     fun a_wrapped_sync_message_at_a_large_font_still_clears_the_last_row() = runComposeUiTest {
-        showSyncMessageAndScrollToEnd(message = LONG_MESSAGE, width = NARROW_WIDTH, fontScale = 2f)
+        showSyncMessageAndScrollToEnd(failure = SignInFailure.NoCode, width = NARROW_WIDTH, fontScale = 2f)
     }
 
-    private fun ComposeUiTest.showSyncMessageAndScrollToEnd(message: String, width: Dp, fontScale: Float) {
+    private fun ComposeUiTest.showSyncMessageAndScrollToEnd(failure: SignInFailure, width: Dp, fontScale: Float) {
         val syncRepository = FakeSyncRepository()
         val collectionApi = FakeCollectionApi().apply { summaries.value = listOf(watchedMovie()) }
         setContent { ProfileUnderTest(profileViewModel(collectionApi, syncRepository), width, fontScale) }
@@ -78,7 +78,7 @@ class ProfileSnackbarTest {
         waitForIdle()
 
         // A sign-in failure surfaces as a sync message, which the screen shows as a snackbar.
-        syncRepository.signInFailure.value = SignInFailure.Declined(message)
+        syncRepository.signInFailure.value = failure
         waitForIdle()
         mainClock.advanceTimeBy(500)
         onNodeWithTag(PROFILE_SNACKBAR_TAG).assertExists()
@@ -145,6 +145,5 @@ class ProfileSnackbarTest {
         val WINDOW_HEIGHT = 600.dp
 
         const val SCROLL_SWIPES = 12
-        const val LONG_MESSAGE = "Sign-in did not finish because the browser was closed before the provider could send you back to Muviss."
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.common.review.ReviewPrompter
 import com.codingpit.muviss.core.sync.OAUTH_CODE_PARAM
+import com.codingpit.muviss.core.sync.SignInFeedback
 import com.codingpit.muviss.notifications.AndroidNotificationPermissionRequester
 import com.codingpit.muviss.review.AndroidReviewPrompter
 import org.koin.core.context.GlobalContext
@@ -72,7 +73,8 @@ class MainActivity : ComponentActivity() {
             fromIntent = true.takeIf { intent.opensNextPick() },
             savedPending = true.takeIf { savedInstanceState?.getBoolean(STATE_PENDING_OPEN_NEXT_PICK) == true },
         ) ?: false
-        oauthCode = startupExtraValue(isRecreated = isRecreated, fromIntent = intent.oauthCode(), savedPending = null)
+        // Read on a fresh launch only: reading a redirect without a code reports it.
+        oauthCode = if (isRecreated) null else intent.oauthCode()
         notificationPermissions?.attach(
             launch = { requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) },
             // Android's own answer to "may I ask again?": false after a refusal the OS will no longer show (#326).
@@ -127,11 +129,16 @@ class MainActivity : ComponentActivity() {
      * The authorization code from an OAuth redirect (`muviss://auth-callback?code=…`,
      * see the manifest's second intent filter and ADR 0014).
      *
-     * Null for every other launch, including a cancelled sign-in — GoTrue
-     * redirects back with `error`/`error_description` instead of `code` when
-     * the user declines, and there is nothing to complete in that case.
+     * Null for every other launch. A redirect with no code, such as a declined sign-in, is
+     * reported through [SignInFeedback], which ignores it unless a sign-in is pending.
      */
-    private fun Intent.oauthCode(): String? = data?.takeIf { it.scheme == OAUTH_SCHEME && it.host == OAUTH_HOST }?.getQueryParameter(OAUTH_CODE_PARAM)
+    private fun Intent.oauthCode(): String? {
+        val redirect = data?.takeIf { it.scheme == OAUTH_SCHEME && it.host == OAUTH_HOST } ?: return null
+        val hasError = !redirect.getQueryParameter("error").isNullOrBlank() || !redirect.getQueryParameter("error_description").isNullOrBlank()
+        return signInRedirectCode(redirect.getQueryParameter(OAUTH_CODE_PARAM), hasError) {
+            GlobalContext.getOrNull()?.get<SignInFeedback>()?.redirectedWithoutCode(it)
+        }
+    }
 
     companion object {
         /** Set by `notifications.NewEpisodesNotifier` on a per-show notification's tap intent. */
@@ -149,6 +156,13 @@ class MainActivity : ComponentActivity() {
         private const val OAUTH_SCHEME = "muviss"
         private const val OAUTH_HOST = "auth-callback"
     }
+}
+
+/** The code a sign-in redirect carries, or null after telling [onNoCode] whether it carried an error. */
+internal fun signInRedirectCode(code: String?, hasError: Boolean, onNoCode: (hasError: Boolean) -> Unit): String? {
+    if (!code.isNullOrBlank()) return code
+    onNoCode(hasError)
+    return null
 }
 
 @Preview

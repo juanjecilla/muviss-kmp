@@ -193,7 +193,7 @@ class LoopbackRedirectServerTest {
         // Declining on the provider's page is a real outcome, not a code that
         // failed to arrive — and it has to be distinguishable from never having
         // tried (see SignInFeedback's KDoc).
-        assertEquals(SignInFailure.Declined("User declined"), feedback.lastFailure.first())
+        assertEquals(SignInFailure.Declined, feedback.lastFailure.first())
     }
 
     @Test

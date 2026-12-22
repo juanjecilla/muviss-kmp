@@ -32,19 +32,19 @@ object IosAuthSession {
      * redirect when the page opened in the browser. A redirect with no code is reported as the sheet's is (#1771).
      * Koin is already started: `AppDelegate` does it before any URL is delivered.
      */
-    fun openUrl(url: String) = opened(url, ::reportToApp)
+    fun openUrl(url: String) = opened(url, appFeedback())
 
-    internal fun opened(url: String, report: (SignInFailure) -> Unit) {
-        if (!IosDeepLinks.handle(url) && IosDeepLinks.isAuthCallback(url)) report(IosDeepLinks.authFailure(url))
+    internal fun opened(url: String, feedback: SignInFeedback) {
+        if (!IosDeepLinks.handle(url) && IosDeepLinks.isAuthCallback(url)) feedback.redirectedWithoutCode(IosDeepLinks.hasAuthError(url))
     }
 
-    private fun reportToApp(failure: SignInFailure) = KoinPlatformTools.defaultContext().get().get<SignInFeedback>().report(failure)
+    private fun appFeedback() = KoinPlatformTools.defaultContext().get().get<SignInFeedback>()
 
     internal fun start(url: String, anchor: UIWindow?): Boolean {
         val launcher = launcher ?: return false
         if (anchor == null) return false
         return launcher.start(url, OAUTH_REDIRECT_URI.substringBefore("://"), anchor) { callbackUrl, cancelled ->
-            finished(callbackUrl, cancelled, ::reportToApp)
+            finished(callbackUrl, cancelled, appFeedback())
         }
     }
 
@@ -53,11 +53,11 @@ object IosAuthSession {
      * redeemed in one place. Anything else is reported: a sign-in that failed must not look like one
      * that was never tried (see [SignInFeedback]).
      */
-    internal fun finished(callbackUrl: String?, cancelled: Boolean, report: (SignInFailure) -> Unit) {
+    internal fun finished(callbackUrl: String?, cancelled: Boolean, feedback: SignInFeedback) {
         when {
-            callbackUrl != null -> if (!IosDeepLinks.handle(callbackUrl)) report(IosDeepLinks.authFailure(callbackUrl))
-            cancelled -> report(SignInFailure.Cancelled)
-            else -> report(SignInFailure.Generic)
+            callbackUrl != null -> if (!IosDeepLinks.handle(callbackUrl)) feedback.redirectedWithoutCode(IosDeepLinks.hasAuthError(callbackUrl))
+            cancelled -> feedback.report(SignInFailure.Cancelled)
+            else -> feedback.report(SignInFailure.Generic)
         }
     }
 }

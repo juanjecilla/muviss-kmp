@@ -2,6 +2,9 @@ package com.codingpit.muviss.ios
 
 import androidx.compose.ui.platform.UriHandler
 import com.codingpit.muviss.core.sync.SignInFailure
+import com.codingpit.muviss.core.sync.SignInFeedback
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import platform.UIKit.UIWindow
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -10,7 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 class IosAuthSessionTest {
-    private val reported = mutableListOf<SignInFailure>()
+    private val feedback = SignInFeedback().apply { attemptStarted() }
     private val inBrowser = mutableListOf<String>()
     private val inSheet = mutableListOf<String>()
 
@@ -19,7 +22,7 @@ class IosAuthSessionTest {
         IosDeepLinks.clearPendingOAuthCode()
     }
 
-    private fun finished(callbackUrl: String?, cancelled: Boolean = false) = IosAuthSession.finished(callbackUrl, cancelled) { reported += it }
+    private fun finished(callbackUrl: String?, cancelled: Boolean = false) = IosAuthSession.finished(callbackUrl, cancelled, feedback)
 
     private fun open(url: String, sheetStarts: Boolean = true) = AuthSessionUriHandler(
         default = object : UriHandler {
@@ -82,7 +85,7 @@ class IosAuthSessionTest {
         finished("muviss://auth-callback?code=abc123")
 
         assertEquals("abc123", IosDeepLinks.pendingOAuthCode.value)
-        assertEquals(emptyList(), reported)
+        assertNull(reported())
     }
 
     @Test
@@ -90,51 +93,51 @@ class IosAuthSessionTest {
         finished(callbackUrl = null, cancelled = true)
 
         assertNull(IosDeepLinks.pendingOAuthCode.value)
-        assertEquals(listOf<SignInFailure>(SignInFailure.Cancelled), reported)
+        assertEquals(SignInFailure.Cancelled, reported())
     }
 
     @Test
     fun any_other_failure_reports_a_generic_one() {
         finished(callbackUrl = null)
 
-        assertEquals(listOf<SignInFailure>(SignInFailure.Generic), reported)
+        assertEquals(SignInFailure.Generic, reported())
     }
 
     @Test
-    fun a_redirect_with_an_error_reports_the_providers_reason() {
+    fun a_redirect_with_an_error_reports_a_declined_sign_in() {
         finished("muviss://auth-callback?error=access_denied&error_description=The+user+has%20denied+access")
 
-        assertEquals(listOf<SignInFailure>(SignInFailure.Declined("The user has denied access")), reported)
+        assertEquals(SignInFailure.Declined, reported())
     }
 
     @Test
-    fun a_redirect_with_only_an_error_code_reports_that() {
+    fun a_redirect_with_only_an_error_code_reports_a_declined_sign_in() {
         finished("muviss://auth-callback?error=access_denied")
 
-        assertEquals(listOf<SignInFailure>(SignInFailure.Declined("access_denied")), reported)
+        assertEquals(SignInFailure.Declined, reported())
     }
 
     @Test
     fun a_redirect_with_nothing_in_it_reports_a_missing_code() {
         finished("muviss://auth-callback")
 
-        assertEquals(listOf<SignInFailure>(SignInFailure.NoCode), reported)
+        assertEquals(SignInFailure.NoCode, reported())
     }
 
-    private fun openedByTheSystem(url: String) = IosAuthSession.opened(url) { reported += it }
+    private fun openedByTheSystem(url: String) = IosAuthSession.opened(url, feedback)
 
     @Test
-    fun a_declined_redirect_opened_by_the_system_reports_the_providers_reason() {
+    fun a_declined_redirect_opened_by_the_system_is_reported() {
         openedByTheSystem("muviss://auth-callback?error=access_denied&error_description=The+user+has%20denied+access")
 
-        assertEquals(listOf<SignInFailure>(SignInFailure.Declined("The user has denied access")), reported)
+        assertEquals(SignInFailure.Declined, reported())
     }
 
     @Test
     fun a_redirect_without_a_code_opened_by_the_system_reports_a_missing_code() {
         openedByTheSystem("muviss://auth-callback")
 
-        assertEquals(listOf<SignInFailure>(SignInFailure.NoCode), reported)
+        assertEquals(SignInFailure.NoCode, reported())
     }
 
     @Test
@@ -142,7 +145,7 @@ class IosAuthSessionTest {
         openedByTheSystem("muviss://auth-callback?code=abc123")
 
         assertEquals("abc123", IosDeepLinks.pendingOAuthCode.value)
-        assertEquals(emptyList(), reported)
+        assertNull(reported())
     }
 
     @Test
@@ -156,8 +159,20 @@ class IosAuthSessionTest {
         ).forEach(::openedByTheSystem)
         IosDeepLinks.clearPendingDeepLink()
 
-        assertEquals(emptyList(), reported)
+        assertNull(reported())
     }
+
+    @Test
+    fun a_redirect_with_no_pending_sign_in_reports_nothing() {
+        feedback.attemptFinished()
+
+        openedByTheSystem("muviss://auth-callback?error=access_denied&error_description=Some+text")
+        openedByTheSystem("muviss://auth-callback")
+
+        assertNull(reported())
+    }
+
+    private fun reported() = runBlocking { feedback.lastFailure.first() }
 
     private companion object {
         const val AUTHORIZE_URL = "https://project.example.co/auth/v1/authorize?provider=github"
