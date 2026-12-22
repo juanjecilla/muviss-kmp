@@ -19,5 +19,3 @@ expect class DatabaseDriverFactory {
 
     val persistence: PersistenceStatus
 }
-
-fun createDatabase(factory: DatabaseDriverFactory): MuvissDatabase = MuvissDatabase(factory.create())
