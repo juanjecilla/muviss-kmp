@@ -244,6 +244,9 @@ jobs:
         run: ruby fastlane/test/release_stages_test.rb
       - name: Sunday promotion gates (ADR 0030)
         run: ruby fastlane/test/release_promote_test.rb && ruby fastlane/test/release_merge_test.rb && ruby fastlane/test/release_mergeability_test.rb
+      # The forward's approval names its base (#1621); this test was run by no job before.
+      - name: Forward approval names its base (#1621)
+        run: ruby fastlane/test/forward_approval_base_test.rb
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).

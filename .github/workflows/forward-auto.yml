@@ -191,12 +191,19 @@ jobs:
           NUMBER: ${{ steps.decide.outputs.number }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
+          BASE: ${{ steps.decide.outputs.base }}
         run: |
           set -euo pipefail
-          # An approval already on this commit, not dismissed, is enough. Its id still
-          # goes to review_id, so the dismissal step can withdraw it if the merge is refused.
-          existing="$(gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
-            --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.TESTED_SHA) | .id' \
+          # The approval names the base commit and branch it was judged against, in the format the approval sweep reads
+          # (fastlane/release_approval.rb BASE_MARKER, #1621). Without it the sweep reads this approval as stale and
+          # dismisses it before the judge runs. The base is the PR's own base.sha, as the sweep compares it.
+          base_sha="$(gh api "repos/$GH_REPO/pulls/$NUMBER" --jq .base.sha)"
+          marker="<!-- release-approval: base=$base_sha ref=$BASE -->"
+          # An approval already on this commit, not dismissed, that names this base, is enough. Its id still goes to
+          # review_id, so the dismissal step can withdraw it if the merge is refused. An approval without the marker is
+          # not adopted: a new one is posted in its place.
+          existing="$(BASE_MARKER="$marker" gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
+            --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.TESTED_SHA and (.body | contains(env.BASE_MARKER))) | .id' \
             | sed -n '1p')"
           if [ -n "$existing" ]; then
             echo "#$NUMBER is already approved on $TESTED_SHA"
@@ -204,7 +211,7 @@ jobs:
           fi
           review="$(gh api -X POST "repos/$GH_REPO/pulls/$NUMBER/reviews" \
             -f commit_id="$TESTED_SHA" -f event=APPROVE \
-            -f body="Forward PR #$NUMBER is the change of the fix it forwards, recomputed from git objects: its one commit is that change applied to its base, and its required checks are green on $TESTED_SHA. Approved by the forward workflow because CodeRabbit skips App-authored PRs; this is not a code review." \
+            -f body="Forward PR #$NUMBER is the change of the fix it forwards, recomputed from git objects: its one commit is that change applied to its base, and its required checks are green on $TESTED_SHA. Approved by the forward workflow because CodeRabbit skips App-authored PRs; this is not a code review. $marker" \
             --jq .id)"
           echo "review_id=$review" >> "$GITHUB_OUTPUT"
 
