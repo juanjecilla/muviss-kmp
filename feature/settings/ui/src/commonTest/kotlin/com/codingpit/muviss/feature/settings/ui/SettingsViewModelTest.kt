@@ -45,7 +45,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-private class FakeSettingsRepository(initial: AppSettings = AppSettings()) : SettingsRepository {
+internal class FakeSettingsRepository(initial: AppSettings = AppSettings()) : SettingsRepository {
     val flow = MutableStateFlow(initial)
     var exportResult: Result<String> = Result.success("""{"collection":[],"progress":[]}""")
 

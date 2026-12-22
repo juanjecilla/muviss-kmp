@@ -38,6 +38,7 @@ import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchProvider
 import com.codingpit.muviss.models.WatchProviders
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
@@ -71,7 +72,13 @@ internal class FakeDetailRepo(
 ) : SearchRepository {
     override suspend fun search(query: String, page: Int) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun trending() = Result.success(emptyList<MediaSummary>())
-    override suspend fun details(id: MediaId) = detailsFailure?.let { Result.failure<MediaDetails>(it) } ?: Result.success(details)
+
+    /** Answers held by the test, taken one per [details] call in call order, so two refreshes can overlap (#1256). Empty answers at once. */
+    val heldAnswers = ArrayDeque<CompletableDeferred<Result<MediaDetails>>>()
+
+    override suspend fun details(id: MediaId) = heldAnswers.removeFirstOrNull()?.await()
+        ?: detailsFailure?.let { Result.failure<MediaDetails>(it) }
+        ?: Result.success(details)
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun genres(type: MediaType, fresh: Boolean) = Result.success(emptyList<Genre>())
     override suspend fun watchProviders(id: MediaId) = watchProviders
@@ -101,7 +108,31 @@ internal class FakeCollectionApi : CollectionApi {
     /** The library snapshot offline-first Detail renders first (EPIC 30, #73). */
     var saved: MediaDetails? = null
 
-    override suspend fun savedDetails(mediaId: MediaId): MediaDetails? = saved
+    /** Holds the next [savedDetails] read until the test completes it, once, so a later load can overtake it (#1256). */
+    var holdNextSavedRead: CompletableDeferred<Unit>? = null
+
+    override suspend fun savedDetails(mediaId: MediaId): MediaDetails? {
+        holdNextSavedRead?.let { gate ->
+            holdNextSavedRead = null
+            gate.await()
+        }
+        return saved
+    }
+
+    /** The snapshot of a removed title, which offline Detail shows read-only (#1256). */
+    var removedSnapshot: MediaDetails? = null
+
+    /**
+     * Runs after [removedDetails] has answered, as a remote restore can land while the screen is still reading the
+     * removed copy (#1256): the answer already taken is the removed snapshot, and the library now says saved.
+     */
+    var onRemovedDetailsAnswered: (suspend () -> Unit)? = null
+
+    override suspend fun removedDetails(mediaId: MediaId): MediaDetails? {
+        val answer = removedSnapshot.takeIf { membership.value == null && mediaId in removed }
+        onRemovedDetailsAnswered?.invoke()
+        return answer
+    }
 
     /** When set, the next membership collection fails before emitting, as a broken library read would. */
     var failNextMembershipObservation = false
@@ -122,29 +153,44 @@ internal class FakeCollectionApi : CollectionApi {
         membership.value = (membership.value ?: CollectionMembership(mediaId, favorite = false)).copy(status = status)
     }
 
+    /** Each add's stamp and Snapshot, as the real `add` writes them; a restore leaves both as they were (ADR 0037). */
+    val addedAt = mutableMapOf<MediaId, Long>()
+    val snapshots = mutableMapOf<MediaId, MediaDetails>()
+    private var stamps = 0L
+
     override suspend fun add(details: MediaDetails) {
         added += details.summary.id
+        addedAt[details.summary.id] = ++stamps
+        snapshots[details.summary.id] = details
         membership.value = CollectionMembership(details.summary.id, favorite = false)
     }
 
+    /** The user fields each removed entry held, so a restore can bring them back as the real one does. */
+    private val removedEntries = mutableMapOf<MediaId, CollectionMembership?>()
+
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
+        removedEntries[mediaId] = membership.value
         membership.value = null
     }
 
     override suspend fun presence(mediaId: MediaId): LibraryPresence = when {
-        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = null)
-        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = null)
+        membership.value != null -> LibraryPresence(LibraryState.SAVED, addedAtEpochMs = addedAt[mediaId])
+        mediaId in removed -> LibraryPresence(LibraryState.REMOVED, addedAtEpochMs = addedAt[mediaId])
         else -> LibraryPresence(LibraryState.ABSENT, addedAtEpochMs = null)
     }
 
-    /** Un-deletes the entry; the real one keeps favorite, rating and the stored Snapshot, which this fake does not model. */
+    /** Un-deletes the entry with the user fields it held when removed (the real one keeps them and the stored Snapshot too). */
     override suspend fun restore(mediaId: MediaId) {
         restored += mediaId
-        membership.value = CollectionMembership(mediaId, favorite = false)
+        membership.value = removedEntries[mediaId] ?: CollectionMembership(mediaId, favorite = false)
     }
 
+    /** When set, [setFavorite] waits here before it writes, so a test can hold an edit mid-IO. */
+    var favoriteGate: CompletableDeferred<Unit>? = null
+
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) {
+        favoriteGate?.await()
         membership.value = membership.value?.copy(favorite = favorite)
     }
 
@@ -282,12 +328,13 @@ internal class FakeProgressApi : ProgressApi {
 
     fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
 
-    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult {
-        // As the real use case: an absent title is added from [details] (and refused without them), a removed one is
-        // restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
+    override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? {
+        // As the real use case: an absent title is added from [details] (and refused, null, without them), a removed one
+        // is restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
         val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED
+        if (state == LibraryState.ABSENT && details == null) return null
         when (state) {
-            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details) { "$mediaId is absent and no details were given to add it" })
+            LibraryState.ABSENT -> checkNotNull(library).add(checkNotNull(details))
             LibraryState.REMOVED -> checkNotNull(library).restore(mediaId)
             LibraryState.SAVED -> Unit
         }
@@ -300,6 +347,7 @@ internal class FakeProgressApi : ProgressApi {
             is LibraryTick.ShowAired -> markShowAiredSeen(tick.seasons, tick.todayEpochDay)
             is LibraryTick.UpTo -> markPreviousSeen(tick.seasons, tick.target)
             is LibraryTick.Rewatch -> listOf(tick.episodeId).also { recordPlay(tick.episodeId) }
+            LibraryTick.Add -> emptyList()
         }
         return LibraryTickResult(adding, written)
     }
@@ -1094,6 +1142,27 @@ class DetailViewModelTest {
 
         assertEquals(listOf(mediaId), collection.restored)
         assertTrue(collection.removed.size == 1)
+    }
+
+    @Test
+    fun an_undo_tapped_behind_an_edit_still_takes_back_its_tick() = runTest {
+        val collection = FakeCollectionApi()
+        val progress = FakeProgressApi()
+        val vm = viewModel(collectionApi = collection, progressApi = progress)
+        vm.markMovieWatched()
+        val undo = checkNotNull(vm.state.value.pendingUndo)
+        assertEquals(true, undo.createdEntry)
+
+        // A favorite is held mid-IO; the Undo tap queues behind it, and the edit releases the entry.
+        val gate = CompletableDeferred<Unit>()
+        collection.favoriteGate = gate
+        vm.toggleFavorite()
+        vm.undoBulkMark(undo)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(progress.seenIds.isEmpty(), "the tick the tapped Undo was offered for is taken back")
+        assertTrue(collection.removed.isEmpty(), "the edit released the entry, so Undo leaves it in the library")
     }
 
     @Test
