@@ -469,7 +469,8 @@ the request was on the wire is sent next time.
 after seeing another device's is the later one even on a slow clock (#1681). A new
 query that edits a synced row must do the same (`MAX(:now, updatedAtEpochMs + 1)`, or
 `AppClock.stampAfter` before a shared `upsert`): the server discards an older write
-with a `2xx`, so nothing reports the loss.
+with a `2xx`, so nothing reports the loss. A viewing and its tick share one stamp, which is
+how a stand-in viewing is recognised when a push stops between the two (ADR 0013).
 
 **Pull.** Per table, `order=server_seq.asc&limit=500&server_seq=gt.<cursor>`,
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,

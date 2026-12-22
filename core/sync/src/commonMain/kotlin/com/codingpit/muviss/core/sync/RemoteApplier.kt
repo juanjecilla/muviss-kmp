@@ -83,9 +83,11 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         chunks.forEachIndexed { index, mediaIds ->
             database.transaction {
                 if (mediaIds.isNotEmpty()) {
-                    // An un-tick wins over a play that outlived it; then near-simultaneous
-                    // duplicates collapse; then a tick with no play gets one.
+                    // An un-tick wins over a play that outlived it; then a stand-in gives way
+                    // to the viewing it stood in for; then near-simultaneous duplicates
+                    // collapse; then a tick with no play gets a stand-in.
                     database.episodePlayQueries.tombstonePlaysForUnseen(mediaIds)
+                    database.episodePlayQueries.tombstoneStandInPlays(updatedAtEpochMs = clock.nowEpochMs(), mediaIds = mediaIds)
                     mergeDuplicatePlays(mediaIds)
                     database.episodePlayQueries.insertMissingPlaysForSeen(mediaIds)
                     database.collectionEntryQueries.raiseAiredToSeen(mediaIds)
