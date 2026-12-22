@@ -152,16 +152,17 @@ class UndoBulkMarkUseCase(private val repository: ProgressRepository) {
  * "I watched this again": records another viewing without disturbing the ones before it.
  *
  * Refuses a first viewing of an episode the stored catalog says has not aired, so seen cannot pass aired whichever
- * surface asks (ADR 0005, #1615). [shown], what the caller's screen knows has aired, wins over an older stored date.
+ * surface asks (ADR 0005, #1615). What the caller's screen lists wins over the stored date: [shown] has aired, and
+ * [shownUnaired] has not, even when the catalog, a cache, lacks the episode (#1805).
  * An episode already watched is not refused: another viewing leaves the seen count as it is.
  * Returns whether the viewing was written.
  */
 class RecordPlayUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
     /** Whether [invoke] would write nothing. Safe inside [ProgressRepository.inTransaction]. */
-    suspend fun refuses(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean = episodeId !in shown && coverage.knowsUnaired(episodeId) && !repository.hasPlay(episodeId)
+    suspend fun refuses(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList(), shownUnaired: Boolean = false): Boolean = episodeId !in shown && (shownUnaired || coverage.knowsUnaired(episodeId)) && !repository.hasPlay(episodeId)
 
-    suspend operator fun invoke(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean {
-        if (refuses(episodeId, shown)) return false
+    suspend operator fun invoke(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList(), shownUnaired: Boolean = false): Boolean {
+        if (refuses(episodeId, shown, shownUnaired)) return false
         repository.recordPlay(episodeId, coverage.of(episodeId.show, listOf(episodeId)))
         return true
     }
