@@ -15,7 +15,9 @@ require "open3"
 require "time"
 
 module ReplacedRuns
-  WORKFLOWS = %w[release-promote.yml play-rollout-ramp.yml].freeze
+  # release.yml's promote job is in the same group (#1518): a hotfix or a manual-merge promotion can be replaced
+  # while it waits behind a ramp or the Sunday step, after the tag job already ran.
+  WORKFLOWS = %w[release-promote.yml play-rollout-ramp.yml release.yml].freeze
   # How far back a cancelled run is still reported. A replaced run is noticed by the next production run,
   # which is at most a day away on the ramp's schedule.
   WINDOW = 3 * 24 * 60 * 60
@@ -32,8 +34,9 @@ module ReplacedRuns
   EVENTS = %w[schedule workflow_dispatch].freeze
 
   # `event` and `title` come from the run listing; `promote_skipped` from its jobs (a rehearsal skips `promote`).
+  # `promote_started` is release.yml's own signal: its tag job may have run while its promote job was replaced.
   Run = Struct.new(:id, :workflow, :conclusion, :created_at, :url, :started, :event, :title, :promote_skipped,
-                   keyword_init: true)
+                   :promote_started, keyword_init: true)
 
   # The runs could not be read or written. The message says what, never a token or a URL with one.
   class Unreadable < StandardError; end
@@ -51,9 +54,19 @@ module ReplacedRuns
 
   def replaced(runs, current_id:, now:)
     runs.select do |run|
-      run.id != current_id && run.conclusion == "cancelled" && !run.started && !run.promote_skipped &&
+      run.id != current_id && run.conclusion == "cancelled" && stopped_before_acting?(run) &&
         in_window?(run.created_at, now) && acting?(run.workflow, run.event, run.title)
     end
+  end
+
+  # Whether the run never reached the step that would have acted. release.yml is judged by its promote job, since
+  # its tag job may already have run; the production workflows by any job (a skipped one, such as a rehearsal's
+  # `rehearse`, does not count as started).
+  def stopped_before_acting?(run)
+    return false if run.promote_skipped
+    return !run.promote_started if run.workflow == "release.yml"
+
+    !run.started
   end
 
   # Inclusive: a run exactly WINDOW old is still reported.
@@ -66,6 +79,8 @@ module ReplacedRuns
   # title says so: a dry run and a rehearsal change nothing, and a dispatch from before the run-name has no mode on
   # record, so it is not called missed. Any other event is not a production run.
   def acting?(workflow, event, title)
+    # A merge into main promotes (a hotfix straight to production, a release from beta) unless it is auto-release.
+    return event == "pull_request" if workflow == "release.yml"
     return false unless EVENTS.include?(event)
     return true if workflow == "play-rollout-ramp.yml"
     return true if event == "schedule"
@@ -81,10 +96,11 @@ module ReplacedRuns
   def notice(run)
     "#{marker(run.id)}\n" \
       "A production run was replaced before it started: #{run.workflow} run [##{run.id}](#{run.url}) was cancelled " \
-      "before any job began. GitHub keeps one pending run per production group, so a newer run replaced it. What it " \
+      "before its production step began. GitHub keeps one pending run per production group, so a newer run replaced it. What it " \
       "was going to do (the Sunday merge and promotion, or the daily rollout raise) did not happen, and nothing was " \
-      "retried. A person decides whether it is still due and re-runs it with `gh workflow run`. Nothing is " \
-      "dispatched automatically. A cancellation by hand, rather than a replacement, reads the same way."
+      "retried. A person decides whether it is still due: a production dispatch is re-run with `gh workflow run`, a " \
+      "merge's promotion is re-run with `gh run rerun #{run.id} --failed` (the merge itself is not repeated). Nothing " \
+      "is dispatched automatically. A cancellation by hand, rather than a replacement, reads the same way."
   end
 
   # The replaced runs whose comment is not already in `bodies` (the release issue's comments).
@@ -145,7 +161,8 @@ module ReplacedRuns
           ReplacedRuns::Run.new(id: row.fetch("id"), workflow: workflow, conclusion: row["conclusion"],
                                 created_at: created, url: row["html_url"], event: row["event"],
                                 title: row["display_title"], started: jobs.any? { |job| started_job?(job) },
-                                promote_skipped: jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" })
+                                promote_skipped: jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" },
+                                promote_started: jobs.any? { |job| promote_began?(job) })
         end
       end
     rescue JSON::ParserError, KeyError, ArgumentError
@@ -157,11 +174,18 @@ module ReplacedRuns
     # stamps that skipped job with started_at although it never ran (observed live, #1339 review).
     def jobs(repo, run_id, gh)
       call!(gh, "api", "--paginate", "repos/#{repo}/actions/runs/#{run_id}/jobs",
-            "--jq", ".jobs[]|{name,started_at,conclusion}").map { |line| JSON.parse(line) }
+            "--jq", ".jobs[]|{name,started_at,conclusion,runner_id}").map { |line| JSON.parse(line) }
     end
 
     def started_job?(job)
       !job["started_at"].nil? && job["conclusion"] != "skipped"
+    end
+
+    # Whether a release.yml promote job began executing. The Jobs API gives a job a started_at even when it was
+    # cancelled while still queued (CodeRabbit round 4, #1518; checked against 40 real cancelled jobs: started_at set,
+    # runner_id null, no steps), so the timestamp alone cannot tell. A runner taking the job is what starts it.
+    def promote_began?(job)
+      job["name"] == "promote" && !job["runner_id"].nil? && job["conclusion"] != "skipped"
     end
 
     # Numbers of the open issues labelled release whose title is "Release X.Y.Z".

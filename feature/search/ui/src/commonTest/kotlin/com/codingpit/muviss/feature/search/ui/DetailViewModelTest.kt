@@ -73,7 +73,13 @@ internal class FakeDetailRepo(
 ) : SearchRepository {
     override suspend fun search(query: String, page: Int) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun trending() = Result.success(emptyList<MediaSummary>())
-    override suspend fun details(id: MediaId) = detailsFailure?.let { Result.failure<MediaDetails>(it) } ?: Result.success(details)
+
+    /** Answers held by the test, taken one per [details] call in call order, so two refreshes can overlap (#1256). Empty answers at once. */
+    val heldAnswers = ArrayDeque<CompletableDeferred<Result<MediaDetails>>>()
+
+    override suspend fun details(id: MediaId) = heldAnswers.removeFirstOrNull()?.await()
+        ?: detailsFailure?.let { Result.failure<MediaDetails>(it) }
+        ?: Result.success(details)
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun genres(type: MediaType, fresh: Boolean) = Result.success(emptyList<Genre>())
     override suspend fun watchProviders(id: MediaId) = watchProviders
@@ -103,7 +109,31 @@ internal class FakeCollectionApi : CollectionApi {
     /** The library snapshot offline-first Detail renders first (EPIC 30, #73). */
     var saved: MediaDetails? = null
 
-    override suspend fun savedDetails(mediaId: MediaId): MediaDetails? = saved
+    /** Holds the next [savedDetails] read until the test completes it, once, so a later load can overtake it (#1256). */
+    var holdNextSavedRead: CompletableDeferred<Unit>? = null
+
+    override suspend fun savedDetails(mediaId: MediaId): MediaDetails? {
+        holdNextSavedRead?.let { gate ->
+            holdNextSavedRead = null
+            gate.await()
+        }
+        return saved
+    }
+
+    /** The snapshot of a removed title, which offline Detail shows read-only (#1256). */
+    var removedSnapshot: MediaDetails? = null
+
+    /**
+     * Runs after [removedDetails] has answered, as a remote restore can land while the screen is still reading the
+     * removed copy (#1256): the answer already taken is the removed snapshot, and the library now says saved.
+     */
+    var onRemovedDetailsAnswered: (suspend () -> Unit)? = null
+
+    override suspend fun removedDetails(mediaId: MediaId): MediaDetails? {
+        val answer = removedSnapshot.takeIf { membership.value == null && mediaId in removed }
+        onRemovedDetailsAnswered?.invoke()
+        return answer
+    }
 
     /** When set, the next membership collection fails before emitting, as a broken library read would. */
     var failNextMembershipObservation = false
