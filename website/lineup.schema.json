@@ -63,7 +63,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": {},
-        "name": { "enum": ["forYou", "movieGenres", "tvGenres", "popularMovies", "popularTv"] }
+        "name": { "enum": ["forYou", "myServices", "movieGenres", "tvGenres", "popularMovies", "popularTv"] }
       }
     },
     "titles": {

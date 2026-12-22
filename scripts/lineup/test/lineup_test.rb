@@ -63,6 +63,13 @@ class LineupValidatorTest < Minitest::Test
     assert_equal ["a-shelf: needs a title"], errors_for(chart.except("title"))
   end
 
+  def test_every_section_the_app_fills_itself_is_a_valid_name
+    %w[forYou myServices movieGenres tvGenres popularMovies popularTv].each do |name|
+      assert_equal [], errors_for(shelf({ "kind" => "builtin", "name" => name }).except("title")), name
+    end
+    refute_empty errors_for(shelf({ "kind" => "builtin", "name" => "services" }).except("title"))
+  end
+
   def test_impossible_and_half_dates_are_refused
     assert_match(/not a real MM-DD/, errors_for(chart("activeFrom" => "02-30", "activeUntil" => "03-01", "yearly" => true)).first)
     assert_match(/not a real YYYY-MM-DD/, errors_for(chart("activeFrom" => "12-01")).first)
