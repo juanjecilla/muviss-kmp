@@ -82,6 +82,33 @@ class SupabaseCompanionBackendTest {
         assertTrue(pages.isEmpty(), "an unentitled pull reads as nothing new, which is why the syncer checks the grant itself")
     }
 
+    /** #1862: the token stored by the end of the pull is live in the first case and says nothing about the links. */
+    @Test
+    fun a_pull_reports_the_grant_of_the_token_each_table_was_read_with() = runTest {
+        val paidDuringThePull = TestDevice(server, userId = "alice", entitled = false)
+        server.grantEntitlement("alice")
+        renewBeforeReading("cowatch_pool_entry", paidDuringThePull)
+        assertEquals(0L, paidDuringThePull.grantLeftAfterPull(), "links read without a grant")
+
+        val lapsedDuringThePull = TestDevice(server, userId = "bob")
+        server.revokeEntitlement("bob")
+        renewBeforeReading("cowatch_pool_entry", lapsedDuringThePull)
+        assertEquals(0L, lapsedDuringThePull.grantLeftAfterPull(), "pool read without a grant")
+
+        val paidBeforeThePull = TestDevice(server, userId = "carol", entitled = false)
+        server.grantEntitlement("carol")
+        renewBeforeReading("cowatch_link", paidBeforeThePull)
+        assertTrue(paidBeforeThePull.grantLeftAfterPull() > 0, "the rejected token read nothing; its replacement read both")
+    }
+
+    private suspend fun TestDevice.grantLeftAfterPull(): Long = companion().pull(emptyMap()) {}.getOrThrow().grantLeftMs
+
+    /** The server stops taking [device]'s present token when it reads [table], so that read is repeated with a new one. */
+    private suspend fun renewBeforeReading(table: String, device: TestDevice) {
+        val token = assertNotNull(device.sessionStore.load()).accessToken
+        server.onRequest = { if (it.isSelect && it.table == table) server.expireAccessToken(token) }
+    }
+
     @Test
     fun an_author_pushes_and_the_addressee_pulls_the_row_with_its_author_id() = runTest {
         val alice = TestDevice(server, userId = "alice")

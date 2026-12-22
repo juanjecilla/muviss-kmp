@@ -13,6 +13,7 @@ import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -36,6 +37,7 @@ private class ReconcileCompanionBackend(
     var failure: Throwable? = null,
     var pushFailure: Throwable? = null,
     var onPull: () -> Unit = {},
+    var report: CompanionPullReport = LIVE_PULL,
 ) : CompanionBackend {
     /** Where each pull started from: empty is a pull from the beginning. */
     val pulledFrom = mutableListOf<Map<CompanionTable, SyncCursor>>()
@@ -45,12 +47,13 @@ private class ReconcileCompanionBackend(
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
         onPage: suspend (CompanionPage) -> Unit,
-    ): Result<Unit> {
+    ): Result<CompanionPullReport> {
         pulledFrom += after
         onPull()
         return runCatching {
             pages.forEach { onPage(it) }
             failure?.let { throw it }
+            report
         }
     }
 }
@@ -223,15 +226,30 @@ class CompanionCacheReconcileTest {
     fun `a complete pull that ends with a minute or less left on the grant drops nothing and is still due`() = runTest {
         cache("friend", "movie-1")
 
-        backend.grantedUntil = NOW + 60_000
-        syncer(ReconcileCompanionBackend()).syncNow().getOrThrow()
+        syncer(ReconcileCompanionBackend(report = CompanionPullReport(grantLeftMs = 60_000))).syncNow().getOrThrow()
         assertEquals(listOf("friend" to "movie-1"), cachedKeys())
         assertNull(lastFullPullAt())
 
-        backend.grantedUntil = NOW + 60_001
-        syncer(ReconcileCompanionBackend()).syncNow().getOrThrow()
+        syncer(ReconcileCompanionBackend(report = CompanionPullReport(grantLeftMs = 60_001))).syncNow().getOrThrow()
         assertEquals(emptyList(), cachedKeys())
         assertEquals(NOW, lastFullPullAt())
+    }
+
+    /** #1862: a renewal during the pull leaves a live grant stored, which says nothing about the reads made before it. */
+    @Test
+    fun `a complete pull that lost its grant at any point drops nothing, keeps what arrived and is still due`() = runTest {
+        cache("friend", "movie-1")
+        link("friend", mine = "ACCEPTED", theirs = "ACCEPTED")
+        link("deleted-account", mine = "INVITED", theirs = "ACCEPTED")
+        val transport = ReconcileCompanionBackend(listOf(poolPage(liveRowFrom("friend", "movie-2"))), report = CompanionPullReport(grantLeftMs = 0))
+
+        val result = syncer(transport).syncNow().getOrThrow()
+
+        assertEquals(CompanionSyncResult.NotEntitled, result)
+        assertEquals(listOf("friend" to "movie-1", "friend" to "movie-2"), cachedKeys())
+        assertEquals("ACCEPTED", linkTo("friend")?.remoteState)
+        assertNotNull(linkTo("deleted-account"))
+        assertNull(lastFullPullAt())
     }
 
     @Test

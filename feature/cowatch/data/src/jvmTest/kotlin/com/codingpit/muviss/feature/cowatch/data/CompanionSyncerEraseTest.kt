@@ -10,6 +10,7 @@ import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -35,7 +36,7 @@ private class HeldPullBackend(
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
         onPage: suspend (CompanionPage) -> Unit,
-    ): Result<Unit> {
+    ): Result<CompanionPullReport> {
         started.complete(Unit)
         release.await()
         onPage(
@@ -63,7 +64,7 @@ private class HeldPullBackend(
                 cursor = SyncCursor(1L),
             ),
         )
-        return Result.success(Unit)
+        return Result.success(LIVE_PULL)
     }
 }
 

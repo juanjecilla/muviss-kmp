@@ -75,6 +75,32 @@ class SlowClockCompanionSyncTest {
         assertCompanionKept(app)
     }
 
+    /** #1862: a purchase confirmed later in the same pull renews the token, so the one stored at the end says nothing about the links read. */
+    @Test
+    fun links_read_without_a_grant_empty_nothing_though_the_token_is_renewed_later_in_the_pull() = runTest {
+        val app = appWithAnActiveCompanion(UnconfinedTestDispatcher(testScheduler))
+
+        endGrantBeforeTheLinksAndRenewItBeforeThePool(app, at = GRANT_ENDS + MINUTE_MS)
+        app.engine.syncNow()
+
+        assertCompanionKept(app)
+        server.onRequest = null
+        assertIs<SyncOutcome.Success>(app.engine.syncNow())
+        assertEquals(serverNow - DEVICE_BEHIND_MS, lastFullPullAt(app), "the next cycle completes the pull")
+        assertEquals(CompanionState.ACTIVE, app.koin.get<CoWatchApi>().observeCompanions().first().single().state)
+    }
+
+    /** #1862 with #1742's margin: the links' own token has to have the minute left, not the one that replaced it. */
+    @Test
+    fun links_read_within_a_second_of_the_grants_end_empty_nothing_though_the_token_is_renewed_later() = runTest {
+        val app = appWithAnActiveCompanion(UnconfinedTestDispatcher(testScheduler), grantEnds = GRANT_ENDS + 200)
+
+        endGrantBeforeTheLinksAndRenewItBeforeThePool(app, at = GRANT_ENDS + 700)
+        app.engine.syncNow()
+
+        assertCompanionKept(app)
+    }
+
     /** The control: with time left on the grant, the same pull runs to its end and is recorded. */
     @Test
     fun a_live_grant_still_completes_the_pull() = runTest {
@@ -88,6 +114,18 @@ class SlowClockCompanionSyncTest {
 
     private fun endGrantDuringTheCompanionPull(at: Long) {
         server.onRequest = { request -> if (request.isSelect && request.table == "cowatch_link") serverNow = at }
+    }
+
+    private suspend fun endGrantBeforeTheLinksAndRenewItBeforeThePool(app: SyncApp, at: Long) {
+        // The hook runs again for the retry, so it expires this token by value and never the renewed one.
+        val token = checkNotNull(app.koin.get<SyncSessionStore>().load()).accessToken
+        server.onRequest = { request ->
+            if (request.isSelect && request.table == "cowatch_link") serverNow = at
+            if (request.isSelect && request.table == "cowatch_pool_entry") {
+                server.grantEntitlement("alice", expiresAtEpochMs = at + 60 * MINUTE_MS)
+                server.expireAccessToken(token)
+            }
+        }
     }
 
     /** Signed in with a grant that ends at [grantEnds], linked to a Companion whose pool is cached, and due a complete pull. */

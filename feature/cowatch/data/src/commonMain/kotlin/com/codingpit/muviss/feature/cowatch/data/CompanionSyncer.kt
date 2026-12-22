@@ -18,6 +18,7 @@ import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionPoolEntryChange
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionRecipientGoneException
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.sync.isSyncWriteRefusal
@@ -177,16 +178,17 @@ internal class CompanionSyncer(
         // not asked between pages (#1360).
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         val served = Served()
-        pull(me, fullPull, served).getOrThrow()
+        val pulled = pull(me, fullPull, served).getOrThrow()
         // An empty pull never reaches applyPage's check, and the grant below must be this account's.
         ensureStillSignedIn(me)
         // The grant can lapse mid-cycle. Whatever pages arrived are real; "synced" must not be claimed
         // over a pull that could not see anything. Nor may a complete one be reconciled: without a grant it is
-        // `200 []`, which reads as "everything is gone".
-        if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
+        // `200 []`, which reads as "everything is gone". The stored token is not enough on its own: a purchase
+        // confirmed during the pull renews it, so it can carry a grant although a table was read without one (#1862).
+        if (pulled.grantLeftMs <= 0 || !credentialsGrantSync()) return CompanionSyncResult.NotEntitled
         // The device knows the server's time only to within a second and the request's latency, so a grant about to end
         // may already have ended there (#1742). The pull stays due, and the next cycle knows.
-        if (fullPull && credentialsGrantSync(leftMs = RECONCILE_MARGIN_MS)) reconcile(served, now)
+        if (fullPull && pulled.grantLeftMs > RECONCILE_MARGIN_MS) reconcile(served, now)
         pushed.getOrThrow()
         return CompanionSyncResult.Synced
     }
@@ -196,8 +198,8 @@ internal class CompanionSyncer(
         if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
     }
 
-    /** Whether the credentials carry a grant the server will still honour [leftMs] from now. Local; no network. */
-    private suspend fun credentialsGrantSync(leftMs: Long = 0L): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() + leftMs } ?: false
+    /** Whether the credentials carry a grant the server will still honour now. Local; no network. */
+    private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
 
     /**
      * Whether the server will accept this cycle. Credentials keep the grant they were minted with, so a
@@ -317,7 +319,7 @@ internal class CompanionSyncer(
         }
     }
 
-    private suspend fun pull(me: String, fullPull: Boolean, served: Served): Result<Unit> {
+    private suspend fun pull(me: String, fullPull: Boolean, served: Served): Result<CompanionPullReport> {
         val after = if (fullPull) {
             emptyMap()
         } else {
@@ -427,7 +429,7 @@ internal class CompanionSyncer(
          */
         const val FULL_PULL_KEY = "_lastCompanionFullPullAt"
 
-        /** How long the grant must still run for a complete pull to be believed about what it did not return. */
+        /** How long the grant must still run on every table's last read for a complete pull to be believed about what it did not return. */
         const val RECONCILE_MARGIN_MS = 60_000L
     }
 }

@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionPage
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -25,9 +26,10 @@ private class CountingCompanionBackend : CompanionBackend {
         return Result.success(Unit)
     }
 
-    override suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<Unit> = runCatching {
+    override suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<CompanionPullReport> = runCatching {
         pulls++
         onPage(CompanionPage(CompanionTable.LINK, CompanionChangeSet(), SyncCursor(42L)))
+        LIVE_PULL
     }
 }
 

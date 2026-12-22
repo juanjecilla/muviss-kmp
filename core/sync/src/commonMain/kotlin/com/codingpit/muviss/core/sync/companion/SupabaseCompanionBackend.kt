@@ -37,9 +37,10 @@ internal class SupabaseCompanionBackend(
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
         onPage: suspend (CompanionPage) -> Unit,
-    ): Result<Unit> = runCatching {
-        drainTable(CompanionTable.LINK, after, CompanionLinkChange.serializer(), { CompanionChangeSet(links = it) }, onPage)
-        drainTable(CompanionTable.POOL_ENTRY, after, CompanionPoolEntryChange.serializer(), { CompanionChangeSet(poolEntries = it) }, onPage)
+    ): Result<CompanionPullReport> = runCatching {
+        val links = drainTable(CompanionTable.LINK, after, CompanionLinkChange.serializer(), { CompanionChangeSet(links = it) }, onPage)
+        val pool = drainTable(CompanionTable.POOL_ENTRY, after, CompanionPoolEntryChange.serializer(), { CompanionChangeSet(poolEntries = it) }, onPage)
+        CompanionPullReport(grantLeftMs = minOf(links, pool))
     }
 
     /**
@@ -73,6 +74,9 @@ internal class SupabaseCompanionBackend(
      * main backend verifies it: a server that ignored `order` would return an
      * arbitrary subset, and taking its highest `server_seq` as the cursor would
      * skip everything below it permanently.
+     *
+     * Returns how long the grant still ran on the empty page. Read from the token that asked for it, not from the
+     * stored session, which a renewal may replace before the pull ends (#1862).
      */
     private suspend fun <T> drainTable(
         table: CompanionTable,
@@ -80,13 +84,15 @@ internal class SupabaseCompanionBackend(
         serializer: KSerializer<T>,
         wrap: (List<T>) -> CompanionChangeSet,
         onPage: suspend (CompanionPage) -> Unit,
-    ) {
+    ): Long {
         var position = after[table]?.position ?: 0L
         while (true) {
+            var usedToken = ""
             val rows = tokens.withAccessToken { token ->
+                usedToken = token
                 postgrest.selectPage(table.wireName, token, position, PULL_PAGE_ROWS, serializer)
             }
-            if (rows.isEmpty()) return
+            if (rows.isEmpty()) return tokens.grantLeftMs(usedToken)
             val ascending = rows.zipWithNext().all { (previous, next) -> previous.serverSeq < next.serverSeq }
             check(ascending && rows.first().serverSeq > position) {
                 "${table.wireName} was not returned in ascending server_seq order past $position"

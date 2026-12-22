@@ -19,6 +19,7 @@ import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionPage
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -72,6 +73,9 @@ internal class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant
     override suspend fun deleteAccount(accountId: String): Result<Unit> = error("not used by the syncer")
 }
 
+/** A pull whose reads all had a grant with plenty of time left. */
+internal val LIVE_PULL = CompanionPullReport(grantLeftMs = Long.MAX_VALUE)
+
 /** Makes [account] the owner of this device's library, as its first library cycle does. A companion cycle runs for nobody else. */
 internal suspend fun MuvissDatabase.libraryOwnedBy(account: String) {
     syncStateQueries.ensureRow()
@@ -101,10 +105,13 @@ private class ScriptedCompanionBackend(
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
         onPage: suspend (CompanionPage) -> Unit,
-    ): Result<Unit> {
+    ): Result<CompanionPullReport> {
         pulls++
         onPull()
-        return runCatching { pages.forEach { onPage(it) } }
+        return runCatching {
+            pages.forEach { onPage(it) }
+            LIVE_PULL
+        }
     }
 }
 

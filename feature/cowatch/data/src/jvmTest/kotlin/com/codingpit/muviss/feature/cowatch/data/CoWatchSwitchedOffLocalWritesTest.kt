@@ -11,6 +11,7 @@ import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionPage
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
@@ -40,7 +41,7 @@ private class RecordingCompanionBackend : CompanionBackend {
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
         onPage: suspend (CompanionPage) -> Unit,
-    ): Result<Unit> = Result.success(Unit)
+    ): Result<CompanionPullReport> = Result.success(LIVE_PULL)
 }
 
 private fun switch(on: Boolean) = object : CoWatchSwitch {
