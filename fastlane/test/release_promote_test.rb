@@ -1446,6 +1446,83 @@ class ReleasePromotionTest < Minitest::Test
     assert_empty @ios.checked
   end
 
+  # #1617: Release RC pushes a candidate's tag, then reads the marker to decide its TestFlight upload. A tag that appears
+  # between this command's first list and its save may have read a marker that was still live, so the tags are listed
+  # again after the save. A tag pushed later than that list reads the saved retirement and is not uploaded.
+  def candidate_tagged_during_the_save
+    stale_ios_track
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @github.foreign_write = lambda do |_github| # the save's own read
+      @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    end
+  end
+
+  def test_a_candidate_tagged_while_the_retirement_is_saved_leaves_the_issue_open
+    candidate_tagged_during_the_save
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/v1\.8\.0-rc1 was tagged while 1\.8\.0 was being retired/, error.message)
+    assert_match(/run retire again/, error.message)
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "1.8.1", state_of("1.8.0")["retired_in"], "the retirement is recorded: later candidates are not uploaded"
+  end
+
+  def test_the_candidate_is_refused_with_the_acknowledgement_too
+    candidate_tagged_during_the_save
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_tags_that_cannot_be_listed_again_leave_the_issue_open
+    stale_ios_track
+    @github.foreign_write = ->(_github) { @git.remote_error = "git ls-remote exited 128" }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # The rerun must not close over the upload in silence: it waits until TestFlight answers for the candidate.
+  def test_the_rerun_refuses_while_testflight_lists_no_build_for_the_candidate
+    candidate_tagged_during_the_save
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/lists no build for v1\.8\.0-rc1.*--ios-never-built/m, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_the_rerun_closes_and_names_the_build_that_reached_testflight
+    candidate_tagged_during_the_save
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    @ios.listed = { 1_080_001 => true }
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+    close = @github.calls.reverse.find { |c| c.first == :close_issue }.last
+    assert_match(/v1\.8\.0-rc1 reached TestFlight/, close)
+  end
+
+  def test_the_rerun_closes_when_the_candidate_was_never_uploaded_and_the_operator_says_so
+    candidate_tagged_during_the_save
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    retire("1.8.0", "1.8.1", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+    refute_match(/TestFlight/, @github.calls.reverse.find { |c| c.first == :close_issue }.last)
+  end
+
+  def test_a_rerun_does_not_close_when_testflight_cannot_be_read
+    candidate_tagged_during_the_save
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    @ios.error = RuntimeError.new("App Store Connect answered 500")
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # The other half of the guarantee: the workflow pushes the tag before it reads the retirement.
+  def test_the_rc_workflow_tags_before_it_asks_whether_the_version_was_retired
+    steps = YAML.load_file(File.expand_path("../../.github/workflows/release-rc.yml", __dir__)).dig("jobs", "tag", "steps")
+    push = steps.index { |s| s["run"].to_s.include?('git push origin "$TAG"') }
+    read = steps.index { |s| s["run"].to_s.include?("release_promote.rb ios-retired") }
+    assert push && read, "both steps exist"
+    assert push < read, "retire's second tag list relies on this order (#1617)"
+  end
+
   # The adapter's own reading of git: local tags and origin's ls-remote lines, the peeled and non-RC names dropped.
   def test_retire_rc_tags_unions_local_and_origin_and_keeps_only_rc_names
     answers = {

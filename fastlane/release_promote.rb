@@ -312,6 +312,12 @@ class ReleasePromotion
       raise "#{by} was retired in favour of #{live}: retire names #{live}, the live release, not #{by}; nothing was retired" unless live == by
     end
 
+    # The candidates known before the marker is saved; they are listed again after the save (#1617).
+    known_tags = @git.retire_rc_tags(version)
+    # A recovery's marker already ends the iOS track, so the check for unrecorded uploads below skips it. A candidate
+    # tagged while the first attempt saved can still have reached TestFlight, and the close must say so.
+    late_uploads = recovering ? uploads_despite_retirement(version, known_tags, ios_never_built: ios_never_built) : []
+
     state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
     # A dormant iOS track (internal, nothing uploaded, not in flight) ends with the release. The iOS run selects only its
     # internal and beta tracks, so an unmarked one would be picked again and hold on a closed issue. DONE is the marker
@@ -345,13 +351,21 @@ class ReleasePromotion
       return
     end
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
+    # Release RC pushes a candidate's tag and only then reads the marker to decide its TestFlight upload (#1617). So a
+    # tag this second list does not show is pushed after the save, and its run reads the retirement; a tag it shows and
+    # the first list did not may have read the marker before the save, and its upload may be on its way.
+    raced = @git.retire_rc_tags(version) - known_tags
+    unless raced.empty?
+      raise "#{raced.join(', ')} was tagged while #{version} was being retired, and may be uploaded to TestFlight: the " \
+            "retirement is recorded, but the issue was left open. Wait for its Release candidate run to finish, then run retire again."
+    end
     # Another session may have written its own replacement after ours: the write has no precondition (#1589). The issue
     # is closed only with the replacement the marker records now, and not at all when that is not ours.
     _issue, recorded = find(version)
     recorded_by = recorded && recorded["retired_in"]
     raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
           "nothing was closed" unless recorded_by == by || recovery_of?(recorded, by)
-    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.#{late_uploads_note(late_uploads)}")
     # The close is the last write this command makes, and a writer that read the marker before it can still write a whole
     # body over it (the lost update, #1596). Read it once more: a marker that no longer records the retirement fails the
     # job, visibly, rather than reporting a retirement that the production guard cannot see. The window after this read is
@@ -361,6 +375,28 @@ class ReleasePromotion
     raise "#{version} was closed, but its marker now records #{kept.inspect}, not #{recorded_by}: the retirement is not " \
           "durable and the production guard cannot see it. Run retire again to finish it, and check the release issue." \
       unless kept == recorded_by
+  end
+
+  # The candidates of an already recorded retirement that TestFlight lists. The first attempt refuses any listed build
+  # before it saves, so one listed now arrived during or after that save. It is reported, not refused: it cannot be taken
+  # back, and refusing would leave the issue open for good. A candidate with no build listed may still be processing, so
+  # it refuses as the first attempt does, unless the operator says iOS never built it.
+  def uploads_despite_retirement(version, tags, ios_never_built:)
+    return [] if tags.empty?
+    raise "#{version}'s release candidates cannot be checked against TestFlight; nothing was closed" unless @ios
+
+    listed, missing = tags.partition { |tag| @ios.build_listed?(version, @git.version_code(tag)) }
+    return listed if missing.empty? || ios_never_built
+
+    raise "TestFlight lists no build for #{missing.join(', ')}, and #{version}'s retirement is recorded but not finished: " \
+          "nothing was closed. If an upload is still being processed, wait and run retire again. If iOS never built it, " \
+          "run it again with --ios-never-built."
+  end
+
+  def late_uploads_note(tags)
+    return "" if tags.empty?
+
+    " #{tags.join(', ')} reached TestFlight although the version is retired: expire the build in App Store Connect."
   end
 
   # Whether the marker already records a retirement that this command finishes: the version is DONE with a replacement,
