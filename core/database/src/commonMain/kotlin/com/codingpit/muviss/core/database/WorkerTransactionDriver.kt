@@ -1,12 +1,16 @@
 package com.codingpit.muviss.core.database
 
+import app.cash.sqldelight.SuspendingTransacter
 import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Owns the web database's transactions, because SQLDelight's `WebWorkerDriver` (2.4.1) loses track of its own (#884,
@@ -21,17 +25,46 @@ import kotlinx.coroutines.withContext
  * - A boundary runs under [NonCancellable]: once it is sent, its reply is awaited.
  * - The pointer leaves a transaction when its boundary is answered, whatever the answer. The worker's half of that is
  *   to leave no transaction open after a boundary it reports as failed.
- * - Boundaries take turns ([boundary]), so a transaction that starts while another one is beginning or ending waits to
- *   learn whether there is a transaction to join.
+ * - Boundaries take turns ([boundary]), so one that starts while another is in flight, as two transactions begun at once
+ *   inside a running one can, waits to learn whether there is a transaction to join.
  *
- * Two coroutines whose transactions overlap still share one, as they do in `WebWorkerDriver`.
+ * Transactions themselves take turns too ([dispatch], #1742). The database has one connection, so two that overlapped
+ * would share one, and a failure in either would undo the writes of both. A transaction begun inside a running one still
+ * joins it. A single statement sent outside a transaction does not wait: it lands in whichever one is open.
  *
  * Only web uses this. It is in `commonMain` so that `jvmTest` covers it: CI does not run the browser tests while web is
  * deferred.
  */
-internal class WorkerTransactionDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+internal class WorkerTransactionDriver(private val delegate: SqlDriver) :
+    SqlDriver by delegate,
+    SuspendingTransacter.TransactionDispatcher {
+    private val turn = Mutex()
+    private val runningKey = object : CoroutineContext.Key<Running> {}
     private val boundary = Mutex()
     private var current: Transaction? = null
+
+    /**
+     * SQLDelight runs every `transaction { }` through this, from before its BEGIN until after its END. The wait can be
+     * cancelled, as nothing has been sent yet. Whether the caller is inside a running transaction is read from its
+     * coroutine context, not its job: a body may switch job, to [NonCancellable] for one, and waiting there for the
+     * transaction it is part of would never end.
+     */
+    override suspend fun <R> dispatch(transaction: suspend () -> R): R {
+        if (currentCoroutineContext()[runningKey]?.isOver == false) return transaction()
+        return turn.withLock {
+            val running = Running(runningKey)
+            try {
+                withContext(running) { transaction() }
+            } finally {
+                running.isOver = true
+            }
+        }
+    }
+
+    /** Marks the coroutines of a running transaction. One started in the body inherits it and can outlive it, hence [isOver]. */
+    private class Running(key: CoroutineContext.Key<Running>) : AbstractCoroutineContextElement(key) {
+        var isOver = false
+    }
 
     override fun currentTransaction(): Transacter.Transaction? = current
 
@@ -60,7 +93,7 @@ internal class WorkerTransactionDriver(private val delegate: SqlDriver) : SqlDri
             try {
                 send(if (successful) "END TRANSACTION;" else "ROLLBACK TRANSACTION;")
             } finally {
-                // An overlapping caller's transaction can still be nested in this one. It is over too.
+                // One begun by a coroutine that outlives this body can still be nested in it. It is over too.
                 if (current?.outermost === this) current = null
             }
         }

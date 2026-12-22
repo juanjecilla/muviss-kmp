@@ -8,10 +8,16 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -152,7 +158,7 @@ class WorkerTransactionDriverTest {
     }
 
     @Test
-    fun `a transaction that starts while a BEGIN is pending joins it, or sends its own if that BEGIN fails`() = runTest {
+    fun `a transaction that starts while a BEGIN is pending sends its own once that BEGIN has failed`() = runTest {
         worker.failNext = BEGIN
         worker.gate(BEGIN)
         val first = launch { runCatching { transacter.transaction { insert(1) } } }
@@ -167,17 +173,106 @@ class WorkerTransactionDriverTest {
         assertEquals(listOf(2L), worker.rows())
     }
 
-    /** Two callers can overlap, and the one that began the transaction can finish first. */
+    /** #1742: sharing one transaction, the first caller's rollback took the second caller's write with it. */
     @Test
-    fun `an outer transaction that ends before the one nested in it is not made current again`() = runTest {
+    fun `a transaction that overlaps another one waits its turn and keeps its own write`() = runTest {
+        val firstMayFail = CompletableDeferred<Unit>()
+        val first = launch {
+            runCatching {
+                transacter.transaction {
+                    insert(1)
+                    firstMayFail.await()
+                    throw BodyFailure()
+                }
+            }
+        }
+        runCurrent()
+        val second = launch { transacter.transaction { insert(2) } }
+        runCurrent()
+        assertEquals(listOf(BEGIN), worker.boundaries, "the second one has not started")
+
+        firstMayFail.complete(Unit)
+        first.join()
+        second.join()
+
+        assertEquals(listOf(BEGIN, ROLLBACK, BEGIN, END), worker.boundaries)
+        assertEquals(listOf(2L), worker.rows())
+    }
+
+    @Test
+    fun `a transaction cancelled while it waits its turn sends nothing and does not block the next one`() = runTest {
+        val firstMayEnd = CompletableDeferred<Unit>()
+        val first = launch {
+            transacter.transaction {
+                insert(1)
+                firstMayEnd.await()
+            }
+        }
+        runCurrent()
+        val waiting = launch { transacter.transaction { insert(2) } }
+        runCurrent()
+
+        waiting.cancel()
+        waiting.join()
+        firstMayEnd.complete(Unit)
+        first.join()
+
+        assertEquals(listOf(BEGIN, END), worker.boundaries)
+        theNextTransactionIsProtected()
+        assertEquals(listOf(1L), worker.rows())
+    }
+
+    /** A body that changes its job or its dispatcher is still inside its transaction: waiting for it would never end. */
+    @Test
+    fun `a nested transaction joins under another job or dispatcher`() = runTest {
+        transacter.transaction {
+            withContext(NonCancellable) { transacter.transaction { insert(1) } }
+            withContext(UnconfinedTestDispatcher(testScheduler)) { transacter.transaction { insert(2) } }
+        }
+
+        assertEquals(listOf(BEGIN, END), worker.boundaries)
+        assertEquals(listOf(1L, 2L), worker.rows())
+    }
+
+    /** The mark of an open transaction is inherited, so a coroutine that outlives the body must not pass for part of it. */
+    @Test
+    fun `work started in a body that outlives it does not join the transaction that follows`() = runTest {
+        val leftoverMayRun = CompletableDeferred<Unit>()
+        val nextMayFail = CompletableDeferred<Unit>()
+        lateinit var leftover: Job
+        transacter.transaction {
+            leftover = CoroutineScope(currentCoroutineContext() + Job()).launch {
+                leftoverMayRun.await()
+                transacter.transaction { insert(1) }
+            }
+        }
+        val next = launch {
+            runCatching {
+                transacter.transaction {
+                    nextMayFail.await()
+                    throw BodyFailure()
+                }
+            }
+        }
+        runCurrent()
+        leftoverMayRun.complete(Unit)
+        runCurrent()
+        nextMayFail.complete(Unit)
+        next.join()
+        leftover.join()
+
+        assertEquals(listOf(BEGIN, END, BEGIN, ROLLBACK, BEGIN, END), worker.boundaries)
+        assertEquals(listOf(1L), worker.rows())
+    }
+
+    @Test
+    fun `a nested transaction that outlives the one it joined is not made current again`() = runTest {
         val nestedMayEnd = CompletableDeferred<Unit>()
-        val outerMayEnd = CompletableDeferred<Unit>()
-        val outer = launch { transacter.transaction { outerMayEnd.await() } }
-        runCurrent()
-        val nested = launch { transacter.transaction { nestedMayEnd.await() } }
-        runCurrent()
-        outerMayEnd.complete(Unit)
-        outer.join()
+        lateinit var nested: Job
+        transacter.transaction {
+            nested = CoroutineScope(currentCoroutineContext() + Job()).launch { transacter.transaction { nestedMayEnd.await() } }
+            runCurrent()
+        }
         nestedMayEnd.complete(Unit)
         nested.join()
 

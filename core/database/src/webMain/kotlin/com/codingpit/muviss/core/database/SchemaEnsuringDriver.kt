@@ -1,5 +1,6 @@
 package com.codingpit.muviss.core.database
 
+import app.cash.sqldelight.SuspendingTransacter
 import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.async.coroutines.awaitCreate
 import app.cash.sqldelight.async.coroutines.awaitMigrate
@@ -43,7 +44,9 @@ import kotlinx.coroutines.withContext
  * driver itself, not a query — it needs no such guard, so it (and
  * `newTransaction`/`currentTransaction`/`close`) delegate straight through.
  */
-internal class SchemaEnsuringDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+internal class SchemaEnsuringDriver(private val delegate: SqlDriver) :
+    SqlDriver by delegate,
+    SuspendingTransacter.TransactionDispatcher {
     private val mutex = Mutex()
     private var schemaReady = false
 
@@ -66,6 +69,16 @@ internal class SchemaEnsuringDriver(private val delegate: SqlDriver) : SqlDriver
     ): QueryResult<Long> = QueryResult.AsyncValue {
         ensureSchema()
         delegate.execute(identifier, sql, parameters, binders).await()
+    }
+
+    /**
+     * Hands a `transaction { }` to the driver below to run in its turn ([WorkerTransactionDriver.dispatch], #1742).
+     * SQLDelight looks for this on the driver it is given, and `by delegate` does not carry it over. The schema comes
+     * first: its own transaction needs a turn, so a caller that held one while it waited for the schema would block both.
+     */
+    override suspend fun <R> dispatch(transaction: suspend () -> R): R {
+        ensureSchema()
+        return if (delegate is SuspendingTransacter.TransactionDispatcher) delegate.dispatch(transaction) else transaction()
     }
 
     /**
