@@ -17,10 +17,16 @@ data class UpdateNoticeState(
     val checkedAtEpochMs: Long? = null,
     /** The newest stable version GitHub answered with, validated by [UpdateVersions]; null until a check succeeds. */
     val latestVersion: String? = null,
+    /** The version whose banner the person dismissed; null when none was. */
+    val dismissedVersion: String? = null,
 )
 
-/** The notice as Settings shows it: a version only when it is newer than the build running now. */
-data class UpdateNotice(val enabled: Boolean = false, val availableVersion: String? = null)
+/**
+ * The notice as the app shows it: [availableVersion] only when it is newer than the build running now, for Settings, and
+ * [bannerVersion] only while it is also newer than the one whose banner was dismissed (#1464). Dismissing the banner
+ * leaves the Settings row as it is.
+ */
+data class UpdateNotice(val enabled: Boolean = false, val availableVersion: String? = null, val bannerVersion: String? = null)
 
 /**
  * Version strings as this app reads them. A stable version is dot-separated numbers with an optional leading `v`
@@ -67,4 +73,7 @@ interface UpdateNoticeStore {
     /** Stamps that a check was attempted now, before the request, so a failure is not retried until the next day. */
     suspend fun recordAttempt(checkedAtEpochMs: Long)
     suspend fun recordLatestVersion(version: String)
+
+    /** Keeps the banner for [version], and for any older one, from showing again on this device. */
+    suspend fun dismissBanner(version: String)
 }

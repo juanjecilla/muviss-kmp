@@ -129,14 +129,14 @@ copy is yours, not Muviss's.
    API for the latest stable release, at most once a day, and only while the
    switch is on. When a newer version exists, Settings and a banner at the top
    of the app show a notice that links to its download page (the banner stays
-   until you dismiss it, and the dismissal lasts for this session only);
+   until you dismiss it, and then returns only for a newer version);
    the app does not download or install anything. The
    request carries no identifier, no library and no settings: only a generic
    `Muviss` user agent, the same as any HTTP client. It does expose your **IP
    address** to GitHub, as any request to a server does, and GitHub's own
    [privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)
-   applies to it. A failed or rate-limited check is silent. The switch and the
-   last result are kept on the device only, never synced or exported, and
+   applies to it. A failed or rate-limited check is silent. The switch, the
+   last result and the version you dismissed are kept on the device only, never synced or exported, and
    **Delete all data** removes them. Android, iOS and web make no such request.
 
 **Feature requests and bug reports.** Settings → About → **Request a feature**

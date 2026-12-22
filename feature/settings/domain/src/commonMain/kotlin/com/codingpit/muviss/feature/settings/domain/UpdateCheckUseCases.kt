@@ -14,23 +14,30 @@ const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60 * 60 * 1000
 /**
  * Settings' view of the notice: whether it is on, and the newer version to announce, if there is one. A switched-off
  * notice announces nothing, so no version is offered while it is off, whatever an earlier check stored (the banner
- * and the Settings row both read [UpdateNotice.availableVersion]).
+ * and the Settings row both start from it).
  */
 class ObserveUpdateNoticeUseCase(
     private val store: UpdateNoticeStore,
     private val appVersion: AppVersion,
 ) {
     operator fun invoke(): Flow<UpdateNotice> = store.observe().map { state ->
+        val available = state.latestVersion?.takeIf { state.enabled && UpdateVersions.isNewer(it, appVersion.versionName) }
         UpdateNotice(
             enabled = state.enabled,
-            availableVersion = state.latestVersion
-                ?.takeIf { state.enabled && UpdateVersions.isNewer(it, appVersion.versionName) },
+            availableVersion = available,
+            // Newer, not different: GitHub's latest can go back when a release is withdrawn.
+            bannerVersion = available?.takeIf { state.dismissedVersion == null || UpdateVersions.isNewer(it, state.dismissedVersion) },
         )
     }.distinctUntilChanged()
 }
 
 class SetUpdateCheckEnabledUseCase(private val store: UpdateNoticeStore) {
     suspend operator fun invoke(enabled: Boolean) = store.setEnabled(enabled)
+}
+
+/** The banner's dismiss control (#1464). */
+class DismissUpdateBannerUseCase(private val store: UpdateNoticeStore) {
+    suspend operator fun invoke(version: String) = store.dismissBanner(version)
 }
 
 /**

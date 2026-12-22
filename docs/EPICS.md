@@ -688,6 +688,10 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 **Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
 
+## Desktop update banner: stored dismissal (#1464, ADR 0041)
+
+**Schema claim: `40.sqm` (fixture `41.db`)**, taking a v40 database to v41: `appSettings.updateDismissedVersion`, per device, not synced, not exported. `34.sqm` (#1350), `35.sqm` (#1354), `36.sqm` (#1487), `37.sqm` (#1709), `38.sqm` (#1764) and `39.sqm` (#1788) are claimed by open PRs and merge first, in that order. `36.sqm` and `39.sqm` add `appSettings` columns too, so in `AppSettings.sq` this one stays last. Until then there is a gap on this branch, and `41.db` is regenerated once they are in. Re-check before merging.
+
 ## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
 
 Let a system agent read and update the library without opening the app (`androidx.appfunctions` 1.0.0, Android 16+). Nine functions: reads, and silent progress writes plus the user's own favorite and rating; no destructive ones. Code lives in `:app:androidApp`; no schema change. ADR **0039** is claimed here (0038 is taken by #938, merged). Follow-ups: #1114 device checks (debug and minified release, `app_metadata.xml`); #1115 the tick could pass the snapshot's aired count (ADR 0037), resolved by #1126: a progress write raises the stored count in the same transaction; #1116 (move to the current `androidx.appfunctions` release) is resolved: the library is at 1.0.0 and this PR closes the issue; #1060 landing copy, once the platform leaves private preview.

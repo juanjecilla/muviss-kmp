@@ -23,6 +23,7 @@ private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : Upda
         state.update { it.copy(checkedAtEpochMs = checkedAtEpochMs) }
     }
     override suspend fun recordLatestVersion(version: String) = state.update { it.copy(latestVersion = version) }
+    override suspend fun dismissBanner(version: String) = state.update { it.copy(dismissedVersion = version) }
     fun snapshot(): UpdateNoticeState = state.value
 }
 
@@ -123,6 +124,20 @@ class CheckForUpdatesUseCaseTest {
     }
 
     @Test
+    fun the_banner_announces_only_a_version_newer_than_the_dismissed_one() = runTest {
+        val version = AppVersion(versionName = "1.6.0", versionCode = 1)
+        suspend fun notice(latest: String, dismissed: String?) = ObserveUpdateNoticeUseCase(StoreFake(UpdateNoticeState(enabled = true, latestVersion = latest, dismissedVersion = dismissed)), version)().first()
+
+        assertEquals("1.8.0", notice("1.8.0", dismissed = null).bannerVersion)
+        assertEquals("1.8.1", notice("1.8.1", dismissed = "1.8.0").bannerVersion)
+        assertNull(notice("1.8.0", dismissed = "1.8.0").bannerVersion)
+        // 1.8.0 was withdrawn, so GitHub's latest is 1.7.0 again: still not news.
+        assertNull(notice("1.7.0", dismissed = "1.8.0").bannerVersion)
+        // Settings keeps offering it.
+        assertEquals("1.8.0", notice("1.8.0", dismissed = "1.8.0").availableVersion)
+    }
+
+    @Test
     fun a_switched_off_notice_announces_no_version_even_one_an_earlier_check_stored() = runTest {
         val version = AppVersion(versionName = "1.6.0", versionCode = 1)
         val off = StoreFake(UpdateNoticeState(enabled = false, latestVersion = "1.7.0"))
@@ -131,5 +146,6 @@ class CheckForUpdatesUseCaseTest {
 
         assertEquals(false, notice.enabled)
         assertNull(notice.availableVersion)
+        assertNull(notice.bannerVersion)
     }
 }

@@ -3,12 +3,14 @@
 package com.codingpit.muviss.feature.settings.ui
 
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.feature.settings.domain.DismissUpdateBannerUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveUpdateNoticeUseCase
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeState
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -34,10 +36,12 @@ class UpdateBannerViewModelTest {
         override suspend fun setEnabled(enabled: Boolean) = Unit
         override suspend fun recordAttempt(checkedAtEpochMs: Long) = Unit
         override suspend fun recordLatestVersion(version: String) = Unit
+        override suspend fun dismissBanner(version: String) = state.update { it.copy(dismissedVersion = version) }
     }
 
     private fun viewModel(store: FakeStore, platformCanCheck: Boolean) = UpdateBannerViewModel(
         ObserveUpdateNoticeUseCase(store, AppVersion("1.0.0", 1)),
+        DismissUpdateBannerUseCase(store),
         platformCanCheck,
     )
 
@@ -70,8 +74,18 @@ class UpdateBannerViewModelTest {
         vm.dismiss()
         assertNull(vm.version.first())
 
-        store.state.value = UpdateNoticeState(enabled = true, latestVersion = "2.1.0")
+        store.state.update { it.copy(latestVersion = "2.1.0") }
         assertEquals("2.1.0", vm.version.first())
+    }
+
+    @Test
+    fun a_dismissed_version_stays_dismissed_on_the_next_launch() = runTest {
+        val store = FakeStore(UpdateNoticeState(enabled = true, latestVersion = "2.0.0"))
+        viewModel(store, platformCanCheck = true).dismiss()
+
+        val relaunched = viewModel(store, platformCanCheck = true)
+
+        assertNull(relaunched.version.first())
     }
 
     @Test

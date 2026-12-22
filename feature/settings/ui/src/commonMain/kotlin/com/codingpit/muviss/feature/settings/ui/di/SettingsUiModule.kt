@@ -24,6 +24,6 @@ val settingsUiModule: Module = module {
     viewModelOf(::TmdbKeyViewModel)
     viewModelOf(::NextPickSettingsViewModel)
     viewModelOf(::UpdateNoticeViewModel)
-    viewModel { UpdateBannerViewModel(get(), platformCanCheckForUpdates) }
+    viewModel { UpdateBannerViewModel(get(), get(), platformCanCheckForUpdates) }
     viewModel { LicensesViewModel(ossLicenses) }
 }

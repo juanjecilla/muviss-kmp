@@ -1,0 +1,9 @@
+-- The desktop update banner's dismissal (#1464, ADR 0041). The filename is the version this migrates FROM: 40.sqm takes a
+-- v40 database to v41 (fixture 41.db).
+--
+-- NUMBERING: assigned after 34 (#1350), 35 (#1354), 36 (#1487), 37 (#1709), 38 (#1764) and 39 (#1788), which merge first.
+-- `verifyMigrations` cannot see a collision, so re-check this number against develop before merging.
+--
+-- One per-device column on the singleton row, NOT synced and NOT exported: the version whose banner the person dismissed.
+-- NULL, on every existing row, means none was: the dismissals made before this lasted a session and were never stored.
+ALTER TABLE appSettings ADD COLUMN updateDismissedVersion TEXT;

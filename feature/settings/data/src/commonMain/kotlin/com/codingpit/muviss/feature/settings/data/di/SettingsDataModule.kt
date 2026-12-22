@@ -33,6 +33,7 @@ import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
 import com.codingpit.muviss.feature.settings.domain.ClearTmdbKeyUseCase
 import com.codingpit.muviss.feature.settings.domain.DeleteAllDataUseCase
+import com.codingpit.muviss.feature.settings.domain.DismissUpdateBannerUseCase
 import com.codingpit.muviss.feature.settings.domain.ExportDataUseCase
 import com.codingpit.muviss.feature.settings.domain.ExternalIdResolver
 import com.codingpit.muviss.feature.settings.domain.GenericCsvImportParser
@@ -134,6 +135,7 @@ val settingsDataModule: Module = module {
     factory { SetDeviceBackupEnabledUseCase(get()) }
     factory { ObserveUpdateNoticeUseCase(get(), get()) }
     factory { SetUpdateCheckEnabledUseCase(get()) }
+    factory { DismissUpdateBannerUseCase(get()) }
     factory { CheckForUpdatesUseCase(get(), get(), get()) }
     factory { MutedGenresActions(get()) }
     factory { ExportDataUseCase(get()) }
