@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.sync.supabase
 import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncPage
+import com.codingpit.muviss.core.sync.SyncPullReport
 import com.codingpit.muviss.core.sync.SyncTable
 import kotlinx.coroutines.flow.first
 
@@ -20,7 +21,7 @@ internal suspend fun SupabaseSyncBackend.push(changes: SyncChangeSet): Result<Un
 internal suspend fun SupabaseSyncBackend.pull(
     after: Map<SyncTable, SyncCursor>,
     onPage: suspend (SyncPage) -> Unit,
-): Result<Unit> = pull(after, signedInUserId(), onPage)
+): Result<SyncPullReport> = pull(after, signedInUserId(), onPage)
 
 private suspend fun SupabaseSyncBackend.signedInUserId(): String = session.first()?.userId ?: error("Sync attempted while signed out")
 

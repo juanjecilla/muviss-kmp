@@ -188,6 +188,36 @@ class SyncEntitlementIntegrationTest {
         assertNull(device.entry("tmdb:movie:603"))
     }
 
+    @Test
+    fun a_pull_read_without_a_grant_is_not_a_success_when_a_renewal_brings_the_grant_back_before_it_ends() = runTest {
+        // #1360: a 401 mid-pull renews to a token without the claim, and the server answers `200 []` for rows it holds.
+        // A purchase confirmed before the pull ends then renews again, with the claim, so the check after it sees a grant.
+        server.seed("collection_entry", "bob", entryRow("tmdb:movie:603"))
+        val device = TestDevice(server, userId = "bob")
+        server.revokeEntitlement("bob")
+        var lost = false
+        var confirmed = false
+        server.onRequest = { request ->
+            if (request.isSelect && request.table == "collection_entry" && !lost) {
+                lost = true
+                server.expireAccessToken(FakeSupabaseServer.accessToken("bob"))
+            }
+            if (request.isSelect && request.table == "taste_profile" && !confirmed) {
+                confirmed = true
+                server.grantEntitlement("bob")
+                device.backend.refreshSession().getOrThrow()
+            }
+        }
+
+        assertEquals(SyncOutcome.NotEntitled, device.sync())
+        assertTrue(confirmed)
+        assertNull(lastSyncedAt(device), "the pull could not see the row, so \"last synced\" must not advance")
+        assertNull(device.entry("tmdb:movie:603"))
+
+        assertIs<SyncOutcome.Success>(device.sync())
+        assertNotNull(device.entry("tmdb:movie:603"), "nothing was skipped: the next cycle reads it")
+    }
+
     // --- Delete account ----------------------------------------------------
 
     @Test

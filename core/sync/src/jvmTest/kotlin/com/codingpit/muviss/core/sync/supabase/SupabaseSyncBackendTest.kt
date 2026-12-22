@@ -525,7 +525,7 @@ class SupabaseSyncBackendTest {
         val other = sessionExpiringAt(null).copy(userId = "user-2", accessToken = "other-token")
         val (backend, requests) = backend(InMemorySessionStore(other), FakeClock(1_000L)) { respond("", HttpStatusCode.OK) }
 
-        assertTrue(backend.deleteAccount("user-1").isFailure)
+        assertEquals("user-2", assertIs<SyncAccountChangedException>(backend.deleteAccount("user-1").exceptionOrNull()).currentAccountId)
 
         assertTrue(requests.none { it.url.encodedPath == "/functions/v1/delete-account" }, "nothing was sent for the other account")
         assertEquals("user-2", backend.session.first()?.userId, "the account that signed in stays signed in")
@@ -552,7 +552,7 @@ class SupabaseSyncBackendTest {
         }
         backend = created
 
-        assertTrue(backend.deleteAccount("user-1").isFailure)
+        assertEquals("user-2", assertIs<SyncAccountChangedException>(backend.deleteAccount("user-1").exceptionOrNull()).currentAccountId)
 
         val deletions = requests.filter { it.url.encodedPath == "/functions/v1/delete-account" }
         assertEquals(listOf("Bearer expired-token"), deletions.map { it.headers[HttpHeaders.Authorization] })

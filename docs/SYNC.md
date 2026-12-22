@@ -709,7 +709,12 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   `Failed(Unauthorised)` — co-watch forgeries get the same 403/`42501`. After the
   pull the claim is checked once more, without renewing (a renewal could grant
   again and hide that pages were read without one), so a grant that lapsed
-  mid-pull does not advance "last synced" either.
+  mid-pull does not advance "last synced" either. A purchase confirmed
+  during the pull renews the token as well, so `pull` also reports whether each
+  table's last, empty page was asked for with a live claim (`SyncPullReport`);
+  if one was not, the cycle is `NotEntitled` and the next one reads that table
+  (#1360). A refusal, or an account deletion, that meets a sign-in answers
+  `AccountChanged`, not the paywall or a failure.
 - **`SupabaseEntitlementProvider`** (`:core:billing`, every platform) is bound by
   `billingModule` whenever `SYNC_ENTITLEMENT_OVERRIDE` is not set, over the
   `EntitlementSource` the bridge builds on the sync backend (the backend's own

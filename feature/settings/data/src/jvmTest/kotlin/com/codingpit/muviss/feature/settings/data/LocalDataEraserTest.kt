@@ -22,6 +22,7 @@ import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncIdleLock
 import com.codingpit.muviss.core.sync.SyncPage
+import com.codingpit.muviss.core.sync.SyncPullReport
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncTable
 import com.codingpit.muviss.core.testing.FakeClock
@@ -350,7 +351,7 @@ class LocalDataEraserTest {
             failure?.let { throw it }
         }
         override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> = Result.success(Unit)
-        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
+        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<SyncPullReport> = Result.success(SyncPullReport(sawEveryRow = true))
         override suspend fun syncGrantedUntil(accountId: String): Long? = null
         override suspend fun refreshSession(): Result<SyncSession> = Result.failure(UnsupportedOperationException())
         override suspend fun fetchEntitlement(accountId: String): Result<ServerEntitlement?> = Result.failure(UnsupportedOperationException())

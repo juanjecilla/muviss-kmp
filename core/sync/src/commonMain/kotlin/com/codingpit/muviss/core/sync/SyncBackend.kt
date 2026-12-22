@@ -101,8 +101,12 @@ interface SyncBackend {
      *
      * [accountId] is the account the cycle is for; the same rule as [push]
      * applies, so no page of another account's rows is delivered (#1313).
+     *
+     * A server may answer a request that has no grant with nothing instead of a
+     * refusal, and the credentials can be renewed at any point during the pull.
+     * The [SyncPullReport] says whether that happened to any table (#1360).
      */
-    suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit>
+    suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<SyncPullReport>
 
     /**
      * Until when the grant carried by the current session's credentials runs,
@@ -153,7 +157,7 @@ interface SyncBackend {
      * to it is [SyncEngine.deleteAccount]'s call.
      *
      * [accountId] is the account the person asked to delete. If another one is
-     * signed in by the time a request would go out, nothing is sent and this fails.
+     * signed in by the time a request would go out, nothing is sent and this fails with [SyncAccountChangedException].
      *
      * Once the server has confirmed, a failure is only ever [SyncDeletionCleanupException]: the account is
      * gone, and the local session could not be cleared. Any other failure means the server did not confirm.
@@ -197,6 +201,13 @@ enum class SyncTable(val cursorKey: String) {
  * never compares two cursors or does arithmetic on one.
  */
 data class SyncCursor(val position: Long)
+
+/**
+ * How a [SyncBackend.pull] that ended without a failure went. [sawEveryRow] is false when a table was found empty by
+ * a request whose credentials carried no live grant: rows may be left on the server, and the pull is not a complete
+ * one even if the credentials stored by the time it ends do carry a grant.
+ */
+data class SyncPullReport(val sawEveryRow: Boolean)
 
 /** One page of remote changes for a single [table]: [changes] has only that table's list populated. [cursor] is where the feed stands after this page. */
 class SyncPage(val table: SyncTable, val changes: SyncChangeSet, val cursor: SyncCursor)
