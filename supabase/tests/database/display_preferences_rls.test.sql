@@ -3,7 +3,7 @@
 -- rolled back, as sync_rls.test.sql does.
 begin;
 
-select plan(13);
+select plan(17);
 
 select has_trigger('public', 'display_preferences', 'display_preferences_lww', 'display_preferences has the LWW / server_seq trigger');
 
@@ -87,11 +87,38 @@ select is(
   'a newer write applies'
 );
 
+-- The paid gate (#799, ADR 0019): the same account with no `sync_until` claim, as a lapsed account's token has none.
+select policies_are('public', 'display_preferences', array['own rows while entitled'],
+  'the entitled policy is the only one');
+select set_config('request.jwt.claims',
+  '{"sub":"00000000-0000-0000-0000-0000000000a2","role":"authenticated"}', true);
+set local role authenticated;
+select is((select count(*)::int from public.display_preferences), 0, 'a lapsed account reads no group, not even its own');
+update public.display_preferences set theme = 'SYSTEM', updated_at_epoch_ms = 4000;
+reset role;
+select is(
+  (select theme from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  'LIGHT',
+  'a lapsed account cannot edit its group, and the stored row is kept'
+);
+select set_config('request.jwt.claims',
+  '{"sub":"00000000-0000-0000-0000-0000000000b2","role":"authenticated"}', true);
+set local role authenticated;
+select throws_ok(
+  $$insert into public.display_preferences (theme, language, region, animations_enabled, triage_deck_animations,
+      tick_animations, triage_control_scheme, triage_snooze_period, triage_snooze_placement, muted_genres_in_search,
+      updated_at_epoch_ms)
+    values ('LIGHT', '', 'US', true, true, true, 'FOUR_WAY', 'ONE_WEEK', 'MIXED_IN', false, 1000)$$,
+  '42501', null,
+  'an unentitled account cannot write a group of its own'
+);
+reset role;
+
 -- Anonymous: no session, so no read and no write.
 select set_config('request.jwt.claim.sub', '', true);
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
-select is((select count(*)::int from public.display_preferences), 0, 'anon reads no group');
+select throws_ok($$select count(*) from public.display_preferences$$, '42501', null, 'anon reads no group');
 select throws_ok(
   $$insert into public.display_preferences (user_id, theme, language, region, animations_enabled, triage_deck_animations,
       tick_animations, triage_control_scheme, triage_snooze_period, triage_snooze_placement, muted_genres_in_search,
