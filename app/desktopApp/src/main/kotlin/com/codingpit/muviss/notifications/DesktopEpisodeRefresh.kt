@@ -22,8 +22,8 @@ import kotlin.time.Duration.Companion.hours
  * why this class holds no logic beyond the ordering and the gate.
  *
  * Android has WorkManager and iOS has `BGTaskScheduler`. Desktop runs this on a
- * timer while a window is open, and from an OS schedule that starts the app with
- * `--refresh-once` while it is closed (ADR 0042).
+ * timer while a window is open. On macOS and Linux an OS schedule also starts the
+ * app with `--refresh-once` while it is closed (ADR 0042).
  */
 class DesktopEpisodeRefresh(
     private val collectionApi: CollectionApi,

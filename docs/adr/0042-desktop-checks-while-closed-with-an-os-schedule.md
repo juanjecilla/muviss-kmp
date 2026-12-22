@@ -1,6 +1,6 @@
 # Desktop checks for new episodes with an OS schedule, not a resident app
 
-**Status:** accepted (#42).
+**Status:** accepted (#42). macOS and Linux only; Windows is deferred.
 
 Closing the desktop window quits the app, so the 12-hour timer only ran while a
 window was open. The OS now starts the app with `--refresh-once`: one check, one
@@ -10,7 +10,11 @@ notification, exit. No window, no tray, nothing resident.
 |---|---|---|
 | macOS | LaunchAgent in `~/Library/LaunchAgents` | `osascript` |
 | Linux | systemd user service and timer | `notify-send` |
-| Windows | Task Scheduler task, no administrator rights | PowerShell tray balloon |
+
+Windows gets no schedule yet: the installer is unsigned (#179), and a
+background task that runs an unsigned binary is not something to register on
+someone's machine. A Windows app checks only while a window is open, and its
+settings note says so.
 
 Considered: a login item that keeps the app in the tray. It reuses the timer and
 the tray notification, but leaves a process, a database and a Compose runtime
@@ -44,9 +48,14 @@ nobody chose, and an agent that runs in the background must not follow from it.
 
 - Only a packaged app registers. An unpackaged run, or a macOS app opened from
   its disk image, has no path that will still be there.
+
+## Known gaps
+
+- No schedule on Windows until the installer is signed (#179).
 - macOS shows an `osascript` notification under Script Editor, not Muviss.
-- Removing the app without turning notifications off first leaves a schedule that
-  points at nothing and fails quietly.
+- People who already had notifications on must turn them off and on once.
 - A schedule the OS refuses (a Linux without systemd) is not reported in the app.
   Turning the setting off and on tries again.
-- The Windows task runs an unsigned binary until the installer is signed (#179).
+- Removing the app without turning notifications off first leaves a schedule that
+  points at nothing and fails quietly.
+- Registration and delivery are unverified on real macOS and Linux systems.

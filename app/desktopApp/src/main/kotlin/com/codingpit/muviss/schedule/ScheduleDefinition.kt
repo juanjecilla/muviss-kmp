@@ -22,7 +22,6 @@ data class ScheduleCommand(val arguments: List<String>, val required: Boolean = 
 /** Where the definitions go; every root is passed in so a test can use a temp directory. */
 data class ScheduleLocations(
     val userHome: File,
-    val appData: File,
     val environment: Map<String, String>,
     /** macOS only: `launchctl` addresses a user's agents by numeric id. */
     val userId: Int,
@@ -30,13 +29,12 @@ data class ScheduleLocations(
 
 const val LAUNCH_AGENT_LABEL = "com.codingpit.muviss.episodecheck"
 const val SYSTEMD_UNIT = "muviss-episode-check"
-const val WINDOWS_TASK_NAME = "Muviss episode check"
 private const val INTERVAL_HOURS = 12
-private val UTF_16LE_BOM = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
 
-fun scheduleDefinition(os: DesktopOs, launcher: String, locations: ScheduleLocations): ScheduleDefinition = when (os) {
+/** Null on Windows, which has no schedule until the installer is signed (ADR 0042). */
+fun scheduleDefinition(os: DesktopOs, launcher: String, locations: ScheduleLocations): ScheduleDefinition? = when (os) {
     DesktopOs.MAC -> launchAgent(launcher, locations)
-    DesktopOs.WINDOWS -> scheduledTask(launcher, locations)
+    DesktopOs.WINDOWS -> null
     DesktopOs.LINUX -> systemdTimer(launcher, locations)
 }
 
@@ -115,59 +113,6 @@ private fun systemdTimer(launcher: String, locations: ScheduleLocations): Schedu
         ),
         unregister = listOf(ScheduleCommand(systemctl + listOf("disable", "--now", timerName), required = false)),
         afterRemoval = listOf(reload.copy(required = false)),
-    )
-}
-
-private fun scheduledTask(launcher: String, locations: ScheduleLocations): ScheduleDefinition {
-    // Task Scheduler keeps its own copy; this one is what we compare against and read "installed" from.
-    val file = File(locations.appData, "episode-check-task.xml")
-    // A TimeTrigger in the past with a repetition: a logon trigger would need administrator rights.
-    val content = """
-        <?xml version="1.0" encoding="UTF-16"?>
-        <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-          <RegistrationInfo>
-            <Description>Muviss new episode check</Description>
-          </RegistrationInfo>
-          <Triggers>
-            <TimeTrigger>
-              <Repetition>
-                <Interval>PT${INTERVAL_HOURS}H</Interval>
-                <StopAtDurationEnd>false</StopAtDurationEnd>
-              </Repetition>
-              <StartBoundary>2020-01-01T09:00:00</StartBoundary>
-              <Enabled>true</Enabled>
-            </TimeTrigger>
-          </Triggers>
-          <Principals>
-            <Principal id="Author">
-              <LogonType>InteractiveToken</LogonType>
-              <RunLevel>LeastPrivilege</RunLevel>
-            </Principal>
-          </Principals>
-          <Settings>
-            <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-            <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-            <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-            <StartWhenAvailable>true</StartWhenAvailable>
-            <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
-            <Enabled>true</Enabled>
-            <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
-          </Settings>
-          <Actions Context="Author">
-            <Exec>
-              <Command>${xml(launcher)}</Command>
-              <Arguments>$REFRESH_ONCE_ARGUMENT</Arguments>
-            </Exec>
-          </Actions>
-        </Task>
-    """.trimIndent() + "\n"
-    val systemRoot = locations.environment["SystemRoot"] ?: "C:\\Windows"
-    val schtasks = "$systemRoot\\System32\\schtasks.exe"
-    return ScheduleDefinition(
-        // Little-endian with its byte order mark, as Task Scheduler exports it. `Charsets.UTF_16` writes big-endian.
-        files = listOf(DefinitionFile(file, UTF_16LE_BOM + content.toByteArray(Charsets.UTF_16LE))),
-        register = listOf(ScheduleCommand(listOf(schtasks, "/Create", "/TN", WINDOWS_TASK_NAME, "/XML", file.absolutePath, "/F"))),
-        unregister = listOf(ScheduleCommand(listOf(schtasks, "/Delete", "/TN", WINDOWS_TASK_NAME, "/F"), required = false)),
     )
 }
 
