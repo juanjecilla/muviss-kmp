@@ -45,6 +45,10 @@ updates:
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: com.android*
         update-types: [version-update:semver-major, version-update:semver-minor]
+      # compose-rules 0.7 runs on detekt 2.0 (#1652): under detekt 1.23 the
+      # `detektPlugins` configuration no longer resolves. Lift with the detekt 2 move.
+      - dependency-name: io.nlopez.compose.rules:detekt
+        versions: [">=0.7.0"]
 
   - package-ecosystem: github-actions
     directory: /
