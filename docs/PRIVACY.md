@@ -76,10 +76,14 @@ copy is yours, not Muviss's.
      and operating-system names are not checked yet.
    - **iOS:** Sentry's Apple SDK adds its own device fields, of the same general
      kind as Android's. The exact list has not been checked against a report.
+     Muviss removes the device ID, device name and boot time from every iOS
+     report in its own code, whatever the SDK adds, so the removal does not
+     depend on the SDK's settings.
 
    It does **not** include your collection, watch progress, or any TMDB query
-   content, and no user identifier or cookies are attached. The device ID,
-   device name and boot time are removed before a report leaves the device.
+   content, and no user identifier or cookies are attached. On Android, desktop
+   and iOS, the device ID, device name and boot time are removed before a report
+   leaves the device.
    Before a report leaves the device, anything that looks like a credential
    (`api_key=…`, `token=…`, `Authorization: Bearer …`) is removed from its
    messages, tags and context, not just its text. Muviss also does not send

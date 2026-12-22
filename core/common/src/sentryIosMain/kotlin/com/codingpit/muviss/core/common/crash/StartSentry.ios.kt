@@ -63,11 +63,7 @@ internal fun CocoaSentryEvent.applyScrubbed(scrubbed: SentryEvent): CocoaSentryE
     )
     setTags(scrubbed.tags.toMap())
     // Only the kind of device is sent (model, OS), nothing that tells one from another.
-    setContext(
-        scrubbed.contexts.mapValues { (name, value) ->
-            if (name == "app" && value is Map<*, *>) value.without("device_app_hash") else value
-        },
-    )
+    setContext(contextsWithoutDeviceIdentity(scrubbed.contexts))
     setServerName(null)
     debugMeta?.filterIsInstance<SentryDebugMeta>()?.forEach { it.setCodeFile(CrashScrubber.scrubInstallPath(it.codeFile)) }
     val stacktraces = listOf(stacktrace) +
@@ -80,11 +76,28 @@ internal fun CocoaSentryEvent.applyScrubbed(scrubbed: SentryEvent): CocoaSentryE
     return this
 }
 
+/**
+ * [contexts] with the device's identity removed: its id, name and boot time, and the app's device hash. Done here
+ * whatever Cocoa adds under `sendDefaultPii = false`, which is not verified against a real report, so the guarantee does
+ * not depend on the SDK's default. The keys are the spellings Cocoa serializes with.
+ */
+internal fun contextsWithoutDeviceIdentity(contexts: Map<String, Any?>): Map<Any?, Any?> = buildMap {
+    contexts.forEach { (name, value) ->
+        val removed = identityKeys[name]
+        put(name, if (removed != null && value is Map<*, *>) value.withoutKeys(removed) else value)
+    }
+}
+
+private val identityKeys = mapOf(
+    "app" to setOf("device_app_hash"),
+    "device" to setOf("id", "name", "boot_time", "bootTime"),
+)
+
 /** Removed in Foundation: a Kotlin copy of the map would turn its booleans into numbers. */
 @Suppress("UNCHECKED_CAST") // Passed to Foundation as it is.
-private fun Map<*, *>.without(key: String): Any = NSMutableDictionary().also {
+private fun Map<*, *>.withoutKeys(keys: Set<String>): Any = NSMutableDictionary().also {
     it.addEntriesFromDictionary(this as Map<Any?, *>)
-    it.removeObjectForKey(key)
+    keys.forEach(it::removeObjectForKey)
 }
 
 @OptIn(ExperimentalForeignApi::class)

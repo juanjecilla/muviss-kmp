@@ -131,6 +131,19 @@ class SentryPlatformOptionsTest {
     }
 
     @Test
+    fun a_device_identity_is_removed_from_contexts_and_the_model_is_kept() {
+        // Foundation-backed, as Cocoa's own contexts are; a Kotlin map cannot be added to NSMutableDictionary.
+        val contexts = NSString.create(string = """{"device":{"id":"marker-id","name":"marker-name","boot_time":"marker-boot","model":"kept-model"},"app":{"device_app_hash":"marker-hash","version":"kept-version"}}""")
+            .dataUsingEncoding(NSUTF8StringEncoding)
+            ?.let { NSJSONSerialization.JSONObjectWithData(it, 0u, null) } as Map<String, Any?>
+
+        val json = NSString.create(NSJSONSerialization.dataWithJSONObject(contextsWithoutDeviceIdentity(contexts), 0u, null)!!, NSUTF8StringEncoding).toString()
+
+        listOf("marker-id", "marker-name", "marker-boot", "marker-hash").forEach { assertFalse(it in json, "$it is sent: $json") }
+        listOf("kept-model", "kept-version").forEach { assertTrue(it in json, "$it is dropped: $json") }
+    }
+
+    @Test
     fun an_event_names_its_code_files_without_the_install_directory() {
         val path = "/private/var/containers/Bundle/Application/marker-install/Muviss.app/Muviss"
         fun stack() = SentryStacktrace(frames = listOf(SentryFrame().apply { setPackage(path) }), registers = emptyMap<Any?, Any>())
