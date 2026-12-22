@@ -552,8 +552,12 @@ jobs:
       # untagged, and this job's checkout is shallow. That is fine for a smoke
       # artifact and wrong for a release, which is why release.yml checks out
       # with fetch-depth: 0.
+      # Retried once (#1403): Maven Central answers 429 while this step resolves the Compose
+      # plugin's detached configurations. A real packaging failure fails both attempts.
       - name: Package desktop app
-        run: ./gradlew :app:desktopApp:packageDistributionForCurrentOS --stacktrace
+        run: |
+          package() { ./gradlew :app:desktopApp:packageDistributionForCurrentOS --stacktrace; }
+          package || { echo "::warning::Packaging failed; retrying once in 60 s (#1403)."; sleep 60; package; }
 
       # The step above proves jlink *obeyed* the module list. It cannot prove
       # the list is complete: jlink fails on a module name it cannot resolve,
