@@ -365,12 +365,15 @@ class TriageViewModel(
                     checkpoint()
                 }
                 .onFailure { error ->
+                    // Undone, or the card was decided again: nothing left to re-record (#1676).
+                    if (!isOutstanding(summary.id, token)) return@onFailure
                     _state.update { current ->
                         current.copy(
-                            // The failure replaces the Undo (#159). Clearing undoable here
+                            // The failure replaces its own Undo (#159). Clearing undoable here
                             // cancels the Undo snackbar's effect, so the failure takes the
-                            // snackbar slot at once instead of racing it (#569).
-                            undoable = null,
+                            // snackbar slot at once instead of racing it (#569). A newer
+                            // swipe's Undo stays.
+                            undoable = current.undoable?.takeUnless { it.summary.id == summary.id },
                             failedCommit = FailedCommit(summary, verdict, error.toUiText(UiText.Resource(Res.string.error_commit))),
                         )
                     }
@@ -387,7 +390,8 @@ class TriageViewModel(
                 // Back to the front of the deck, exactly where it was.
                 cards = listOf(undoable.summary) + it.cards,
                 undoable = null,
-                failedCommit = null,
+                // Another card's failure keeps its retry.
+                failedCommit = it.failedCommit?.takeUnless { failed -> failed.summary.id == undoable.summary.id },
                 exhausted = false,
                 restored = RestoredCard(
                     id = undoable.summary.id,
@@ -505,6 +509,7 @@ class TriageViewModel(
                     checkpoint()
                 }
                 .onFailure { error ->
+                    if (!isOutstanding(failed.summary.id, token)) return@onFailure
                     _state.update { it.copy(failedCommit = failed.copy(message = error.toUiText(UiText.Resource(Res.string.error_commit)))) }
                 }
         }
@@ -658,9 +663,11 @@ class TriageViewModel(
         return token
     }
 
+    private fun isOutstanding(id: MediaId, token: Long) = unpersisted[id]?.token == token
+
     /** Releases the hold once the action persisted, unless a newer action on the same card has taken it over. */
     private fun settle(id: MediaId, token: Long) {
-        if (unpersisted[id]?.token == token) unpersisted.remove(id)
+        if (isOutstanding(id, token)) unpersisted.remove(id)
     }
 
     internal companion object {

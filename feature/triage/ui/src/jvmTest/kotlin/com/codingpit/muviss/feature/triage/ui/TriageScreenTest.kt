@@ -22,6 +22,7 @@ import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -377,6 +378,26 @@ class TriageScreenTest {
         // The card that was decided is a film, so the verdict it names is the
         // one the button offered — "Watched", not "Caught up".
         onNodeWithText("Watched · ${filmA.title}").assertIsDisplayed()
+    }
+
+    @Test
+    fun an_older_failure_leaves_the_newer_swipes_undo_reachable() = runComposeUiTest {
+        val harness = TriageHarness(movies = listOf(filmA, filmB, movie("3")))
+        val first = CompletableDeferred<Unit>()
+        harness.details.gate = first
+        val viewModel = showDeck(harness)
+        dragCard(Offset(commitDistance, 0f))
+        harness.details.gate = CompletableDeferred()
+        dragCard(Offset(commitDistance, 0f))
+
+        harness.details.failure = IllegalStateException("offline")
+        first.complete(Unit)
+        waitForIdle()
+        onNodeWithText("Retry").assertIsDisplayed()
+        viewModel.onFailedCommitDismissed()
+        waitForIdle()
+
+        onNodeWithText("Undo").assertIsDisplayed()
     }
 
     @Test

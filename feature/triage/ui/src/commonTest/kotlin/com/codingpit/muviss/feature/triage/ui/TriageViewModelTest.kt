@@ -680,6 +680,74 @@ class TriageViewModelTest {
     }
 
     @Test
+    fun a_failure_for_an_undone_verdict_is_ignored() = runTest {
+        val harness = TriageHarness(movies = listOf(filmA, filmB))
+        val gate = CompletableDeferred<Unit>()
+        harness.details.gate = gate
+        val vm = harness.viewModel()
+        advanceUntilIdle()
+        vm.onDecide(TriageVerdict.CAUGHT_UP, viaGesture = true)
+        advanceUntilIdle()
+
+        vm.onUndo()
+        advanceUntilIdle()
+        harness.details.failure = IllegalStateException("offline")
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.failedCommit)
+    }
+
+    @Test
+    fun a_failure_of_an_attempt_the_card_was_decided_again_over_is_ignored() = runTest {
+        val harness = TriageHarness(movies = listOf(filmA, filmB))
+        val first = CompletableDeferred<Unit>()
+        harness.details.gate = first
+        val vm = harness.viewModel()
+        advanceUntilIdle()
+        vm.onDecide(TriageVerdict.CAUGHT_UP, viaGesture = true)
+        advanceUntilIdle()
+        vm.onUndo()
+        advanceUntilIdle()
+        harness.details.gate = CompletableDeferred()
+        vm.onDecide(TriageVerdict.LATER, viaGesture = true)
+        advanceUntilIdle()
+
+        harness.details.failure = IllegalStateException("offline")
+        first.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.failedCommit)
+        assertEquals(TriageVerdict.LATER, (vm.state.value.undoable as UndoableAction.Decision).verdict)
+    }
+
+    @Test
+    fun a_failure_for_an_older_card_keeps_the_newer_swipes_undo() = runTest {
+        val harness = TriageHarness(movies = listOf(filmA, filmB))
+        val first = CompletableDeferred<Unit>()
+        harness.details.gate = first
+        val vm = harness.viewModel()
+        advanceUntilIdle()
+        vm.onDecide(TriageVerdict.LATER, viaGesture = true)
+        advanceUntilIdle()
+        harness.details.gate = CompletableDeferred()
+        vm.onDecide(TriageVerdict.LATER, viaGesture = true)
+        advanceUntilIdle()
+
+        harness.details.failure = IllegalStateException("offline")
+        first.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(filmA.id, vm.state.value.failedCommit?.summary?.id)
+        assertEquals(filmB.id, vm.state.value.undoable?.summary?.id)
+
+        vm.onUndo()
+        advanceUntilIdle()
+
+        assertEquals(filmA.id, vm.state.value.failedCommit?.summary?.id, "undoing B must not drop A's failure")
+    }
+
+    @Test
     fun a_refill_failure_with_cards_left_keeps_the_deck_visible() = runTest {
         // Ten cards over five pages. Five swipes leave five on the deck, which starts a refill; page 6 then fails.
         val pages = (1..10).associateWith { n -> listOf(movie("p$n-a"), movie("p$n-b")) }
