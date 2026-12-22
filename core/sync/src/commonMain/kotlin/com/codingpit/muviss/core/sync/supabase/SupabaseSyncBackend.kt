@@ -180,16 +180,6 @@ internal class SupabaseSyncBackend(
     }
 
     /**
-     * A push for whoever is signed in right now. Not for a sync cycle: a cycle
-     * pins the account it started for (see [push] with an account). Kept for the
-     * tests that drive this backend directly.
-     */
-    internal suspend fun push(changes: SyncChangeSet): Result<Unit> = runCatching { signedInAccountId() }.fold(
-        onSuccess = { push(changes, it) },
-        onFailure = { Result.failure(it) },
-    )
-
-    /**
      * A row-level-security refusal is surfaced as [SyncWriteRefusedException]
      * rather than a plain HTTP failure: since ADR 0019 it is what the server
      * answers a push from a token without a live `sync_until` claim, which the
@@ -222,12 +212,6 @@ internal class SupabaseSyncBackend(
             }
         }
     }
-
-    /** A pull for whoever is signed in right now; see [push] for why this exists beside the pinned one. */
-    internal suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = runCatching { signedInAccountId() }.fold(
-        onSuccess = { pull(after, it, onPage) },
-        onFailure = { Result.failure(it) },
-    )
 
     /**
      * The token's `sync_until` claim (ADR 0019), on this device's clock: the server's clock decides the grant, so the claim
@@ -406,12 +390,6 @@ internal class SupabaseSyncBackend(
         val current = session ?: throw SyncAccountChangedException(expectedAccountId = accountId, currentAccountId = null)
         if (current.userId != accountId) throw SyncAccountChangedException(expectedAccountId = accountId, currentAccountId = current.userId)
         return current
-    }
-
-    /** The account signed in right now, for the convenience overloads above. */
-    private suspend fun signedInAccountId(): String {
-        ensureRestored()
-        return sessionState.value?.userId ?: error("Sync attempted while signed out")
     }
 
     private suspend fun requireAccessToken(): String {

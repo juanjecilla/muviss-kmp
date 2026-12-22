@@ -1,0 +1,25 @@
+package com.codingpit.muviss.core.sync.supabase
+
+import com.codingpit.muviss.core.sync.SyncChangeSet
+import com.codingpit.muviss.core.sync.SyncCursor
+import com.codingpit.muviss.core.sync.SyncPage
+import com.codingpit.muviss.core.sync.SyncTable
+import kotlinx.coroutines.flow.first
+
+/*
+ * Test-only conveniences for driving [SupabaseSyncBackend] directly. A sync cycle pins the account it
+ * started for (#1313), so production code must call the account-pinned [SupabaseSyncBackend.push] and
+ * [SupabaseSyncBackend.pull]. These resolve to whoever is signed in right now, which is what a test with
+ * no second account wants, and what no production caller may ever do.
+ */
+
+/** A push for the account signed in right now. */
+internal suspend fun SupabaseSyncBackend.push(changes: SyncChangeSet): Result<Unit> = push(changes, signedInUserId())
+
+/** A pull for the account signed in right now. */
+internal suspend fun SupabaseSyncBackend.pull(
+    after: Map<SyncTable, SyncCursor>,
+    onPage: suspend (SyncPage) -> Unit,
+): Result<Unit> = pull(after, signedInUserId(), onPage)
+
+private suspend fun SupabaseSyncBackend.signedInUserId(): String = session.first()?.userId ?: error("Sync attempted while signed out")

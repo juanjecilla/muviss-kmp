@@ -4,6 +4,7 @@ import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.sync.CollectionEntryChange
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.ServerEntitlement
+import com.codingpit.muviss.core.sync.SyncAccountChangedException
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncDeletionCleanupException
@@ -546,6 +547,44 @@ class SupabaseSyncBackendTest {
         watcher.cancel()
 
         assertEquals(listOf("refresh-2"), saved.map { it.refreshToken }, "the rotated token reached the store")
+    }
+
+    @Test
+    fun a_sign_in_that_lands_after_a_401_is_never_sent_the_cycles_request_under_the_new_account() = runTest {
+        // #1419: the 401 path of withAccessTokenOf. The cycle is for user-1; its upsert is refused, and user-2
+        // signs in before the renewal runs. The renewal then finds user-2 stored, must not use it, and must not
+        // send a request with its token.
+        val store = InMemorySessionStore(sessionExpiringAt(expiresAtEpochMs = null))
+        val refused = CompletableDeferred<Unit>()
+        val signedIn = CompletableDeferred<Unit>()
+        val otherAccount = sessionBody.replace("user-1", "user-2").replace("fresh-token", "b-token")
+        val (backend, requests) = backend(store, FakeClock(1_000L)) { request ->
+            when {
+                request.url.encodedPath.endsWith("/auth/v1/signup") -> jsonOk(otherAccount)
+
+                request.url.encodedPath.endsWith("/auth/v1/token") -> error("a renewal for the cycle's account must not run once another account is stored")
+
+                request.url.encodedPath.contains("/rest/v1/") -> {
+                    refused.complete(Unit)
+                    signedIn.await()
+                    respond("", HttpStatusCode.Unauthorized)
+                }
+
+                else -> respond("", HttpStatusCode.NoContent)
+            }
+        }
+
+        val push = async(Dispatchers.Default) { backend.push(oneDirtyEntry, "user-1") }
+        refused.await()
+        backend.signInAnonymously().getOrThrow()
+        signedIn.complete(Unit)
+        val result = push.await()
+
+        assertIs<SyncAccountChangedException>(result.exceptionOrNull(), "the cycle answers for the account it started for")
+        assertTrue(
+            requests.none { it.headers[HttpHeaders.Authorization] == "Bearer b-token" },
+            "no request for the cycle carried the account that signed in meanwhile",
+        )
     }
 
     @Test
