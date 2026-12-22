@@ -552,7 +552,9 @@ tables, under `_lastCompanionFullPullAt`, and drops the cached pool rows and lin
 statements the server no longer returns: deleting an account removes its rows with no
 tombstone, so only a complete pull shows that a Companion is gone (#1438). A pull without a
 grant is `200 []`, which would read as everyone gone, so nothing is dropped unless the grant,
-on the server's clock, still has more than a minute to run (#1742). A row still
+on the server's clock, still had more than a minute to run at the last read of both tables
+(#1742). That is read from the token each read used (`CompanionPullReport`): a renewal later
+in the pull can leave a live grant stored although a table was read without one (#1862). A row still
 waiting for that account is refused by the server's foreign key, with the whole request it
 is in. The rows then go again one recipient at a time, and the refused ones are marked
 sent, since nobody can receive them; the other Companions sync as usual (#1741). A link to

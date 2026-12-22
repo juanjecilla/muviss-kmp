@@ -50,8 +50,18 @@ interface CompanionBackend {
      * back **empty**: a server-side `max_rows` truncates silently, so a short
      * page proves nothing (ADR 0020).
      */
-    suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<Unit>
+    suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<CompanionPullReport>
 }
+
+/**
+ * How a [CompanionBackend.pull] that ended without a failure went. The server answers a read without a grant with nothing
+ * instead of a refusal, and the credentials can be renewed between two reads, so the ones stored at the end do not say
+ * whether every table was really read to its end (#1862).
+ *
+ * [grantLeftMs] is how long the grant still ran when a table was found to have no more rows, the least of the tables.
+ * Zero or less: at least one was read without a live grant, and may hold rows this pull did not see.
+ */
+data class CompanionPullReport(val grantLeftMs: Long)
 
 /**
  * A row in the push names a recipient the server has no account for: they deleted it, or the invite code was never

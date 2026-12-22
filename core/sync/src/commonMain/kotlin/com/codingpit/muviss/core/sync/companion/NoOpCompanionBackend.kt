@@ -16,5 +16,5 @@ internal class NoOpCompanionBackend : CompanionBackend {
     override suspend fun pull(
         after: Map<CompanionTable, SyncCursor>,
         onPage: suspend (CompanionPage) -> Unit,
-    ): Result<Unit> = Result.success(Unit)
+    ): Result<CompanionPullReport> = Result.success(CompanionPullReport(grantLeftMs = 0L))
 }

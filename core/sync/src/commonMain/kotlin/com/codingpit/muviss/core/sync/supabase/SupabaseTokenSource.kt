@@ -12,4 +12,7 @@ package com.codingpit.muviss.core.sync.supabase
  */
 internal interface SupabaseTokenSource {
     suspend fun <T> withAccessToken(block: suspend (String) -> T): T
+
+    /** How long the grant [token] carries still runs, by the server's clock. Zero or less when it has ended, or [token] carries none. */
+    fun grantLeftMs(token: String): Long
 }

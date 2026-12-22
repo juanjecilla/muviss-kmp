@@ -371,6 +371,8 @@ internal class SupabaseSyncBackend(
         }
     }
 
+    override fun grantLeftMs(token: String): Long = syncUntilClaimEpochMs(token)?.let { serverClock.toDeviceClock(it) - clock.nowEpochMs() } ?: 0L
+
     /**
      * [withAccessToken] for a request that belongs to [accountId] (#1313). A
      * cycle reaches the backend through here with the account it started for,

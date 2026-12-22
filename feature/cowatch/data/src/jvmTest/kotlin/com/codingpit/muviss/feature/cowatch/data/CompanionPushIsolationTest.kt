@@ -8,6 +8,7 @@ import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
 import com.codingpit.muviss.core.sync.companion.CompanionPage
+import com.codingpit.muviss.core.sync.companion.CompanionPullReport
 import com.codingpit.muviss.core.sync.companion.CompanionRecipientGoneException
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
@@ -36,9 +37,9 @@ private class RefusingCompanionBackend(private val gone: Set<String>, private va
         }
     }
 
-    override suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<Unit> {
+    override suspend fun pull(after: Map<CompanionTable, SyncCursor>, onPage: suspend (CompanionPage) -> Unit): Result<CompanionPullReport> {
         pulls++
-        return Result.success(Unit)
+        return Result.success(LIVE_PULL)
     }
 }
 
