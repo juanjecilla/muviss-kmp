@@ -21,6 +21,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
@@ -40,6 +41,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** "On my services" (#1136): the chip, the Discover shelf and the browse grid, all narrowed to the Taste Profile's services. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SearchServicesTest {
 
     @BeforeTest
@@ -107,6 +109,15 @@ class SearchServicesTest {
         assertTrue(vm.state.value.servicesAvailable)
         assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
         assertEquals(setOf(8), repo.requests.first().second)
+    }
+
+    @Test
+    fun a_saved_service_also_matches_the_id_another_region_lists_for_it() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        viewModel(repo, tasteItems = listOf(TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")))
+        advanceUntilIdle()
+
+        assertEquals(setOf(9, 119), repo.requests.first().second)
     }
 
     @Test

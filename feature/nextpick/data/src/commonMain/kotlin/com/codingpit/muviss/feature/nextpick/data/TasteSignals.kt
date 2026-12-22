@@ -13,18 +13,8 @@ import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.flow.first
 
-/**
- * The TMDB provider ids of the person's streaming services in the Taste Profile (#663). Services are keyed
- * by provider id, so a non-numeric value is not a service and is skipped rather than guessed at.
- *
- * A saved id is widened to every id that is the same service in another region (#1297): a choice saved as
- * Amazon `9` in Spain (saved before #1285) also matches `119`, the id Spain lists. The stored value is not
- * rewritten. Both consumers filter by region, so an id the region does not list matches nothing.
- */
-internal suspend fun serviceIds(taste: TasteProfileApi): Set<Int> = taste.observe().first()
-    .filter { it.kind == TasteKind.SERVICE }
-    .mapNotNullTo(linkedSetOf()) { it.value.toIntOrNull() }
-    .flatMapTo(linkedSetOf()) { TasteChoices.sameService(it) }
+/** The provider ids of the person's streaming services, as [TasteChoices.serviceIds] reads them. */
+internal suspend fun serviceIds(taste: TasteProfileApi): Set<Int> = TasteChoices.serviceIds(taste.observe().first())
 
 /**
  * The Taste Profile's liked genres as Muted Genre keys (#584). [TasteProfileApi.observe] already drops a
