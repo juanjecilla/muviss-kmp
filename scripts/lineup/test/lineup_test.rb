@@ -1,10 +1,12 @@
 require "minitest/autorun"
+require "minitest/mock"
 require "open3"
 require "tmpdir"
 require "yaml"
 require_relative "../validate"
 require_relative "../live"
 require_relative "../needs_deploy"
+require_relative "../hold"
 
 ROOT = LineupValidator::ROOT
 
@@ -124,6 +126,128 @@ class LineupLiveCheckTest < Minitest::Test
   end
 end
 
+# The real fetch, with Net::HTTP stubbed: where the credential goes, and what a failure prints.
+class LineupLiveFetchTest < Minitest::Test
+  TOKEN = "sentinel-token-value"
+
+  def run_check(*answers)
+    requests = []
+    pauses = []
+    start = lambda do |host, _port, **_options, &block|
+      http = Object.new
+      http.define_singleton_method(:request) do |request|
+        requests << [host, request.path, request["Authorization"]]
+        answer = answers.length > 1 ? answers.shift : answers.first
+        raise answer, "https://example.invalid/?secret=#{TOKEN}" if answer.is_a?(Class) && answer <= StandardError
+
+        response = answer.new("1.1", "000", "")
+        response.define_singleton_method(:body) { '{"results":[1,2,3,4,5,6]}' }
+        response
+      end
+      block.call(http)
+    end
+    found = nil
+    out, err = with_token do
+      capture_io do
+        Net::HTTP.stub(:start, start) do
+          found = LineupLiveCheck.new(pause: ->(n) { pauses << n }).send(:fetch, "movie/popular", {})
+        rescue SystemExit
+          found = :aborted
+        end
+      end
+    end
+    [found, requests, out + err, pauses]
+  end
+
+  def with_token
+    before = ENV.to_h.slice("TMDB_READ_TOKEN", "TMDB_API_KEY")
+    ENV["TMDB_READ_TOKEN"] = TOKEN
+    ENV.delete("TMDB_API_KEY")
+    yield
+  ensure
+    ENV.delete("TMDB_READ_TOKEN")
+    ENV.update(before)
+  end
+
+  def test_the_token_goes_in_the_header_and_nowhere_else
+    found, requests, printed, = run_check(Net::HTTPOK)
+    assert_equal 6, found["results"].length
+    assert_equal [["api.themoviedb.org", "/3/movie/popular?", "Bearer #{TOKEN}"]], requests
+    refute_includes printed, TOKEN
+  end
+
+  def test_a_failure_prints_neither_the_token_nor_the_exceptions_message
+    [Net::HTTPUnauthorized, Net::HTTPInternalServerError, Net::ReadTimeout, SocketError].each do |answer|
+      found, _, printed, = run_check(answer)
+      assert_equal :aborted, found, answer
+      refute_includes printed, TOKEN, answer
+      refute_includes printed, "example.invalid", answer
+    end
+  end
+
+  def test_a_busy_or_unreachable_tmdb_is_asked_again_and_a_refusal_is_not
+    found, requests, _, pauses = run_check(Net::HTTPServiceUnavailable, Net::ReadTimeout, Net::HTTPOK)
+    assert_equal [6, 3, [1, 2]], [found["results"].length, requests.length, pauses]
+    assert_equal 3, run_check(Net::HTTPTooManyRequests)[1].length
+    assert_equal 1, run_check(Net::HTTPUnauthorized)[1].length
+  end
+end
+
+# The command deploy-pages.yml runs. It asks TMDB without judging the schema, which main may be behind on.
+class LineupLiveCommandTest < Minitest::Test
+  # From a copy of the scripts, so that a developer's local.properties never stands in for the secret.
+  def command(lineup, env)
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p([File.join(dir, "scripts"), File.join(dir, "website")])
+      FileUtils.cp_r(File.join(ROOT, "scripts/lineup"), File.join(dir, "scripts"))
+      FileUtils.cp(File.join(ROOT, "website/lineup.schema.json"), File.join(dir, "website"))
+      file = File.join(dir, "v1.json")
+      File.write(file, JSON.generate(lineup))
+      Open3.capture2e(env, "ruby", File.join(dir, "scripts/lineup/live.rb"), file)
+    end
+  end
+
+  def test_a_source_this_checkout_does_not_know_is_not_refused
+    output, status = command({ "schemaVersion" => 1, "shelves" => [{ "id" => "a", "source" => { "kind" => "newer" } }] }, {})
+    assert status.success?, output
+  end
+
+  def test_an_empty_secret_does_not_pass
+    lineup = { "shelves" => [{ "id" => "a", "source" => { "kind" => "person", "personId" => 1 } }] }
+    output, status = command(lineup, { "TMDB_READ_TOKEN" => "", "TMDB_API_KEY" => nil })
+    refute status.success?
+    assert_match(/needs TMDB_READ_TOKEN/, output)
+  end
+end
+
+class LineupHoldTest < Minitest::Test
+  SERVED = { "v1.json" => '{"shelves":[{"source":{"setRef":"sets/x.json"}},{"source":{"setRef":"../../etc"}}]}', "sets/x.json" => '{"items":[]}' }.freeze
+
+  def hold(served, main: true)
+    Dir.mktmpdir do |dir|
+      target, main_copy = File.join(dir, "site"), File.join(dir, "main")
+      FileUtils.mkdir_p([target, *(main_copy if main)])
+      File.write(File.join(target, "v1.json"), "develop")
+      File.write(File.join(main_copy, "v1.json"), "main") if main
+      LineupHold.call(target, main_copy, served)
+      Dir.glob("**/*.json", base: target).sort.to_h { |path| [path, File.read(File.join(target, path))] }
+    end
+  end
+
+  def test_the_served_lineup_and_its_sets_replace_the_refused_one
+    assert_equal SERVED, hold(->(path) { SERVED[path] })
+  end
+
+  def test_mains_copy_goes_when_none_is_served_and_nothing_when_main_has_none
+    assert_equal({ "v1.json" => "main" }, hold(->(_) {}))
+    assert_equal({}, hold(->(_) {}, main: false))
+  end
+
+  def test_a_served_lineup_that_cannot_be_read_stops_the_deploy
+    assert_raises(RuntimeError) { hold(->(_) { raise "v1.json answered 500" }) }
+  end
+end
+
 class LineupDeployTest < Minitest::Test
   DATED_CHART = { "id" => "winter-chart", "activeFrom" => "12-01", "activeUntil" => "12-26", "yearly" => true, "source" => { "kind" => "chart" } }.freeze
   POPULAR = { "id" => "popular", "source" => { "kind" => "builtin" } }.freeze
@@ -232,8 +356,29 @@ class LineupWorkflowsTest < Minitest::Test
     deploy = workflow("deploy-pages.yml")
     assert_equal %w[push workflow_dispatch], triggers(deploy).keys
     names = deploy.dig("jobs", "build", "steps").map { |step| step["name"] }
-    assert_operator names.index("Overlay develop's Lineup"), :<, names.index("Build")
+    order = ["Overlay develop's Lineup", "Check the Lineup against TMDB", "Keep the served Lineup", "Install", "Build"]
+    assert_equal order, names & order
     from_develop = deploy.dig("jobs", "build", "steps").select { |step| step.dig("with", "ref") == "develop" }
     assert_equal ["website/public/lineup"], from_develop.map { |step| step.dig("with", "sparse-checkout") }
+  end
+
+  def test_the_tmdb_secret_reaches_the_check_step_alone
+    deploy = workflow("deploy-pages.yml")
+    steps = deploy["jobs"].values.flat_map { |job| job["steps"] }
+    holders = steps.select { |step| step.to_s.include?("secrets.") }
+    assert_equal ["Check the Lineup against TMDB"], holders.map { |step| step["name"] }
+    assert_equal({ "TMDB_READ_TOKEN" => "${{ secrets.TMDB_READ_TOKEN }}" }, holders.first["env"])
+    refute_includes holders.first["run"], "TMDB"
+    assert_equal 1, deploy.to_s.scan("secrets.").length
+    %w[pr-guards.yml lineup-schedule.yml].each { |name| refute_includes workflow(name).to_s, "secrets.TMDB", name }
+  end
+
+  def test_a_lineup_held_back_turns_the_run_red_after_the_site_is_out
+    deploy = workflow("deploy-pages.yml")
+    assert_equal "${{ steps.lineup.outcome }}", deploy.dig("jobs", "build", "outputs", "lineup")
+    job = deploy.dig("jobs", "lineup")
+    assert_equal %w[build deploy], job["needs"]
+    assert_equal "needs.build.outputs.lineup != 'success'", job["if"]
+    assert_equal "steps.lineup.outcome != 'success'", deploy.dig("jobs", "build", "steps").find { |s| s["name"] == "Keep the served Lineup" }["if"]
   end
 end

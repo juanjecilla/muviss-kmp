@@ -39,14 +39,21 @@ module LineupDeploy
     end
   end
 
-  # What is live. A 404 is "not published"; any other failure raises, so an outage never starts a deploy.
+  # What is live, parsed.
   def remote(base)
+    read = remote_body(base)
+    ->(path) { read.call(path)&.then { |body| JSON.parse(body) } }
+  end
+
+  # What is live, byte for byte. A 404 is "not published"; any other failure raises, so an outage never starts a
+  # deploy (and hold.rb never publishes over a Lineup it could not read).
+  def remote_body(base)
     lambda do |path|
       response = Net::HTTP.get_response(URI("#{base}/#{path}"))
       next nil if response.is_a?(Net::HTTPNotFound)
       raise "#{path} answered #{response.code}" unless response.is_a?(Net::HTTPSuccess)
 
-      JSON.parse(response.body.dup.force_encoding("UTF-8"))
+      response.body.dup.force_encoding("UTF-8")
     end
   end
 end

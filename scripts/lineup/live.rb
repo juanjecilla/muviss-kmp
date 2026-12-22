@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 # `validate.sh --live`: asks TMDB whether what a Lineup names still exists, and whether each query fills a shelf.
-# Run by hand, with your own credential; CI has none. An error names the path only: the v3 key rides in the query.
+# Run by hand (`validate.sh --live`, your own credential), and by deploy-pages.yml before it publishes, as
+# `ruby live.rb FILE` with TMDB_READ_TOKEN only. That entry skips the schema: main's older validator must not judge a
+# develop Lineup again (see overlay.sh). An error names the path and never the URL: the v3 key rides in the query.
 require "json"
 require "net/http"
 require "uri"
@@ -9,9 +11,12 @@ require "uri"
 class LineupLiveCheck
   BASE = "https://api.themoviedb.org/3"
   SORTS = { "rating" => "vote_average.desc", "popularity" => "popularity.desc" }.freeze
+  ATTEMPTS = 3
+  TIMEOUT_SECONDS = 15
 
-  def initialize(get: nil)
+  def initialize(get: nil, pause: ->(seconds) { sleep(seconds) })
     @get = get || method(:fetch)
+    @pause = pause
   end
 
   def errors(file)
@@ -80,13 +85,30 @@ class LineupLiveCheck
     abort "--live needs TMDB_READ_TOKEN or TMDB_API_KEY" unless token || key
     uri = URI("#{BASE}/#{path}")
     uri.query = URI.encode_www_form(token ? query : query.merge("api_key" => key))
-    request = Net::HTTP::Get.new(uri)
-    request["Authorization"] = "Bearer #{token}" if token
-    response = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(request) }
+    response = ask(uri, token, path)
     return nil if response.is_a?(Net::HTTPNotFound)
 
     abort "TMDB answered #{response.code} for #{path}" unless response.is_a?(Net::HTTPSuccess)
     JSON.parse(response.body)
+  end
+
+  # A busy or unreachable TMDB is asked again. Only the class of a failure is printed, never its message.
+  def ask(uri, token, path)
+    request = Net::HTTP::Get.new(uri)
+    request["Authorization"] = "Bearer #{token}" if token
+    (1..ATTEMPTS).each do |attempt|
+      response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: TIMEOUT_SECONDS, read_timeout: TIMEOUT_SECONDS) do |http|
+        http.request(request)
+      end
+      busy = response.is_a?(Net::HTTPTooManyRequests) || response.is_a?(Net::HTTPServerError)
+      return response unless busy && attempt < ATTEMPTS
+
+      @pause.call(attempt)
+    rescue StandardError => e
+      abort "TMDB could not be asked for #{path} (#{e.class})" if attempt == ATTEMPTS
+
+      @pause.call(attempt)
+    end
   end
 
   def credential(name)
@@ -97,4 +119,14 @@ class LineupLiveCheck
   def properties_file
     File.join(LineupValidator::ROOT, "local.properties")
   end
+end
+
+if $PROGRAM_NAME == __FILE__
+  require_relative "validate"
+  file = ARGV.fetch(0) { abort "usage: live.rb LINEUP_FILE" }
+  found = LineupLiveCheck.new.errors(file)
+  found.each { |e| puts "::error::#{file}: #{e}" }
+  abort unless found.empty?
+
+  puts "ok: #{file}"
 end

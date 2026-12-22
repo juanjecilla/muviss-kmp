@@ -2884,7 +2884,7 @@ Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing
 **Changing the Lineup.** Edit `website/public/lineup/v1.json` in a PR to `develop`. The format is
 `website/lineup.schema.json`, `docs/samples/lineup/` has an example of each source, and CI runs
 `scripts/lineup/validate.sh`. Run `scripts/lineup/validate.sh --live` before merging: it asks TMDB whether each id
-exists and each query fills a shelf, with your own credential (CI has none).
+exists and each query fills a shelf, with your own credential (the PR checks have none).
 
 **Publishing it.** After the merge, deploy from `main`:
 
@@ -2893,7 +2893,17 @@ gh workflow run deploy-pages.yml --ref main
 ```
 
 A shelf with dates needs no run: `lineup-schedule.yml` starts one when a dated shelf merged into `develop` is due and
-is not being served yet (ADR 0040). An installed app picks a new Lineup up within 6 hours of coming to the foreground.
+is not being served yet (ADR 0040).
+
+**The live check at deploy time.** `deploy-pages.yml` runs the same TMDB check on `develop`'s Lineup before publishing
+it, with the `TMDB_READ_TOKEN` repository secret. If it does not pass (a bad id, a shelf too thin, TMDB down or
+rate limiting after retries, the secret empty or refused), the site still deploys, with the Lineup it is already
+serving (`main`'s copy if none is served yet), and the run then fails in its last job. The build job's
+*Check the Lineup against TMDB* step says which. Fix it on `develop`, or wait for TMDB, and run the workflow again; a
+dated shelf that was held back is also retried daily by the schedule. If the served Lineup cannot be read either,
+nothing deploys and the site stays as it is.
+
+An installed app picks a new Lineup up within 6 hours of coming to the foreground.
 
 - Compiled default: `LINEUP_URL` in `local.properties` / CI, else `https://muvissapp.com/lineup/v1.json`. `off` means the copy shipped in the app only; a blank value counts as unset.
 - ConfigCat: text setting **`lineupUrl`**. An `https://` URL replaces the default, `off` turns it off, anything else (including a missing setting) keeps the default.

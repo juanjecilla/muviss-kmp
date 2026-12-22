@@ -43,6 +43,18 @@ publish `develop`'s Lineup over `main`'s site.
   `contents: read`. Nothing else in the repository gains a permission.
 - **Only data crosses from `develop`.** The overlay copies plain JSON files and
   runs nothing from that checkout. The files are validated on their PR.
+- **TMDB is asked before publishing.** `deploy-pages.yml` runs `main`'s
+  `scripts/lineup/live.rb` on `develop`'s Lineup with the `TMDB_READ_TOKEN`
+  secret, which only that step receives, ahead of any dependency install. It
+  does not re-run the schema, which `main` may be behind on. No pull request
+  job gets the secret.
+- **A Lineup that does not pass is held, not the site.** Bad ids, TMDB down and
+  an empty secret are treated alike: the deploy publishes the Lineup already
+  being served (Pages replaces the whole site, so it is fetched first), or
+  `main`'s copy when none is, and the run is then failed so that it is seen. If
+  the served copy cannot be read, nothing deploys. Considered: skipping the
+  overlay, which would take the live Lineup back to the last release's; and
+  failing the whole deploy, which would let TMDB block a release's site.
 
 Both paths start working with the first release that carries them to `main`.
 
