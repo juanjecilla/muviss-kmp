@@ -25,7 +25,10 @@ private class IosDataExporter(private val host: UIViewController) : DataExporter
         val filePath = files.write(export, fileName) ?: return
         val fileUrl = NSURL.fileURLWithPath(filePath)
         // Anchored for iPad and presented from the top controller by the shared presenter.
-        presentShareSheet(UIActivityViewController(activityItems = listOf(fileUrl), applicationActivities = null), host)
+        // No usable window after the write: nothing was shown, so the hand-off failed and the screen says so.
+        check(presentShareSheet(UIActivityViewController(activityItems = listOf(fileUrl), applicationActivities = null), host)) {
+            "Could not present the share sheet"
+        }
     }
 }
 

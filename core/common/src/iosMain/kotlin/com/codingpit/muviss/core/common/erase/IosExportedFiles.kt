@@ -48,9 +48,11 @@ class IosExportedFiles(
 
     override suspend fun clear() = withContext(io) {
         remove(directory)
-        // Older versions wrote straight into the temp directory, under these two names.
-        manager.contentsOfDirectoryAtPath(root, error = null).orEmpty()
-            .filterIsInstance<String>()
+        // Older versions wrote straight into the temp directory, under these two names. A listing that
+        // fails is not an empty one: a legacy copy may be there, so it is an error, not a clean result.
+        val names = manager.contentsOfDirectoryAtPath(root, error = null)
+            ?: error("Could not list the temporary directory")
+        names.filterIsInstance<String>()
             .filter(LEGACY_NAME::matches)
             .forEach { remove("$root/$it") }
     }

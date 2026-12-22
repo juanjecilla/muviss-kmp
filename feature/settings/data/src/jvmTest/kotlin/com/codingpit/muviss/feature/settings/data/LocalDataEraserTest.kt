@@ -276,10 +276,53 @@ class LocalDataEraserTest {
             }
         }
 
-        eraser(database, NoOpSyncBackend(), exportedFiles = exports).deleteAllData()
+        assertFailsWith<IllegalStateException> { eraser(database, NoOpSyncBackend(), exportedFiles = exports).deleteAllData() }
 
         assertEquals(1, cleared)
         assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull())
+    }
+
+    @Test
+    fun `the last export is removed before the library, so a death between the two strands no copy`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        var libraryStillThereWhenCleared = false
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                libraryStillThereWhenCleared = database.syncStateQueries.selectState().awaitAsOneOrNull() != null
+            }
+        }
+
+        eraser(database, NoOpSyncBackend(), exportedFiles = exports).deleteAllData()
+
+        assertTrue(libraryStillThereWhenCleared)
+    }
+
+    @Test
+    fun `a later failure is attached to the first, and every step still runs`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        val locked = { name: String -> IllegalStateException("$name is locked") }
+        val failingStore = object : SecretStore by InMemorySecretStore() {
+            override suspend fun clear(name: String) = throw locked("own key store")
+            override suspend fun clearAll() = throw locked("keychain")
+        }
+        val eraser = SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            OwnTmdbKey(failingStore, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
+            failingStore,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = DataEraseFence(),
+            exportedFiles = ExportedFiles.None,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> { eraser.deleteAllData() }
+
+        assertEquals("own key store is locked", failure.message)
+        assertEquals(listOf("keychain is locked"), failure.suppressed.map { it.message })
+        assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull(), "the rows were erased before both failures")
     }
 
     @Test

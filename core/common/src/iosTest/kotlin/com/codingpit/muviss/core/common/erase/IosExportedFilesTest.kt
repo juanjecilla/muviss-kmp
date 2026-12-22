@@ -10,6 +10,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -55,6 +56,14 @@ class IosExportedFilesTest {
         assertFalse(exists(export))
         assertEquals(emptyList(), legacy.filter(::exists))
         assertTrue(exists(other))
+    }
+
+    @Test
+    fun clearing_fails_when_the_temporary_directory_cannot_be_listed() = runTest {
+        // A directory that does not exist cannot be listed; that is a failure, not "no legacy copies".
+        val unlistable = IosExportedFiles("$temp/missing")
+
+        assertFails { unlistable.clear() }
     }
 
     @Test
