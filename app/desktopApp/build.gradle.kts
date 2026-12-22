@@ -20,11 +20,12 @@ val licenseeDesktopAllPlatforms = configurations.create("licenseeDesktopAllPlatf
     isCanBeResolved = true
     extendsFrom(configurations.getByName("runtimeClasspath"))
 }
+val composeVersion = libs.versions.composeMultiplatform.get()
 dependencies {
-    add("licenseeDesktopAllPlatforms", compose.desktop.linux_x64)
-    add("licenseeDesktopAllPlatforms", compose.desktop.macos_x64)
-    add("licenseeDesktopAllPlatforms", compose.desktop.macos_arm64)
-    add("licenseeDesktopAllPlatforms", compose.desktop.windows_x64)
+    add("licenseeDesktopAllPlatforms", "org.jetbrains.compose.desktop:desktop-jvm-linux-x64:$composeVersion")
+    add("licenseeDesktopAllPlatforms", "org.jetbrains.compose.desktop:desktop-jvm-macos-x64:$composeVersion")
+    add("licenseeDesktopAllPlatforms", "org.jetbrains.compose.desktop:desktop-jvm-macos-arm64:$composeVersion")
+    add("licenseeDesktopAllPlatforms", "org.jetbrains.compose.desktop:desktop-jvm-windows-x64:$composeVersion")
 }
 tasks.named<app.cash.licensee.LicenseeTask>("licensee") {
     configurationToCheck(licenseeDesktopAllPlatforms)

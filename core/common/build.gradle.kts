@@ -18,7 +18,7 @@ val gitVersionName: String = muvissVersion.name
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outDir = buildConfigDir
     val versionName = gitVersionName
     val versionCode = gitVersionCode

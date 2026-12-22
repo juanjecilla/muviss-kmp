@@ -23,7 +23,7 @@ val tmdbReadToken: String = credential("TMDB_READ_TOKEN")
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outDir = buildConfigDir
     val key = tmdbApiKey
     val token = tmdbReadToken

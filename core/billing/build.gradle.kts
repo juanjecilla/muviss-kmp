@@ -22,7 +22,7 @@ val entitlementOverride: Boolean = run {
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outDir = buildConfigDir
     val override = entitlementOverride
     inputs.property("entitlementOverride", override)

@@ -38,7 +38,7 @@ val lineupUrl: String = localProperty("LINEUP_URL")?.trim()?.ifEmpty { null }
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outDir = buildConfigDir
     val sdkKey = configCatSdkKey
     val byok = byokEnabled

@@ -36,7 +36,7 @@ val syncBackgroundEnabled: Boolean = localProperty("SYNC_BACKGROUND_ENABLED").to
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outDir = buildConfigDir
     val url = supabaseUrl
     val anonKey = supabaseAnonKey
