@@ -1,0 +1,58 @@
+[
+  {
+    "groupId": "com.schibsted",
+    "artifactId": "schibsted-grotesk",
+    "name": "Schibsted Grotesk (font)",
+    "licenseName": "SIL Open Font License 1.1",
+    "licenseUrl": "https://openfontlicense.org"
+  },
+  {
+    "groupId": "npm",
+    "artifactId": "@js-joda/core@3.2.0",
+    "name": "@js-joda/core (date and time, web)",
+    "licenseName": "BSD 3-Clause \"New\" or \"Revised\" License",
+    "licenseUrl": "https://opensource.org/licenses/BSD-3-Clause"
+  },
+  {
+    "groupId": "npm",
+    "artifactId": "format-util@1.0.5",
+    "name": "format-util",
+    "licenseName": "MIT",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  {
+    "groupId": "npm",
+    "artifactId": "sql.js@1.17.0",
+    "name": "sql.js (SQLite engine, web database worker)",
+    "licenseName": "MIT",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  {
+    "groupId": "npm",
+    "artifactId": "ws@8.23.0",
+    "name": "ws (web build dev server)",
+    "licenseName": "MIT",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  {
+    "groupId": "npm",
+    "artifactId": "@sentry/browser@11.1.0",
+    "name": "Sentry JavaScript SDK (web crash reports, CDN bundle)",
+    "licenseName": "MIT",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  {
+    "groupId": "npm",
+    "artifactId": "@cashapp/sqldelight-sqljs-worker@2.4.1",
+    "name": "SQLDelight SQL.js worker (base of the web database worker)",
+    "licenseName": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  {
+    "groupId": "io.sentry.cocoa",
+    "artifactId": "Sentry-Dynamic.xcframework@9.29.2",
+    "name": "Sentry Cocoa SDK (iOS crash reports)",
+    "licenseName": "MIT",
+    "licenseUrl": "https://github.com/getsentry/sentry-cocoa/blob/9.29.2/LICENSE.md"
+  }
+]

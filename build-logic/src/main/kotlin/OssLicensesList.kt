@@ -2,8 +2,8 @@
  * The decisions behind About > Licenses coverage (#562, #616, #666, #615), apart from the Gradle task wiring so a test can
  * build the red case from literals. `OssLicenses.kt` is checked in and generated from licensee's reports, one per shipped
  * target (#615): this unions them, compares the union with the list in both directions, compares what each entry says, and
- * rewrites the generated part. The hand-written tail below the generated entries (the bundled font, which is not a Maven
- * artifact) is outside every comparison.
+ * rewrites the generated part. What follows the generated entries (the tail that appends the non-Maven entries, see
+ * [OssNonMavenLicenses]) is outside every comparison.
  */
 object OssLicensesList {
     private const val LIST_HEADER = "val ossLicenses: List<OssLicense> = listOf("
@@ -74,7 +74,7 @@ object OssLicensesList {
         val isEmpty: Boolean get() = missing.isEmpty() && stale.isEmpty() && duplicated.isEmpty() && changed.isEmpty()
     }
 
-    private fun kotlinString(value: String): String = "\"" +
+    internal fun kotlinString(value: String): String = "\"" +
         value
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")

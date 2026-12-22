@@ -134,7 +134,7 @@ dependencies {
 //                          for an artifact no report lists, or the two disagree
 //                          on what an entry says.
 //   regenerateOssLicenses  rewrites the generated entries from the union and
-//                          keeps the hand-written tail (the bundled font).
+//                          leaves oss-non-maven.json (#1526) alone.
 // The decisions live in build-logic's OssLicensesList (unit-tested there). The
 // task actions only read and write files, so they do not capture the build
 // script (configuration cache).
@@ -194,6 +194,7 @@ val webNpmTargets = listOf(
 )
 val sentryBrowserSdkSource =
     rootProject.file("core/common/src/webMain/kotlin/com/codingpit/muviss/core/common/crash/WebCrashBackend.kt")
+val ossNonMavenData = rootProject.file("feature/settings/domain/oss-non-maven.json")
 val versionCatalog = rootProject.file("gradle/libs.versions.toml")
 val iosProjectDir = rootProject.file("app/iosApp")
 
@@ -214,12 +215,14 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
     inputs.file(versionCatalog)
     inputs.dir(iosProjectDir)
     inputs.file(ossLicensesSource)
+    inputs.file(ossNonMavenData)
     val reports = ossLicenseReportFiles
     val source = ossLicensesSource.asFile
     val npmTargets = webNpmTargets.map { Triple(it.label, it.generatedPackageJson, it.yarnLock) }
     val sentryBrowserSource = sentryBrowserSdkSource
     val catalog = versionCatalog
     val iosDir = iosProjectDir
+    val nonMavenData = ossNonMavenData
     doLast {
         val drift = OssLicensesList.drift(reports.map { (label, file) -> OssLicensesList.Report(label, file.readText()) }, source.readText())
         check(drift.isEmpty) { OssLicensesList.failureMessage(drift) }
@@ -241,7 +244,7 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
             "The iOS project declares native package-manager dependencies that About > Licenses cannot attribute yet " +
                 "(#825): ${nativePackages.joinToString()}. Remove them, or extend OssNonMavenLicenses first."
         }
-        val nonMaven = OssNonMavenLicenses.drift(expected, source.readText())
+        val nonMaven = OssNonMavenLicenses.drift(expected, nonMavenData.readText())
         check(nonMaven.isEmpty) { OssNonMavenLicenses.failureMessage(nonMaven) }
         logger.lifecycle("About > Licenses covers ${expected.size} npm and iOS runtime packages (#825)")
     }

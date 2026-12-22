@@ -2,7 +2,11 @@ import java.io.File
 
 /**
  * The runtime dependencies licensee cannot see (#825): the npm packages the web bundle ships and the iOS native SDK the
- * app links. licensee reads Maven artifacts only, so `OssLicenses.kt`'s generated section never names them.
+ * app links. licensee reads Maven artifacts only, so `OssLicenses.kt`'s generated entries never name them.
+ *
+ * The entries are data, in `feature/settings/domain/oss-non-maven.json` (#1526). That one file is read by this object for
+ * the check and for the Kotlin list `:feature:settings:domain` generates from it ([kotlinSource]), so what is checked is
+ * what the screen shows.
  *
  * What is checked, and against what:
  * - **npm**: the packages each web target (JS and Wasm) runs, from the `dependencies` of the package.json Kotlin/JS
@@ -17,7 +21,7 @@ import java.io.File
  *   `app/iosApp`'s project file and the absence of a Podfile); [unattributedNativePackages] fails the build if either
  *   appears.
  *
- * Each expected package is an entry in the hand-written tail of `OssLicenses.kt` with its version in the artifact id
+ * Each expected package is an entry in the data file with its version in the artifact id
  * (`npm:sql.js@1.17.0`), so a version bump is a drift to re-verify, the way a regenerated Maven report is. The licence
  * text in an entry is verified from the package itself when it is written: this check cannot fetch it, and it refuses a
  * licence outside [ALLOWED_LICENCES] (the same classes `muviss.licensee` allows, so BSD-3-Clause is accepted there and
@@ -36,19 +40,28 @@ object OssNonMavenLicenses {
     /** The licence names an entry may carry: the classes `muviss.licensee` allows for every target. */
     val ALLOWED_LICENCES: Set<String> = setOf("Apache License 2.0", "MIT", "BSD 3-Clause \"New\" or \"Revised\" License")
 
-    private const val TAIL_HEADER = "// Not a Maven dependency"
-
     /** One npm package as the lock installs it. */
     data class NpmPackage(val name: String, val version: String)
 
     /** One web target: the `dependencies` of its generated package.json, and the checked-in yarn lock it installs from. */
     class WebTarget(val label: String, val generatedPackageJson: String, val yarnLock: String)
 
-    /** One entry in the hand-written tail that this check compares, in the file's own spelling: its key and every licence. */
-    data class Listed(val key: String, val licences: List<String>)
+    /** One entry of the data file: `OssLicense`'s constructor arguments. */
+    data class Entry(
+        val groupId: String,
+        val artifactId: String,
+        val name: String,
+        val licenseName: String,
+        val licenseUrl: String?,
+        val secondLicenseName: String? = null,
+        val secondLicenseUrl: String? = null,
+    ) {
+        val key: String get() = "$groupId:$artifactId"
+        val licences: List<String> get() = listOfNotNull(licenseName, secondLicenseName)
+    }
 
     /**
-     * What the tail must say, and what it says. [missing] and [stale] are `group:artifact` keys; [disallowed] names the
+     * What the data file must say, and what it says. [missing] and [stale] are `group:artifact` keys; [disallowed] names the
      * entries whose licence is outside [ALLOWED_LICENCES]; [duplicated] are keys listed twice.
      */
     data class Drift(
@@ -59,14 +72,6 @@ object OssNonMavenLicenses {
     ) {
         val isEmpty: Boolean get() = missing.isEmpty() && stale.isEmpty() && duplicated.isEmpty() && disallowed.isEmpty()
     }
-
-    /** `OssLicense`'s constructor parameters in declaration order: what a positional argument binds to. */
-    private val OSS_LICENSE_PARAMETERS =
-        listOf("groupId", "artifactId", "name", "licenseName", "licenseUrl", "secondLicenseName", "secondLicenseUrl")
-
-    private const val OSS_LICENSE = "OssLicense"
-
-    private val namedArgument = Regex("""^([A-Za-z_]\w*)\s*=\s*([\s\S]*)$""")
 
     /**
      * The npm packages every target runs, deduplicated, sorted. The first-party worker's `file:` link
@@ -113,105 +118,67 @@ object OssNonMavenLicenses {
         add("$COCOA_GROUP:$COCOA_ARTIFACT@$cocoaVersion")
     }
 
+    private val REQUIRED_FIELDS = listOf("groupId", "artifactId", "name", "licenseName")
+    private val OPTIONAL_FIELDS = listOf("licenseUrl", "secondLicenseName", "secondLicenseUrl")
+
     /**
-     * The entries of the hand-written tail that this check owns: the npm and Sentry Cocoa groups, in file order. Only
-     * what Kotlin compiles counts: the tail starts at the first [TAIL_HEADER] line comment that is live code, and
-     * commented-out entries are not listed (see [withoutComments]). Each `OssLicense(…)` call is read by its argument
-     * list (see [ossLicenseCalls]), so positional or named arguments, line breaks and a trailing comma are all read, and
-     * both licence records count.
+     * Every entry of the data file, in file order. It is strict: an unknown field, a missing required one or a value that
+     * is not a string (or `null`, for an optional one) fails, naming it, so a misspelt field never drops a licence.
      */
-    fun listed(source: String): List<Listed> {
-        val (code, marker) = withoutComments(source)
-        require(marker >= 0) { "OssLicenses.kt lost its hand-written tail marker ($TAIL_HEADER), or it is commented out" }
-        return ossLicenseCalls(code.substring(marker)).map { call ->
-            fun required(parameter: String) = call[parameter] ?: error("an OssLicense entry in the tail has no $parameter: $call")
-            Listed(
-                key = "${required("groupId")}:${required("artifactId")}",
-                licences = listOfNotNull(required("licenseName"), call["secondLicenseName"]),
+    fun entries(json: String): List<Entry> {
+        val root = groovy.json.JsonSlurper().parseText(json) as? List<*>
+            ?: error("oss-non-maven.json must hold a JSON array of entries")
+        return root.map { element ->
+            val fields = element as? Map<*, *> ?: error("an entry in oss-non-maven.json is not an object: $element")
+            val unknown = fields.keys - (REQUIRED_FIELDS + OPTIONAL_FIELDS).toSet()
+            check(unknown.isEmpty()) { "unknown field(s) ${unknown.joinToString()} in oss-non-maven.json: $fields" }
+            fun optional(name: String): String? = fields[name]?.let {
+                it as? String ?: error("$name is not a string in oss-non-maven.json: $fields")
+            }
+            fun required(name: String): String = optional(name) ?: error("an entry in oss-non-maven.json has no $name: $fields")
+            Entry(
+                groupId = required("groupId"),
+                artifactId = required("artifactId"),
+                name = required("name"),
+                licenseName = required("licenseName"),
+                licenseUrl = optional("licenseUrl"),
+                secondLicenseName = optional("secondLicenseName"),
+                secondLicenseUrl = optional("secondLicenseUrl"),
             )
-        }.filter { it.key.substringBefore(':') in setOf(NPM_GROUP, COCOA_GROUP) }
-    }
-
-    /**
-     * Each `OssLicense(…)` call in [code] (comments already blanked), as parameter name to value. The name is matched as
-     * a whole identifier outside strings, and whitespace (a blanked comment included) may separate it from its `(`. The
-     * arguments are split at commas outside strings; a positional one binds by its index, a named one by its name.
-     *
-     * Nothing it cannot read is skipped: the name not followed by `(`, an argument that is not a string literal or
-     * `null` (a constant, an expression), or an unknown parameter fails the check, naming what it found.
-     */
-    private fun ossLicenseCalls(code: String): List<Map<String, String?>> {
-        val calls = mutableListOf<Map<String, String?>>()
-        fun identifierAt(index: Int) = index in code.indices && code[index].isJavaIdentifierPart()
-        var i = 0
-        while (i < code.length) {
-            when {
-                code[i] == '"' -> i = code.stringEnd(i)
-                code.startsWith(OSS_LICENSE, i) && !identifierAt(i - 1) && !identifierAt(i + OSS_LICENSE.length) -> {
-                    val open = (i + OSS_LICENSE.length until code.length).firstOrNull { !code[it].isWhitespace() }
-                    check(open != null && code[open] == '(') {
-                        "the OssLicenses.kt tail names $OSS_LICENSE without calling it: " +
-                            code.substring(i, minOf(code.length, i + 40)).lineSequence().first()
-                    }
-                    val (arguments, end) = callArguments(code, open + 1)
-                    calls += arguments.withIndex().associate { (index, argument) ->
-                        val named = namedArgument.find(argument)?.groupValues
-                        val parameter = (named?.get(1) ?: OSS_LICENSE_PARAMETERS.getOrNull(index))
-                            ?.takeIf { it in OSS_LICENSE_PARAMETERS }
-                            ?: error("OssLicense has no parameter for argument $argument")
-                        parameter to literalOrNull(named?.get(2) ?: argument)
-                    }
-                    i = end
-                }
-                else -> i++
-            }
         }
-        return calls
     }
 
-    /** The trimmed top-level arguments of the call whose `(` ends just before [start], and the index past its `)`. */
-    private fun callArguments(code: String, start: Int): Pair<List<String>, Int> {
-        val arguments = mutableListOf<String>()
-        var argumentStart = start
-        var i = start
-        while (i < code.length) {
-            val c = code[i]
-            when {
-                c == '"' -> i = code.stringEnd(i) - 1
-                // No bracket nesting: a call or collection as an argument is not a literal and fails anyway.
-                c == ',' || c == ')' -> {
-                    arguments += code.substring(argumentStart, i).trim()
-                    argumentStart = i + 1
-                    if (c == ')') {
-                        // A trailing comma leaves one empty argument before the `)`; an empty one elsewhere is not Kotlin.
-                        if (arguments.last().isEmpty()) arguments.removeAt(arguments.lastIndex)
-                        check(arguments.none { it.isEmpty() }) { "an OssLicense call in the tail has an empty argument" }
-                        return arguments to i + 1
-                    }
-                }
-            }
-            i++
+    /** The entries this check owns: the npm and Sentry Cocoa groups. Others (the bundled font) are listed, not compared. */
+    fun listed(json: String): List<Entry> = entries(json).filter { it.groupId in setOf(NPM_GROUP, COCOA_GROUP) }
+
+    /** The Kotlin file holding [entries] as `nonMavenOssLicenses`, in file order. */
+    fun kotlinSource(json: String, packageName: String): String {
+        fun literal(value: String?) = value?.let { OssLicensesList.kotlinString(it) } ?: "null"
+        val lines = entries(json).map { entry ->
+            val arguments = listOf(
+                entry.groupId,
+                entry.artifactId,
+                entry.name,
+                entry.licenseName,
+                entry.licenseUrl,
+                entry.secondLicenseName,
+                entry.secondLicenseUrl,
+            )
+            "    OssLicense(${arguments.joinToString { literal(it) }}),"
         }
-        error("an OssLicense( call in the tail is never closed")
+        return buildString {
+            appendLine("package $packageName")
+            appendLine()
+            appendLine("// Generated from oss-non-maven.json (#1526). Do not edit.")
+            appendLine("internal val nonMavenOssLicenses: List<OssLicense> = listOf(")
+            lines.forEach { appendLine(it) }
+            appendLine(")")
+        }
     }
 
-    /** `null`, or the value of one whole `"…"` literal; anything else fails, naming it. */
-    private fun literalOrNull(argument: String): String? = when {
-        argument == "null" -> null
-        argument.startsWith("\"") && argument.stringEnd(0) == argument.length -> kotlinLiteralValue(argument)
-        else -> error("an OssLicense argument in the tail is not a string literal or null: $argument")
-    }
-
-    /** The index just past the `"…"` literal that opens at [start]: a `\` escapes the next character. */
-    private fun String.stringEnd(start: Int): Int {
-        var i = start + 1
-        while (i < length && this[i] != '"') i += if (this[i] == '\\') 2 else 1
-        return minOf(i + 1, length)
-    }
-
-    /** Compares the owned tail entries with [expected] both ways, and checks each entry's licence. */
-    fun drift(expected: Set<String>, source: String): Drift {
-        val listed = listed(source)
+    /** Compares the owned entries of the data file with [expected] both ways, and checks each entry's licence. */
+    fun drift(expected: Set<String>, json: String): Drift {
+        val listed = listed(json)
         val keys = listed.map { it.key }
         return Drift(
             missing = (expected - keys.toSet()).sorted(),
@@ -238,7 +205,7 @@ object OssNonMavenLicenses {
             }
         }
         return "About > Licenses does not cover the npm and iOS runtime dependencies: ${parts.joinToString("; ")}. " +
-            "Add or correct the entries in the hand-written tail of OssLicenses.kt, verifying each licence from the " +
+            "Add or correct the entries in feature/settings/domain/oss-non-maven.json, verifying each licence from the " +
             "package itself (docs/RELEASING.md item 6)."
     }
 
@@ -287,7 +254,7 @@ object OssNonMavenLicenses {
      * blanked first, so a commented-out older pin is never read in place of the live one.
      */
     fun sentryBrowserVersion(webCrashBackendSource: String): String =
-        Regex("""SENTRY_BROWSER_SDK_VERSION\s*=\s*"([^"]+)"""").find(withoutComments(webCrashBackendSource).first)?.groupValues?.get(1)
+        Regex("""SENTRY_BROWSER_SDK_VERSION\s*=\s*"([^"]+)"""").find(withoutComments(webCrashBackendSource))?.groupValues?.get(1)
             ?: error("WebCrashBackend.kt declares no SENTRY_BROWSER_SDK_VERSION")
 
     /** The `dependencies` map of a package.json, as name to spec. Only the runtime section, never `devDependencies`. */
@@ -340,19 +307,11 @@ object OssNonMavenLicenses {
     }
 
     /**
-     * [source] with every comment blanked to spaces (newlines and offsets kept), and the offset of the first line comment
-     * that starts with [TAIL_HEADER], or -1. One pass with four states: code, `"…"` string (a `\` escapes the next
-     * character), `//` comment, and `/* … */` comment, which nests as Kotlin's does. Comment delimiters inside a string
-     * are text, quotes inside a comment are text.
-     *
-     * This is a licence-coverage guard, not a Kotlin lexer. It does not understand raw `"""` strings, char literals
-     * (`'"'`) or templates with quotes inside (`"${"x"}"`); `OssLicenses.kt` uses none of them. [ossLicenseCalls]
-     * reads the same `"…"` strings the same way, and one of these in an entry fails the check as an argument that is
-     * not a string literal, or as a key that is missing.
+     * [source] with every comment blanked to spaces (newlines kept). Comment delimiters inside a `"…"` string are text,
+     * and block comments nest, as Kotlin's do. Not a Kotlin lexer: it does not understand raw strings or char literals.
      */
-    private fun withoutComments(source: String): Pair<String, Int> {
+    private fun withoutComments(source: String): String {
         val out = StringBuilder(source)
-        var marker = -1
         var inString = false
         var blockDepth = 0
         var i = 0
@@ -371,7 +330,6 @@ object OssNonMavenLicenses {
                     if (pair == "/*" || pair == "*/") step = 2
                 }
                 pair == "//" -> {
-                    if (marker < 0 && source.startsWith(TAIL_HEADER, i)) marker = i
                     comment = true
                     step = source.indexOf('\n', i).let { if (it < 0) source.length else it } - i
                 }
@@ -381,12 +339,8 @@ object OssNonMavenLicenses {
             if (comment) (i until end).filter { out[it] != '\n' }.forEach { out[it] = ' ' }
             i = end
         }
-        return out.toString() to marker
+        return out.toString()
     }
-
-    /** The value of a quoted Kotlin string literal as it is written in the file (`\"` is one quote). */
-    private fun kotlinLiteralValue(literal: String): String =
-        literal.removeSurrounding("\"").replace("\\\"", "\"").replace("\\\\", "\\")
 
     /** `name spec` or `"@scope/name" "spec"` as a pair; the spec is unquoted. */
     private fun String.splitName(): Pair<String, String> {
