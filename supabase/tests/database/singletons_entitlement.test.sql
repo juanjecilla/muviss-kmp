@@ -1,9 +1,7 @@
 -- pgTAP tests for #799 (ADR 0019, ADR 0036): the Display Preferences group and the Muted Genres tables are entitled
--- like every other synced table.
---   supabase/migrations/20261202000000_singletons_require_entitlement.sql
---
--- Needs the claim the custom access token hook stamps (20261126000000_entitlement.sql), so it runs on a branch that
--- carries develop's sync-entitlement migrations.
+-- like every other synced table. The gate is made by the migrations that create the tables (#1495):
+--   supabase/migrations/20261201000000_display_preferences_sync.sql
+--   supabase/migrations/20261201000100_muted_genres_sync.sql
 --
 -- Run with `supabase test db` against the local stack (`supabase start`). One transaction, rolled back.
 begin;
