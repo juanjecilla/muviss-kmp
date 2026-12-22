@@ -146,6 +146,8 @@ class ReleasePromotion
   # `played` is true when Play had already taken the promotion and only its record was refused (#1622): the run's log
   # line must not then say the version was not promoted.
   Refusal = Struct.new(:status, :reason, :played)
+  # A read that failed, where nil already means there is no merged release PR.
+  UNREADABLE = :unreadable
 
   # Commands whose stdout a workflow captures into a variable (`$(ruby ...)`) and writes to GITHUB_OUTPUT or a gate. Their
   # stdout is the answer alone: every diagnostic goes to stderr. A diagnostic on stdout (a warning about a malformed
@@ -209,7 +211,11 @@ class ReleasePromotion
       # after it): the branch is gone by now, so the gates could only hold.
       # Record it and retry the promotion alone.
       if step == :production
-        merged = safe("merged release PR") { @github.merged_release_pr(state["version"]) }
+        merged = safe("merged release PR", failed: UNREADABLE) { @github.merged_release_pr(state["version"]) }
+        # Not an answer of "not merged": the gates could then hold on a branch that is already merged and gone, or the
+        # step could merge it again. Held, and the next run asks again.
+        next held.call(step, ["whether release/#{version} is merged into main could not be read"]) if merged == UNREADABLE
+
         if merged
           # Asked before the reconciliation writes anything (#1622): a version retired since the run chose it gets no
           # merge record and no comment on its closed issue. The check before Play stays, for a retirement landing now.
@@ -865,11 +871,12 @@ class ReleasePromotion
     "could not be asked (#{e.class}); holding until it can"
   end
 
-  def safe(what)
+  # `failed` is what a read that raised returns; pass one where nil is already an answer.
+  def safe(what, failed: nil)
     yield
   rescue StandardError => e
     @out.puts "could not read #{what}: #{e.class}"
-    nil
+    failed
   end
 
   # Returns nil when the step went through, or the reason it did not (the
