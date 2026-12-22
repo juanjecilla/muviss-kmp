@@ -72,8 +72,12 @@ class ShelvesViewModel(
     private var muted: MutedGenres? = null
     private var onShow: List<Shelf> = emptyList()
     private var readAtEpochMs = 0L
-    private var readLanguage = ""
+    private var readFor: Pair<String, String>? = null
     private var failed = false
+
+    /** What a load still owes: a cancelled one leaves its debt to the load that replaced it. */
+    private var owesRead = true
+    private var owesRequest = false
 
     /** The rows' load in flight. A newer one cancels it, so a late answer never replaces a newer row. */
     private var loadJob: Job? = null
@@ -83,32 +87,39 @@ class ShelvesViewModel(
             .map { it.effective }
             .distinctUntilChanged()
             .onEach { next ->
-                val first = muted == null
                 muted = next
-                load(reread = first)
+                load()
             }
             .launchInReporting(viewModelScope)
         connectivity.reconnections()
-            .onEach { if (failed) load(reread = false) }
+            .onEach { if (failed) load() }
             .launchInReporting(viewModelScope)
     }
 
     /** Discover came to the foreground: read the Lineup again if the last reading is old, then fetch a newer one for next time. */
     fun onForeground() {
-        val old = clock.nowEpochMs() - readAtEpochMs !in 0..DiscoverFeed.TTL_MS || readLanguage != shelves.language()
-        if (muted != null && old) load(reread = true)
+        val old = clock.nowEpochMs() - readAtEpochMs !in 0..DiscoverFeed.TTL_MS || readFor != shelves.language() to shelves.region()
+        if (old) {
+            owesRead = true
+            load()
+        }
         viewModelScope.launchReporting { shelves.refreshLineup() }
     }
 
     /** The person's own refresh or Retry: a newer Lineup shows at once, and every shelf is asked for again. */
-    fun refresh() = load(reread = true, forced = true)
+    fun refresh() {
+        owesRead = true
+        owesRequest = true
+        load()
+    }
 
-    private fun load(reread: Boolean, forced: Boolean = false) {
+    private fun load() {
         val muted = muted ?: return
+        val forced = owesRequest
         loadJob?.cancel()
         loadJob = viewModelScope.launchReporting {
             if (forced) shelves.refreshLineup()
-            if (reread) read()
+            if (owesRead) read()
             failed = false
             val titled = onShow.filter { it.source !is ShelfSource.Builtin }
             // Every stored copy first, so the rows are in place before any request answers.
@@ -125,13 +136,16 @@ class ShelvesViewModel(
                     }
                 }
             }
+            owesRequest = false
         }
     }
 
     private suspend fun read() {
         val language = shelves.language()
+        val region = shelves.region()
         onShow = shelves.onShow()
-        readLanguage = language
+        owesRead = false
+        readFor = language to region
         readAtEpochMs = clock.nowEpochMs()
         val before = _rows.value.filterIsInstance<DiscoverRow.Titles>().associateBy { it.id }
         _rows.value = onShow.map { shelf ->

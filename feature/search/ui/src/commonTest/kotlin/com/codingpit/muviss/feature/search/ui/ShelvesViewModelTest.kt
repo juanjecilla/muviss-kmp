@@ -106,6 +106,61 @@ class ShelvesViewModelTest {
     }
 
     @Test
+    fun a_region_change_reads_the_lineup_again_on_the_next_foreground() = runTest {
+        rig.lineups.fetched = listOf(rig.shelf("spain").copy(regions = setOf("ES")), rig.shelf("us").copy(regions = setOf("US")))
+        val viewModel = rig.viewModel()
+        assertEquals(listOf("spain"), ids(viewModel))
+        rig.lineups.region = "US"
+
+        viewModel.onForeground()
+
+        assertEquals(listOf("us"), ids(viewModel))
+    }
+
+    @Test
+    fun a_mute_that_lands_during_the_first_reading_does_not_lose_the_lineup() = runTest {
+        rig.lineups.fetched = listOf(rig.shelf("classics"))
+        rig.lineups.gate = CompletableDeferred()
+        val viewModel = rig.viewModel()
+
+        rig.settings.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, "27")))
+        rig.lineups.gate?.complete(Unit)
+
+        assertEquals(20, row(viewModel, "classics").items.size)
+    }
+
+    @Test
+    fun a_refresh_cut_short_by_a_mute_still_asks_for_the_shelves_again() = runTest {
+        rig.lineups.fetched = listOf(rig.shelf("classics"))
+        val viewModel = rig.viewModel()
+        val gate = CompletableDeferred<Unit>()
+        rig.repository.answer = { page ->
+            gate.await()
+            Result.success(PagedResult((101..120).map { film(it) }, page, 5))
+        }
+        viewModel.refresh()
+
+        rig.settings.configured.value = MutedGenres(setOf(GenreKey(MediaType.MOVIE, "27")))
+        gate.complete(Unit)
+
+        assertEquals("101", row(viewModel, "classics").items.first().id.external)
+    }
+
+    @Test
+    fun see_all_opens_the_shelf_on_screen_after_a_newer_lineup_dropped_it() = runTest {
+        rig.lineups.fetched = listOf(rig.shelf("classics"))
+        val viewModel = rig.viewModel()
+        rig.lineups.next = listOf(rig.shelf("christmas"))
+        viewModel.onForeground()
+        assertEquals(listOf("classics"), ids(viewModel))
+
+        val page = ShelfViewModel("classics", rig.shelves, rig.settings).state.value
+
+        assertEquals("classics title", page.title)
+        assertEquals(20, page.items.size)
+    }
+
+    @Test
     fun a_shelf_is_a_placeholder_until_it_answers_and_a_failed_one_is_not_there() = runTest {
         val gate = CompletableDeferred<Unit>()
         rig.repository.answer = {
@@ -202,8 +257,13 @@ internal class ShelvesRig {
     class Lineups : LineupRepository {
         var fetched: List<Shelf> = emptyList()
         var next: List<Shelf>? = null
-        override fun region(): String = "ES"
-        override suspend fun lineup() = Lineup(fetched)
+        var region = "ES"
+        var gate: CompletableDeferred<Unit>? = null
+        override fun region(): String = region
+        override suspend fun lineup(): Lineup {
+            gate?.await()
+            return Lineup(fetched)
+        }
         override suspend fun refreshIfStale() {
             next?.let { fetched = it }
         }
