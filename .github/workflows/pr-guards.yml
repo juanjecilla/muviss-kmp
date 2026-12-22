@@ -233,6 +233,12 @@ jobs:
       # Review-bot threads become issues on merge (#1202, #1362): fixtures and a fake gh, never a real PR.
       - name: Review threads to issues
         run: scripts/ci/test/review-bridge-test.sh
+      # Discover's Lineup (ADR 0040) reaches installed apps without a release, and the app skips a shelf
+      # it cannot read, so a mistake is caught here or nowhere.
+      - name: Discover Lineup files are valid
+        run: scripts/lineup/validate.sh
+      - name: Discover Lineup scripts and deploy workflows
+        run: ruby scripts/lineup/test/lineup_test.rb
       # Play's field limits (title 30, short 80, full 4000 characters) on every
       # listing locale, on the PR that edits the copy rather than at the next
       # release cut (#76).

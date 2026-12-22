@@ -1,6 +1,6 @@
 # The Discover Lineup is a served static file, deployed from develop
 
-**Status:** accepted, not built (EPIC 54).
+**Status:** accepted; amended 2026-12-22 (how a Lineup goes live).
 
 Discover's shelves come from a **Lineup**, a versioned JSON file under
 `website/public/lineup/`, served from muvissapp.com by GitHub Pages. The app finds
@@ -20,5 +20,31 @@ kept as a later option in `docs/proposals/lineup-backend.md`, reachable by
 changing `lineupUrl`); a separate repository (fast, but the schema and validator
 drift from the app); shipping with releases (not backend-driven).
 
-**Unverified:** the `github-pages` environment may restrict which branches can
-deploy. Check that before building the workflow.
+## Amendment, 2026-12-22: every deploy runs from main
+
+The open question above is answered: the Pages environment takes deployments
+from `main` only, and the default branch is `develop` (#1478). So a merge into
+`develop` cannot deploy, and neither can a schedule, which runs on the default
+branch. Every deploy is a run of `deploy-pages.yml` on `main`, and the overlay
+is a step of that workflow, so a release, a manual run and a scheduled one all
+publish `develop`'s Lineup over `main`'s site.
+
+- **The normal path is manual.** Merge the Lineup into `develop`, then run
+  `deploy-pages.yml` on `main`.
+- **Dated shelves have a schedule.** `lineup-schedule.yml` compares, once a day,
+  the dated shelves on show in `develop`'s Lineup with the ones being served, and
+  dispatches `deploy-pages.yml` on `main` only when they differ. A published
+  shelf starts and ends with no deploy, because the app reads the dates. An edit
+  to an undated shelf waits for the manual run, but goes out with whichever
+  deploy comes first: a deploy publishes the whole file.
+- **Its permission.** Dispatching a workflow needs `actions: write`, which could
+  also start any other workflow. It is given to one job that checks nothing out
+  and runs one fixed command; the job that reads the repository has
+  `contents: read`. Nothing else in the repository gains a permission.
+- **Only data crosses from `develop`.** The overlay copies plain JSON files and
+  runs nothing from that checkout. The files are validated on their PR.
+
+Both paths start working with the first release that carries them to `main`.
+
+Considered: allowing `develop` to deploy to the Pages environment. That would let
+any workflow on `develop` publish the whole site, to save one dispatch.

@@ -11,6 +11,11 @@ name: Deploy landing (GitHub Pages)
 # "Your current plan does not support GitHub Pages for this repository"), and
 # Actions are refused for billing (#66). Until the public flip (#81) this
 # workflow will fail; nothing else depends on it.
+#
+# Discover's Lineup (website/public/lineup/, ADR 0040) is the one thing here that
+# does not travel with a release: every deploy, whatever started it, replaces it
+# with develop's copy. A Lineup merged into develop goes live with a manual run of
+# this workflow on main, or with lineup-schedule.yml when a dated shelf is due.
 on:
   push:
     branches: [ main ]
@@ -52,6 +57,19 @@ jobs:
 
       - name: Install
         run: npm ci
+
+      # Data only: overlay.sh copies plain JSON files, and nothing from this checkout is run.
+      - name: Check out develop's Lineup
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          path: develop-lineup
+          sparse-checkout: website/public/lineup
+          persist-credentials: false
+
+      - name: Overlay develop's Lineup
+        working-directory: .
+        run: scripts/lineup/overlay.sh develop-lineup/website/public/lineup website/public/lineup
 
       # Renders docs/PRIVACY.md into /privacy, so the checkout must include docs/.
       - name: Build

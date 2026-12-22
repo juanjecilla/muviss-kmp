@@ -2616,7 +2616,8 @@ Sign in with Apple, the in-app purchase product and `ASWebAuthenticationSession`
 `.github/workflows/deploy-pages.yml` builds the Astro site in `website/` and
 deploys `website/dist` to this repo's GitHub Pages on every push to `main`
 that touches `website/**` or `docs/PRIVACY.md` (plus manual
-`workflow_dispatch`). `website/public/CNAME` claims `muvissapp.com`. The
+`workflow_dispatch`). Every deploy takes `website/public/lineup/` from
+`develop` (§14). `website/public/CNAME` claims `muvissapp.com`. The
 site's `/privacy/` page is rendered at build time from `docs/PRIVACY.md`,
 which is why that file triggers a deploy: it is the Privacy Policy URL the
 store listings give (`docs/store/LISTING.md`). PRs touching the site get a
@@ -2879,6 +2880,20 @@ A second row, **Report a problem**, sits under **Request a feature** in Settings
 ## 14. Discover Lineup URL (EPIC 54, ADR 0040)
 
 Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing reads it yet** (#1132).
+
+**Changing the Lineup.** Edit `website/public/lineup/v1.json` in a PR to `develop`. The format is
+`website/lineup.schema.json`, `docs/samples/lineup/` has an example of each source, and CI runs
+`scripts/lineup/validate.sh`. Run `scripts/lineup/validate.sh --live` before merging: it asks TMDB whether each id
+exists and each query fills a shelf, with your own credential (CI has none).
+
+**Publishing it.** After the merge, deploy from `main`:
+
+```bash
+gh workflow run deploy-pages.yml --ref main
+```
+
+A shelf with dates needs no run: `lineup-schedule.yml` starts one when a dated shelf merged into `develop` is due and
+is not being served yet (ADR 0040). An installed app picks a new Lineup up within 6 hours of coming to the foreground.
 
 - Compiled default: `LINEUP_URL` in `local.properties` / CI, else `https://muvissapp.com/lineup/v1.json`. `off` means the copy shipped in the app only; a blank value counts as unset.
 - ConfigCat: text setting **`lineupUrl`**. An `https://` URL replaces the default, `off` turns it off, anything else (including a missing setting) keeps the default.
