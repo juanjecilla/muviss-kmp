@@ -98,7 +98,7 @@ class TickAddingToLibraryUseCase(
             // The tick is committed by now, so a failed publish is reported and dropped: it must not discard the result
             // Detail's Undo is built from.
             if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) {
-                runCatching { catalog.publish(mediaId, details.seasons, publication) }.reportFailure()
+                runCatching { catalog.publish(mediaId, details.seasons, details.unavailableSeasons, publication) }.reportFailure()
             }
         }
         // Detection judges the title as incomplete before the tick: a title this write may add or restore has no

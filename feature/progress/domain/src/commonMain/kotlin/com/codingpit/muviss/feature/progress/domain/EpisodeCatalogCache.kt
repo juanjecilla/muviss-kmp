@@ -94,17 +94,20 @@ class EpisodeCatalogCache(
      * run since, and the check runs under the fence lock, so an erase cannot interleave with it.
      *
      * While [token] is current, nothing has been written to the title's catalog since the screen loaded, so [seasons]
-     * is the newest answer there is and replaces the stored catalog whole. That is how an episode stored undated, or
+     * is the newest answer there is and replaces the stored catalog. That is how an episode stored undated, or
      * one TMDB has since removed, is corrected (#1409). Once any catalog write has happened since the load, a publish
      * only adds: every stored episode stays as stored, and only the seasons and episodes [seasons] has that the store
      * lacks are added. A refresh may have stored a newer catalog while the screen was open, and replacing that with
      * the older one would drop the episodes it added. The read and the save run in one fence write, which every catalog
      * write takes, so no fetch lands between.
+     *
+     * [unavailableSeasons] are the seasons the source could not serve when [seasons] loaded: a replace keeps their stored
+     * episodes, as a refetch does (ADR 0015, #1781). It has no default, so no caller can forget it and drop them.
      */
-    suspend fun publish(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
+    suspend fun publish(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken) {
         erasures.write(token.erasures) {
             val current = revisionOf(mediaId) == token.revision
-            val merged = if (current) seasons else addMissing(stored(mediaId), seasons)
+            val merged = if (current) keepingUnavailable(mediaId, FetchedCatalog(seasons, unavailableSeasons)) else addMissing(stored(mediaId), seasons)
             store.save(mediaId, merged)
             _catalogs.update { it + (mediaId to merged) }
             bumpRevision(mediaId)
@@ -129,11 +132,14 @@ class EpisodeCatalogCache(
 
     /**
      * [fetched] replaces the stored catalog wholesale, except that a season the source could not serve keeps its
-     * stored episodes (ADR 0015). Runs inside the fence write, so no other catalog write lands between read and save.
+     * stored episodes (ADR 0015). A season [fetched] does have is taken from it, even if it is also named unavailable:
+     * details filled from the stored catalog list it in both. Runs inside the fence write, so no other catalog write
+     * lands between read and save.
      */
     private suspend fun keepingUnavailable(mediaId: MediaId, fetched: FetchedCatalog): List<Season> {
         if (fetched.unavailableSeasons.isEmpty()) return fetched.seasons
-        val kept = stored(mediaId).filter { it.number in fetched.unavailableSeasons }
+        val missing = fetched.unavailableSeasons - fetched.seasons.mapTo(HashSet()) { it.number }
+        val kept = stored(mediaId).filter { it.number in missing }
         return (fetched.seasons + kept).sortedBy { it.number }
     }
 
