@@ -135,8 +135,9 @@ class ProgressViewModel(
     }
 
     /**
-     * Re-fetches every cached show's episode catalog; the pull-to-refresh
-     * action. The flag clears in a `finally` (a path that leaves it true is a
+     * Re-fetches every cached show's episode catalog, and that of every row on
+     * screen: a row whose first fetch failed has none cached (#1672). The
+     * pull-to-refresh action. The flag clears in a `finally` (a path that leaves it true is a
      * spinner that never stops), and a refresh that could not fetch says so
      * through [ProgressUiState.message] instead of finishing silently (#73).
      */
@@ -144,7 +145,7 @@ class ProgressViewModel(
         viewModelScope.launchReporting {
             _state.update { it.copy(refreshing = true) }
             try {
-                val failures = runCatching { catalogCache.refresh() }.reportFailure().getOrElse { listOf(it) }
+                val failures = runCatching { catalogCache.refresh((catalogCache.catalogs.value.keys + _state.value.items.map { it.mediaId }).toList()) }.reportFailure().getOrElse { listOf(it) }
                 failures.firstOrNull()?.let { e -> _state.update { it.copy(message = e.toUiText(UiText.Resource(Res.string.refresh_failed))) } }
             } finally {
                 _state.update { it.copy(refreshing = false) }

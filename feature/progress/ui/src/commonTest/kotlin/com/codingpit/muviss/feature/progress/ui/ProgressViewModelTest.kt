@@ -391,6 +391,20 @@ class ProgressViewModelTest {
 
         assertEquals(null, vm.state.value.error.text())
     }
+
+    @Test
+    fun refresh_asks_again_for_a_show_whose_catalog_never_loaded() = runTest {
+        val source = FakeEpisodeCatalogSource(mapOf(show to seasons))
+        source.failure = MetadataError.Offline()
+        val (vm, _) = viewModel(FakeCollectionApi(listOf(summary(show))), FakeProgressRepository(), source)
+        advanceUntilIdle()
+        source.failure = null
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertEquals(ep1, vm.state.value.items.single().nextEpisode?.id)
+    }
 }
 
 /** What the user would read, in the test JVM's pinned en-US. */

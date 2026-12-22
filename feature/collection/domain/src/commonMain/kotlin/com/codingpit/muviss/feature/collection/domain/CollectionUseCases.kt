@@ -107,11 +107,10 @@ class RefreshCollectionSnapshotsUseCase(
     private val snapshotSource: MediaSnapshotSource,
     private val concurrency: Int = REFRESH_CONCURRENCY,
 ) {
-    suspend operator fun invoke() {
-        repository.observeAll().first().mapBounded(concurrency) { entry ->
-            snapshotSource.fetch(entry.mediaId).onSuccess { details -> repository.refreshSnapshot(details) }
-        }
-    }
+    /** The fetches that failed, empty when every title refreshed, so a pull can say it did not work (#1675). */
+    suspend operator fun invoke(): List<Throwable> = repository.observeAll().first().mapBounded(concurrency) { entry ->
+        snapshotSource.fetch(entry.mediaId).onSuccess { details -> repository.refreshSnapshot(details) }.exceptionOrNull()
+    }.filterNotNull()
 }
 
 /**
