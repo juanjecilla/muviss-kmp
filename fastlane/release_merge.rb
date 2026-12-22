@@ -191,7 +191,8 @@ module ReleaseMerge
       end
 
       changelog = tree[ChangelogUnion::PATH]
-      return "#{ChangelogUnion::PATH} is missing or not a regular file" unless changelog&.start_with?("100644 ")
+      # The writer keeps the mode of the entry it resolves from (resolution_mode), so both regular-file modes are the union.
+      return "#{ChangelogUnion::PATH} is missing or not a regular file" unless changelog&.match?(/\A100(644|755) /)
 
       expected_text = ChangelogUnion.merge(show(main, ChangelogUnion::PATH), show(head, ChangelogUnion::PATH))
       return "#{ChangelogUnion::PATH} is not the union of both sides" unless show(commit, ChangelogUnion::PATH) == expected_text
@@ -306,9 +307,13 @@ module ReleaseMerge
     # Anything else conflicts, and the commit is nil with the reason. Reads objects only; no ref moves. The approver
     # calls verify_sync, which builds the same merge from the same two heads and compares trees, never the commit.
     def sync_merge(release, main, message:)
+      # No common ancestor is a reason, not an exception: merge-tree refuses unrelated histories with exit 128, so it
+      # runs only once there is a base (review on #1576).
+      bases = merge_bases(release, main)
+      return { conflicts: [], commit: nil, reason: "release and main have #{bases.size} merge bases, not one" } if bases.empty?
+
       merged = merge_tree(release, main)
       conflicts = merged[:conflicts]
-      bases = merge_bases(release, main)
       return { conflicts: conflicts, commit: nil, reason: "release and main have #{bases.size} merge bases, not one" } unless bases.size == 1
 
       unresolved = conflicts.reject { |path| sync_rule(path) }

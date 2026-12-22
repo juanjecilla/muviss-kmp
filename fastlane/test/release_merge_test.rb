@@ -374,6 +374,19 @@ class VerifyUnionTest < Minitest::Test
     assert_match(/shared\.txt changed on both sides/, reason)
   end
 
+  # Round 2 of #1576: unrelated histories are a reason, and an executable changelog union still verifies.
+  def test_an_executable_changelog_union_verifies
+    blob = git("rev-parse", "#{union_of}:CHANGELOG.md")
+    Dir.mktmpdir do |idx_dir|
+      env = { "GIT_INDEX_FILE" => File.join(idx_dir, "index") }
+      git_env(env, "read-tree", union_of)
+      git_env(env, "update-index", "--add", "--cacheinfo", "100755,#{blob},CHANGELOG.md")
+      tree = git_env(env, "write-tree")
+      commit = git_env({}, "commit-tree", tree, "-p", @main, "-p", @head, stdin: "exec union")
+      assert_nil repo.verify_union(commit, main: @main, head: @head)
+    end
+  end
+
   def test_two_merge_bases_hold
     git("switch", "-q", "-c", "m1", @base)
     write("m.txt", "m1\n"); git("add", "-A"); git("commit", "-q", "-m", "m1")
@@ -1351,6 +1364,19 @@ class SyncMergeTest < Minitest::Test
     result = repo.sync_merge(release, main, message: "sync")
     assert_nil result[:commit]
     assert_match(/merge bases/, result[:reason])
+  end
+
+  def test_unrelated_histories_are_a_reason_not_an_exception
+    git("switch", "-q", "--orphan", "unrelated")
+    write("other.txt", "unrelated\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "unrelated root")
+    unrelated = git("rev-parse", "HEAD")
+    git("switch", "-q", "release")
+    result = repo.sync_merge("release", unrelated, message: "sync")
+    assert_nil result[:commit]
+    assert_match(/merge bases/, result[:reason])
+    assert_equal [], result[:conflicts]
   end
 
   def test_verify_sync_accepts_the_builders_own_commit
