@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.common.concurrency.mapBounded
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MetadataError
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 
@@ -107,10 +108,14 @@ class RefreshCollectionSnapshotsUseCase(
     private val snapshotSource: MediaSnapshotSource,
     private val concurrency: Int = REFRESH_CONCURRENCY,
 ) {
-    /** The fetches that failed, empty when every title refreshed, so a pull can say it did not work (#1675). */
+    /**
+     * The fetches that failed, empty when every title refreshed, so a pull can say it did not work (#1675).
+     * A [MetadataError.NotFound] is not one of them: the title is gone from the source, keeps its stored
+     * data, and would otherwise fail every pull (#1702).
+     */
     suspend operator fun invoke(): List<Throwable> = repository.observeAll().first().mapBounded(concurrency) { entry ->
         snapshotSource.fetch(entry.mediaId).onSuccess { details -> repository.refreshSnapshot(details) }.exceptionOrNull()
-    }.filterNotNull()
+    }.filterNotNull().filterNot { it is MetadataError.NotFound }
 }
 
 /**

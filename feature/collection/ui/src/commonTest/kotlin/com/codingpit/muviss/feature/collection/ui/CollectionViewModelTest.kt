@@ -99,6 +99,11 @@ private class OfflineSnapshotSource : MediaSnapshotSource {
     override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = Result.failure(MetadataError.Offline())
 }
 
+/** Fails each title with its own error, as [failures] says; the rest of the library is offline-free. */
+private class FailingSnapshotSource(private val failures: Map<MediaId, MetadataError>) : MediaSnapshotSource {
+    override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = failures[mediaId]?.let { Result.failure(it) } ?: NoopSnapshotSource().fetch(mediaId)
+}
+
 /** Suspends every fetch on [gate], so a test can inspect state while a refresh is still in flight. */
 private class GatedSnapshotSource(private val gate: CompletableDeferred<Unit>) : MediaSnapshotSource {
     override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> {
@@ -370,6 +375,31 @@ class CollectionViewModelTest {
 
         assertNotNull(vm.state.value.message)
         assertFalse(vm.state.value.refreshing)
+    }
+
+    @Test
+    fun a_title_the_source_no_longer_has_is_not_a_failed_refresh() = runTest {
+        val source = FailingSnapshotSource(mapOf(notStarted.mediaId to MetadataError.NotFound()))
+        val vm = viewModel(FakeCollectionRepository(listOf(notStarted, watching)), source)
+        advanceUntilIdle()
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.message)
+        assertFalse(vm.state.value.refreshing)
+    }
+
+    @Test
+    fun a_missing_title_does_not_hide_another_titles_failure() = runTest {
+        val source = FailingSnapshotSource(mapOf(notStarted.mediaId to MetadataError.NotFound(), watching.mediaId to MetadataError.Offline()))
+        val vm = viewModel(FakeCollectionRepository(listOf(notStarted, watching)), source)
+        advanceUntilIdle()
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertEquals("You appear to be offline. Check your connection and try again.", assertNotNull(vm.state.value.message).text())
     }
 }
 
