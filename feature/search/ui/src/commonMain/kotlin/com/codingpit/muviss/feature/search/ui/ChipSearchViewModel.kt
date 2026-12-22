@@ -140,7 +140,12 @@ class ChipSearchViewModel(
         restart()
     }
 
-    fun setType(type: MediaType) = _state.value.let { change(it.chips.over(type, it.genres[type].orEmpty())) }
+    fun setType(type: MediaType) {
+        val offered = _state.value.genres[type]
+        change(_state.value.chips.over(type, offered))
+        // Its list failed, or is still on the way: the chosen genres wait for it.
+        if (offered == null) refreshGenres()
+    }
 
     /** The next page, as the grid nears its end. A failed one waits for [retry]: the grid keeps asking as it is scrolled. */
     fun loadMore() {
@@ -155,10 +160,17 @@ class ChipSearchViewModel(
     private fun refreshGenres() {
         genresJob?.cancel()
         genresJob = viewModelScope.launchReporting {
-            MediaType.entries.forEach { type ->
-                loadGenres(type).onSuccess { genres -> _state.update { it.copy(genres = it.genres + (type to genres)) } }
-            }
+            MediaType.entries.forEach { type -> loadGenres(type).onSuccess { genres -> offer(type, genres) } }
         }
+    }
+
+    /** Takes in [type]'s list. Genres chosen over the other type that it lacks go, and the titles are asked for again. */
+    private fun offer(type: MediaType, genres: List<Genre>) {
+        val before = _state.value.chips
+        val chips = if (before.type == type) before.offering(genres) else before
+        val dropped = chips.genres.size < before.genres.size
+        _state.update { it.copy(genres = it.genres + (type to genres), chips = if (dropped) chips else it.chips) }
+        if (dropped && _state.value.open) restart()
     }
 
     private fun restart() {

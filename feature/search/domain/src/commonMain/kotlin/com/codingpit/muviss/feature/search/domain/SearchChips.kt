@@ -65,9 +65,17 @@ data class SearchChips(
 
     /**
      * The same chips over [type]. TMDB numbers each type's genres apart, so only the ones [offered] for it stay; a chip
-     * that does nothing there is kept, for when the person switches back.
+     * that does nothing there is kept, for when the person switches back. With [offered] null, its list has not loaded:
+     * every genre stays until [offering] can tell which ones it has.
      */
-    fun over(type: MediaType, offered: List<Genre>): SearchChips = if (type == this.type) this else copy(type = type, genres = offered.filter { o -> genres.any { it.id == o.id } })
+    fun over(type: MediaType, offered: List<Genre>?): SearchChips = when {
+        type == this.type -> this
+        offered == null -> copy(type = type)
+        else -> copy(type = type).offering(offered)
+    }
+
+    /** The same chips with only the genres [offered] for [type]. */
+    fun offering(offered: List<Genre>): SearchChips = copy(genres = offered.filter { o -> genres.any { it.id == o.id } })
 
     /** What to ask for, with [services] the person's own and [muted] what typed search leaves out. A chosen genre is never muted. */
     fun plan(services: Set<Int>, muted: MutedGenres): ChipPlan {

@@ -45,6 +45,10 @@ internal const val SHELF_GRID_TAG = "shelfGrid"
 /** Titles from the end at which the next page is asked for. */
 private const val LOAD_MORE_THRESHOLD = 6
 
+private const val HEADER_KEY = "header"
+
+private val ShelfUiState.hasNothing get() = items.isEmpty() && !loading && error == null
+
 /** Every title of one Lineup shelf (EPIC 54). */
 @Composable
 fun ShelfScreen(viewModel: ShelfViewModel, onBack: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
@@ -83,12 +87,22 @@ internal fun TitleGridPage(
 }
 
 @Composable
-internal fun ShelfGrid(state: ShelfUiState, onLoadMore: () -> Unit, onRetry: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
+internal fun ShelfGrid(
+    state: ShelfUiState,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenDetail: (MediaId) -> Unit,
+    /** Sits above the titles and scrolls with them. */
+    header: (@Composable () -> Unit)? = null,
+    /** Shown once there is nothing to list. */
+    empty: (@Composable () -> Unit)? = null,
+) {
     val grid = rememberLazyGridState()
     LaunchedEffect(grid) {
         // The total is read too: a page too short to fill the screen moves nothing, and must still ask for the next.
-        snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to grid.layoutInfo.totalItemsCount }
-            .collect { (last, total) -> if (total > 0 && last >= total - LOAD_MORE_THRESHOLD) onLoadMore() }
+        // And the key: under a header, the spinner and a page of one title are the same index and total.
+        snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull().let { Triple(it?.index ?: -1, it?.key, grid.layoutInfo.totalItemsCount) } }
+            .collect { (last, _, total) -> if (total > 0 && last >= total - LOAD_MORE_THRESHOLD) onLoadMore() }
     }
     LazyVerticalGrid(
         state = grid,
@@ -98,6 +112,7 @@ internal fun ShelfGrid(state: ShelfUiState, onLoadMore: () -> Unit, onRetry: () 
         contentPadding = PaddingValues(bottom = MuvissSpacing.bottomContent),
         modifier = Modifier.fillMaxSize().testTag(SHELF_GRID_TAG),
     ) {
+        header?.let { item(key = HEADER_KEY, span = { GridItemSpan(maxLineSpan) }) { it() } }
         items(state.items, key = { it.id.toString() }) { item ->
             PosterCard(title = item.title, posterUrl = item.posterUrl, onClick = { onOpenDetail(item.id) })
         }
@@ -107,5 +122,6 @@ internal fun ShelfGrid(state: ShelfUiState, onLoadMore: () -> Unit, onRetry: () 
                 Box(Modifier.fillMaxWidth().padding(vertical = MuvissSpacing.m), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
         }
+        if (empty != null && state.hasNothing) item(span = { GridItemSpan(maxLineSpan) }) { empty() }
     }
 }

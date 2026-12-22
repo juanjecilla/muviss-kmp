@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -54,11 +55,19 @@ internal class ChipsRig {
     val a24 = Company(41077, "A24", "US")
     val drama = Genre("18", "Drama")
 
-    class Repository(delegate: SearchRepository) : SearchRepository by delegate {
+    class Repository(private val delegate: SearchRepository) : SearchRepository by delegate {
         val asked = mutableListOf<Triple<MediaType, Int, ChipFilters>>()
         val lookedUp = mutableListOf<String>()
         var answer: suspend (page: Int, filters: ChipFilters) -> Result<PagedResult<MediaSummary>> = { page, _ -> Result.success(PagedResult(listOf(film(page)), page, 3)) }
         var found: suspend (String) -> FoundEntities = { FoundEntities(keywords = listOf(Keyword(1, it))) }
+
+        var tvGenres: Result<List<Genre>>? = null
+        val genreListsAsked = mutableListOf<MediaType>()
+
+        override suspend fun genres(type: MediaType, fresh: Boolean): Result<List<Genre>> {
+            genreListsAsked += type
+            return tvGenres?.takeIf { type == MediaType.TV } ?: delegate.genres(type, fresh)
+        }
 
         override suspend fun discoverByChips(type: MediaType, page: Int, filters: ChipFilters): Result<PagedResult<MediaSummary>> {
             asked += Triple(type, page, filters)
@@ -265,6 +274,63 @@ class ChipSearchViewModelTest {
 
         assertEquals(asked, rig.repository.asked.size)
         assertEquals(listOf("7"), viewModel.titles)
+    }
+
+    private val action = Genre("28", "Action")
+
+    /** Films with Drama and Action chosen, then TV while TV's genre list cannot be had. */
+    private fun TestScope.switchedToShowsWithoutTheirGenres(): ChipSearchViewModel {
+        rig.repository.tvGenres = Result.failure(MetadataError.Offline())
+        val viewModel = rig.viewModel()
+        viewModel.open()
+        advanceUntilIdle()
+        viewModel.change(viewModel.now.chips.toggle(rig.drama).toggle(action))
+        advanceUntilIdle()
+        viewModel.setType(MediaType.TV)
+        advanceUntilIdle()
+        return viewModel
+    }
+
+    @Test
+    fun genres_are_kept_and_asked_for_again_when_the_other_types_list_did_not_load() = runTest {
+        rig.repository.tvGenres = Result.failure(MetadataError.Offline())
+        val viewModel = rig.viewModel()
+        viewModel.open()
+        advanceUntilIdle()
+        viewModel.change(viewModel.now.chips.toggle(rig.drama).toggle(action))
+        advanceUntilIdle()
+        val listsAsked = rig.repository.genreListsAsked.count { it == MediaType.TV }
+
+        viewModel.setType(MediaType.TV)
+        advanceUntilIdle()
+
+        assertEquals(listOf(rig.drama, action), viewModel.now.chips.genres)
+        assertEquals(listsAsked + 1, rig.repository.genreListsAsked.count { it == MediaType.TV })
+    }
+
+    @Test
+    fun kept_genres_are_cut_to_the_other_types_once_its_list_arrives() = runTest {
+        val viewModel = switchedToShowsWithoutTheirGenres()
+
+        rig.repository.tvGenres = Result.success(listOf(rig.drama))
+        rig.online.value = false
+        runCurrent()
+        rig.online.value = true
+        advanceUntilIdle()
+
+        assertEquals(listOf(rig.drama), viewModel.now.chips.genres)
+        assertEquals(setOf("18"), rig.repository.asked.last().third.genreIds)
+    }
+
+    @Test
+    fun switching_back_before_the_list_arrives_loses_no_genre() = runTest {
+        val viewModel = switchedToShowsWithoutTheirGenres()
+
+        viewModel.setType(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        assertEquals(listOf(rig.drama, action), viewModel.now.chips.genres)
+        assertEquals(setOf("18", "28"), rig.repository.asked.last().third.genreIds)
     }
 
     @Test

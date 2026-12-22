@@ -2,7 +2,10 @@
 
 package com.codingpit.muviss.feature.search.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -10,13 +13,16 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.GoldenSurface
@@ -47,6 +53,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** EPIC 55 on screen: what typed text names, the chips, and the titles they list. */
 class ChipSearchScreenTest {
@@ -243,6 +250,69 @@ class ChipSearchScreenTest {
         setContent { MuvissTheme(darkTheme = false) { Chips(SearchChips(), ShelfUiState(loading = false)) } }
 
         onNodeWithText("Try taking a filter away.").assertIsDisplayed()
+    }
+
+    @Test
+    fun the_chips_scroll_away_with_the_titles_on_a_landscape_phone() = runComposeUiTest {
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                Box(Modifier.size(width = 800.dp, height = 300.dp)) {
+                    Chips(SearchChips(type = MediaType.TV).plus(rig.greta), ShelfUiState(items = (1..40).map { film(it) }))
+                }
+            }
+        }
+        onNodeWithTag(CHIP_ROW_TAG).assertIsDisplayed()
+
+        onNodeWithTag(SHELF_GRID_TAG).performScrollToIndex(40)
+
+        // Far off screen, a lazy item is not there at all.
+        onNodeWithTag(CHIP_ROW_TAG).assertDoesNotExist()
+        onNodeWithText("TV shows with a person", substring = true).assertDoesNotExist()
+        onNodeWithText("Back to discover").assertIsDisplayed()
+    }
+
+    @Test
+    fun the_genre_menu_stays_open_while_the_titles_reload() = runComposeUiTest {
+        val chips = search()
+        onNodeWithTag(FILTERS_BUTTON_TAG).performClick()
+        onNodeWithText("Genre").performClick()
+
+        onNodeWithText("Drama").performClick()
+        waitForIdle()
+        onNodeWithText("Action").performClick()
+        waitForIdle()
+
+        assertEquals(listOf("18", "28"), chips.state.value.chips.genres.map { it.id })
+    }
+
+    @Test
+    fun a_first_page_of_one_title_still_asks_for_the_next() = runComposeUiTest {
+        search()
+
+        onNodeWithTag(FILTERS_BUTTON_TAG).performClick()
+        waitForIdle()
+
+        assertTrue(rig.repository.asked.any { it.second == 2 }, "asked for ${rig.repository.asked.map { it.second }}")
+    }
+
+    @Test
+    fun a_genre_whose_list_did_not_load_can_still_be_taken_away() = runComposeUiTest {
+        var changed: SearchChips? = null
+        val chosen = SearchChips(type = MediaType.TV).toggle(rig.drama)
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                ChipSearch(
+                    ChipSearchUiState(open = true, chips = chosen),
+                    emptyList(),
+                    ChipActions({ changed = it }, {}, {}, { _, _ -> }, ChipTitleActions({}, {}, {})),
+                )
+            }
+        }
+
+        onNodeWithText("Drama").performClick()
+        onAllNodesWithText("Drama").onLast().performClick()
+
+        assertEquals(emptyList(), changed?.genres)
     }
 
     @Test

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -24,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,7 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.component.EmptyState
-import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.domain.Decade
@@ -88,12 +85,28 @@ internal class ChipTitleActions(val onLoadMore: () -> Unit, val onRetry: () -> U
 /** The chips over the titles they list (EPIC 55). [decades] are the ones to offer, the current one first. */
 @Composable
 internal fun ChipSearch(state: ChipSearchUiState, decades: List<Decade>, actions: ChipActions) {
-    val chips = state.chips
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(Res.string.chips_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             TextButton(onClick = actions.onClose) { Text(stringResource(Res.string.back_to_discover)) }
         }
+        // One grid for every state of the list: the chips scroll away with the titles, and are never built again (that
+        // would shut an open menu). A new list is empty at first, which puts the grid back at its top.
+        ShelfGrid(
+            state.results,
+            actions.titles.onLoadMore,
+            actions.titles.onRetry,
+            actions.titles.onOpenDetail,
+            header = { ChipHeader(state, decades, actions) },
+            empty = { EmptyState(MuvissIcons.SearchOff, stringResource(Res.string.genre_empty_title), stringResource(Res.string.chips_empty_body)) },
+        )
+    }
+}
+
+@Composable
+private fun ChipHeader(state: ChipSearchUiState, decades: List<Decade>, actions: ChipActions) {
+    val chips = state.chips
+    Column {
         EntityChips(chips, actions.onChange)
         FixedChips(state, decades, actions)
         if (chips.fromFilmography) {
@@ -106,18 +119,6 @@ internal fun ChipSearch(state: ChipSearchUiState, decades: List<Decade>, actions
         }
         chips.onlyStudio?.let { studio ->
             TextButton(onClick = { actions.onOpenStudio(studio, chips.type) }) { Text(stringResource(Res.string.chips_open_studio)) }
-        }
-        val results = state.results
-        val error = results.error
-        when {
-            // Another set of chips is another list, so it starts at the top.
-            results.items.isNotEmpty() -> key(chips) { ShelfGrid(results, actions.titles.onLoadMore, actions.titles.onRetry, actions.titles.onOpenDetail) }
-
-            results.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-
-            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ErrorState(error, actions.titles.onRetry) }
-
-            else -> EmptyState(MuvissIcons.SearchOff, stringResource(Res.string.genre_empty_title), stringResource(Res.string.chips_empty_body))
         }
     }
 }
@@ -159,7 +160,8 @@ private fun EntityChip(label: String, enabled: Boolean, avatar: (@Composable () 
 private fun FixedChips(state: ChipSearchUiState, decades: List<Decade>, actions: ChipActions) {
     val chips = state.chips
     val applies = !chips.fromFilmography
-    val genres = state.genres[chips.type].orEmpty()
+    // Without the type's list the chosen ones are still shown, so that they can be taken away.
+    val genres = state.genres[chips.type].orEmpty().ifEmpty { chips.genres }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), modifier = Modifier.padding(bottom = MuvissSpacing.s).testTag(CHIP_ROW_TAG)) {
         item { TypeChip(stringResource(Res.string.chip_movies), chips.type == MediaType.MOVIE) { actions.onType(MediaType.MOVIE) } }
         item { TypeChip(stringResource(Res.string.chip_tv), chips.type == MediaType.TV) { actions.onType(MediaType.TV) } }
