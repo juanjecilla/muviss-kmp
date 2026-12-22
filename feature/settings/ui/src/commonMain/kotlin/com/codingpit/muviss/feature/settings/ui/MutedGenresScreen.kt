@@ -29,8 +29,6 @@ import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_available
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_body
-import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_in_search
-import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_in_search_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_movies
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_none
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_offline
@@ -57,7 +55,6 @@ fun MutedGenresScreen(viewModel: MutedGenresViewModel, onBack: () -> Unit) {
         onToggle = viewModel::onToggle,
         onBrowse = viewModel::browse,
         onRetry = viewModel::retry,
-        onInSearchToggled = viewModel::onInSearchToggled,
         onBack = onBack,
     )
 }
@@ -72,7 +69,6 @@ fun MutedGenresPage(
     onToggle: (GenreOption) -> Unit,
     onBrowse: (MediaType) -> Unit,
     onRetry: () -> Unit,
-    onInSearchToggled: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -85,7 +81,6 @@ fun MutedGenresPage(
             onToggle = onToggle,
             onBrowse = onBrowse,
             onRetry = onRetry,
-            onInSearchToggled = onInSearchToggled,
             modifier = Modifier.padding(padding),
         )
     }
@@ -98,7 +93,6 @@ fun MutedGenresContent(
     onToggle: (GenreOption) -> Unit,
     onBrowse: (MediaType) -> Unit,
     onRetry: () -> Unit,
-    onInSearchToggled: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (state.loading) {
@@ -113,14 +107,6 @@ fun MutedGenresContent(
     ) {
         item {
             Text(stringResource(Res.string.muted_genres_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = MuvissSpacing.l))
-        }
-        item {
-            SwitchRow(
-                label = stringResource(Res.string.muted_genres_in_search),
-                description = stringResource(Res.string.muted_genres_in_search_body),
-                checked = state.inSearch,
-                onToggle = onInSearchToggled,
-            )
         }
         item { Header(stringResource(Res.string.muted_genres_your)) }
         if (state.muted.isEmpty()) {

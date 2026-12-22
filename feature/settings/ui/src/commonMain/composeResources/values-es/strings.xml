@@ -164,6 +164,8 @@
     <string name="muted_genres_movies">Películas</string>
     <string name="muted_genres_offline">No se pudo cargar la lista de géneros. Tus géneros silenciados de arriba siguen funcionando.</string>
     <string name="muted_genres_retry">Reintentar</string>
+    <string name="personalization_title">Personalización</string>
+    <string name="personalization_row_hint">Géneros silenciados, ¿Qué sigue?, tus gustos</string>
     <string name="section_next_pick">¿Qué sigue?</string>
     <string name="next_pick_prompt">Ofrecer «¿Qué sigue?» al terminar</string>
     <string name="next_pick_prompt_body">Al terminar una película o una serie, propone unas preguntas que acaban en una recomendación. Como mucho una vez al día.</string>

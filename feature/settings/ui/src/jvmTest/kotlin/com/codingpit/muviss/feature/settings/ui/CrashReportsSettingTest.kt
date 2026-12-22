@@ -244,7 +244,7 @@ internal object NoFlags : FeatureFlags {
 }
 
 /** The actions [settingsViewModel] builds, for tests of the screens that share them. */
-internal fun settingsActions(repository: FakeRepository, permission: NotificationPermissionRequester = NotificationPermissionRequester.Granted) = SettingsActions(
+internal fun settingsActions(repository: SettingsRepository, permission: NotificationPermissionRequester = NotificationPermissionRequester.Granted) = SettingsActions(
     SetThemeUseCase(repository),
     SetLanguageUseCase(repository),
     SetRegionUseCase(repository),

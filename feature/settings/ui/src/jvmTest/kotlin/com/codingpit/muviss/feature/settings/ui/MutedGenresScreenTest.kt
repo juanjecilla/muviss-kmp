@@ -47,7 +47,7 @@ private class FakeGenres(
     override suspend fun examples(type: MediaType, genreId: String, limit: Int) = Result.success(emptyList<MediaSummary>())
 }
 
-/** Settings > Muted genres (ADR 0031): the real view model over the same fakes as [CrashReportsSettingTest]. */
+/** Settings > Personalization > Muted genres (ADR 0031): the real view model over the same fakes as [CrashReportsSettingTest]. */
 class MutedGenresScreenTest {
     private val original = Locale.getDefault()
 
@@ -192,17 +192,6 @@ class MutedGenresScreenTest {
     }
 
     @Test
-    fun the_search_switch_is_stored() = runComposeUiTest {
-        val repository = FakeRepository()
-        val vm = viewModel(repository)
-        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(vm, onBack = {}) } }
-
-        onNodeWithText("Also hide in search").performClick()
-
-        assertTrue(repository.settings.value.mutedGenresInSearch)
-    }
-
-    @Test
     fun the_screen_says_so_when_nothing_is_muted() = runComposeUiTest {
         val repository = FakeRepository(com.codingpit.muviss.feature.settings.domain.AppSettings(mutedGenres = emptyList()))
         setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(viewModel(repository), onBack = {}) } }
@@ -241,7 +230,7 @@ class MutedGenresGoldenTest {
     @Composable
     private fun Frame(darkTheme: Boolean) {
         MuvissTheme(darkTheme = darkTheme) {
-            GoldenSurface { MutedGenresPage(state, onToggle = {}, onBrowse = {}, onRetry = {}, onInSearchToggled = {}, onBack = {}) }
+            GoldenSurface { MutedGenresPage(state, onToggle = {}, onBrowse = {}, onRetry = {}, onBack = {}) }
         }
     }
 
