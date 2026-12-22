@@ -6,6 +6,8 @@ import app.cash.sqldelight.async.coroutines.awaitAsOne
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
+import com.codingpit.muviss.core.common.flags.SnoozePlacement
+import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
 import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.testing.FakeClock
@@ -88,6 +90,31 @@ class DisplayPreferencesStampTest {
         clock.epochMs = 7_500L
         flags.setTriageSnoozePeriod(SnoozePeriod.ONE_MONTH)
         assertEquals(7_500L, row().displayPreferencesUpdatedAtEpochMs, "each choice moves the group's stamp forward")
+    }
+
+    /** #1752, the rule #1681 gave every other synced row. A pull or a restore can write a stamp ahead of this clock. */
+    @Test
+    fun `a choice made over a group stamped ahead of this clock is stamped after it`() = runTest {
+        repository.setTheme(AppTheme.DARK)
+        clock.epochMs = 1_000L
+
+        val choices: List<suspend () -> Unit> = listOf(
+            { repository.setTheme(AppTheme.LIGHT) },
+            { repository.setLanguage("es-ES") },
+            { repository.setRegion("ES") },
+            { repository.setMutedGenresInSearch(true) },
+            { flags.setAnimationsEnabled(false) },
+            { flags.setTriageDeckAnimations(false) },
+            { flags.setTickAnimations(false) },
+            { flags.setTriageControlScheme(TriageControlScheme.entries.last()) },
+            { flags.setTriageSnoozePeriod(SnoozePeriod.ONE_MONTH) },
+            { flags.setTriageSnoozePlacement(SnoozePlacement.entries.last()) },
+            { database.appSettingsQueries.markDisplayPreferencesChanged(clock.nowEpochMs()) },
+        )
+        choices.forEachIndexed { index, choose ->
+            choose()
+            assertEquals(7_001L + index, row().displayPreferencesUpdatedAtEpochMs, "choice $index")
+        }
     }
 
     @Test
