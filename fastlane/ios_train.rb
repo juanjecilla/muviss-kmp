@@ -116,8 +116,10 @@ module IosTrain
     if facts[:ios_beta_rc] && facts[:ios_beta_rc] != facts[:rc_tag]
       reasons << "the iOS beta build is #{facts[:ios_beta_rc]}, but #{facts[:rc_tag]} is newer: App Store submits the build Beta App Review approved; cut a new iOS beta"
     end
-    unless facts[:merged] == true
-      reasons << "release/#{facts[:version]} is not merged into main yet: Play production merges it, or the iOS-only override does (ADR 0033)"
+    case facts[:merged]
+    when true then nil
+    when nil then reasons << "whether release/#{facts[:version]} is merged into main could not be read"
+    else reasons << "release/#{facts[:version]} is not merged into main yet: Play production merges it, or the iOS-only override does (ADR 0033)"
     end
     plan = supersede_plan(facts[:previous_status])
     reasons << "#{facts[:previous_version]} is in the way: #{plan[:reason]}" if plan[:action] == :hold && facts[:previous_version]

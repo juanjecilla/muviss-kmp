@@ -6,7 +6,7 @@ require "stringio"
 require_relative "../ios_promote"
 
 class FakeIosGitHub
-  attr_accessor :issues, :blockers_by_version, :merged_prs, :merge_error
+  attr_accessor :issues, :blockers_by_version, :merged_prs, :merge_error, :merged_lookup_error
   attr_reader :updates, :comments, :closed, :merges
 
   def initialize(issues: [])
@@ -25,7 +25,10 @@ class FakeIosGitHub
   def open_prs_into(_branch) = []
   def run_conclusion(_sha, _workflow) = "success"
   def checks_green?(_sha) = true
-  def merged_release_pr(version) = @merged_prs[version]
+  def merged_release_pr(version)
+    raise "gh failed" if @merged_lookup_error
+    @merged_prs[version]
+  end
   def release_pr(_version) = 7
   def open_release_pr(_version) = 7
 
@@ -227,6 +230,18 @@ class IosPromoteTest < Minitest::Test
     outcome = promotion.run.first
     assert_equal :held, outcome.status
     assert_includes outcome.reasons.join, "is not merged into main yet"
+    assert_empty lanes.calls
+  end
+
+  # A failed read is not an answer (#1772)
+  def test_a_failed_merge_lookup_holds_as_unreadable_not_as_not_merged
+    gh = FakeIosGitHub.new(issues: [issue_for(beta_state)])
+    gh.merged_lookup_error = true
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: gh.issues, github: gh, today: SUNDAY + 7)
+    outcome = promotion.run.first
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "whether release/1.1.0 is merged into main could not be read"
+    refute_includes outcome.reasons.join, "is not merged into main yet"
     assert_empty lanes.calls
   end
 

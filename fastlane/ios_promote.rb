@@ -272,8 +272,9 @@ class IosPromotion
     facts
   end
 
+  # nil when GitHub could not be read, which holds the step under its own reason.
   def merged_on_main?(version)
-    !safe("merged release PR") { @github.merged_release_pr(version) }.nil?
+    safe("merged release PR") { !@github.merged_release_pr(version).nil? }
   end
 
   # Raises on a failed lookup, so gather reads it as unknown and never as "not in TestFlight".
