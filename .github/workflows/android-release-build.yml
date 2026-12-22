@@ -15,10 +15,14 @@ on:
         description: 'vX.Y.Z-rcN — names the artifact and selects the release notes'
         type: string
         required: true
-      upload_internal:
-        description: 'Upload the AAB to the Play internal track'
-        type: boolean
-        default: false
+      upload_track:
+        description: "The Play track to upload the AAB to: internal, beta or production; 'none' to skip (#1519)"
+        type: string
+        default: 'none'
+    outputs:
+      uploaded:
+        description: "'true' once the AAB is on the track named by upload_track"
+        value: ${{ jobs.build.outputs.uploaded }}
 
 permissions:
   contents: read
@@ -27,6 +31,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      uploaded: ${{ steps.play.outputs.uploaded }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +57,7 @@ jobs:
           java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Decode release keystore
         env:
@@ -130,16 +136,21 @@ jobs:
       # Skipped while the service-account secret is missing, so the job stays
       # green before the owner has created it (scripts/release/owner-setup.sh).
       - name: Set up Ruby
-        if: inputs.upload_internal
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        if: inputs.upload_track != 'none'
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
-      - name: Upload to Google Play (internal track)
-        if: inputs.upload_internal
+      # The track is the one release_promote.rb rc-track chose (#1519); the lane checks
+      # it with PlayTarget before uploading. Listing and screenshots go only with the
+      # internal track, the one the store listing is read from.
+      - name: Upload to Google Play (${{ inputs.upload_track }} track)
+        id: play
+        if: inputs.upload_track != 'none'
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          TRACK: ${{ inputs.upload_track }}
           # `draft` until the app's first production release exists; Play
           # refuses any other status on a never-published app. Set the repo
           # variable to `completed` after that.
@@ -149,4 +160,9 @@ jobs:
             echo "::notice::PLAY_SERVICE_ACCOUNT_JSON is not set; skipping the Play upload."
             exit 0
           fi
-          bundle exec fastlane android internal
+          aabs=("$PWD"/app/androidApp/build/outputs/bundle/release/*.aab)
+          [ "${#aabs[@]}" -eq 1 ] || { echo "::error::expected one release AAB, found ${#aabs[@]}"; exit 1; }
+          listing=false
+          [ "$TRACK" = internal ] && listing=true
+          bundle exec fastlane android upload track:"$TRACK" aab:"${aabs[0]}" listing:"$listing"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"

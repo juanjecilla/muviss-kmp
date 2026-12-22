@@ -2,9 +2,11 @@
 
 package com.codingpit.muviss.feature.triage.ui
 
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.test.waitUntilAtLeastOneExists
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.models.MetadataError
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +116,8 @@ class TriageScreenErrorCopyTest {
         onNodeWithText("Later").performClick()
         waitForIdle()
 
+        // The failure reaches the snackbar through a queued coroutine (v2 StandardTestDispatcher), so wait for it.
+        waitUntilAtLeastOneExists(hasText("Couldn't save that one.", substring = true))
         onNodeWithText("Couldn't save that one.", substring = true).assertExists()
         onNodeWithText("SECRET", substring = true).assertDoesNotExist()
         onNodeWithText("themoviedb", substring = true).assertDoesNotExist()
