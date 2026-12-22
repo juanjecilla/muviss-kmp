@@ -1254,6 +1254,21 @@ writers, and neither is closed by that re-read: a Release RC upload decided on a
 whole-body marker write from Release RC after the close (#1618). Until they are fixed, do not retire a version while a
 release candidate for it is being built.
 
+**A retired version changes no ref (#1610).** `ship-release.yml` asks `retired` before it opens the PR and again right
+before each write to main (the union push, the merge), and `release.yml`'s tag job asks before the final tag and the branch
+deletion, which also covers a PR merged by hand in the GitHub UI and the Sunday step. All of them run
+`scripts/release/refuse-retired.sh`, which fails closed and says in the job summary what stands. When the tag job refuses,
+the merge into main stands: no tag, the release branch kept, no promotion, no GitHub Release and no back-merge PR. If the
+marker could not be read, rerun the job. If the version really was retired, main now carries its changes, so the next
+release branch must have them too (the drift check holds it otherwise, "main carries what the release candidate lacks (#1332)").
+Two gaps stay open: the seconds between ship's last check and its merge (the tag job catches that case), and between the
+tag job's check and its push.
+
+**A retirement after the tag stops the GitHub Release (#1607).** On a manual merge, `github-release` waits for the
+`promote` job, which refuses a retired version, so nothing is published unless the promotion passed. On the Sunday path
+that job is skipped and the Release is published from the tag; a version whose Play step failed after its merge, and that
+was retired before the installers finished building, is still published there.
+
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
 
@@ -1955,6 +1970,9 @@ workflow-artifact limit.
 - **It uses `gh`**, not a third-party release action: it ships on the runner and
   adds no supply-chain trust to a repo that vets its own app dependencies
   against a licence allow-list.
+- **It follows the promotion (#1607).** On a manual merge the Release is published only after the `promote` job
+  succeeded, so it also waits for the `production` approval. The notes say the AAB was promoted only when this run
+  published it on Play. The Sunday step promotes in its own run, so its notes only say which candidate the AAB is.
 - **A failed installer leg blocks the Release.** `desktop-release` is
   `fail-fast: false`, so a broken MSI still lets the DMG and DEB finish, but
   `github-release` needs every leg green, so the result is no Release rather

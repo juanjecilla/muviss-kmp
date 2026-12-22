@@ -101,6 +101,22 @@ jobs:
           # The merge base is needed to judge a conflict (release_merge.rb).
           fetch-depth: 0
 
+      # A retired version is refused before its PR opens, and again right before each write to main below (#1610), because
+      # the wait can be hours long. The guard is this run's own copy: the checkout is the release branch, whose
+      # release_promote.rb may be older than the `retired` command. The App tokens this job already mints read the issue.
+      - name: Refuse to ship a retired version
+        if: inputs.action != 'back-merge'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.branch.outputs.version }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/this-run"
+          git archive "$GITHUB_SHA" scripts/release ':(glob)fastlane/*.rb' > "$RUNNER_TEMP/this-run.tar"
+          tar -xf "$RUNNER_TEMP/this-run.tar" -C "$RUNNER_TEMP/this-run"
+          "$RUNNER_TEMP/this-run/scripts/release/refuse-retired.sh" "$VERSION" "Nothing was merged or tagged, and $BRANCH was not touched."
+
       # The same gate pr-guards runs on the PR, checked before anything is opened:
       # merging into main promotes to production with these notes.
       - name: Release notes are final
@@ -322,6 +338,16 @@ jobs:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
+      - name: Refuse to push the union of a retired version
+        if: inputs.action == 'ship' && steps.wait.outputs.dirty == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-union.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.branch.outputs.version }}
+          N: ${{ steps.target.outputs.number }}
+        run: |
+          "$RUNNER_TEMP/this-run/scripts/release/refuse-retired.sh" "$VERSION" "#$N is still open: nothing was merged or tagged."
+
       - name: Push the verified union to main (CHANGELOG.md only)
         id: union
         if: inputs.action == 'ship' && steps.wait.outputs.dirty == 'true'
@@ -360,6 +386,16 @@ jobs:
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Refuse to merge a retired version
+        if: inputs.action != 'open' && steps.wait.outputs.dirty != 'true' && inputs.action != 'back-merge'
+        env:
+          GH_TOKEN: ${{ steps.app-merge.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.branch.outputs.version }}
+          N: ${{ steps.target.outputs.number }}
+        run: |
+          "$RUNNER_TEMP/this-run/scripts/release/refuse-retired.sh" "$VERSION" "#$N is still open: nothing was merged or tagged."
 
       - name: Merge
         if: inputs.action != 'open' && steps.wait.outputs.dirty != 'true'

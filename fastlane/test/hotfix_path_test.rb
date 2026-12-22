@@ -5,6 +5,7 @@
 # here, not on a 1.x.y release day.
 #   ruby fastlane/test/hotfix_path_test.rb
 require "minitest/autorun"
+require "fileutils"
 require "open3"
 require "tmpdir"
 require "yaml"
@@ -676,6 +677,278 @@ class HotfixPathTest < Minitest::Test
   def test_no_routine_release_workflow_gains_an_environment
     %w[release-promote.yml release-train.yml release-forward.yml ship-release.yml release-rc.yml].each do |name|
       refute_match(/^\s*environment:/, File.read(File.join(REPO, ".github/workflows", name)), "#{name} must stay automatic")
+    end
+  end
+end
+
+# A retired version is refused before a ref moves (#1610), and is not published as the GitHub Release (#1607).
+# The scripts run as the runner runs them, over a fake `ruby` that stands in for `release_promote.rb retired`.
+class RetiredReleaseTest < Minitest::Test
+  WORKFLOWS = File.join(REPO, ".github/workflows")
+  REFUSE = File.join(REPO, "scripts/release/refuse-retired.sh")
+
+  def workflow(name)
+    YAML.load_file(File.join(WORKFLOWS, name))
+  end
+
+  def job(file, name)
+    workflow(file).dig("jobs", name)
+  end
+
+  def index_of(steps, name)
+    steps.index { |s| s["name"] == name } || flunk("no step named #{name.inspect}")
+  end
+
+  def with_fake_ruby(answer: "false", status: 0)
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      File.write(File.join(bin, "ruby"), <<~SH)
+        #!/bin/sh
+        echo "$@" >> "#{dir}/asked"
+        printf '%s' "#{answer}"
+        exit #{status}
+      SH
+      File.chmod(0o755, File.join(bin, "ruby"))
+      yield dir, { "PATH" => "#{bin}:#{ENV['PATH']}", "GITHUB_STEP_SUMMARY" => File.join(dir, "summary") }
+    end
+  end
+
+  def refuse(*args, **fake)
+    with_fake_ruby(**fake) do |dir, env|
+      out, err, status = Open3.capture3(env, REFUSE, *args)
+      asked = File.exist?("#{dir}/asked") ? File.read("#{dir}/asked").strip : nil
+      summary = File.exist?("#{dir}/summary") ? File.read("#{dir}/summary") : ""
+      return [status.exitstatus, out + err, asked, summary]
+    end
+  end
+
+  def test_the_guard_passes_only_a_version_that_is_not_retired
+    code, _out, asked, summary = refuse("1.8.0", "Nothing moved.")
+    assert_equal 0, code
+    assert_match(%r{fastlane/release_promote\.rb retired 1\.8\.0\z}, asked)
+    assert_equal "", summary
+  end
+
+  def test_the_guard_refuses_a_retired_version_and_says_what_stands
+    code, out, _asked, summary = refuse("1.8.0", "Nothing moved.", answer: "true")
+    assert_equal 1, code
+    assert_match(/^::error::1\.8\.0 was retired: .* Nothing moved\.$/, out)
+    assert_includes summary, "Nothing moved."
+  end
+
+  def test_the_guard_fails_closed_on_a_failed_read_or_an_unexpected_answer
+    [{ answer: "", status: 1 }, { answer: "false", status: 1 }, { answer: "" }, { answer: "maybe" }].each do |fake|
+      code, out, = refuse("1.8.0", "Nothing moved.", **fake)
+      assert_equal 1, code, fake.inspect
+      assert_match(/could not be read.*Nothing moved\./, out)
+    end
+  end
+
+  def test_the_guard_rejects_a_bad_version_before_asking
+    [["release/1.8.0", "x"], ["1.8", "x"], ["1.8.0"], []].each do |args|
+      code, _out, asked, = refuse(*args)
+      assert_equal 2, code, args.inspect
+      assert_nil asked
+    end
+  end
+
+  # ---- release.yml: before the tag and the branch deletion (#1610) ---------------------------------------------------
+
+  TAG_GUARD = "Refuse to tag a retired version".freeze
+
+  def test_release_yml_refuses_a_retired_version_before_any_ref_changes
+    steps = job("release.yml", "tag").fetch("steps")
+    guard = steps[index_of(steps, TAG_GUARD)]
+    assert index_of(steps, TAG_GUARD) < index_of(steps, "Tag the release")
+    before = steps.take(index_of(steps, TAG_GUARD)).map { |s| s["run"].to_s }
+    refute(before.any? { |run| run.include?("git push") || run.include?("git tag") }, "no ref moves before the check")
+    assert_nil guard["if"], "both paths, manual and Sunday, are checked"
+    assert_nil guard["continue-on-error"]
+    # The App's token reads the issue: the job has no issues scope, and gains none.
+    assert_equal "${{ steps.app.outputs.token || github.token }}", guard.dig("env", "GH_TOKEN")
+    assert_equal({ "contents" => "write" }, job("release.yml", "tag")["permissions"])
+  end
+
+  def test_the_tag_refusal_reports_the_merge_that_stands
+    script = job("release.yml", "tag").fetch("steps").find { |s| s["name"] == TAG_GUARD }["run"]
+    { "true" => false, "" => false, "false" => true }.each do |answer, passes|
+      with_fake_ruby(answer: answer) do |dir, env|
+        out, _err, status = Open3.capture3(env.merge("HEAD_REF" => "release/1.8.0"), "bash", "-e", "-c", script, chdir: REPO)
+        assert_equal passes, status.success?, "answer #{answer.inspect}"
+        assert_match(/ retired 1\.8\.0$/, File.read("#{dir}/asked"))
+        next if passes
+
+        assert_match(/merge into main stands.*no tag.*release\/1\.8\.0 was not deleted/, out)
+      end
+    end
+  end
+
+  # ---- release.yml: the GitHub Release follows the promotion (#1607) -------------------------------------------------
+
+  # The job's `if`, evaluated for one set of needs. Every operator in it means the same in Ruby once the names are bound.
+  def publishes?(tag: "success", desktop: "success", promote: "success", auto: false, cancelled: false)
+    expr = job("release.yml", "github-release")["if"].strip[/\A\$\{\{(.*)\}\}\z/m, 1] || flunk("the condition is one expression")
+    code = expr.gsub("needs.tag.result", tag.inspect).gsub("needs.desktop-release.result", desktop.inspect)
+               .gsub("needs.promote.result", promote.inspect).gsub("cancelled()", cancelled.to_s)
+               .gsub("contains(github.event.pull_request.labels.*.name, 'auto-release')", auto.to_s)
+    refute_match(/needs\.|github\./, code, "every name is bound")
+    eval(code) # rubocop:disable Security/Eval
+  end
+
+  def test_the_release_is_published_only_after_a_manual_promotion_passed
+    assert publishes?
+    %w[failure cancelled].each { |r| refute publishes?(promote: r), "promote #{r} (a retired version fails there)" }
+    refute publishes?(promote: "skipped"), "a skipped promotion is expected on the Sunday path only"
+  end
+
+  def test_the_sunday_path_still_publishes_although_its_promote_job_is_skipped
+    assert publishes?(promote: "skipped", auto: true)
+    refute publishes?(promote: "failure", auto: true)
+  end
+
+  def test_no_release_without_the_tag_or_every_installer_or_after_a_cancel
+    [{ auto: false, promote: "success" }, { auto: true, promote: "skipped" }].each do |path|
+      %w[failure cancelled skipped].each do |r|
+        refute publishes?(tag: r, **path)
+        refute publishes?(desktop: r, **path)
+      end
+      refute publishes?(cancelled: true, **path)
+    end
+  end
+
+  def test_the_release_job_waits_for_the_promotion_and_gains_no_permission
+    release = job("release.yml", "github-release")
+    assert_equal %w[desktop-release promote tag], release["needs"].sort
+    assert_equal({ "contents" => "write", "actions" => "read" }, release["permissions"])
+    assert_equal({ "contents" => "read", "issues" => "write" }, job("release.yml", "promote")["permissions"])
+  end
+
+  # `promote` also succeeds when it published nothing (no Play secret, SUPPLY_VALIDATE_ONLY), so its result proves no promotion.
+  PROMOTE_STEPS = ["Promote the beta RC to production (20%)", "Promote the hotfix candidate straight to production"].freeze
+
+  def promote_output(name, env)
+    step = job("release.yml", "promote").fetch("steps").find { |s| s["name"] == name }
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      { "bundle" => "exit ${FAKE_LANE:-0}", "ruby" => "exit 0", "gh" => "touch artifacts/app.aab" }.each do |tool, body|
+        File.write(File.join(bin, tool), "#!/bin/sh\n#{body}\n")
+        File.chmod(0o755, File.join(bin, tool))
+      end
+      output = File.join(dir, "output")
+      File.write(output, "")
+      base = { "PATH" => "#{bin}:#{ENV['PATH']}", "GITHUB_OUTPUT" => output, "PLAY_SERVICE_ACCOUNT_JSON" => "{}",
+               "RC_TAG" => "v1.8.0-rc2", "VERSION" => "1.8.0", "VERSION_CODE" => "1080002", "SUPPLY_VALIDATE_ONLY" => nil }
+      _out, _err, status = Open3.capture3(base.merge(env), "bash", "-e", "-c", step["run"], chdir: dir)
+      [status.success?, File.read(output)]
+    end
+  end
+
+  def test_promoted_is_reported_only_when_play_published
+    PROMOTE_STEPS.each do |name|
+      assert_equal [true, "promoted=true\n"], promote_output(name, {}), name
+      assert_equal [true, ""], promote_output(name, "PLAY_SERVICE_ACCOUNT_JSON" => ""), "#{name}: no Play secret"
+      assert_equal [true, ""], promote_output(name, "SUPPLY_VALIDATE_ONLY" => "true"), "#{name}: validate only"
+      assert_equal [false, ""], promote_output(name, "FAKE_LANE" => "1"), "#{name}: the lane failed"
+    end
+  end
+
+  def test_both_promote_steps_feed_the_jobs_promoted_output
+    promote = job("release.yml", "promote")
+    ids = PROMOTE_STEPS.map { |name| promote["steps"].find { |s| s["name"] == name }.fetch("id") }
+    assert_equal "${{ #{ids.map { |id| "steps.#{id}.outputs.promoted" }.join(' || ')} }}", promote.dig("outputs", "promoted")
+  end
+
+  def release_notes(promoted)
+    step = job("release.yml", "github-release").fetch("steps").find { |s| s["name"] == "Create the GitHub Release" }
+    assert_equal "${{ needs.promote.outputs.promoted }}", step.dig("env", "PROMOTED")
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      { "gh" => "exit 0", "git" => "exit 0" }.each do |tool, body|
+        File.write(File.join(bin, tool), "#!/bin/sh\n#{body}\n")
+        File.chmod(0o755, File.join(bin, tool))
+      end
+      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "TAG" => "v1.8.0", "RC_TAG" => "v1.8.0-rc2", "VERSION" => "1.8.0",
+              "PROMOTED" => promoted, "GITHUB_REPOSITORY" => "o/r" }
+      _out, err, status = Open3.capture3(env, "bash", "-e", "-c", step["run"], chdir: dir)
+      assert status.success?, err
+      File.read(File.join(dir, "notes.md"))
+    end
+  end
+
+  def test_the_notes_claim_a_promotion_only_when_there_was_one
+    assert_match(/is v1\.8\.0-rc2, the exact bundle promoted to production/, release_notes("true"))
+    neutral = release_notes("")
+    refute_match(/promoted/, neutral)
+    assert_match(/is v1\.8\.0-rc2, the exact bundle built for this release/, neutral)
+  end
+
+  # ---- ship-release.yml: before the PR, the union push and the merge (#1610) -----------------------------------------
+
+  SHIP_GUARDS = {
+    "Refuse to ship a retired version" => ["Open the PR into main", "${{ steps.app.outputs.token }}"],
+    "Refuse to push the union of a retired version" => ["Push the verified union to main (CHANGELOG.md only)", "${{ steps.app-union.outputs.token }}"],
+    "Refuse to merge a retired version" => ["Merge", "${{ steps.app-merge.outputs.token }}"]
+  }.freeze
+
+  def test_ship_asks_before_the_pr_and_again_right_before_each_write_to_main
+    steps = job("ship-release.yml", "ship").fetch("steps")
+    SHIP_GUARDS.each do |name, (write, token)|
+      guard = steps[index_of(steps, name)]
+      assert index_of(steps, name) < index_of(steps, write), "#{name} comes before #{write}"
+      assert_equal token, guard.dig("env", "GH_TOKEN"), "a token the job already mints, not a new scope"
+      assert_nil guard["continue-on-error"]
+    end
+    # The two after the wait sit directly before their write.
+    ["Refuse to push the union of a retired version", "Refuse to merge a retired version"].each do |name|
+      assert_equal SHIP_GUARDS.fetch(name).first, steps[index_of(steps, name) + 1]["name"]
+    end
+    union = steps[index_of(steps, "Refuse to push the union of a retired version")]
+    assert_equal steps[index_of(steps, "Push the verified union to main (CHANGELOG.md only)")]["if"], union["if"]
+    merge = steps[index_of(steps, "Refuse to merge a retired version")]["if"]
+    assert_equal "#{steps[index_of(steps, 'Merge')]['if']} && inputs.action != 'back-merge'", merge
+    assert_equal({ "contents" => "read", "pull-requests" => "read", "checks" => "read", "statuses" => "read" },
+                 workflow("ship-release.yml")["permissions"])
+  end
+
+  # The checkout is the release branch, whose release_promote.rb may be older than `retired`: the guard must run this
+  # run's own copy, taken from the commit the workflow was dispatched at.
+  def test_ship_runs_its_own_commits_guard_not_the_release_branchs
+    steps = job("ship-release.yml", "ship").fetch("steps")
+    Dir.mktmpdir do |dir|
+      repo = File.join(dir, "repo")
+      git = lambda do |*args|
+        out, err, status = Open3.capture3("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args)
+        assert status.success?, err
+        out.strip
+      end
+      FileUtils.mkdir_p([File.join(repo, "fastlane"), File.join(repo, "scripts/release")])
+      git.call("init", "-q")
+      File.write(File.join(repo, "fastlane/release_promote.rb"), "warn 'usage'; exit 2 # too old for retired\n")
+      FileUtils.touch(File.join(repo, "scripts/release/old.sh"))
+      git.call("add", "-A")
+      git.call("commit", "-q", "-m", "release branch")
+      branch = git.call("rev-parse", "HEAD")
+      File.write(File.join(repo, "fastlane/release_promote.rb"), "puts ENV.fetch('FAKE_RETIRED')\n")
+      FileUtils.cp(REFUSE, File.join(repo, "scripts/release/"))
+      git.call("add", "-A")
+      git.call("commit", "-q", "-m", "develop")
+      develop = git.call("rev-parse", "HEAD")
+      git.call("checkout", "-q", branch)
+
+      { "false" => true, "true" => false }.each do |answer, passes|
+        temp = File.join(dir, "temp-#{answer}")
+        Dir.mkdir(temp)
+        env = { "GITHUB_SHA" => develop, "RUNNER_TEMP" => temp, "VERSION" => "1.8.0", "BRANCH" => "release/1.8.0", "N" => "7",
+                "FAKE_RETIRED" => answer }
+        SHIP_GUARDS.each_key do |name|
+          out, err, status = Open3.capture3(env, "bash", "-e", "-c", steps[index_of(steps, name)]["run"], chdir: repo)
+          assert_equal passes, status.success?, "#{name}, retired #{answer}: #{out}#{err}"
+          assert_match(/retired: .*(Nothing|nothing) was merged/, out) unless passes
+        end
+      end
     end
   end
 end
