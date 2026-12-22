@@ -114,7 +114,6 @@ private fun sentryInit(
             if (ctx.done.has(v)) return ctx.done.get(v);
             if (ctx.ancestors.indexOf(v) >= 0) return "[Circular]";
             if (ctx.ancestors.length >= MAX_DEPTH || ctx.nodes >= MAX_NODES) return "[Truncated]";
-            ctx.nodes++;
             ctx.ancestors.push(v);
             var out;
             try { out = copyObject(v, skippedKey, ctx); }
@@ -123,17 +122,24 @@ private fun sentryInit(
             ctx.done.set(v, out);
             return out;
         }
+        // Every entry visited (object key, Map entry, Set item, array element) costs one node,
+        // primitives included, so a million-element array stops at MAX_NODES.
+        function take(ctx) {
+            if (ctx.nodes >= MAX_NODES) return false;
+            ctx.nodes++;
+            return true;
+        }
         function copyObject(v, skippedKey, ctx) {
-            if (v instanceof Map) {
-                var entries = [];
-                v.forEach(function (val, key) {
-                    entries.push([copyValue(key, undefined, ctx), copyValue(val, undefined, ctx)]);
-                });
-                return entries;
-            }
-            if (v instanceof Set) {
+            if (v instanceof Map || v instanceof Set) {
                 var items = [];
-                v.forEach(function (val) { items.push(copyValue(val, undefined, ctx)); });
+                var it = (v instanceof Map) ? v.entries() : v.values();
+                var step;
+                while (!(step = it.next()).done) {
+                    if (!take(ctx)) { items.push("[Truncated]"); break; }
+                    items.push((v instanceof Map)
+                        ? [copyValue(step.value[0], undefined, ctx), copyValue(step.value[1], undefined, ctx)]
+                        : copyValue(step.value, undefined, ctx));
+                }
                 return items;
             }
             var out = Array.isArray(v) ? [] : {};
@@ -142,10 +148,16 @@ private fun sentryInit(
                 setOwn(out, "message", scrubText(read(v, "message")));
                 setOwn(out, "stack", scrubText(read(v, "stack")));
             }
-            Object.keys(v).forEach(function (k) {
+            for (var k in v) {
+                if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+                if (!take(ctx)) {
+                    if (Array.isArray(out)) out.push("[Truncated]");
+                    else setOwn(out, "[Truncated]", "[Truncated]");
+                    break;
+                }
                 var value = read(v, k);
                 setOwn(out, k, (k === skippedKey) ? value : copyValue(value, undefined, ctx));
-            });
+            }
             return out;
         }
         function isNetworkCrumb(b) { return isNetwork(b.type || "", b.category || ""); }

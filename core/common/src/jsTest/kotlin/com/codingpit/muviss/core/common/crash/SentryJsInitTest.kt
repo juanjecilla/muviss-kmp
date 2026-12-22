@@ -211,6 +211,14 @@ class SentryJsInitTest {
     fun shared_graph_of_21_levels_stays_linear() {
         assertFalse(rawTokenSurvives("""(function () { var c = {s: 'token=x'}; for (var i = 0; i < 21; i++) c = {left: c, right: c}; return c; })()"""))
     }
+
+    @Test
+    fun a_million_element_array_is_cut_at_the_node_budget() {
+        val copy = scrubbedCopyOf("""Array.from({length: 1000000}, function (_, i) { return i; })""")
+
+        assertTrue(copy.contains("[Truncated]"))
+        assertTrue(copy.length < 200_000)
+    }
 }
 
 private fun installFakeSentry(): Unit = js(
