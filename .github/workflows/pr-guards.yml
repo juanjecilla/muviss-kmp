@@ -244,9 +244,6 @@ jobs:
         run: ruby fastlane/test/release_stages_test.rb
       - name: Sunday promotion gates (ADR 0030)
         run: ruby fastlane/test/release_promote_test.rb && ruby fastlane/test/release_merge_test.rb && ruby fastlane/test/release_mergeability_test.rb
-      # The forward's approval names its base (#1621); this test was run by no job before.
-      - name: Forward approval names its base (#1621)
-        run: ruby fastlane/test/forward_approval_base_test.rb
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).
@@ -259,6 +256,9 @@ jobs:
       # merge requirement, and the App Store Connect client against a fake transport.
       - name: iOS staged train (ADR 0033)
         run: ruby fastlane/test/ios_train_test.rb && ruby fastlane/test/ios_promote_test.rb && ruby fastlane/test/app_store_connect_test.rb && ruby fastlane/test/release_stages_test.rb
+      # The forward's approval names its base (#1621); this test was run by no job before.
+      - name: Forward approval names its base (#1621)
+        run: ruby fastlane/test/forward_approval_base_test.rb
       # The guards above are keyed on their base, and this file's own shape is what
       # keeps that true on the PRs that now reach it (#522).
       - name: PR guards run on the bases they are for (#522)

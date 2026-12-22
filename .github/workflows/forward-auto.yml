@@ -117,6 +117,9 @@ jobs:
             exit 0
           fi
           number="$(jq -r .number <<<"$pr")"
+          # The base commit the verdict is about, read before the verdict (#1621): if the base moves afterwards, the
+          # approval names the commit it was judged against, and the sweep treats it as stale rather than current.
+          base_sha="$(gh api "repos/$GH_REPO/pulls/$number" --jq .base.sha)"
           verdict="$(HEAD_REF="$(jq -r .headRefName <<<"$pr")" BASE_REF="$(jq -r .baseRefName <<<"$pr")" \
             AUTHOR="$(jq -r .author.login <<<"$pr")" \
             SAME_REPO="$(jq -r 'if .isCrossRepository then "false" else "true" end' <<<"$pr")" \
@@ -167,7 +170,7 @@ jobs:
             exit 0
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
-          echo "base=$(jq -r .baseRefName <<<"$pr")" >> "$GITHUB_OUTPUT"
+          { echo "base=$(jq -r .baseRefName <<<"$pr")"; echo "base_sha=$base_sha"; } >> "$GITHUB_OUTPUT"
 
       - name: Mint an approver App token
         id: approver
@@ -192,13 +195,13 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
           BASE: ${{ steps.decide.outputs.base }}
+          BASE_SHA: ${{ steps.decide.outputs.base_sha }}
         run: |
           set -euo pipefail
           # The approval names the base commit and branch it was judged against, in the format the approval sweep reads
           # (fastlane/release_approval.rb BASE_MARKER, #1621). Without it the sweep reads this approval as stale and
-          # dismisses it before the judge runs. The base is the PR's own base.sha, as the sweep compares it.
-          base_sha="$(gh api "repos/$GH_REPO/pulls/$NUMBER" --jq .base.sha)"
-          marker="<!-- release-approval: base=$base_sha ref=$BASE -->"
+          # dismisses it before the judge runs. The base is the PR's own base.sha, read by the decide step before its verdict.
+          marker="<!-- release-approval: base=$BASE_SHA ref=$BASE -->"
           # An approval already on this commit, not dismissed, that names this base, is enough. Its id still goes to
           # review_id, so the dismissal step can withdraw it if the merge is refused. An approval without the marker is
           # not adopted: a new one is posted in its place.

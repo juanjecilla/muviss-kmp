@@ -23,9 +23,11 @@ class ForwardApprovalBaseTest < Minitest::Test
     eval(literal) # rubocop:disable Security/Eval -- a regex literal from the repository's own source
   end
 
+  def steps
+    YAML.load_file(File.join(REPO, ".github/workflows/forward-auto.yml")).dig("jobs").values.flat_map { |j| j["steps"] }
+  end
+
   def approve_step
-    workflow = YAML.load_file(File.join(REPO, ".github/workflows/forward-auto.yml"))
-    steps = workflow.dig("jobs", "forward", "steps") || workflow.dig("jobs").values.flat_map { |j| j["steps"] }
     found = steps.select { |s| s["name"] == STEP }
     assert_equal 1, found.size, "the approve step exists once"
     found.first
@@ -42,7 +44,6 @@ class ForwardApprovalBaseTest < Minitest::Test
         printf '%s\\n' "$*" >> "#{log}"
         case "$*" in
           *"-X POST"*) echo 4242 ;;
-          *"/pulls/7\\" --jq .base.sha"*|*"pulls/7 --jq .base.sha"*|*"repos/o/r/pulls/7"*"base.sha"*) echo #{BASE_SHA} ;;
           *"pulls/7/reviews"*) printf '%s' #{existing_reviews.inspect} ;;
           *) echo "unexpected gh call: $*" >&2; exit 9 ;;
         esac
@@ -52,7 +53,8 @@ class ForwardApprovalBaseTest < Minitest::Test
       File.write(out, "")
       env = {
         "PATH" => "#{bin}:#{ENV['PATH']}", "GITHUB_OUTPUT" => out, "GH_TOKEN" => "t", "GH_REPO" => "o/r",
-        "NUMBER" => "7", "TESTED_SHA" => TESTED_SHA, "APPROVER_LOGIN" => "muviss-approver[bot]", "BASE" => "develop"
+        "NUMBER" => "7", "TESTED_SHA" => TESTED_SHA, "APPROVER_LOGIN" => "muviss-approver[bot]", "BASE" => "develop",
+        "BASE_SHA" => BASE_SHA
       }
       stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", approve_step["run"], chdir: dir)
       [status, stdout + stderr, File.read(log), File.read(out)]
@@ -74,9 +76,19 @@ class ForwardApprovalBaseTest < Minitest::Test
     assert_match judge_pattern, marker, "the judge's BASE_MARKER reads this marker"
   end
 
-  def test_the_base_sha_is_the_pulls_base_sha_the_judge_compares_against
-    _status, _output, log, = run_approve
-    assert_includes log, "pulls/7 --jq .base.sha"
+  # #1621 review: the base is read before the verdict, so a base that moves afterwards makes the approval stale, not
+  # current. The approve step takes it from the decide step's output and reads nothing itself.
+  def test_the_base_sha_is_read_before_the_verdict_and_handed_to_the_approval
+    decide = steps.find { |s| s["id"] == "decide" }
+    script = decide["run"]
+    read = script.index('.base.sha')
+    verdict = script.index("forward-approve.sh decide")
+    refute_nil read, "the decide step reads the PR's base commit"
+    assert_operator read, :<, verdict, "the read comes before the verdict"
+    assert_includes script, 'echo "base_sha=$base_sha"'
+    assert_includes decide["run"], "GITHUB_OUTPUT"
+    refute_includes approve_step["run"], ".base.sha", "the approve step reads no base of its own"
+    assert_includes approve_step["env"].fetch("BASE_SHA"), "steps.decide.outputs.base_sha"
   end
 
   # A legacy approval without the marker must not be adopted: the sweep dismisses it, so the rerun would hold nothing.
@@ -90,7 +102,7 @@ class ForwardApprovalBaseTest < Minitest::Test
 
   def test_the_lookup_and_the_review_body_carry_the_same_marker
     script = approve_step["run"]
-    assert_includes script, 'marker="<!-- release-approval: base=$base_sha ref=$BASE -->"'
+    assert_includes script, 'marker="<!-- release-approval: base=$BASE_SHA ref=$BASE -->"'
     assert_includes script, 'BASE_MARKER="$marker"'
     assert_includes script, '$marker"'
   end
