@@ -4,6 +4,7 @@ package com.codingpit.muviss.feature.triage.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -14,8 +15,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
@@ -79,6 +82,43 @@ class TriageScreenTest {
             up()
         }
         waitForIdle()
+    }
+
+    // --- opening details without a pointer (#1657) ---
+
+    @Test
+    fun the_card_has_a_labelled_click_action_that_opens_the_detail() = runComposeUiTest {
+        showDeck(TriageHarness(movies = listOf(filmA, filmB)))
+
+        val click = onNodeWithTag(TRIAGE_CARD_TAG).fetchSemanticsNode().config[SemanticsActions.OnClick]
+        assertEquals("Open details", click.label)
+        onNodeWithTag(TRIAGE_CARD_TAG).performSemanticsAction(SemanticsActions.OnClick)
+
+        assertEquals(listOf(filmA.id), opened)
+    }
+
+    @Test
+    fun enter_on_the_deck_opens_the_top_card() = runComposeUiTest {
+        showDeck(TriageHarness(movies = listOf(filmA, filmB)))
+
+        onRoot().performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+
+        assertEquals(listOf(filmA.id), opened)
+    }
+
+    @Test
+    fun enter_on_a_focused_button_presses_it_instead_of_opening_the_card() = runComposeUiTest {
+        val harness = TriageHarness(movies = listOf(filmA, filmB))
+        showDeck(harness)
+        val skip = onNodeWithText("Skip")
+
+        skip.requestFocus()
+        skip.performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+
+        assertEquals(TriageVerdict.SKIP, harness.repository.decisions.value[filmA.id]?.verdict)
+        assertEquals(emptyList(), opened)
     }
 
     // --- gestures ---

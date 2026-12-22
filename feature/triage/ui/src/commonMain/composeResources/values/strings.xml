@@ -88,4 +88,8 @@
     <string name="nothing_snoozed_body">Titles you postpone during triage wait here until the day they come back.</string>
     <string name="unsnooze">Unsnooze</string>
     <string name="triage_more_actions">More options</string>
+    <!-- What a screen reader or switch says the card's action does. -->
+    <string name="open_details">Open details</string>
+    <!-- A day in the date picker, read aloud. %1$s month name, %2$d day, %3$d year. -->
+    <string name="full_date">%1$s %2$d, %3$d</string>
 </resources>

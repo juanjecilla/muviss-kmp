@@ -3,13 +3,17 @@
 package com.codingpit.muviss.feature.triage.ui
 
 import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import com.codingpit.muviss.core.common.civilDateOf
 import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
@@ -40,6 +44,11 @@ class TriageSnoozeDatePickerTest {
     private val filmA = movie("1")
     private val filmB = movie("2")
     private val today = FakeClock(NOW_EPOCH_MS).todayEpochDay()
+
+    private val monthNames = listOf(
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
 
     private fun ComposeUiTest.openDatePicker(harness: TriageHarness): TriageViewModel {
         harness.flags.snoozePeriod.value = SnoozePeriod.ASK_EACH_TIME
@@ -86,6 +95,20 @@ class TriageSnoozeDatePickerTest {
         // The lower bound is tomorrow: "snoozing" into today or the past
         // makes no sense, so today's own cell is rendered disabled.
         onNodeWithTag("$TRIAGE_DATE_PICKER_DAY_TAG:$today").assertIsNotEnabled()
+    }
+
+    @Test
+    fun a_day_says_its_full_date_and_whether_it_is_selected() = runComposeUiTest {
+        openDatePicker(TriageHarness(movies = listOf(filmA, filmB)))
+        val date = civilDateOf(today + 1)
+        val day = onNodeWithTag("$TRIAGE_DATE_PICKER_DAY_TAG:${today + 1}")
+
+        day.assertIsNotSelected()
+        day.assertContentDescriptionEquals("${monthNames[date.month - 1]} ${date.day}, ${date.year}")
+        day.performClick()
+        waitForIdle()
+
+        day.assertIsSelected()
     }
 
     @Test

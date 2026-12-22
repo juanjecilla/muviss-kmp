@@ -34,7 +34,7 @@ data class WatchProvider(
 /**
  * Where a title can be watched in one region, split by offer type. TMDB
  * sources this data from JustWatch, whose terms require attribution wherever
- * it renders (see `JUSTWATCH_ATTRIBUTION_TEXT`).
+ * it renders (see the `justwatch_attribution` string in `:feature:search:ui`).
  */
 @Serializable
 data class WatchProviders(

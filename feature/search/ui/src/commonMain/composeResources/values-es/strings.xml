@@ -221,4 +221,6 @@
     <string name="job_visual_effects_supervisor">Supervisor de efectos visuales</string>
     <string name="job_stunt_coordinator">Coordinador de especialistas</string>
     <string name="job_storyboard_artist">Storyboardista</string>
+    <!-- Required wherever JustWatch-sourced provider data renders. "JustWatch" stays as is. -->
+    <string name="justwatch_attribution">Datos de streaming proporcionados por JustWatch.</string>
 </resources>
