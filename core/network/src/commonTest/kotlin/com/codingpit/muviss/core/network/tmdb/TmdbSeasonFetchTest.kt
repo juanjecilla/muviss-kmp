@@ -38,6 +38,7 @@ class TmdbSeasonFetchTest {
         assertEquals(2, fixture.requests.size)
         assertEquals((1..15).toList(), details.seasons.map { it.number })
         assertTrue(details.seasons.all { it.episodes.size == 2 })
+        assertTrue(details.unavailableSeasons.isEmpty())
     }
 
     @Test
@@ -88,6 +89,7 @@ class TmdbSeasonFetchTest {
         val details = fixture.provider.details(MediaId.tmdbTv("1399"))
 
         assertEquals(listOf(1, 2), details.seasons.map { it.number })
+        assertEquals(setOf(0), details.unavailableSeasons)
     }
 
     @Test
@@ -108,6 +110,7 @@ class TmdbSeasonFetchTest {
 
         assertEquals(listOf(1, 3), details.seasons.map { it.number })
         assertTrue(details.seasons.all { it.episodes.isNotEmpty() })
+        assertEquals(setOf(2), details.unavailableSeasons)
     }
 
     @Test

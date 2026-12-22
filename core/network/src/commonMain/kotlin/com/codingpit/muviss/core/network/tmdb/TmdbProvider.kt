@@ -250,7 +250,10 @@ class TmdbProvider internal constructor(
             .filter { it > 0 }
             .chunked(MAX_APPENDED_SEASONS)
             .flatMap { chunk -> seasonsOf(externalId, showId, chunk) }
-        return TmdbMapper.tvToDetails(show, specials + regular)
+        val served = specials + regular
+        // Listed but not served is a 404 on that season alone (see seasonDetailOrNull).
+        val unavailable = listed.filter { it >= 0 }.toSet() - served.map { it.number }.toSet()
+        return TmdbMapper.tvToDetails(show, served).copy(unavailableSeasons = unavailable)
     }
 
     /**
@@ -280,7 +283,7 @@ class TmdbProvider internal constructor(
      * One season's detail, or null when TMDB answers 404 for that season (#1781). The show
      * itself is still fetched by the caller, so a 404 there still throws [MetadataError.NotFound];
      * a season that vanished on TMDB's side must not make a show that still exists look removed.
-     * Its episodes are not in the result, so the catalog written from it no longer holds them.
+     * Its episodes are not in the result; [MediaDetails.unavailableSeasons] names it, so the stored catalog keeps them.
      */
     private suspend fun seasonDetailOrNull(externalId: String, number: Int): TmdbSeasonDetailDto? = try {
         get("tv/$externalId/season/$number", fresh = true) { parameter("language", locale.language) }
