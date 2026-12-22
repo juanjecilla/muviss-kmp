@@ -1,10 +1,10 @@
 name: Lineup Criterion set
 
-# Once a month, asks Wikidata for the Criterion Collection again and, only when the set changed, opens or updates one
-# draft PR against develop (scripts/lineup/criterion_pr.sh, #1135). Nothing is published until someone merges it.
+# Once a month, asks Wikidata for the Criterion Collection again. When the set changed it pushes bot/criterion-set
+# (one commit on develop, scripts/lineup/criterion_pr.sh, #1135) and writes a compare link to the run summary; when
+# it matches develop again, the branch is deleted. Nothing is published until a person opens and merges a PR.
 #
-# A PR opened or pushed to with GITHUB_TOKEN starts no workflow, so it shows no checks: close and reopen it to run
-# them. The job uses no other secret, and these two permissions belong to it alone.
+# The job opens no PR, so it needs no pull-requests permission. It uses no secret beyond GITHUB_TOKEN.
 on:
   schedule:
     - cron: '41 6 3 * *'
@@ -23,13 +23,12 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
           persist-credentials: false
-      - name: Open or update the PR if the set changed
+      - name: Push the Criterion set branch if the set changed
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

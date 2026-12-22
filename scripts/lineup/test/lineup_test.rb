@@ -393,12 +393,13 @@ class LineupWorkflowsTest < Minitest::Test
     assert_equal [nil], job["steps"].map { |step| step["uses"] }
   end
 
-  def test_the_criterion_job_alone_may_write_and_only_contents_and_pull_requests
+  def test_the_criterion_job_alone_may_write_and_only_contents
     criterion = workflow("lineup-criterion.yml")
     assert_equal %w[schedule workflow_dispatch], triggers(criterion).keys
     assert_equal({}, criterion["permissions"])
-    assert_equal({ "refresh" => { "contents" => "write", "pull-requests" => "write" } }, criterion["jobs"].transform_values { |job| job["permissions"] })
+    assert_equal({ "refresh" => { "contents" => "write" } }, criterion["jobs"].transform_values { |job| job["permissions"] })
     refute_includes criterion.to_s, "secrets."
+    refute_includes criterion.to_s, "pull-requests"
   end
 
   def test_the_overlay_runs_before_the_site_is_built
@@ -469,13 +470,13 @@ class LineupCriterionTest < Minitest::Test
   end
 end
 
-# The monthly job's script, against a local remote and a `gh` that only records what it was asked.
+# The monthly job's script, against a local remote and a `gh` that must never be asked anything.
 class LineupCriterionPrTest < Minitest::Test
   SET = "website/public/lineup/sets/criterion.json"
+  BRANCH = "bot/criterion-set"
   GH = <<~SH
     #!/bin/bash
-    echo "$1 $2 ${*:3}" >> "$GH_LOG"
-    [ "$2" = list ] && cat "$GH_OPEN" 2>/dev/null
+    echo "$*" >> "$GH_LOG"
     exit 0
   SH
 
@@ -515,43 +516,60 @@ class LineupCriterionPrTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  # Runs the job on a fresh develop checkout. Returns whether it passed and what `gh` was asked to change.
-  def run_job(response, open: nil)
+  # Runs the job on a fresh develop checkout. Returns whether it passed and every call made to `gh` (there must be none).
+  def run_job(response)
     git(@repo, "checkout", "-q", "-f", "develop")
     File.write(File.join(@dir, "response.json"), response)
-    File.write(File.join(@dir, "open"), "#{open}\n") if open
     log = File.join(@dir, "gh.log")
     FileUtils.rm_f(log)
-    env = { "PATH" => "#{File.join(@dir, 'bin')}:#{ENV.fetch('PATH')}", "GH_LOG" => log, "GH_OPEN" => File.join(@dir, "open"),
-            "CRITERION" => "scripts/lineup/criterion.py --input #{File.join(@dir, 'response.json')}" }
+    summary = File.join(@dir, "summary.md")
+    FileUtils.rm_f(summary)
+    env = { "PATH" => "#{File.join(@dir, 'bin')}:#{ENV.fetch('PATH')}", "GH_LOG" => log, "GITHUB_REPOSITORY" => "example/muviss",
+            "GITHUB_STEP_SUMMARY" => summary, "CRITERION" => "scripts/lineup/criterion.py --input #{File.join(@dir, 'response.json')}" }
     _, status = Open3.capture2e(env, File.join(@repo, "scripts/lineup/criterion_pr.sh"), chdir: @repo)
-    asked = File.file?(log) ? File.readlines(log).grep(/\Apr (create|edit)/).map { |l| l.split[0, 2].join(" ") } : []
+    asked = File.file?(log) ? File.readlines(log) : []
     [status.success?, asked]
   end
 
+  def summary
+    File.read(File.join(@dir, "summary.md"))
+  end
+
+  # The set file on the bot branch, or nil when the branch does not exist.
+  def branch_items
+    out, status = Open3.capture2e("git", "-C", @remote, "show", "#{BRANCH}:#{SET}")
+    status.success? ? JSON.parse(out)["items"] : nil
+  end
+
   def branch_commits
-    out, status = Open3.capture2e("git", "-C", @remote, "rev-list", "--count", "develop..bot/criterion-set")
+    out, status = Open3.capture2e("git", "-C", @remote, "rev-list", "--count", "develop..#{BRANCH}")
     status.success? ? out.to_i : nil
   end
 
-  def test_an_unchanged_set_opens_nothing
+  def test_an_unchanged_set_pushes_nothing_and_asks_gh_nothing
     assert_equal [true, []], run_job(bindings(1..10))
     assert_nil branch_commits
   end
 
-  def test_a_changed_set_opens_one_draft_pr_and_later_changes_add_to_it
-    assert_equal [true, ["pr create"]], run_job(bindings(1..11))
-    assert_includes File.read(File.join(@dir, "gh.log")), "--draft --base develop --head bot/criterion-set"
+  def test_a_changed_set_pushes_one_commit_on_develop_and_links_the_compare
+    assert_equal [true, []], run_job(bindings(1..11))
     assert_equal 1, branch_commits
-    assert_equal [true, []], run_job(bindings(1..11), open: 7)
-    assert_equal [true, ["pr edit"]], run_job(bindings(1..12), open: 7)
-    assert_equal 2, branch_commits
+    assert_equal 11, branch_items.length
+    assert_includes summary, "https://github.com/example/muviss/compare/develop...bot/criterion-set"
   end
 
-  def test_a_branch_left_by_a_finished_pr_is_replaced
+  def test_a_later_change_replaces_the_branch_instead_of_stacking_on_it
     run_job(bindings(1..11))
-    assert_equal [true, ["pr create"]], run_job(bindings(1..12))
+    assert_equal [true, []], run_job(bindings(1..12))
     assert_equal 1, branch_commits
+    assert_equal 12, branch_items.length
+  end
+
+  def test_a_set_that_matches_develop_again_deletes_the_branch
+    run_job(bindings(1..11))
+    assert_equal [true, []], run_job(bindings(1..10))
+    assert_nil branch_commits
+    assert_includes summary, "deleted bot/criterion-set"
   end
 
   def test_an_empty_cut_off_or_much_smaller_answer_fails_before_anything_is_pushed
