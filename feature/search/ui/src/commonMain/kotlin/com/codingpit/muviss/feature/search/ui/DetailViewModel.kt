@@ -17,6 +17,7 @@ import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.LibraryTickResult
 import com.codingpit.muviss.feature.progress.api.NextEpisodes
 import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.feature.progress.api.withStoredSeasons
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.MoreLikeThisUseCase
 import com.codingpit.muviss.feature.search.domain.WatchProvidersUseCase
@@ -331,7 +332,7 @@ class DetailViewModel(
             // Without a restart, a read that failed before reporting leaves its button loading for good.
             observeMembership()
             observeProgress()
-            val answer = loadDetail(mediaId)
+            val answer = loadDetail(mediaId).map { withStoredSeasons(it) }
             if (generation != loadGeneration) return@launchReporting
             answer.fold(
                 onSuccess = { d ->
@@ -417,6 +418,12 @@ class DetailViewModel(
     private fun failedBeforeReporting(e: Throwable, reported: (DetailUiState) -> Boolean) {
         _state.update { if (reported(it)) it else it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
     }
+
+    /**
+     * [details] with a season that answered 404 filled from the stored catalog (#1781), so it stays on screen and a
+     * whole-show mark covers it. A failed read of the store must not cost the answer, so it is then shown as it came.
+     */
+    private suspend fun withStoredSeasons(details: MediaDetails): MediaDetails = runCatching { progressApi.withStoredSeasons(details) }.getOrDefault(details)
 
     /** The snapshot of a removed title plus its stored catalog (#1256), or null when it is not removed. */
     private suspend fun removedCopy(): MediaDetails? {

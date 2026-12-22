@@ -12,6 +12,7 @@ import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.feature.progress.api.withStoredSeasons
 import com.codingpit.muviss.feature.triage.api.SkippedTitle
 import com.codingpit.muviss.feature.triage.api.SnoozedTitle
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
@@ -127,6 +128,9 @@ class RecordDecisionUseCase(
         // makes undo remove it.
         val seenBefore = progressApi.observeSeenEpisodes(mediaId).first()
         val specialsCounted = countSpecials.first()
+        // A season that answered 404 is counted by the library from the stored catalog, so the ticks are planned over it
+        // too: otherwise a caught-up show stays Watching (#1781). A store read, so it is taken before the transaction.
+        val known = progressApi.withStoredSeasons(details)
         val now = clock.nowEpochMs()
         // The add, the claim and the ticks are one transaction (#1076, #1154): a crash or a failure at any point leaves
         // none of them, so there is no entry without its claim and no claim without its ticks. The presence read is inside
@@ -142,7 +146,7 @@ class RecordDecisionUseCase(
             val legacyClaim = stored.createdEntry && stored.entryAddedAtEpochMs == null
             val claimed = absentBeforeAdd || (stored.createdEntry && !legacyClaim)
 
-            collectionApi.add(details)
+            collectionApi.add(known)
             // #902: the stamp belongs to the entry the claim is about. This verdict's add made a new entry, so that entry's
             // stamp is read; otherwise a retry keeps the stamp the claim recorded, never a replacement's (undo then sees a
             // different stamp and leaves the replacement alone). A claim without its stamp is the pre-stamp shape #1058
@@ -160,7 +164,7 @@ class RecordDecisionUseCase(
             // SKIP and LATER plan nothing; WATCHING ticks the first aired episode, so the show derives Watching; a movie's
             // Caught up ticks the film; a show's Caught up ticks every aired episode, specials included only when the
             // setting counts them (#948). Both sets are aired-only, so no unaired episode is ever ticked.
-            val planned = plannedTicks(details, stored.verdict, seenBefore, clock.todayEpochDay(), specialsCounted)
+            val planned = plannedTicks(known, stored.verdict, seenBefore, clock.todayEpochDay(), specialsCounted)
             // The viewings the ticks will carry are named now, so the claim holds the ids the ticks write (EpisodePlay.idOf).
             repository.record(
                 stored.copy(
