@@ -61,7 +61,7 @@ end
 # App Store Connect as the runner reads it. `status` is the 1.0.0 version's state;
 # `phased` is its phased release's state.
 class FakeAsc
-  attr_accessor :versions, :phased, :build_listed, :beta_review, :removable
+  attr_accessor :versions, :phased, :build_listed, :beta_review, :removable, :failing, :app
   attr_reader :calls
 
   def initialize
@@ -71,11 +71,21 @@ class FakeAsc
     @beta_review = "APPROVED"
     @removable = true
     @calls = []
+    @failing = [] # the reads that fail, as the strict client does: they raise
+    @app = "app-1"
   end
 
-  def app_id(_bundle) = "app-1"
+  def read(name)
+    raise AppStoreConnect::Error, "HTTP 503" if @failing.include?(name)
+  end
+
+  def app_id(_bundle, strict: false)
+    read(:app_id)
+    @app
+  end
 
   def version(_app, version_string)
+    read(:version)
     row = @versions[version_string]
     row && { "id" => "v-#{version_string}", "state" => row }
   end
@@ -89,7 +99,11 @@ class FakeAsc
     @calls << [:set_phased_state, phased_id, state]
   end
 
-  def build_id(_app, _version, _code) = @build_listed ? "b-1" : nil
+  def build_ids(_app, _version, _code)
+    read(:build_ids)
+    @build_listed ? ["b-1"] : []
+  end
+
   def beta_review_state(_build) = @beta_review
 
   def remove_from_review(_app, version_id)
@@ -301,6 +315,75 @@ class IosPromoteTest < Minitest::Test
     assert_empty lanes.calls
   end
 
+  # A failed read is a hold, never an answer (#1594)
+
+  def test_a_failed_build_lookup_holds_as_unreadable_not_as_missing
+    asc = FakeAsc.new
+    asc.failing = [:build_ids]
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(internal_state)], asc: asc)
+    reasons = promotion.run.first.reasons.join("; ")
+    assert_includes reasons, "could not be read from App Store Connect"
+    refute_includes reasons, "is not in TestFlight"
+    assert_empty lanes.calls
+  end
+
+  def test_a_build_that_is_really_absent_still_holds_as_not_in_testflight
+    asc = FakeAsc.new
+    asc.build_listed = false
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(internal_state)], asc: asc)
+    assert_includes promotion.run.first.reasons.join, "is not in TestFlight"
+    assert_empty lanes.calls
+  end
+
+  def test_an_app_that_is_not_found_holds_as_unreadable
+    asc = FakeAsc.new
+    asc.app = nil
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(internal_state)], asc: asc)
+    assert_includes promotion.run.first.reasons.join, "could not be read from App Store Connect"
+    assert_empty lanes.calls
+  end
+
+  def with_an_older_version_in_production(state)
+    [issue_for(state), issue_for(production_state_for("1.0.0"), number: 4)]
+  end
+
+  # Read as "no older version", this submitted over a version that may be in review or pending release.
+  def test_an_older_version_whose_state_cannot_be_read_holds_the_submit
+    asc = FakeAsc.new
+    asc.failing = [:version]
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: with_an_older_version_in_production(beta_state(merged: true)), asc: asc, today: SUNDAY + 7)
+    outcome = promotion.run.find { |o| o.version == "1.1.0" }
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "1.0.0 is in the way: the previous iOS version's state could not be read"
+    assert_empty lanes.calls
+  end
+
+  def test_the_override_holds_before_its_merge_when_the_older_version_cannot_be_read
+    asc = FakeAsc.new
+    asc.failing = [:version]
+    promotion, gh, _asc, lanes, _s, _o = build(issues: with_an_older_version_in_production(beta_state), asc: asc, today: SUNDAY + 2)
+    assert_equal :held, promotion.override("1.1.0").status
+    assert_empty gh.merges
+    assert_empty lanes.calls
+  end
+
+  # A row without its state is not a missing version.
+  def test_an_older_version_with_no_state_in_the_answer_holds_the_submit
+    asc = FakeAsc.new
+    def asc.version(_app, version_string) = { "id" => "v-#{version_string}", "state" => nil }
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: with_an_older_version_in_production(beta_state(merged: true)), asc: asc, today: SUNDAY + 7)
+    outcome = promotion.run.find { |o| o.version == "1.1.0" }
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons.join, "could not be read"
+    assert_empty lanes.calls
+  end
+
+  def test_an_older_version_app_store_connect_does_not_have_is_not_in_the_way
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: with_an_older_version_in_production(beta_state(merged: true)), today: SUNDAY + 7)
+    assert_equal :done, promotion.run.find { |o| o.version == "1.1.0" }.status
+    assert_equal [[:submit, "v1.1.0-rc1"]], lanes.calls
+  end
+
   def production_state_for(version)
     state = ReleaseStages.new_state(version, "2026-10-05")
     state["ios"] = state["ios"].merge("stage" => "production", "rc_tag" => "v#{version}-rc3", "beta_done_on" => "2026-10-11",
@@ -371,6 +454,38 @@ class IosPromoteTest < Minitest::Test
     assert_empty asc.calls
     assert_includes out.string, "left as it is"
     assert_equal :not_due, outcome.status
+  end
+
+  # The version may be live: a failed read is said to be one, and the rollout is left alone.
+  def test_a_failed_version_read_leaves_the_rollout_and_says_so
+    issue, asc = ramp_issue("ACTIVE")
+    asc.failing = [:version]
+    sentry = FakeIosSentry.new
+    sentry.hold_reason = "crash"
+    promotion, gh, _asc2, _l, _s, out = build(issues: [issue], asc: asc, sentry: sentry)
+    assert_equal :not_due, promotion.ramp.first.status
+    assert_includes out.string, "could not be read; the rollout is left as it is"
+    refute_includes out.string, "no App Store version"
+    assert_empty asc.calls
+    assert_empty gh.updates
+  end
+
+  # No app means no version can be read (a bad key, say): the daily job fails where it is seen, and changes nothing.
+  def test_a_failed_app_lookup_fails_the_ramp_and_changes_nothing
+    issue, asc = ramp_issue("ACTIVE")
+    asc.failing = [:app_id]
+    promotion, gh, = build(issues: [issue], asc: asc)
+    assert_raises(AppStoreConnect::Error) { promotion.ramp }
+    assert_empty asc.calls
+    assert_empty gh.updates
+  end
+
+  def test_a_version_not_in_app_store_connect_yet_is_not_ramped
+    issue, asc = ramp_issue("ACTIVE")
+    asc.versions = {}
+    promotion, _gh, _asc2, _l, _s, out = build(issues: [issue], asc: asc)
+    assert_equal :not_due, promotion.ramp.first.status
+    assert_includes out.string, "no App Store version 1.1.0 to ramp yet"
   end
 
   def test_a_completed_phased_release_closes_the_ios_track

@@ -69,6 +69,13 @@ class IosTrainTest < Minitest::Test
     assert_equal :none, IosTrain.supersede_plan(nil)[:action]
   end
 
+  # nil is "App Store Connect has no such version"; a failed read is its own value, and holds (#1594).
+  def test_an_unreadable_previous_status_holds
+    plan = IosTrain.supersede_plan(IosTrain::UNREADABLE)
+    assert_equal :hold, plan[:action]
+    assert_includes plan[:reason], "could not be read"
+  end
+
   def test_an_unknown_status_holds_rather_than_acting
     assert_equal :hold, IosTrain.supersede_plan("SOMETHING_NEW")[:action]
   end

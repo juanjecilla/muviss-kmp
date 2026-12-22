@@ -36,6 +36,9 @@ module IosTrain
 
   BETA_APPROVED = "APPROVED".freeze
 
+  # A read that failed, where nil already means App Store Connect has no such version (#1594).
+  UNREADABLE = :unreadable
+
   module_function
 
   # The iOS step due for a state today, or nil. Beta is due on the Sunday after
@@ -65,6 +68,9 @@ module IosTrain
   def supersede_plan(previous_status)
     status = previous_status.to_s
     return { action: :none, reason: nil } if previous_status.nil?
+    if previous_status == UNREADABLE
+      return { action: :hold, reason: "the previous iOS version's state could not be read; not submitting over it" }
+    end
     return { action: :none, reason: nil } if LIVE_STATES.include?(status) || IDLE_STATES.include?(status)
     return { action: :remove_from_review, reason: nil } if IN_REVIEW_STATES.include?(status)
     return { action: :record_superseded, reason: nil } if REJECTED_STATES.include?(status)

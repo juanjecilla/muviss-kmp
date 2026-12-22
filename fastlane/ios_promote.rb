@@ -76,7 +76,13 @@ class IosPromotion
       track = ReleaseStages.ios_of(state)
       version = state["version"]
       app = app_id
-      version_row = safe("App Store version #{version}") { @asc.version(app, version) }
+      version_row = safe("App Store version #{version}", failed: IosTrain::UNREADABLE) { @asc.version(app, version) }
+      if version_row == IosTrain::UNREADABLE
+        # Like a Sentry outage: a read that failed says nothing about the rollout, so it is not changed.
+        reason = "the App Store version could not be read"
+        @out.puts "::notice::iOS #{version}: #{reason}; the rollout is left as it is"
+        next Outcome.new(version, :ramp, :not_due, [reason])
+      end
       unless version_row
         @out.puts "::notice::no App Store version #{version} to ramp yet"
         next Outcome.new(version, :ramp, :not_due, [])
@@ -217,7 +223,7 @@ class IosPromotion
   end
 
   def app_id
-    @app_id ||= @asc.app_id(BUNDLE_ID)
+    @app_id ||= @asc.app_id(BUNDLE_ID, strict: true) || raise("App Store Connect has no app for #{BUNDLE_ID}")
   end
 
   def with_track(state, track)
@@ -270,12 +276,13 @@ class IosPromotion
     !safe("merged release PR") { @github.merged_release_pr(version) }.nil?
   end
 
+  # Raises on a failed lookup, so gather reads it as unknown and never as "not in TestFlight".
   def build_listed?(version, code)
-    !safe("build lookup") { @asc.build_id(app_id, version, code) }.nil?
+    !@asc.build_ids(app_id, version, code).empty?
   end
 
   def beta_review(version, code)
-    build = @asc.build_id(app_id, version, code)
+    build = @asc.build_ids(app_id, version, code).first
     return nil unless build
 
     @asc.beta_review_state(build)
@@ -289,8 +296,11 @@ class IosPromotion
       .max_by { |v| Gem::Version.new(v) }
     return [nil, nil] unless earlier
 
-    row = safe("App Store version #{earlier}") { @asc.version(app_id, earlier) }
-    [earlier, row && row["state"]]
+    row = safe("App Store version #{earlier}", failed: IosTrain::UNREADABLE) { @asc.version(app_id, earlier) }
+    return [earlier, row] if row.nil? || row == IosTrain::UNREADABLE
+
+    # Only a missing row is "no such version"; a row without its state is unknown.
+    [earlier, row["state"] || IosTrain::UNREADABLE]
   end
 
   def ios_gate(state)
@@ -309,11 +319,12 @@ class IosPromotion
     SentryGate.unreadable_reason(e.class.to_s)
   end
 
-  def safe(what)
+  # `failed` is what a read that raised returns; pass one where nil is already an answer.
+  def safe(what, failed: nil)
     yield
   rescue StandardError => e
     @out.puts "could not read #{what}: #{e.class}"
-    nil
+    failed
   end
 
   def act(what)
@@ -350,7 +361,8 @@ class IosPromotion
     plan = IosTrain.previous_action(previous_version: facts[:previous_version], previous_status: facts[:previous_status])
     superseded = nil
     if plan && plan[:action] == :remove_from_review
-      prev_row = safe("App Store version #{plan[:version]}") { @asc.version(app_id, plan[:version]) }
+      prev_row = safe("App Store version #{plan[:version]}", failed: IosTrain::UNREADABLE) { @asc.version(app_id, plan[:version]) }
+      return ["could not read #{plan[:version]} from App Store Connect, so it was not removed from review", state] if prev_row == IosTrain::UNREADABLE
       return ["could not find #{plan[:version]} in App Store Connect to remove it from review", state] unless prev_row
 
       removed = false

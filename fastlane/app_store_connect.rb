@@ -33,15 +33,21 @@ module AppStoreConnect
   end
 
   class Client
+    # A read that answers one of these is asked again after each delay (seconds), then raises (#1592).
+    TRANSIENT = [429, 500, 502, 503, 504].freeze
+    RETRY_DELAYS = [1, 2].freeze
+
     attr_reader :requests
 
-    def initialize(key_id:, issuer_id:, key_pem:, transport: NetHttpTransport.new, clock: -> { Time.now }, token_source: nil)
+    def initialize(key_id:, issuer_id:, key_pem:, transport: NetHttpTransport.new, clock: -> { Time.now }, token_source: nil,
+                   sleeper: ->(seconds) { sleep(seconds) })
       @key_id = key_id
       @issuer_id = issuer_id
       @key_pem = key_pem
       @transport = transport
       @clock = clock
       @token_source = token_source || -> { token }
+      @sleeper = sleeper
       @requests = []
     end
 
@@ -61,7 +67,7 @@ module AppStoreConnect
       uri = URI("#{HOST}#{path}")
       uri.query = URI.encode_www_form(query) if query && !query.empty?
       @requests << { method: method, path: path, query: query, body: body }
-      code, text = @transport.call(method, uri, @token_source.call, body)
+      code, text = exchange(method, uri, body)
       return nil if code == 404 && method == :get && !strict
       raise Error, "App Store Connect answered HTTP #{code} for #{method.to_s.upcase} #{path}" unless (200..299).cover?(code)
 
@@ -76,10 +82,11 @@ module AppStoreConnect
 
     # { "id", "state" } of the iOS version with this version string, or nil.
     # `state` is appStoreState (READY_FOR_SALE, WAITING_FOR_REVIEW, ...).
+    # Read strictly: nil only for a successful empty list; every failed read raises (#1594).
     def version(app_id, version_string)
       data = request(:get, "/v1/apps/#{app_id}/appStoreVersions",
-                     query: { "filter[versionString]" => version_string, "filter[platform]" => "IOS", "limit" => 5 })
-      row = Array(data && data["data"]).first
+                     query: { "filter[versionString]" => version_string, "filter[platform]" => "IOS", "limit" => 5 }, strict: true)
+      row = data_list(data, "version list for #{version_string}").first
       row && { "id" => row["id"], "state" => row.dig("attributes", "appStoreState") }
     end
 
@@ -114,10 +121,7 @@ module AppStoreConnect
     # lookup is never read as "no build". The list is limited to 5, which is enough to know whether there is any match.
     def build_ids(app_id, version_string, build_number)
       data = request(:get, "/v1/builds", query: build_query(app_id, version_string, build_number), strict: true)
-      rows = data.is_a?(Hash) ? data["data"] : nil
-      raise Error, "App Store Connect's build list for #{build_number} has no data list" unless rows.is_a?(Array)
-
-      rows.map do |row|
+      data_list(data, "build list for #{build_number}").map do |row|
         id = row.is_a?(Hash) ? row["id"] : nil
         raise Error, "App Store Connect's build list for #{build_number} has a row without an id" unless id.is_a?(String)
 
@@ -162,6 +166,26 @@ module AppStoreConnect
     end
 
     private
+
+    # One exchange, with the transient answers of a read retried. A write is sent once: a 5xx does not say whether
+    # Apple applied it.
+    def exchange(method, uri, body)
+      delays = method == :get ? RETRY_DELAYS.dup : []
+      loop do
+        code, text = @transport.call(method, uri, @token_source.call, body)
+        return [code, text] if delays.empty? || !TRANSIENT.include?(code)
+
+        @sleeper.call(delays.shift)
+      end
+    end
+
+    # The answer's list, or an error: an answer with no list is a failed read, not an empty one.
+    def data_list(data, what)
+      rows = data.is_a?(Hash) ? data["data"] : nil
+      raise Error, "App Store Connect's #{what} has no data list" unless rows.is_a?(Array)
+
+      rows
+    end
 
     def first_id(data)
       row = Array(data && data["data"]).first
