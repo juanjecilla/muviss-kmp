@@ -63,7 +63,10 @@ copy is yours, not Muviss's.
    containing: a stack trace, the app version and build, the environment
    (`production` or `development`), and basic device info (OS version, device
    model). It does **not** include your collection, watch progress, or any TMDB
-   query content, and no user identifier or cookies are attached.
+   query content, and no user identifier or cookies are attached. It does
+   include the screen you had open just before the failure, as a breadcrumb
+   named by the screen's type only (for example `SearchRoute`): never a title,
+   an id, a list name or any other detail the screen was showing.
    Before a report leaves the device, anything that looks like a credential
    (`api_key=…`, `token=…`, `Authorization: Bearer …`) is removed from its
    messages, tags and context, not just its text. Muviss also does not send

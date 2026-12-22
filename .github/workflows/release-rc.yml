@@ -6,6 +6,11 @@ name: Release candidate
 # kept past the 90-day artifact limit. Merging the branch into main later
 # promotes the newest RC — release.yml never rebuilds.
 #
+# A hotfix/* candidate is not uploaded to internal (ADR 0030, amendment
+# 2026-12-12): internal holds higher versionCodes, and Play refuses a hotfix's
+# lower one there. Its pre-release is published all the same, and merging the
+# hotfix into main sends that AAB straight to production (release.yml).
+#
 # The train (release-train.yml) pushes these branches with the release App's
 # token, not GITHUB_TOKEN: a push made with GITHUB_TOKEN would not start this
 # workflow at all.
@@ -26,8 +31,12 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      # Reads the release issue's stage to choose the Play track (#1519).
+      issues: read
     outputs:
       tag: ${{ steps.next.outputs.tag }}
+      track: ${{ steps.track.outputs.track }}
+      ios_retired: ${{ steps.ios-retired.outputs.retired }}
     steps:
       - name: Check for the release App
         id: has-app
@@ -39,7 +48,7 @@ jobs:
       - name: Mint a release App token
         id: app
         if: steps.has-app.outputs.ok == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -119,6 +128,44 @@ jobs:
           TAG: ${{ steps.next.outputs.tag }}
         run: ruby fastlane/release_promote.rb record-rc "$TAG"
 
+      # The Play track this candidate goes to, from its version's stage (#1519):
+      # internal for a release still in internal, beta for a fix to a version
+      # already on beta, and none for a hotfix (its merge uploads it, ADR 0030).
+      # It fails the run when the stage cannot be read, rather than guess a track.
+      - name: Choose the Play track for the candidate
+        id: track
+        if: steps.notes.outputs.changed != 'true'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${BRANCH#*/}"
+          KIND=release
+          [[ "$BRANCH" == hotfix/* ]] && KIND=hotfix
+          # Assign first: inside echo's argument the substitution's exit status is lost, so a failed read still wrote
+          # an empty track and the build went on to the upload lane (CodeRabbit round 1, #1530).
+          if ! TRACK=$(ruby fastlane/release_promote.rb rc-track "$VERSION" "$KIND"); then
+            echo "::error::Could not read the Play track for $BRANCH; no build or upload" >&2
+            exit 1
+          fi
+          echo "track=$TRACK" >> "$GITHUB_OUTPUT"
+
+      # A version whose iOS track the retire command ended is not uploaded to TestFlight again: an upload now would
+      # land on a closed issue. The answer is read from the same marker, with this job's issues read (no permission is
+      # added), and the iOS job is skipped on "true". An unreadable marker answers "false" (a notice says so), so the
+      # upload goes on as before and a marker read failure cannot stall iOS. Play is not asked.
+      - name: Check whether the iOS track was retired
+        id: ios-retired
+        env:
+          BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${BRANCH#*/}"
+          RETIRED=$(ruby fastlane/release_promote.rb ios-retired "$VERSION" 2>/dev/null) || RETIRED=false
+          echo "retired=$RETIRED" >> "$GITHUB_OUTPUT"
+
   build:
     needs: tag
     if: needs.tag.outputs.tag != ''
@@ -126,8 +173,35 @@ jobs:
     with:
       ref: ${{ needs.tag.outputs.tag }}
       release_tag: ${{ needs.tag.outputs.tag }}
-      upload_internal: true
+      upload_track: ${{ needs.tag.outputs.track }}
     secrets: inherit
+
+  # Records the track the candidate reached, after its upload succeeded (#1519), so the
+  # Sunday gates read it instead of assuming internal. Only a candidate that was uploaded.
+  record-track:
+    needs: [tag, build]
+    if: needs.build.outputs.uploaded == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.tag.outputs.tag }}
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+
+      - name: Record the candidate's track on the release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          TRACK: ${{ needs.tag.outputs.track }}
+        run: ruby fastlane/release_promote.rb record-track "$TAG" "$TRACK"
 
   prerelease:
     needs: [tag, build]
@@ -151,14 +225,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
+          HOTFIX: ${{ startsWith(github.ref_name, 'hotfix/') }}
+          TRACK: ${{ needs.tag.outputs.track }}
+          # What the build actually did: empty when it skipped the upload (no store credentials), so the description
+          # never claims an upload that did not happen (CodeRabbit round 2, #1530).
+          UPLOADED: ${{ needs.build.outputs.uploaded }}
         run: |
           VERSION="${TAG#v}"; VERSION="${VERSION%-rc*}"
           {
-            echo "Release candidate for Muviss v$VERSION — on Google Play's internal track."
-            echo
-            echo "The \`.aab\` is the exact bundle uploaded to Play. Merging the release"
-            echo "branch into \`main\` promotes the newest candidate to production; it is"
-            echo "not rebuilt (ADR 0025)."
+            if [ "$HOTFIX" = true ]; then
+              echo "Release candidate for Muviss v$VERSION — a hotfix, not on Play's internal track."
+              echo
+              echo "The \`.aab\` is the exact bundle. Merging the hotfix branch into \`main\`"
+              echo "sends it straight to Google Play's production track, at the fraction a"
+              echo "staged release has, or 100% when none is staged; it is not rebuilt"
+              echo "(ADR 0025, ADR 0030)."
+            elif [ "$UPLOADED" = true ] && { [ "$TRACK" = internal ] || [ "$TRACK" = beta ]; }; then
+              echo "Release candidate for Muviss v$VERSION — uploaded to Google Play's $TRACK track."
+              echo
+              echo "The \`.aab\` is the exact bundle uploaded to Play. Merging the release"
+              echo "branch into \`main\` promotes the newest candidate to production; it is"
+              echo "not rebuilt (ADR 0025)."
+            elif [ "$TRACK" = internal ] || [ "$TRACK" = beta ]; then
+              # The build fails when an upload fails, so a track that was chosen but not uploaded means the run had no
+              # store credentials and skipped the upload on purpose.
+              echo "Release candidate for Muviss v$VERSION — not uploaded to Google Play: no store credentials in this run."
+              echo
+              echo "The \`.aab\` is the exact bundle built from this tag. It is not on a track yet; it is"
+              echo "not rebuilt (ADR 0025)."
+            else
+              echo "Release candidate for Muviss v$VERSION — not uploaded to Google Play by this run."
+              echo
+              echo "The \`.aab\` is the exact bundle built from this tag. This run did not upload"
+              echo "it to Play, so it is not on a track; it is not rebuilt (ADR 0025)."
+            fi
             echo
             for f in "fastlane/release-notes/v$VERSION"/*.txt; do
               [ -f "$f" ] || continue
@@ -182,7 +282,7 @@ jobs:
   # notice rather than failing the RC.
   ios:
     needs: tag
-    if: needs.tag.outputs.tag != ''
+    if: needs.tag.outputs.tag != '' && needs.tag.outputs.ios_retired != 'true'
     runs-on: macos-15
     timeout-minutes: 75
     outputs:
@@ -244,7 +344,7 @@ jobs:
 
       - name: Set up Gradle
         if: steps.ready.outputs.ok == 'true'
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # The Xcode build runs embedAndSignAppleFrameworkForXcode, a Kotlin/Native
       # link that is the expensive part; the cache is ci.yml's, keyed the same way.
@@ -261,7 +361,7 @@ jobs:
 
       - name: Set up Ruby
         if: steps.ready.outputs.ok == 'true'
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
@@ -344,7 +444,7 @@ jobs:
           ref: ${{ needs.tag.outputs.tag }}
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
 
       - name: Record the TestFlight upload on the release issue
         continue-on-error: true
