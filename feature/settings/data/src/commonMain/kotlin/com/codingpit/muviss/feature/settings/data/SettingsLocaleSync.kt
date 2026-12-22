@@ -5,6 +5,7 @@ import com.codingpit.muviss.core.common.locale.SystemLocale
 import com.codingpit.muviss.core.network.MutableMetadataLocale
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.feature.settings.domain.SupportedLocales
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.launchIn
@@ -31,12 +32,20 @@ class SettingsLocaleSync(
     systemLocale: SystemLocale,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
+    private val applied = CompletableDeferred<Unit>()
+
+    /**
+     * Returns once the stored language and region have reached [MutableMetadataLocale]. A screen does not need
+     * this; a run that asks TMDB as soon as the graph exists does, or it asks in the default language (ADR 0042).
+     */
+    suspend fun awaitApplied() = applied.await()
 
     init {
         settingsRepository.observeSettings()
             .onEach { settings ->
                 mutableLocale.language = SupportedLocales.resolveLanguage(settings.language, systemLocale.languageTag)
                 mutableLocale.region = settings.region
+                applied.complete(Unit)
             }
             .launchIn(scope)
     }

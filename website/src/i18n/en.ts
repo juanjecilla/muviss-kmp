@@ -68,7 +68,7 @@ export const en = {
       { icon: "check", title: "Episode tracking", body: "Per-episode ticks that clearly confirm themselves, season progress, and bulk marks that only tick what has actually aired. Ticking a title you haven't added yet adds it to your library. Specials get their own header, and count toward a show's progress only if you choose that in Settings. Motion is yours to turn off." },
       { icon: "repeat", title: "Rewatch history", body: "Watched it three times? Muviss remembers every viewing and when it happened." },
       { icon: "star", title: "Ratings & notes", body: "Rate titles and keep a private note on each one." },
-      { icon: "bell", title: "New-episode alerts", body: "Get notified when a new episode of a show you follow is out — only if you turn it on. Off until you do.", platforms: "Android · iOS" },
+      { icon: "bell", title: "New-episode alerts", body: "Get notified when a new episode of a show you follow is out — only if you turn it on. Off until you do. On a computer, a scheduled check covers the times Muviss is closed.", platforms: "Android · iOS · Desktop" },
       { icon: "widget", title: "Home-screen widgets", body: "Your next episode on the home screen, with a one-tap tick that says which episode it marked, and undo. With nothing in progress, tap it to open What's next? and pick something.", platforms: "Android · iOS" },
       { icon: "import", title: "Import", body: "Bring your history from Trakt, TV Time or a CSV file." },
       { icon: "export", title: "Back up & restore", body: "Your data is yours: back everything up to a file, restore it on any device, or delete it all." },
