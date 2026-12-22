@@ -29,7 +29,7 @@ class AndroidExportedFilesTest {
 
         val file = AndroidExportedFiles(cache.root).write(export(json), "backup.json")!!
 
-        assertEquals(exports, file.parentFile)
+        assertEquals(exports, file.parentFile.parentFile)
         assertEquals(json, file.readText())
     }
 
@@ -39,7 +39,20 @@ class AndroidExportedFilesTest {
         files.write(export("one"), "monday.json")
         files.write(export("two"), "tuesday.json")
 
-        assertEquals(listOf("tuesday.json"), exports.list()?.toList())
+        val subdirectories = exports.listFiles().orEmpty()
+        assertEquals(1, subdirectories.size)
+        assertEquals(listOf("tuesday.json"), subdirectories.single().list()?.toList())
+    }
+
+    @Test
+    fun `an export under the same file name gets a new path, so an earlier grant no longer resolves`() = runTest {
+        val files = AndroidExportedFiles(cache.root)
+        val first = files.write(export("for recipient A"), "backup.json")!!
+        val second = files.write(export("for recipient B"), "backup.json")!!
+
+        assertTrue(first.absolutePath != second.absolutePath)
+        assertTrue(!first.exists())
+        assertEquals("for recipient B", second.readText())
     }
 
     @Test

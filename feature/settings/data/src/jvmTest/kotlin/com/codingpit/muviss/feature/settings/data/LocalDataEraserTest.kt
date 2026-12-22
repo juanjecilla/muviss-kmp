@@ -280,6 +280,24 @@ class LocalDataEraserTest {
         assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull())
     }
 
+    @Test
+    fun `the last export is cleared inside the erase fence, so an export after it cannot lose its file`() = runTest {
+        val database = inMemoryDatabase()
+        val fence = DataEraseFence()
+        val countBeforeErase = fence.request()
+        var countSeenByClear = -1L
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                countSeenByClear = fence.request()
+            }
+        }
+
+        eraser(database, NoOpSyncBackend(), erasures = fence, exportedFiles = exports).deleteAllData()
+
+        // Inside the fence the count has not moved yet; after it, it would read countBeforeErase + 1.
+        assertEquals(countBeforeErase, countSeenByClear)
+    }
+
     private fun eraser(
         database: MuvissDatabase,
         backend: SyncBackend,

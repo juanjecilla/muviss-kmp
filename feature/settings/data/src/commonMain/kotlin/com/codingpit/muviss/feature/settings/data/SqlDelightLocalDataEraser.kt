@@ -69,15 +69,16 @@ class SqlDelightLocalDataEraser(
         // store and its key material, which on iOS is a Keychain item that outlives an uninstall.
         // Both sit inside the fence with the rows: a key save or a fetch requested before this
         // erase is then dropped by it, and cannot store its answer after the store is wiped (#1056).
+        // The last export is a full copy of the library (#1547), so its removal sits inside the fence
+        // too: an export requested after the erase count moves must not lose its file to this cleanup.
+        // A file that cannot be deleted is reported, and does not stop the steps after it.
         erasures.erase {
             eraseRows()
             ownTmdbKey.clear()
             secrets.clearAll()
+            runCatching { exportedFiles.clear() }.reportFailure()
         }
         widgetRefresher.refresh()
-        // The last export is a full copy of the library (#1547). A file that cannot be deleted is
-        // reported, and does not stop the steps after it: the rows are already gone.
-        runCatching { exportedFiles.clear() }.reportFailure()
         // The settings row is gone, so Device Backup is back to its default, off (ADR 0034). The OS
         // exclusion follows it: an iOS directory left un-excluded would back a deleted library up. Last,
         // because it can throw; the data is already gone by then, and the next open applies it again.
