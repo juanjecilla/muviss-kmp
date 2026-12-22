@@ -12,6 +12,8 @@ import com.codingpit.muviss.feature.search.ui.ImageViewerViewModel
 import com.codingpit.muviss.feature.search.ui.NotificationNudgeViewModel
 import com.codingpit.muviss.feature.search.ui.PersonViewModel
 import com.codingpit.muviss.feature.search.ui.SearchViewModel
+import com.codingpit.muviss.feature.search.ui.ShelfViewModel
+import com.codingpit.muviss.feature.search.ui.ShelvesViewModel
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
@@ -25,6 +27,8 @@ val searchUiModule: Module = module {
     // The motion switch is a flow, which the constructor-reflecting DSL cannot supply on its own.
     viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get<FeatureFlags>().animationsEnabled, get<TasteProfileApi>().observe()) }
     viewModelOf(::DiscoverIntroViewModel)
+    viewModelOf(::ShelvesViewModel)
+    viewModel { (shelfId: String) -> ShelfViewModel(shelfId, get(), get()) }
     viewModel { (id: MediaId) -> DetailViewModel(id, get(), DetailPeers(get(), get(), get(), get()), get(), get(), get(), get(), get<FeatureFlags>().tickAnimationsActive, get<FeatureFlags>().countSpecialsTowardProgress) }
     viewModel { (id: MediaId) -> AddToListViewModel(id, get()) }
     viewModel { (id: MediaId) -> NotificationNudgeViewModel(id, get(), get()) }

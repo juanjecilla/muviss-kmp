@@ -15,6 +15,8 @@ data class ShelfKey(val shelfId: String, val source: String)
  * The Lineup's shelves and their titles (EPIC 54), with Discover's own cache policy ([DiscoverFeed]): each page is
  * stored raw for [DiscoverFeed.TTL_MS], and Muted Genres are applied at read, so a mute change needs no request and
  * an old copy still shows offline. A builtin shelf has no titles here: Discover already loads those sections.
+ *
+ * One instance for the app: it remembers the shelves on screen, which a shelf's own page is opened from.
  */
 class DiscoverShelves(
     private val lineups: LineupRepository,
@@ -23,19 +25,28 @@ class DiscoverShelves(
     private val clock: AppClock,
     private val erasures: DataEraseFence = DataEraseFence(),
 ) {
+    /** The shelves [onShow] last answered with. */
+    private var shown: List<Shelf> = emptyList()
+
     /** The language the shelves are named and filled in now. */
     fun language(): String = cache.language()
+
+    /** The region that decides which shelves show, and what charts and streaming services answer. */
+    fun region(): String = lineups.region()
 
     /** The shelves on show today, in the person's region, in the Lineup's order. */
     suspend fun onShow(): List<Shelf> {
         val lineup = lineups.lineup()
         val today = clock.localTodayEpochDay()
         val region = lineups.region()
-        return lineup.shelves.filter { it.isOnShow(today, region) }
+        return lineup.shelves.filter { it.isOnShow(today, region) }.also { shown = it }
     }
 
-    /** The shelf [id] whatever its dates, so a grid opened on its last day still loads after midnight. */
-    suspend fun shelf(id: String): Shelf? = lineups.lineup().shelves.firstOrNull { it.id == id }
+    /**
+     * The shelf [id] as Discover shows it, even when a Lineup stored since has changed or dropped it: the row and its
+     * page must agree. After a restart nothing has been shown yet, so it is read from the Lineup, whatever its dates.
+     */
+    suspend fun shelf(id: String): Shelf? = shown.firstOrNull { it.id == id } ?: lineups.lineup().shelves.firstOrNull { it.id == id }
 
     /** Fetches a newer Lineup if one is due. It shows the next time [onShow] is read, never under the person's finger. */
     suspend fun refreshLineup() = lineups.refreshIfStale()
