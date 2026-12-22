@@ -263,6 +263,25 @@ SET favorite = :favorite,
     isDirty = 0
 WHERE mediaId = :mediaId;
 
+-- A device joining an account (#1677, ADR 0009): the row both sides end up with
+-- when one of them set a value the other never did. It is the later of the two
+-- rows completed from the other, not an edit, so it carries that row's own
+-- stamp and never a new one: another device's real edit must still beat it. Dirty,
+-- because the account does not hold this combination yet; the server takes a
+-- write with a stamp equal to the one it holds.
+applyJoinedUserFields:
+UPDATE collectionEntry
+SET favorite = :favorite,
+    rating = :rating,
+    note = :note,
+    revisitWillingness = :revisitWillingness,
+    coWatchPinned = :coWatchPinned,
+    deleted = :deleted,
+    addedAtEpochMs = :addedAtEpochMs,
+    updatedAtEpochMs = :updatedAtEpochMs,
+    isDirty = 1
+WHERE mediaId = :mediaId;
+
 -- Run after a pull has applied ticks (EPIC 39). A tick pulled from another
 -- device can leave more episodes seen than this device's snapshot says have
 -- aired, and `WatchProgress`'s `require(seen <= aired)` throws when the Library

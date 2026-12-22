@@ -498,6 +498,18 @@ library" and is a synced write. Before EPIC 39 both were one call that stamped
 `now` and dirtied the row, so a device that merely looked at the Library beat
 other devices' real edits.
 
+### Joining an account (#1677, ADR 0009)
+
+The one exception to "push, then pull". The first cycle after an account becomes
+the library's owner, by a first sign-in or by `MergeLocalDataIntoAccount`, reads
+the account's `collection_entry` rows before it pushes. For a title both sides
+hold, a rating, note, favorite, revisit answer or co-watch pin that only one side
+set is kept; if both set it, the later row wins. The merged row keeps the later
+row's stamp, because it is not an edit. The join stays pending (the reserved
+`syncCursor` row `_joinPending`) until that merge commits, and nothing is pushed
+before then. A device with no titles skips the read. After joining, clears win
+as usual, and `resyncEverything()` is not a join.
+
 ### Known limitations
 
 - **Commit order of sequence values.** A row from a slow transaction can become

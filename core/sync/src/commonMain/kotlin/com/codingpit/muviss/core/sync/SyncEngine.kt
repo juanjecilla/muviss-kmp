@@ -86,6 +86,11 @@ enum class AccountChangeResolution {
  * any other field and a stale delete/undelete can never resurrect a newer
  * local write, or vice versa.
  *
+ * **Except on joining.** The first cycle after an account becomes the
+ * library's owner reads the account's titles before it pushes, so that a value
+ * nobody set on one side does not erase one set on the other: see
+ * [AccountJoinMerge] (#1677).
+ *
  * **Whose data this is.** `syncState.ownerAccountId` records the account the
  * local library belongs to. The first sync from a database with no owner
  * adopts the signed-in account and puts every local row on the change-log —
@@ -93,7 +98,7 @@ enum class AccountChangeResolution {
  * account than the recorded one stops the cycle with
  * [SyncOutcome.AccountChanged] until [resolveAccountChange] says what to do.
  *
- * Conflict granularity is the whole row, not per-field — simple and
+ * Conflict granularity is the whole row, not per-field (joining excepted) — simple and
  * predictable, matching CONTEXT.md's "episode ticks are idempotent
  * booleans" note (no merge needed there beyond LWW) and accepted as a
  * known, documented limitation for the richer rows (ADR 0009).
@@ -117,6 +122,7 @@ class SyncEngine(
 
     private val changeLog = LocalChangeLog(database)
     private val applier = RemoteApplier(database, clock)
+    private val joinMerge = AccountJoinMerge(database)
 
     /**
      * One cycle at a time. Two callers can otherwise overlap — `MuvissApp`'s
@@ -350,6 +356,7 @@ class SyncEngine(
             owner == null -> adoptAccount(userId)
             owner != userId -> return SyncOutcome.AccountChanged(previousAccountId = owner, currentAccountId = userId)
         }
+        if (changeLog.isJoinPending()) finishJoining(userId)?.let { return it }
         beforePush()
         database.appSettingsQueries.ensureRow()
 
@@ -583,13 +590,42 @@ class SyncEngine(
 
     private suspend fun currentOwner(): String? = database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId
 
-    /** Makes [userId] the owner of whatever is on this device, and puts all of it on the change-log for the full reconcile that follows. */
+    /**
+     * Makes [userId] the owner of whatever is on this device, and puts all of it on the change-log for the full reconcile
+     * that follows. The join is left pending: [finishJoining] has to run before any of it is sent.
+     */
     private suspend fun adoptAccount(userId: String) {
         database.transaction {
             changeLog.markAllDirty()
             changeLog.resetCursors()
+            changeLog.recordJoinPending()
             database.syncStateQueries.setOwner(userId)
         }
+    }
+
+    /**
+     * The one time the account is read before this device sends anything (#1677, ADR 0009): a title added here with
+     * nothing said about it is the later row, and pushing it as it is would erase the rating and note the account
+     * holds. Returns null once the two sides are merged, or why the cycle has to stop with the join still pending.
+     */
+    private suspend fun finishJoining(userId: String): SyncOutcome? {
+        // A device with no titles has nothing to fill or to fill from; the pull brings the library.
+        if (!joinMerge.hasLocalRows()) {
+            changeLog.recordJoined()
+            return null
+        }
+        val accountRows = mutableListOf<CollectionEntryChange>()
+        backend.pullTable(SyncTable.COLLECTION_ENTRY, accountId = userId) { accountRows += it.changes.collectionEntries }.getOrThrow()
+        // Asked again after the read. Without a grant it is `200 []`, which looks exactly like an account with
+        // nothing in it, and taking it for one would erase what this step is here to keep.
+        sessionMovedFrom(userId)?.let { return it }
+        if (!credentialsGrantSync(userId)) return SyncOutcome.NotEntitled
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
+        database.transaction {
+            joinMerge.merge(accountRows)
+            changeLog.recordJoined()
+        }
+        return null
     }
 
     private suspend fun discardLocalData(userId: String) {

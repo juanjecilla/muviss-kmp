@@ -42,3 +42,11 @@ selectByName:
 SELECT *
 FROM syncCursor
 WHERE tableName = ?;
+
+-- `_joinPending` is another row that is not a cursor (#1677): there from the
+-- moment an account is made this library's owner until the account's own titles
+-- have been read and merged (ADR 0009). `deleteAll` clears it too, so it is
+-- written after a reset, never before one.
+deleteByName:
+DELETE FROM syncCursor
+WHERE tableName = ?;

@@ -13,6 +13,7 @@ import com.codingpit.muviss.core.database.TriageDecision as TriageDecisionRow
 import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
 
 private const val FULL_PULL_KEY = "_lastFullPullAt"
+private const val JOIN_PENDING_KEY = "_joinPending"
 
 /**
  * The local half of the change-log: reading what is dirty, marking it sent,
@@ -124,6 +125,18 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
 
     suspend fun recordFullPull(atEpochMs: Long) {
         database.syncCursorQueries.upsert(FULL_PULL_KEY, atEpochMs)
+    }
+
+    /** Whether this library was given to its account without the two having been merged yet, see [AccountJoinMerge]. On disk, so a join that failed part-way is still one next time. */
+    suspend fun isJoinPending(): Boolean = database.syncCursorQueries.selectByName(JOIN_PENDING_KEY).awaitAsOneOrNull() != null
+
+    /** After [resetCursors], which would clear it. */
+    suspend fun recordJoinPending() {
+        database.syncCursorQueries.upsert(JOIN_PENDING_KEY, 1L)
+    }
+
+    suspend fun recordJoined() {
+        database.syncCursorQueries.deleteByName(JOIN_PENDING_KEY)
     }
 
     // --- bulk operations ------------------------------------------------------
