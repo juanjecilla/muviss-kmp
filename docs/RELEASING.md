@@ -225,7 +225,7 @@ been exercised against a real Sentry project yet — see "Sentry test crash" bel
 messages, exceptions and breadcrumbs in `beforeSend`/`beforeBreadcrumb`.
 
 **Version pairing.** `sentryKmp` and `sentryCocoa` move together (see the catalog);
-last checked 2026-09-20: 0.27.0 is the latest KMP release and pins Cocoa 8.58.2.
+last checked 2026-12-22: `sentryKmp` 0.30.0 pins Cocoa 9.35.0.
 
 ### The Ops Bridge: Sentry and Play reviews to GitHub issues (#300, EPIC 48)
 
