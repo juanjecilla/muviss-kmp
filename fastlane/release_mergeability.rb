@@ -147,13 +147,14 @@ module ReleaseMergeability
       @git.parents_of(sha) == @git.parents_of(commit) && @git.tree_of(sha) == @git.tree_of(commit)
     end
 
-    # Whether a sync branch's commit is the nightly's merge of its own two parents, and its first parent is the
-    # release head or one of its earlier heads. A merge whose first parent is a commit made on top of the release
-    # is a person's edit, and replacing it would drop that edit (review on #1577).
+    # Whether a sync branch's commit is the nightly's merge of its own two parents: the first is the release head or
+    # one of its earlier heads, the second is main or an earlier main. A merge whose parent is a commit made on top
+    # of either is a person's edit, and replacing it would drop that edit. verify_sync recomputes the merge from the
+    # parents it is given, so it cannot tell a foreign parent from a real one (review on #1577).
     def own_sync?(sha, release_head)
       parents = @git.parents_of(sha)
       return false unless parents.size == 2
-      return false unless @git.ancestor?(parents[0], release_head)
+      return false unless @git.ancestor?(parents[0], release_head) && @git.ancestor?(parents[1], @main)
 
       @git.verify_sync(sha, release: parents[0], main: parents[1]).nil?
     end

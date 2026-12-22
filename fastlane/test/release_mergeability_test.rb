@@ -286,6 +286,23 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_match(/not the nightly's own merge/, @issues.open_blocker("1.3.0")["body"])
   end
 
+  # Round 3 of #1577: a recomputable merge whose second parent is main plus a commit of its own is not replaced.
+  def test_a_second_parent_that_is_not_on_main_is_not_replaced
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release_head = git("rev-parse", "origin/release/1.3.0")
+    git("switch", "-q", "--detach", "origin/main")
+    write("fixed.txt", "a fix only on this merge\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "a fix on a copy of main")
+    fixed_main = git("rev-parse", "HEAD")
+    merged = LocalRepo.new(dir: @dir).sync_merge(release_head, fixed_main, message: "foreign sync")[:commit]
+    git("push", "-q", "origin", "#{merged}:refs/heads/sync/main-into-release-1.3.0")
+    git("switch", "-q", "develop")
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    assert_equal merged, git_remote_sha("sync/main-into-release-1.3.0")
+  end
+
   # Round 1 of #1577: an absent branch is pushed with a lease that requires it to stay absent.
   def test_a_sync_push_to_an_absent_branch_refuses_a_branch_another_writer_made
     git("push", "-q", "origin", "#{@base}:refs/heads/sync/main-into-release-1.3.0")
