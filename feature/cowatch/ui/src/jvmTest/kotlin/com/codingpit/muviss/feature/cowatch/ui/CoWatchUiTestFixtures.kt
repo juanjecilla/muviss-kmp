@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.cowatch.ui
 
 import com.codingpit.muviss.feature.cowatch.api.CoWatchApi
+import com.codingpit.muviss.feature.cowatch.api.CoWatchAvailability
 import com.codingpit.muviss.feature.cowatch.api.CompanionState
 import com.codingpit.muviss.feature.cowatch.api.LinkedCompanion
 import com.codingpit.muviss.feature.cowatch.api.PoolSettings
@@ -52,6 +53,7 @@ internal class FakeCoWatchApi(
 
     val companions = MutableStateFlow(companions)
     val settings = MutableStateFlow(settings)
+    val availability = MutableStateFlow(CoWatchAvailability.AVAILABLE)
 
     /** Keyed by companion user id. A companion with no entry has never published. */
     val shortlists = MutableStateFlow<Map<String, Shortlist>>(emptyMap())
@@ -66,6 +68,8 @@ internal class FakeCoWatchApi(
     val poolSourcesSet = mutableListOf<PoolSource>()
     val includeSeenSet = mutableListOf<Boolean>()
     var refreshPublishedPoolCalls = 0
+
+    override fun observeAvailability(): Flow<CoWatchAvailability> = availability
 
     override fun observeCompanions(): Flow<List<LinkedCompanion>> = companions
 

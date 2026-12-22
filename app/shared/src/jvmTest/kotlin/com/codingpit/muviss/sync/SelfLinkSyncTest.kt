@@ -59,31 +59,32 @@ class SelfLinkSyncTest {
         coWatch.acceptInvite("$BOB.$NONCE").getOrThrow()
 
         app.signInAs(BOB)
-        coWatch.acceptInvite("$CAROL.$NONCE").getOrThrow()
         assertIs<SyncOutcome.AccountChanged>(app.engine.syncNow())
-        assertEquals(setOf(BOB, CAROL), coWatch.observeCompanions().first().map { it.userId }.toSet(), "nothing is dropped before the person chooses")
+        assertEquals(listOf(BOB), app.linkedTo(), "nothing is dropped before the person chooses")
         assertIs<SyncOutcome.Success>(app.engine.resolveAccountChange(AccountChangeResolution.MergeLocalDataIntoAccount))
+        coWatch.acceptInvite("$CAROL.$NONCE").getOrThrow()
         assertIs<SyncOutcome.Success>(app.engine.syncNow())
 
         assertOnlyCarol(app, author = BOB)
     }
 
     @Test
-    fun a_link_accepted_from_another_account_back_to_the_owner_does_not_stop_co_watch() = runTest {
+    fun a_stored_link_to_the_owner_does_not_stop_co_watch() = runTest {
         val app = newApp(UnconfinedTestDispatcher(testScheduler))
         server.signUp(CAROL)
         val coWatch = app.koin.get<CoWatchApi>()
         app.signInAs(ALICE)
         assertIs<SyncOutcome.Success>(app.engine.syncNow())
 
-        app.signInAs(BOB)
-        coWatch.acceptInvite("$ALICE.$NONCE").getOrThrow()
-        app.signInAs(ALICE)
+        // Written directly: accepting your own invite is refused.
+        app.database.companionLinkQueries.upsert(ALICE, null, NONCE, "ACCEPTED", null, now, now, true, false)
         coWatch.acceptInvite("$CAROL.$NONCE").getOrThrow()
         assertIs<SyncOutcome.Success>(app.engine.syncNow())
 
         assertOnlyCarol(app, author = ALICE)
     }
+
+    private fun SyncApp.linkedTo() = database.companionLinkQueries.selectAll().executeAsList().map { it.companionUserId }
 
     private suspend fun assertOnlyCarol(app: SyncApp, author: String) {
         assertEquals(listOf(CAROL), server.rows("cowatch_link", author).map { it.getValue("recipient_id").jsonPrimitive.content })

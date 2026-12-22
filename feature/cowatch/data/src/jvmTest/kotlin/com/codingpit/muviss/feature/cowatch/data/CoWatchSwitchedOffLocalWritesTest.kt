@@ -102,9 +102,9 @@ class CoWatchSwitchedOffLocalWritesTest {
         val off = switch(false)
 
         // Accept and then publish a pool, the way a person does before the switch went off.
-        repo.acceptInvite(friend).getOrThrow()
+        repo.acceptInvite("me", friend).getOrThrow()
         database.companionLinkQueries.setRemoteState(remoteState = "ACCEPTED", companionUserId = "friend")
-        repo.publishPool(listOf(pool("tmdb:movie:603")))
+        repo.publishPool("me", listOf(pool("tmdb:movie:603")))
         assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size)
         assertEquals(1, database.companionPoolQueries.selectDirtyOut().awaitAsList().size)
 
@@ -124,7 +124,7 @@ class CoWatchSwitchedOffLocalWritesTest {
 
         assertEquals(0L, syncer.pendingChanges.first())
 
-        repo.acceptInvite(friend).getOrThrow()
+        repo.acceptInvite("me", friend).getOrThrow()
         assertEquals(1L, syncer.pendingChanges.first(), "an invite accepted here is a change waiting to be sent")
 
         syncer.syncNow().getOrThrow()
@@ -135,9 +135,9 @@ class CoWatchSwitchedOffLocalWritesTest {
     fun unlink_while_switched_off_tombstones_locally_and_is_sent_when_the_switch_returns() = runTest {
         val repo = repository()
         val transport = RecordingCompanionBackend()
-        repo.acceptInvite(friend).getOrThrow()
+        repo.acceptInvite("me", friend).getOrThrow()
         database.companionLinkQueries.setRemoteState(remoteState = "ACCEPTED", companionUserId = "friend")
-        repo.publishPool(listOf(pool("tmdb:movie:603")))
+        repo.publishPool("me", listOf(pool("tmdb:movie:603")))
 
         // Unlink with the switch off: the local tombstone is written, and the cache for them is dropped at once.
         repo.unlink("friend")

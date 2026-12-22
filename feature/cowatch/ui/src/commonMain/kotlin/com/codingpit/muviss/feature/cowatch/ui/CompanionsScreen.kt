@@ -110,81 +110,83 @@ fun CompanionsScreen(
             )
         },
     ) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().testTag(COMPANIONS_LIST_TAG)
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(start = MuvissSpacing.l, top = MuvissSpacing.l, end = MuvissSpacing.l, bottom = snackbarClearance.bottomPadding),
-            verticalArrangement = Arrangement.spacedBy(MuvissSpacing.l),
-        ) {
-            Text(stringResource(Res.string.companions_intro), style = MaterialTheme.typography.bodyMedium)
-
-            state.error?.let { message ->
-                Text(message.resolve(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = viewModel::dismissError) { Text(stringResource(Res.string.action_dismiss)) }
-            }
-
-            InviteCard(
-                code = state.myInviteCode,
-                canShare = textSharer.canShare,
-                onCreate = viewModel::createInvite,
-                onCopy = { code ->
-                    textSharer.copy(code)
-                    if (!textSharer.confirmsCopy) scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
-                },
-                onShare = textSharer::share,
-                onDismiss = viewModel::dismissInvite,
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
-                Text(stringResource(Res.string.redeem_title), style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(
-                    value = pasted,
-                    onValueChange = { pasted = it },
-                    label = { Text(stringResource(Res.string.redeem_field)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag(PASTE_CODE_FIELD_TAG),
-                )
-                TextButton(
-                    enabled = pasted.isNotBlank(),
-                    onClick = {
-                        viewModel.acceptInvite(pasted)
-                        pasted = ""
-                    },
-                ) { Text(stringResource(Res.string.redeem_action)) }
-            }
-
-            state.companions.forEach { companion ->
-                CompanionCard(
-                    companion = companion,
-                    onOpenShortlist = { onOpenShortlist(companion.userId) },
-                    onConfirm = { viewModel.confirm(companion.userId) },
-                    onRename = { viewModel.rename(companion.userId, it) },
-                    onUnlink = { viewModel.unlink(companion.userId) },
-                )
-            }
-
-            // The label takes what the switch leaves, with a gap: a fixed
-            // fraction let a long (or translated) subtitle run under it.
-            // The row is the switch, so a screen reader names it (EPIC 31b, #164).
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().toggleable(
-                    value = state.settings.includeSeenByDefault,
-                    role = Role.Switch,
-                    onValueChange = viewModel::setIncludeSeenByDefault,
-                ),
+        WhenCoWatchAvailable(state.availability, Modifier.padding(padding)) {
+            Column(
+                modifier = Modifier.fillMaxSize().testTag(COMPANIONS_LIST_TAG)
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = MuvissSpacing.l, top = MuvissSpacing.l, end = MuvissSpacing.l, bottom = snackbarClearance.bottomPadding),
+                verticalArrangement = Arrangement.spacedBy(MuvissSpacing.l),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(Res.string.include_seen_title), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        stringResource(Res.string.include_seen_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(stringResource(Res.string.companions_intro), style = MaterialTheme.typography.bodyMedium)
+
+                state.error?.let { message ->
+                    Text(message.resolve(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = viewModel::dismissError) { Text(stringResource(Res.string.action_dismiss)) }
+                }
+
+                InviteCard(
+                    code = state.myInviteCode,
+                    canShare = textSharer.canShare,
+                    onCreate = viewModel::createInvite,
+                    onCopy = { code ->
+                        textSharer.copy(code)
+                        if (!textSharer.confirmsCopy) scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
+                    },
+                    onShare = textSharer::share,
+                    onDismiss = viewModel::dismissInvite,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
+                    Text(stringResource(Res.string.redeem_title), style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = pasted,
+                        onValueChange = { pasted = it },
+                        label = { Text(stringResource(Res.string.redeem_field)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag(PASTE_CODE_FIELD_TAG),
+                    )
+                    TextButton(
+                        enabled = pasted.isNotBlank(),
+                        onClick = {
+                            viewModel.acceptInvite(pasted)
+                            pasted = ""
+                        },
+                    ) { Text(stringResource(Res.string.redeem_action)) }
+                }
+
+                state.companions.forEach { companion ->
+                    CompanionCard(
+                        companion = companion,
+                        onOpenShortlist = { onOpenShortlist(companion.userId) },
+                        onConfirm = { viewModel.confirm(companion.userId) },
+                        onRename = { viewModel.rename(companion.userId, it) },
+                        onUnlink = { viewModel.unlink(companion.userId) },
                     )
                 }
-                Spacer(Modifier.width(MuvissSpacing.m))
-                Switch(checked = state.settings.includeSeenByDefault, onCheckedChange = null)
+
+                // The label takes what the switch leaves, with a gap: a fixed
+                // fraction let a long (or translated) subtitle run under it.
+                // The row is the switch, so a screen reader names it (EPIC 31b, #164).
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().toggleable(
+                        value = state.settings.includeSeenByDefault,
+                        role = Role.Switch,
+                        onValueChange = viewModel::setIncludeSeenByDefault,
+                    ),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(Res.string.include_seen_title), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(Res.string.include_seen_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(MuvissSpacing.m))
+                    Switch(checked = state.settings.includeSeenByDefault, onCheckedChange = null)
+                }
             }
         }
     }

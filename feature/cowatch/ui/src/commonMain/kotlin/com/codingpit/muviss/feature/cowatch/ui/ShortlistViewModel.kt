@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.feature.cowatch.api.CoWatchApi
+import com.codingpit.muviss.feature.cowatch.api.CoWatchAvailability
 import com.codingpit.muviss.feature.cowatch.api.ShortlistItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.update
 
 data class ShortlistUiState(
     val loading: Boolean = true,
+    /** Null until it is known; the screen shows nothing before that. */
+    val availability: CoWatchAvailability? = null,
     val items: List<ShortlistItem> = emptyList(),
     /**
      * When the Companion's pool was last published, or null if none has ever
@@ -42,8 +45,14 @@ class ShortlistViewModel(
         observing = companionUserId
         // Publishing our own half first: a Shortlist is an intersection, so a
         // pool that never went out makes it permanently empty and looks like
-        // the feature not working.
-        viewModelScope.launchReporting { coWatch.refreshPublishedPool() }
+        // the feature not working. Each time it becomes available, since a
+        // screen opened before that has published nothing.
+        coWatch.observeAvailability()
+            .onEach { availability ->
+                _state.update { it.copy(availability = availability) }
+                if (availability == CoWatchAvailability.AVAILABLE) viewModelScope.launchReporting { coWatch.refreshPublishedPool() }
+            }
+            .launchInReporting(viewModelScope)
         coWatch.observeShortlist(companionUserId)
             .onEach { shortlist ->
                 _state.update {

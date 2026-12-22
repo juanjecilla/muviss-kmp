@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.cowatch.domain
 
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.ListsApi
+import com.codingpit.muviss.feature.cowatch.api.CoWatchUnavailableException
 import com.codingpit.muviss.feature.cowatch.api.CompanionState
 import com.codingpit.muviss.feature.cowatch.api.LinkedCompanion
 import com.codingpit.muviss.feature.cowatch.api.PoolSettings
@@ -31,6 +32,8 @@ class PublishWatchPoolUseCase(
     private val providerRefresher: WatchProviderRefresher,
 ) {
     suspend operator fun invoke() {
+        // Read before the library is: the refresh below can wait on the network, and the pool is this account's only.
+        val account = repository.availableAccount() ?: return
         val settings = repository.observePoolSettings().first()
         val summaries = collectionApi().observeSummaries().first()
         val namedContents = when (val source = settings.source) {
@@ -44,7 +47,7 @@ class PublishWatchPoolUseCase(
         // place that talks to the cache (#122).
         val candidates = WatchPoolBuilder.build(summaries, settings, namedContents)
         val providerIds = providerRefresher.refresh(candidates.map { it.mediaId }.toSet())
-        repository.publishPool(WatchPoolBuilder.build(summaries, settings, namedContents, providerIds))
+        repository.publishPool(account, WatchPoolBuilder.build(summaries, settings, namedContents, providerIds))
     }
 }
 
@@ -103,10 +106,9 @@ class AcceptInviteUseCase(
 ) {
     suspend operator fun invoke(raw: String): Result<Unit> {
         val code = InviteCode.decode(raw).getOrElse { return Result.failure(it) }
-        val me = repository.currentUserId()
-            ?: return Result.failure(IllegalStateException("sign in before accepting an invite"))
+        val me = repository.availableAccount() ?: return Result.failure(CoWatchUnavailableException())
         if (code.userId == me) return Result.failure(IllegalArgumentException("that is your own invite code"))
-        return repository.acceptInvite(code)
+        return repository.acceptInvite(me, code)
     }
 }
 
@@ -122,8 +124,7 @@ class CreateInviteUseCase(
     private val randomHex: (Int) -> String,
 ) {
     suspend operator fun invoke(): Result<String> {
-        val me = repository.currentUserId()
-            ?: return Result.failure(IllegalStateException("sign in before inviting someone"))
+        val me = repository.availableAccount() ?: return Result.failure(CoWatchUnavailableException())
         val code = InviteCode(me, randomHex(InviteCode.NONCE_HEX_LENGTH))
         repository.recordIssuedInvite(code)
         return Result.success(code.encode())
