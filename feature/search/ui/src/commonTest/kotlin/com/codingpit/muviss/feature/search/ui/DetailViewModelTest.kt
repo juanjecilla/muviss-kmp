@@ -329,7 +329,17 @@ internal class FakeProgressApi : ProgressApi {
 
     fun over(collection: CollectionApi): FakeProgressApi = apply { library = collection }
 
+    /** Stand-ins for the Delete all data count and the title's catalog write count, which [catalogToken] reads. */
+    var erasures = 0L
+    var revision = 0L
+
+    override fun catalogToken(mediaId: MediaId) = CatalogToken(mediaId, erasures, revision)
+
+    /** The token each tick was published under, newest last. */
+    val tickedTokens = mutableListOf<CatalogToken?>()
+
     override suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick, catalog: CatalogToken?): LibraryTickResult? {
+        tickedTokens += catalog
         // As the real use case: an absent title is added from [details] (and refused, null, without them), a removed one
         // is restored, a saved one is left alone. No library wired: the tick writes as if the title were saved.
         val state = library?.presence(mediaId)?.state ?: LibraryState.SAVED
