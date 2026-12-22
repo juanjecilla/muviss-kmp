@@ -15,6 +15,7 @@ import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonCredit
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.ShelfCategory
 import com.codingpit.muviss.models.WatchProviders
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test

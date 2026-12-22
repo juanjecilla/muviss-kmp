@@ -164,7 +164,7 @@ _Avoid_: blocked, blacklisted, filtered out (a filter is something the user narr
 Once sync ships it belongs to the account like the rest of the user's choices: a set of decisions over the defaults, so a device that never chose and a device that chose to mute nothing are different (ADR 0036).
 
 **Display Preferences**:
-The choices about how the library looks, moves and reads, which the person expects to find the same on every device they sign in to: theme, language and region, the motion switches, the triage control and snooze choices, and whether Muted Genres also apply to typed search. They travel as one group, so they change together, and a backup carries them too. Belongs to the account (synced and exported; ADR 0036).
+The choices about how the library looks, moves and reads, which the person expects to find the same on every device they sign in to: theme, language and region, the motion switches, the triage control and snooze choices, whether Muted Genres also apply to typed search, and which kinds of shelf Discover shows. They travel as one group, so they change together, and a backup carries them too. Belongs to the account (synced and exported; ADR 0036).
 _Avoid_: settings (that is the word for Device Switches); preferences on its own (Taste Profile means what the person likes, not how the app looks).
 
 **Device Switch**:

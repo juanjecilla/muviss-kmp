@@ -224,6 +224,13 @@ internal fun SelectDisplayPreferencesIfDirty.toDisplayPreferencesChange() = Disp
     triageSnoozePeriod = triageSnoozePeriod,
     triageSnoozePlacement = triageSnoozePlacement,
     mutedGenresInSearch = mutedGenresInSearch,
+    discoverSeasonal = discoverSeasonal,
+    discoverEditorial = discoverEditorial,
+    discoverSpotlight = discoverSpotlight,
+    discoverCharts = discoverCharts,
+    discoverForYou = discoverForYou,
+    discoverGenres = discoverGenres,
+    discoverPopular = discoverPopular,
     // Only ever called on a dirty group, which is stamped (selectDisplayPreferencesIfDirty).
     updatedAtEpochMs = checkNotNull(displayPreferencesUpdatedAtEpochMs),
 )

@@ -41,8 +41,24 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.result_deck
 import com.codingpit.muviss.feature.settings.ui.generated.resources.result_one
 import com.codingpit.muviss.feature.settings.ui.generated.resources.result_top
 import com.codingpit.muviss.feature.settings.ui.generated.resources.section_next_pick
+import com.codingpit.muviss.feature.settings.ui.generated.resources.section_shelves
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_charts
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_charts_body
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_editorial
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_editorial_body
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_for_you
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_for_you_body
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_genres
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_genres_body
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_popular
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_popular_body
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_seasonal
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_seasonal_body
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_spotlight
+import com.codingpit.muviss.feature.settings.ui.generated.resources.shelves_spotlight_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_profile_row_hint
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_profile_title
+import com.codingpit.muviss.models.ShelfCategory
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -96,6 +112,17 @@ fun PersonalizationScreen(
                 onToggle = viewModel::onMutedGenresInSearchToggled,
             )
 
+            SectionOverline(stringResource(Res.string.section_shelves), topPadding = true)
+            ShelfCategory.entries.forEachIndexed { index, category ->
+                if (index > 0) RowDivider()
+                SwitchRow(
+                    label = category.label(),
+                    description = category.description(),
+                    checked = category !in state.hiddenShelfCategories,
+                    onToggle = { shown -> viewModel.onShelfCategoryToggled(category, shown) },
+                )
+            }
+
             // "Your taste" sits with these: it is what the What's next? suggestions read (#541).
             SectionOverline(stringResource(Res.string.section_next_pick), topPadding = true)
             SwitchRow(
@@ -135,6 +162,32 @@ fun PersonalizationScreen(
 
 @Composable
 private fun RowDivider() = HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+@Composable
+private fun ShelfCategory.label(): String = stringResource(
+    when (this) {
+        ShelfCategory.SEASONAL -> Res.string.shelves_seasonal
+        ShelfCategory.EDITORIAL -> Res.string.shelves_editorial
+        ShelfCategory.SPOTLIGHT -> Res.string.shelves_spotlight
+        ShelfCategory.CHARTS -> Res.string.shelves_charts
+        ShelfCategory.FOR_YOU -> Res.string.shelves_for_you
+        ShelfCategory.GENRES -> Res.string.shelves_genres
+        ShelfCategory.POPULAR -> Res.string.shelves_popular
+    },
+)
+
+@Composable
+private fun ShelfCategory.description(): String = stringResource(
+    when (this) {
+        ShelfCategory.SEASONAL -> Res.string.shelves_seasonal_body
+        ShelfCategory.EDITORIAL -> Res.string.shelves_editorial_body
+        ShelfCategory.SPOTLIGHT -> Res.string.shelves_spotlight_body
+        ShelfCategory.CHARTS -> Res.string.shelves_charts_body
+        ShelfCategory.FOR_YOU -> Res.string.shelves_for_you_body
+        ShelfCategory.GENRES -> Res.string.shelves_genres_body
+        ShelfCategory.POPULAR -> Res.string.shelves_popular_body
+    },
+)
 
 @Composable
 private fun SessionLength.label(): String = stringResource(

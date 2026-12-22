@@ -30,6 +30,7 @@ import com.codingpit.muviss.feature.settings.domain.SetThemeUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsActions
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,6 +80,10 @@ internal class FakeSettingsRepository(initial: AppSettings = AppSettings()) : Se
     override suspend fun setGenreMuted(key: GenreKey, name: String, muted: Boolean) {
         val kept = flow.value.mutedGenres.filterNot { it.key == key }
         flow.value = flow.value.copy(mutedGenres = if (muted) kept + MutedGenreEntry(key, name) else kept)
+    }
+
+    override suspend fun setShelfCategoryShown(category: ShelfCategory, shown: Boolean) {
+        flow.value = flow.value.let { it.copy(hiddenShelfCategories = if (shown) it.hiddenShelfCategories - category else it.hiddenShelfCategories + category) }
     }
 
     override suspend fun setMutedGenresInSearch(enabled: Boolean) {

@@ -19,7 +19,7 @@ import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
  */
 internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) {
 
-    /** The ten Display Preferences, as `appSettings` holds them. Equality is what "the fill changed nothing" means. */
+    /** The Display Preferences, as `appSettings` holds them. Equality is what "the fill changed nothing" means. */
     private data class Group(
         val theme: String,
         val language: String,
@@ -31,6 +31,13 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         val triageSnoozePeriod: String,
         val triageSnoozePlacement: String,
         val mutedGenresInSearch: Boolean,
+        val discoverSeasonal: Boolean,
+        val discoverEditorial: Boolean,
+        val discoverSpotlight: Boolean,
+        val discoverCharts: Boolean,
+        val discoverForYou: Boolean,
+        val discoverGenres: Boolean,
+        val discoverPopular: Boolean,
     )
 
     suspend fun restoreGroup(backup: SettingsExport) {
@@ -51,6 +58,13 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             triageSnoozePeriod = local.triageSnoozePeriod,
             triageSnoozePlacement = local.triageSnoozePlacement,
             mutedGenresInSearch = local.mutedGenresInSearch,
+            discoverSeasonal = local.discoverSeasonal,
+            discoverEditorial = local.discoverEditorial,
+            discoverSpotlight = local.discoverSpotlight,
+            discoverCharts = local.discoverCharts,
+            discoverForYou = local.discoverForYou,
+            discoverGenres = local.discoverGenres,
+            discoverPopular = local.discoverPopular,
         )
         val backupStamp = backup.displayPreferencesUpdatedAtEpochMs
         if (backupStamp != null) {
@@ -71,6 +85,13 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
                 triageSnoozePeriod = if (localGroup.triageSnoozePeriod == DEFAULT_SNOOZE_PERIOD) backup.triageSnoozePeriod else localGroup.triageSnoozePeriod,
                 triageSnoozePlacement = if (localGroup.triageSnoozePlacement == DEFAULT_SNOOZE_PLACEMENT) backup.triageSnoozePlacement else localGroup.triageSnoozePlacement,
                 mutedGenresInSearch = if (!localGroup.mutedGenresInSearch) backup.mutedGenresInSearch else localGroup.mutedGenresInSearch,
+                discoverSeasonal = if (localGroup.discoverSeasonal) backup.discoverSeasonal else localGroup.discoverSeasonal,
+                discoverEditorial = if (localGroup.discoverEditorial) backup.discoverEditorial else localGroup.discoverEditorial,
+                discoverSpotlight = if (localGroup.discoverSpotlight) backup.discoverSpotlight else localGroup.discoverSpotlight,
+                discoverCharts = if (localGroup.discoverCharts) backup.discoverCharts else localGroup.discoverCharts,
+                discoverForYou = if (localGroup.discoverForYou) backup.discoverForYou else localGroup.discoverForYou,
+                discoverGenres = if (localGroup.discoverGenres) backup.discoverGenres else localGroup.discoverGenres,
+                discoverPopular = if (localGroup.discoverPopular) backup.discoverPopular else localGroup.discoverPopular,
             )
             if (merged != localGroup) {
                 writeGroup(merged, stamp = local.displayPreferencesUpdatedAtEpochMs ?: 0L)
@@ -130,6 +151,13 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             triageSnoozePeriod = group.triageSnoozePeriod,
             triageSnoozePlacement = group.triageSnoozePlacement,
             mutedGenresInSearch = group.mutedGenresInSearch,
+            discoverSeasonal = group.discoverSeasonal,
+            discoverEditorial = group.discoverEditorial,
+            discoverSpotlight = group.discoverSpotlight,
+            discoverCharts = group.discoverCharts,
+            discoverForYou = group.discoverForYou,
+            discoverGenres = group.discoverGenres,
+            discoverPopular = group.discoverPopular,
             stampEpochMs = stamp,
             isDirty = true,
         )
@@ -146,6 +174,13 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         triageSnoozePeriod = triageSnoozePeriod,
         triageSnoozePlacement = triageSnoozePlacement,
         mutedGenresInSearch = mutedGenresInSearch,
+        discoverSeasonal = discoverSeasonal,
+        discoverEditorial = discoverEditorial,
+        discoverSpotlight = discoverSpotlight,
+        discoverCharts = discoverCharts,
+        discoverForYou = discoverForYou,
+        discoverGenres = discoverGenres,
+        discoverPopular = discoverPopular,
     )
 
     private companion object {

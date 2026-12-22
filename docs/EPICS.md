@@ -698,9 +698,11 @@ From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040
 
 **Schema claim: `38.sqm` (fixture `39.db`)**, taking a v38 database to v39: `lineupCache`, the fetched Lineup, a cache table like `discoverCache` (no sync, no export, wiped by Delete all data). `34.sqm` (#1350), `35.sqm` (#1354), `36.sqm` (#1487) and `37.sqm` (#1709) are claimed by open PRs and merge first, in that order. Until then `verifyMigrations` reports a gap on this branch, and `39.db` is regenerated once they are in. Re-check before merging.
 
+**Schema claim: `39.sqm` (fixture `40.db`)**, taking a v39 database to v40: seven `appSettings` columns, `discoverSeasonal` to `discoverPopular`, the Discover category switches (EPIC 56, #1134). It goes after `34`-`38`. `34.sqm` and `36.sqm` add `appSettings` columns too, so in `AppSettings.sq` these seven stay last. `40.db` is regenerated once the others are in. Supabase: `20261223000000`. Re-check before merging.
+
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First. Built in three PRs: publishing, data (`38.sqm`), and the shelves on Discover.
 - **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.
-- **EPIC 56 (#1134) — Personalization.** Settings submenu (built); synced shelf-category switches (open, after 54).
+- **EPIC 56 (#1134) — Personalization.** Settings submenu (built); one switch per shelf category, a Display Preference (`39.sqm`, ADR 0036 amendment).
 - **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
 
 **Follow-ups:** "On my services" (#1136), Snooze cards through `summary(id)` (#1137), a people shelf (#1138), studio and network pages (#1139), Supabase-hosted Lineup (#1140).

@@ -14,6 +14,7 @@ import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.feature.settings.domain.SupportedLocales
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -49,6 +50,8 @@ internal class DefaultSettingsApi(
             inSearch = settings.mutedGenresInSearch,
         )
     }.distinctUntilChanged()
+
+    override fun observeHiddenShelfCategories(): Flow<Set<ShelfCategory>> = repository.observeSettings().map { it.hiddenShelfCategories }.distinctUntilChanged()
 
     override fun setShowMutedThisSession(show: Boolean) = session.set(show)
 

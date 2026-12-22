@@ -148,6 +148,47 @@ class BackupRestoreTest {
         assertEquals(true, row.mutedGenresInSearch)
     }
 
+    /** Off for every other category, so a restore that crossed two of them fails. */
+    private suspend fun switchSomeCategoriesOff(database: MuvissDatabase) = database.appSettingsQueries.run {
+        ensureRow()
+        updateDiscoverSeasonalStamped(false, 9_000L)
+        updateDiscoverSpotlightStamped(false, 9_000L)
+        updateDiscoverForYouStamped(false, 9_000L)
+        updateDiscoverPopularStamped(false, 9_000L)
+    }
+
+    private suspend fun categories(database: MuvissDatabase) = database.appSettingsQueries.selectSettings().awaitAsOne().run {
+        listOf(discoverSeasonal, discoverEditorial, discoverSpotlight, discoverCharts, discoverForYou, discoverGenres, discoverPopular)
+    }
+
+    @Test
+    fun `the Discover categories switched off come back with a backup, stamped or not`() = runTest {
+        val source = newDatabase()
+        switchSomeCategoriesOff(source)
+        val backup = exporter(source).exportData()
+
+        listOf(backup, legacy(backup)).forEach { file ->
+            val fresh = newDatabase()
+            restorer(fresh).restore(file)
+
+            assertEquals(listOf(false, true, false, true, false, true, false), categories(fresh))
+        }
+    }
+
+    @Test
+    fun `a backup from before the category switches restores with every category on`() = runTest {
+        val source = newDatabase()
+        changePreferences(source)
+        val old = exporter(source).exportData().replace(Regex(",\\s*\"discover[A-Za-z]+\"\\s*:\\s*true"), "")
+        assertEquals(false, "discoverForYou" in old, "the file must look like the old one")
+
+        val fresh = newDatabase()
+        restorer(fresh).restore(old)
+
+        assertEquals(List(7) { true }, categories(fresh))
+        assertEquals("DARK", fresh.appSettingsQueries.selectSettings().awaitAsOne().theme)
+    }
+
     @Test
     fun `device-bound settings and one-time hints stay out of the backup and the restore`() = runTest {
         val source = newDatabase()

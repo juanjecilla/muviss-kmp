@@ -9,6 +9,7 @@ import com.codingpit.muviss.feature.settings.domain.AppSettings
 import com.codingpit.muviss.feature.settings.domain.AppTheme
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.feature.settings.domain.SupportedLocales
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,7 @@ private class FakeSettingsRepository(initial: AppSettings) : SettingsRepository 
 
     override suspend fun setDeviceBackupEnabled(enabled: Boolean) = error("not used")
     override suspend fun setGenreMuted(key: com.codingpit.muviss.models.GenreKey, name: String, muted: Boolean) = error("not used")
+    override suspend fun setShelfCategoryShown(category: ShelfCategory, shown: Boolean) = error("not used")
     override suspend fun setMutedGenresInSearch(enabled: Boolean) = error("not used")
     override suspend fun exportData(): String = error("not used")
 }

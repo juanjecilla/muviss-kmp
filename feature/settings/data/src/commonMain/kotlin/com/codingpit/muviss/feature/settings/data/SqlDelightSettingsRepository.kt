@@ -28,6 +28,7 @@ import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -171,6 +172,21 @@ class SqlDelightSettingsRepository(
         Unit
     }
 
+    override suspend fun setShelfCategoryShown(category: ShelfCategory, shown: Boolean) = withContext(dispatchers.io) {
+        ensureRow()
+        val now = clock.nowEpochMs()
+        when (category) {
+            ShelfCategory.SEASONAL -> settingsQueries.updateDiscoverSeasonalStamped(shown, now)
+            ShelfCategory.EDITORIAL -> settingsQueries.updateDiscoverEditorialStamped(shown, now)
+            ShelfCategory.SPOTLIGHT -> settingsQueries.updateDiscoverSpotlightStamped(shown, now)
+            ShelfCategory.CHARTS -> settingsQueries.updateDiscoverChartsStamped(shown, now)
+            ShelfCategory.FOR_YOU -> settingsQueries.updateDiscoverForYouStamped(shown, now)
+            ShelfCategory.GENRES -> settingsQueries.updateDiscoverGenresStamped(shown, now)
+            ShelfCategory.POPULAR -> settingsQueries.updateDiscoverPopularStamped(shown, now)
+        }
+        Unit
+    }
+
     override suspend fun exportData(): String = withContext(dispatchers.io) {
         // The legacy string is derived from the effective set, not read, so a device that has not converted yet
         // must convert first or its export would show the defaults over its own list.
@@ -219,7 +235,18 @@ class SqlDelightSettingsRepository(
         mutedGenres = effectiveMutedGenres,
         mutedGenresInSearch = mutedGenresInSearch,
         deviceBackupEnabled = deviceBackupEnabled,
+        hiddenShelfCategories = ShelfCategory.entries.filterNotTo(mutableSetOf()) { shows(it) },
     )
+
+    private fun AppSettingsRow.shows(category: ShelfCategory): Boolean = when (category) {
+        ShelfCategory.SEASONAL -> discoverSeasonal
+        ShelfCategory.EDITORIAL -> discoverEditorial
+        ShelfCategory.SPOTLIGHT -> discoverSpotlight
+        ShelfCategory.CHARTS -> discoverCharts
+        ShelfCategory.FOR_YOU -> discoverForYou
+        ShelfCategory.GENRES -> discoverGenres
+        ShelfCategory.POPULAR -> discoverPopular
+    }
 
     private fun CollectionEntryRow.toExport(): CollectionEntryExport = CollectionEntryExport(
         mediaId = mediaId,
@@ -327,6 +354,13 @@ class SqlDelightSettingsRepository(
         mutedGenres = MutedGenresCodec.encode(effectiveMutedGenres),
         mutedGenresInSearch = mutedGenresInSearch,
         displayPreferencesUpdatedAtEpochMs = displayPreferencesUpdatedAtEpochMs,
+        discoverSeasonal = discoverSeasonal,
+        discoverEditorial = discoverEditorial,
+        discoverSpotlight = discoverSpotlight,
+        discoverCharts = discoverCharts,
+        discoverForYou = discoverForYou,
+        discoverGenres = discoverGenres,
+        discoverPopular = discoverPopular,
     )
 
     private fun MutedGenreChoiceRow.toExport(): MutedGenreChoiceExport = MutedGenreChoiceExport(

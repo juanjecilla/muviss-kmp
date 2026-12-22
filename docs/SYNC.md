@@ -445,11 +445,14 @@ Notes:
   `updated_at_epoch_ms` for the `since` filter, same as every other row.
 - `display_preferences` (EPIC 51, ADR 0036, #643) is the Display Preferences
   group of `appSettings` as **one row per account**, primary key `user_id`:
-  the ten members, one `updated_at_epoch_ms` stamp for the group, and no
+  every member, one `updated_at_epoch_ms` stamp for the group, and no
   `deleted` column, since the group is never removed. Device switches are not in
   it. Migration `20261201000000_display_preferences_sync.sql`, which also makes
   the entitlement gate and the privileges (#799); pgTAP in
-  `supabase/tests/database/display_preferences_rls.test.sql`.
+  `supabase/tests/database/display_preferences_rls.test.sql`. The Discover
+  category switches (#1134) joined in
+  `20261223000000_display_preferences_discover_categories.sql`: those columns
+  default to `true`, because a build from before them sends none of them.
 - `muted_genre_choice` and `muted_genre` (EPIC 51, ADR 0036, #644) are the Muted
   Genres marker and decisions. The marker is one row per account with no
   `deleted`: it is never removed, only written again. A decision is keyed by

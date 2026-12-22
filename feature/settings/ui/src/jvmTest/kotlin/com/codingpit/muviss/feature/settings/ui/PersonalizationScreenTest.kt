@@ -25,10 +25,12 @@ import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveTmdbDataSourceUseCase
 import com.codingpit.muviss.feature.settings.domain.SaveTmdbKeyUseCase
+import com.codingpit.muviss.feature.settings.domain.SetShelfCategoryShownUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -43,6 +45,7 @@ import org.koin.dsl.module
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** Settings > Personalization (EPIC 56, #1134): the rows that shape suggestions, and how Settings reaches them. */
@@ -75,6 +78,22 @@ class PersonalizationScreenTest {
 
         assertTrue(repository.settings.value.mutedGenresInSearch)
         onNodeWithText("Also hide in search").assertIsOn()
+    }
+
+    @Test
+    fun every_category_of_shelf_has_a_switch_that_is_on_until_the_person_says_otherwise() = runComposeUiTest {
+        val repository = FakeRepository()
+        showPersonalization(repository)
+
+        listOf("Seasonal", "Our picks", "Spotlight", "Charts", "For you", "Genres", "Popular").forEach { onNodeWithText(it).assertIsOn() }
+        onNodeWithText("For you").performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithText("For you").assertIsOff()
+        assertEquals(setOf(ShelfCategory.FOR_YOU), repository.settings.value.hiddenShelfCategories)
+
+        onNodeWithText("For you").performClick()
+        waitForIdle()
+        assertEquals(emptySet(), repository.settings.value.hiddenShelfCategories)
     }
 
     @Test
@@ -191,7 +210,7 @@ class PersonalizationScreenTest {
     }
 }
 
-internal fun personalization(repository: SettingsRepository) = PersonalizationViewModel(ObserveSettingsUseCase(repository), settingsActions(repository))
+internal fun personalization(repository: SettingsRepository) = PersonalizationViewModel(ObserveSettingsUseCase(repository), settingsActions(repository), SetShelfCategoryShownUseCase(repository))
 
 @androidx.compose.runtime.Composable
 private fun Screen(

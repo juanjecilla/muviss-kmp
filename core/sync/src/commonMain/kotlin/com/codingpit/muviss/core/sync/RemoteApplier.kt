@@ -316,6 +316,13 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             triageSnoozePeriod = if (local.triageSnoozePeriod == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD) remote.triageSnoozePeriod else local.triageSnoozePeriod,
             triageSnoozePlacement = if (local.triageSnoozePlacement == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT) remote.triageSnoozePlacement else local.triageSnoozePlacement,
             mutedGenresInSearch = if (local.mutedGenresInSearch == DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH) remote.mutedGenresInSearch else local.mutedGenresInSearch,
+            discoverSeasonal = if (local.discoverSeasonal == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverSeasonal else local.discoverSeasonal,
+            discoverEditorial = if (local.discoverEditorial == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverEditorial else local.discoverEditorial,
+            discoverSpotlight = if (local.discoverSpotlight == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverSpotlight else local.discoverSpotlight,
+            discoverCharts = if (local.discoverCharts == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverCharts else local.discoverCharts,
+            discoverForYou = if (local.discoverForYou == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverForYou else local.discoverForYou,
+            discoverGenres = if (local.discoverGenres == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverGenres else local.discoverGenres,
+            discoverPopular = if (local.discoverPopular == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverPopular else local.discoverPopular,
         )
         writeDisplayPreferences(merged, stamp = localStamp, isDirty = true)
     }
@@ -332,6 +339,13 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             triageSnoozePeriod = group.triageSnoozePeriod,
             triageSnoozePlacement = group.triageSnoozePlacement,
             mutedGenresInSearch = group.mutedGenresInSearch,
+            discoverSeasonal = group.discoverSeasonal,
+            discoverEditorial = group.discoverEditorial,
+            discoverSpotlight = group.discoverSpotlight,
+            discoverCharts = group.discoverCharts,
+            discoverForYou = group.discoverForYou,
+            discoverGenres = group.discoverGenres,
+            discoverPopular = group.discoverPopular,
             stampEpochMs = stamp,
             isDirty = isDirty,
         )
@@ -373,6 +387,13 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         triageSnoozePeriod = triageSnoozePeriod,
         triageSnoozePlacement = triageSnoozePlacement,
         mutedGenresInSearch = mutedGenresInSearch,
+        discoverSeasonal = discoverSeasonal,
+        discoverEditorial = discoverEditorial,
+        discoverSpotlight = discoverSpotlight,
+        discoverCharts = discoverCharts,
+        discoverForYou = discoverForYou,
+        discoverGenres = discoverGenres,
+        discoverPopular = discoverPopular,
     )
 
     private suspend fun applyEpisodePlay(change: EpisodePlayChange) {

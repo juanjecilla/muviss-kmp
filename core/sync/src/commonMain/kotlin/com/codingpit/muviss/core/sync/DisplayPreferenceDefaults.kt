@@ -18,9 +18,12 @@ internal object DisplayPreferenceDefaults {
     const val TRIAGE_SNOOZE_PERIOD = "ONE_WEEK"
     const val TRIAGE_SNOOZE_PLACEMENT = "MIXED_IN"
     const val MUTED_GENRES_IN_SEARCH = false
+
+    /** Every Discover category switch (#1134). */
+    const val DISCOVER_CATEGORY = true
 }
 
-/** The ten Display Preferences as one value, the shape the group's rows and `appSettings` share. */
+/** The Display Preferences as one value, the shape the group's rows and `appSettings` share. */
 internal data class DisplayPreferencesGroup(
     val theme: String,
     val language: String,
@@ -32,4 +35,11 @@ internal data class DisplayPreferencesGroup(
     val triageSnoozePeriod: String,
     val triageSnoozePlacement: String,
     val mutedGenresInSearch: Boolean,
+    val discoverSeasonal: Boolean,
+    val discoverEditorial: Boolean,
+    val discoverSpotlight: Boolean,
+    val discoverCharts: Boolean,
+    val discoverForYou: Boolean,
+    val discoverGenres: Boolean,
+    val discoverPopular: Boolean,
 )

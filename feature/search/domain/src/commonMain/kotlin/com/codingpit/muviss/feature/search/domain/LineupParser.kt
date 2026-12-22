@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.common.epochDayOfCivil
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray

@@ -733,8 +733,9 @@ class FakeSupabaseServer(
                 ),
             ),
             // EPIC 51 / ADR 0036 (#643). The Display Preferences group: one row per account, so the key is
-            // empty and the stored key is the user id alone. Every member is NOT NULL and always sent, so no
-            // member has a default, and a push that omitted one would be refused, as PostgREST refuses it.
+            // empty and the stored key is the user id alone. Every member is NOT NULL and always sent. The first ten
+            // have no default, so a push that omitted one would be refused, as PostgREST refuses it. The Discover
+            // switches (#1134) joined later and default to on.
             TableSchema(
                 "display_preferences",
                 emptyList(),
@@ -749,6 +750,13 @@ class FakeSupabaseServer(
                     "triage_snooze_period" to text,
                     "triage_snooze_placement" to text,
                     "muted_genres_in_search" to Column(Type.BOOLEAN),
+                    "discover_seasonal" to booleanDefault(true),
+                    "discover_editorial" to booleanDefault(true),
+                    "discover_spotlight" to booleanDefault(true),
+                    "discover_charts" to booleanDefault(true),
+                    "discover_for_you" to booleanDefault(true),
+                    "discover_genres" to booleanDefault(true),
+                    "discover_popular" to booleanDefault(true),
                     UPDATED_AT to integer,
                 ),
             ),

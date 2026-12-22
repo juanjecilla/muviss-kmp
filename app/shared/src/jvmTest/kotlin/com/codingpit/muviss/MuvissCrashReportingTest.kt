@@ -10,6 +10,7 @@ import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.ThemeMode
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -129,6 +130,7 @@ class MuvissCrashReportingTest {
             override fun observeDeviceBackupEnabled(): Flow<Boolean> = MutableStateFlow(false)
             override suspend fun setDeviceBackupEnabled(enabled: Boolean) = Unit
 
+            override fun observeHiddenShelfCategories(): Flow<Set<ShelfCategory>> = MutableStateFlow(emptySet())
             override fun observeMuting(): Flow<GenreMuting> = MutableStateFlow(GenreMuting())
 
             override suspend fun examplesFor(key: GenreKey, limit: Int): List<MediaSummary> = emptyList()

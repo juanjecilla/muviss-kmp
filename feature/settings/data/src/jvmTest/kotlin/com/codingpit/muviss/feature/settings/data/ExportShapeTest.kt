@@ -69,7 +69,8 @@ class ExportShapeTest {
             listOf(
                 "theme", "language", "region", "animationsEnabled", "triageDeckAnimations", "tickAnimations",
                 "triageControlScheme", "triageSnoozePeriod", "triageSnoozePlacement", "mutedGenres", "mutedGenresInSearch",
-                "displayPreferencesUpdatedAtEpochMs",
+                "displayPreferencesUpdatedAtEpochMs", "discoverSeasonal", "discoverEditorial", "discoverSpotlight",
+                "discoverCharts", "discoverForYou", "discoverGenres", "discoverPopular",
             ),
             SettingsExport.serializer().descriptor.elementNames.toList(),
         )

@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.domain
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.feature.settings.api.NotificationsChange
 import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.flow.Flow
 
 /** Observes the current app settings; the source the theme, locale, and notification UI reads from. */
@@ -60,6 +61,11 @@ class MutedGenresActions(private val repository: SettingsRepository) {
 
     /** Whether typed search also hides muted genres. */
     suspend fun setInSearch(enabled: Boolean) = repository.setMutedGenresInSearch(enabled)
+}
+
+/** Shows or hides one kind of shelf on Discover (EPIC 56, #1134). */
+class SetShelfCategoryShownUseCase(private val repository: SettingsRepository) {
+    suspend operator fun invoke(category: ShelfCategory, shown: Boolean) = repository.setShelfCategoryShown(category, shown)
 }
 
 /** Dumps the saved library + watch progress as a single JSON document, for the About screen's export action. */

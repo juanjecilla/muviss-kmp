@@ -3,7 +3,7 @@
 -- rolled back, as sync_rls.test.sql does.
 begin;
 
-select plan(17);
+select plan(20);
 
 select has_trigger('public', 'display_preferences', 'display_preferences_lww', 'display_preferences has the LWW / server_seq trigger');
 
@@ -38,6 +38,32 @@ select is(
 select ok(
   (select server_seq is not null from public.display_preferences),
   'the insert is given a server_seq, so the pull can page to it'
+);
+
+-- The Discover category switches (#1134): that insert named none of them, as a build from before them does.
+select ok(
+  (select discover_seasonal and discover_editorial and discover_spotlight and discover_charts
+      and discover_for_you and discover_genres and discover_popular from public.display_preferences),
+  'a group sent without the Discover switches has every category on'
+);
+select pg_temp.act_as('00000000-0000-0000-0000-0000000000a2');
+set local role authenticated;
+update public.display_preferences set discover_for_you = false, updated_at_epoch_ms = 1100;
+-- What PostgREST runs for a push whose body has no switch in it.
+insert into public.display_preferences (theme, language, region, animations_enabled, triage_deck_animations,
+  tick_animations, triage_control_scheme, triage_snooze_period, triage_snooze_placement, muted_genres_in_search,
+  updated_at_epoch_ms)
+values ('DARK', 'fr', 'FR', true, true, true, 'FOUR_WAY', 'ONE_WEEK', 'MIXED_IN', true, 1200)
+on conflict (user_id) do update set muted_genres_in_search = excluded.muted_genres_in_search,
+  updated_at_epoch_ms = excluded.updated_at_epoch_ms;
+reset role;
+select ok(
+  (select muted_genres_in_search from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  'an older build''s newer group applies'
+);
+select ok(
+  (select not discover_for_you from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  'and leaves a category that is off as it was'
 );
 
 -- B reads nothing of A's, and cannot write under A's id.

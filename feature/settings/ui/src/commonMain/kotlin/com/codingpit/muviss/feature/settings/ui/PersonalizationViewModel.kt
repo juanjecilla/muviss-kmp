@@ -7,9 +7,11 @@ import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
+import com.codingpit.muviss.feature.settings.domain.SetShelfCategoryShownUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsActions
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.error_generic
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,12 +25,15 @@ data class PersonalizationUiState(
     val error: UiText? = null,
     val mutedGenreCount: Int = 0,
     val mutedGenresInSearch: Boolean = false,
+    /** The kinds of Discover shelf that are off. */
+    val hiddenShelfCategories: Set<ShelfCategory> = emptySet(),
 )
 
 /** Drives the Personalization screen's own rows. The "What's next?" rows have [NextPickSettingsViewModel]. */
 class PersonalizationViewModel(
     private val observeSettings: ObserveSettingsUseCase,
     private val actions: SettingsActions,
+    private val setShelfCategoryShown: SetShelfCategoryShownUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(PersonalizationUiState())
@@ -51,6 +56,10 @@ class PersonalizationViewModel(
         viewModelScope.launchReporting { actions.setMutedGenresInSearch(enabled) }
     }
 
+    fun onShelfCategoryToggled(category: ShelfCategory, shown: Boolean) {
+        viewModelScope.launchReporting { setShelfCategoryShown(category, shown) }
+    }
+
     private fun observe() {
         observation?.cancel()
         observation = observeSettings()
@@ -60,6 +69,7 @@ class PersonalizationViewModel(
                     loading = false,
                     mutedGenreCount = settings.mutedGenres.size,
                     mutedGenresInSearch = settings.mutedGenresInSearch,
+                    hiddenShelfCategories = settings.hiddenShelfCategories,
                 )
             }
             .launchInReporting(viewModelScope)

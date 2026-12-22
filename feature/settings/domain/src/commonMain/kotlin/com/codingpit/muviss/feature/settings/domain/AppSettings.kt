@@ -1,5 +1,7 @@
 package com.codingpit.muviss.feature.settings.domain
 
+import com.codingpit.muviss.models.ShelfCategory
+
 /** The full set of user-configurable app settings (see [SettingsRepository]). */
 data class AppSettings(
     val theme: AppTheme = AppTheme.SYSTEM,
@@ -18,4 +20,6 @@ data class AppSettings(
      * never synced, never exported.
      */
     val deviceBackupEnabled: Boolean = false,
+    /** The kinds of Discover shelf switched off (EPIC 56, #1134). A Display Preference; every category shows by default. */
+    val hiddenShelfCategories: Set<ShelfCategory> = emptySet(),
 )

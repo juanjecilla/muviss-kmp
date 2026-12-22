@@ -1,5 +1,6 @@
 package com.codingpit.muviss.core.sync
 
+import com.codingpit.muviss.core.database.AppSettings
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.test.runTest
@@ -47,9 +48,30 @@ class DisplayPreferencesSyncTest {
             triageSnoozePeriod = "ONE_WEEK",
             triageSnoozePlacement = "MIXED_IN",
             mutedGenresInSearch = false,
+            discoverSeasonal = true,
+            discoverEditorial = true,
+            discoverSpotlight = true,
+            discoverCharts = true,
+            discoverForYou = true,
+            discoverGenres = true,
+            discoverPopular = true,
             stampEpochMs = 0L,
             isDirty = true,
         )
+    }
+
+    private suspend fun TestDevice.switchCategoryOff(index: Int, at: Long) = database.appSettingsQueries.run {
+        ensureRow()
+        when (index) {
+            0 -> updateDiscoverSeasonalStamped(false, at)
+            1 -> updateDiscoverEditorialStamped(false, at)
+            2 -> updateDiscoverSpotlightStamped(false, at)
+            3 -> updateDiscoverChartsStamped(false, at)
+            4 -> updateDiscoverForYouStamped(false, at)
+            5 -> updateDiscoverGenresStamped(false, at)
+            6 -> updateDiscoverPopularStamped(false, at)
+            else -> error("no category $index")
+        }
     }
 
     private fun TestDevice.settings() = database.appSettingsQueries.selectSettings().executeAsOne()
@@ -110,6 +132,48 @@ class DisplayPreferencesSyncTest {
         assertEquals("fr", b.settings().language, "a member the device never changed yields to the account")
         assertEquals("fr", accountText("language"))
         assertEquals("DARK", accountText("theme"))
+    }
+
+    /** Every category has its own column and wire name: a mapping that crossed two of them would pass a test of one. */
+    @Test
+    fun `each Discover category switched off on one device is the one that is off on the other`() = runTest {
+        repeat(7) { index ->
+            val account = "category-$index"
+            val a = TestDevice(server, userId = account)
+            a.switchCategoryOff(index, at = 1_000)
+            a.sync()
+            val b = TestDevice(server, userId = account)
+            b.sync()
+
+            assertEquals(List(7) { it != index }, b.settings().categories())
+        }
+    }
+
+    @Test
+    fun `a first change on a new device keeps the categories the account switched off`() = runTest {
+        val a = device()
+        repeat(7) { a.switchCategoryOff(it, at = 1_000) }
+        a.sync()
+
+        val b = device()
+        b.setTheme("DARK", at = 2_000)
+        b.sync()
+        a.sync()
+
+        assertEquals(List(7) { false }, b.settings().categories())
+        assertEquals(List(7) { false }, a.settings().categories())
+        assertEquals("DARK", a.settings().theme)
+    }
+
+    @Test
+    fun `a category switched back on reaches the account`() = runTest {
+        val a = device()
+        a.switchCategoryOff(CHARTS, at = 1_000)
+        a.sync()
+        a.database.appSettingsQueries.updateDiscoverChartsStamped(true, 2_000)
+        a.sync()
+
+        assertEquals("true", accountText("discover_charts"))
     }
 
     @Test
@@ -242,19 +306,24 @@ class DisplayPreferencesSyncTest {
     fun `discarding local data resets the group so the account's copy is the only one`() = runTest {
         val a = device()
         a.setTheme("DARK", at = 1_000)
+        a.switchCategoryOff(CHARTS, at = 1_000)
 
         LocalChangeLog(a.database).deleteAllUserData()
 
         val settings = a.settings()
         assertEquals("SYSTEM", settings.theme)
+        assertTrue(settings.discoverCharts)
         assertNull(settings.displayPreferencesUpdatedAtEpochMs)
         assertFalse(settings.displayPreferencesDirty)
     }
 
     private companion object {
         const val ACCOUNT = "alice"
+        const val CHARTS = 3
     }
 }
+
+private fun AppSettings.categories() = listOf(discoverSeasonal, discoverEditorial, discoverSpotlight, discoverCharts, discoverForYou, discoverGenres, discoverPopular)
 
 /** The first-run values in `DisplayPreferenceDefaults` are what a fresh row holds (ADR 0036): one place to change them. */
 class DisplayPreferenceDefaultsTest {
@@ -276,5 +345,6 @@ class DisplayPreferenceDefaultsTest {
         assertEquals(DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD, row.triageSnoozePeriod)
         assertEquals(DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT, row.triageSnoozePlacement)
         assertEquals(DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH, row.mutedGenresInSearch)
+        assertEquals(List(7) { DisplayPreferenceDefaults.DISCOVER_CATEGORY }, row.categories())
     }
 }

@@ -163,6 +163,20 @@ Four issues, each a slice that one agent can build end to end:
 
 **Landing and Play listing.** Nothing here is a user-visible feature that the store listing describes. Slice #642 changes restore behaviour, so its PR should say whether it needs `no-landing`. #645 changes what Delete all data does, and the behaviour is free and user-visible, so its PR goes through the landing check: `website/src/i18n/en.ts` and `es.ts` and, if the listing describes erasing, `fastlane/metadata/android/*/full_description.txt`.
 
+## Amendment, 2026-12-22: the Discover category switches (EPIC 56, #1134)
+
+The group gains seven members, one column per `ShelfCategory`: `discoverSeasonal`, `discoverEditorial`, `discoverSpotlight`, `discoverCharts`, `discoverForYou`, `discoverGenres`, `discoverPopular`. Each says whether Discover shows that kind of shelf. So the group has seventeen members, and the counts of ten above are the group as it was first built.
+
+- **Verdict: Display.** What a person wants to see on Discover is a choice about how the app reads, not about a device. Setting a switch is free on every device; it reaches other devices only for a person who pays for sync, like every other member. The table's entitlement policy covers new columns as it is.
+- **One column per category, not one encoded set.** The merge asks "is this member still at its first-run value" per member, and a set in one column would yield or win as a whole. It is also the simplest to migrate.
+- **First-run value: on.** `39.sqm` adds the columns with `DEFAULT 1` and no backfill, so an upgraded install shows everything it showed before, and neither its stamp nor its dirty flag moves. The accepted edge above holds here too: a category switched back on while the account says off yields to the account if the two meet in a merge.
+- **On the server the columns have a default of `true`**, unlike the first ten. The table may hold rows by then, and a build from before the switches sends a body without them: its insert must be accepted, and its update must leave the stored switches alone. The migration has to reach the server before a build that sends the columns.
+- **Export:** seven defaulted fields on `SettingsExport`. A backup from before them restores with every category on, under the group's own rules. `formatVersion` stays 2.
+- **Off means not shown and, for the Lineup's own shelves and For you, not asked for.** Switching For you off also hides the copy Discover keeps offline; the copy stays stored, so switching it back on needs no request.
+- **A category a newer Lineup invents has no switch.** `LineupParser` already drops a shelf whose category it does not know.
+
+Confirmed by the owner: free to set and synced only for paying users; For you off hides its offline copy; every category on by default, upgraded installs included; one column per category.
+
 ## Confirmed by the owner (2026-10-29)
 
 1. **Motion, tick, triage control scheme, and snooze period and placement sync.** This reverses the per-device comments in `AppSettings.sq` (on `12.sqm` and the motion and tick columns) and #391's "not synced".

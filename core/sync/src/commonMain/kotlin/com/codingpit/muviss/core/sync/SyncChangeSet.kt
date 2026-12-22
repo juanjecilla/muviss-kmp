@@ -218,7 +218,7 @@ data class TasteProfileItemChange(
 )
 
 /**
- * Mirrors the Display Preferences group of `appSettings` (ADR 0036, #643): the ten members, stamped
+ * Mirrors the Display Preferences group of `appSettings` (ADR 0036, #643): every member, stamped
  * as one by [updatedAtEpochMs]. One row per account, so the primary key is `user_id` and there is no
  * `deleted` column: the group is never removed, a person resets a value by changing it.
  *
@@ -237,6 +237,13 @@ data class DisplayPreferencesChange(
     @SerialName("triage_snooze_period") val triageSnoozePeriod: String,
     @SerialName("triage_snooze_placement") val triageSnoozePlacement: String,
     @SerialName("muted_genres_in_search") val mutedGenresInSearch: Boolean,
+    @SerialName("discover_seasonal") val discoverSeasonal: Boolean,
+    @SerialName("discover_editorial") val discoverEditorial: Boolean,
+    @SerialName("discover_spotlight") val discoverSpotlight: Boolean,
+    @SerialName("discover_charts") val discoverCharts: Boolean,
+    @SerialName("discover_for_you") val discoverForYou: Boolean,
+    @SerialName("discover_genres") val discoverGenres: Boolean,
+    @SerialName("discover_popular") val discoverPopular: Boolean,
     @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long,
 )
 
