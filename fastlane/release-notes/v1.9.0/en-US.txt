@@ -1,9 +1,9 @@
 What's new in Muviss 1.9.0:
+- Send only basic error and device information
 - A large export no longer crashes on Android
 - Late events on a finished session no longer crash Pick Session (#1095,)
 - Catch-up ticks only episodes that have aired
 - A gallery picture that cannot load shows a message and retry
 - Keep scrolled content out from under the status bar and back control
 - Top bar with title and back on every screen reached from Settings and Profile
-- The disabled log button says the details could not load
 - Bug fixes and improvements.
