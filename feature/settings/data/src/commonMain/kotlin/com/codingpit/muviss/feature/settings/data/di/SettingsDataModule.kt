@@ -92,7 +92,7 @@ val settingsDataModule: Module = module {
             get(),
             get(),
             get(),
-            get(),
+            get<MuvissDatabase>(),
         )
     }
     single { DeviceBackupWrites() }

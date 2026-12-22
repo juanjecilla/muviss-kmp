@@ -349,6 +349,11 @@ class SyncEngine(
         beforePush()
         database.appSettingsQueries.ensureRow()
 
+        // The one table-specific ordering in the cycle (ADR 0036): a dirty singleton (the Display Preferences
+        // group, the Muted Genres marker) is merged with the account's copy before it is sent, so a device that
+        // has never seen the account cannot push its defaults over the account's values.
+        pullDirtySingletons()
+
         val pushed = changeLog.pushDirty { backend.push(it) }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
         // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
@@ -399,6 +404,24 @@ class SyncEngine(
         database.appSettingsQueries.updateLastSyncedAt(finishedAt)
         database.syncStateQueries.recordSuccess(finishedAt)
         return SyncOutcome.Success(pushedCount = pushed, pulledCount = pulled, syncedAtEpochMs = finishedAt)
+    }
+
+    /**
+     * Reads the account's copy of each dirty singleton before the push (ADR 0036, #643, #644): the Display
+     * Preferences group and the Muted Genres marker.
+     *
+     * The pages are applied, but their cursors are not saved: the main pull reads the same copies again and
+     * moves the cursors once the cycle has drained, as every table does. A singleton with a stamp of its own
+     * resumes from its cursor, so only a copy newer than the last one applied is merged. A singleton stamped
+     * `0` (a backfill or a legacy restore) reads from the beginning and is replaced whole, never merged; so does
+     * one on a device that has never pulled its table.
+     */
+    private suspend fun pullDirtySingletons() {
+        val stamps: Map<SyncTable, Long> = SINGLETON_TABLES.mapNotNull { table -> changeLog.dirtySingletonStamp(table)?.let { table to it } }.toMap()
+        if (stamps.isEmpty()) return
+        // A stamp of 0 (or a missing cursor) reads the table from the beginning: that copy is replaced whole, not merged.
+        val fromStart = stamps.filterValues { it <= 0L }.keys
+        backend.pull(changeLog.loadCursors() - fromStart, stamps.keys) { page -> applier.applyPage(page) }.getOrThrow()
     }
 
     /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
@@ -594,6 +617,9 @@ class SyncEngine(
 }
 
 private const val OUTCOME_FAILED = "FAILED"
+
+/** The tables with one row per account, which a device reads before it pushes them when they are dirty (ADR 0036). */
+private val SINGLETON_TABLES = listOf(SyncTable.DISPLAY_PREFERENCES, SyncTable.MUTED_GENRE_CHOICE)
 
 /** How close to expiry credentials are renewed before a cycle acts; the backend's own request leeway (SupabaseSyncBackend). */
 private const val RENEW_BEFORE_EXPIRY_MS = 60_000L
