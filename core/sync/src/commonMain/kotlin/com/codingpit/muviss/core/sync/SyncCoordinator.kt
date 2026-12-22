@@ -3,14 +3,18 @@ package com.codingpit.muviss.core.sync
 import com.codingpit.muviss.core.common.AppClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
@@ -83,6 +87,9 @@ class SyncCoordinator(
     private val started = MutableStateFlow(false)
     private val skippableRunInFlight = MutableStateFlow(false)
 
+    /** A successful run that sent something: a reason to look at the pending rows again, see [watchChanges]. */
+    private val rechecks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
     /** Begins watching local writes. Idempotent: every host that has a process to keep alive may call it. */
     fun start() {
         if (!started.compareAndSet(expect = false, update = true)) return
@@ -122,10 +129,16 @@ class SyncCoordinator(
 
     // --- local writes -------------------------------------------------------------
 
+    /**
+     * The count alone is not enough to hear every write (#1682): a row edited
+     * while it is being pushed stays dirty, so the count is the same before and
+     * after the run and nothing is emitted. So each run that sent something
+     * also asks for a recheck, which reads as "maybe pending" here and is
+     * settled by [pushWhenAllowed], where the count is read again.
+     */
     @OptIn(FlowPreview::class)
     private suspend fun watchChanges() {
-        pendingChanges
-            .distinctUntilChanged()
+        merge(pendingChanges.distinctUntilChanged(), rechecks.map { 1L })
             .debounce(timing.debounce)
             .filter { it > 0L }
             .collect { pushWhenAllowed() }
@@ -139,6 +152,8 @@ class SyncCoordinator(
      * only the latest value while this is busy.
      */
     private suspend fun pushWhenAllowed() {
+        // Before the wait too: a recheck that finds nothing must not hold the collector for the rest of the rate limit.
+        if (pendingChanges.first() <= 0L) return
         while (true) {
             val wait = backoff.value.nextChangeRunAtMs - clock.nowEpochMs()
             if (wait > 0L) delay(wait)
@@ -156,6 +171,7 @@ class SyncCoordinator(
         return when {
             outcome is SyncOutcome.Success -> {
                 backoff.update { Backoff(consecutiveFailures = 0, nextChangeRunAtMs = rateLimited) }
+                requestRecheck(outcome)
                 false
             }
 
@@ -181,7 +197,14 @@ class SyncCoordinator(
 
     /** A run that was not change-triggered still says the server is reachable; it clears the failure streak. */
     private fun noteOutcome(outcome: SyncOutcome) {
-        if (outcome is SyncOutcome.Success) backoff.update { it.copy(consecutiveFailures = 0) }
+        if (outcome !is SyncOutcome.Success) return
+        backoff.update { it.copy(consecutiveFailures = 0) }
+        requestRecheck(outcome)
+    }
+
+    /** Only after a run that sent rows: a row no run can send would otherwise be retried every rate-limit interval for good. */
+    private fun requestRecheck(outcome: SyncOutcome.Success) {
+        if (outcome.pushedCount > 0) rechecks.tryEmit(Unit)
     }
 
     private fun backoffFor(consecutiveFailures: Int): Long {
