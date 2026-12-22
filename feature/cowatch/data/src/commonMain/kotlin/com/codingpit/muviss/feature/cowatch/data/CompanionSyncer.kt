@@ -184,7 +184,9 @@ internal class CompanionSyncer(
         // over a pull that could not see anything. Nor may a complete one be reconciled: without a grant it is
         // `200 []`, which reads as "everything is gone".
         if (!credentialsGrantSync()) return CompanionSyncResult.NotEntitled
-        if (fullPull) reconcile(served, now)
+        // The device knows the server's time only to within a second and the request's latency, so a grant about to end
+        // may already have ended there (#1742). The pull stays due, and the next cycle knows.
+        if (fullPull && credentialsGrantSync(leftMs = RECONCILE_MARGIN_MS)) reconcile(served, now)
         pushed.getOrThrow()
         return CompanionSyncResult.Synced
     }
@@ -194,8 +196,8 @@ internal class CompanionSyncer(
         if (backend.session.first()?.userId != me) throw CompanionAccountChangedException()
     }
 
-    /** Whether the credentials carry a grant the server will still honour now. Local; no network. */
-    private suspend fun credentialsGrantSync(): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() } ?: false
+    /** Whether the credentials carry a grant the server will still honour [leftMs] from now. Local; no network. */
+    private suspend fun credentialsGrantSync(leftMs: Long = 0L): Boolean = backend.syncGrantedUntil()?.let { it > clock.nowEpochMs() + leftMs } ?: false
 
     /**
      * Whether the server will accept this cycle. Credentials keep the grant they were minted with, so a
@@ -424,5 +426,8 @@ internal class CompanionSyncer(
          * library's `_lastFullPullAt`, so neither stands in for the other. `resetCursors()` clears it with the cursors.
          */
         const val FULL_PULL_KEY = "_lastCompanionFullPullAt"
+
+        /** How long the grant must still run for a complete pull to be believed about what it did not return. */
+        const val RECONCILE_MARGIN_MS = 60_000L
     }
 }

@@ -21,10 +21,12 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -96,7 +98,9 @@ class PurchaseToSyncTest {
 
         // The store says the purchase is done; the webhook lands a moment later.
         server.grantEntitlement("alice")
-        val confirmed = provider.refreshAfterPurchase()
+        // Real time, as in production: the purchase poll's deadline (#1360) is a wall-clock bound, and runTest's virtual clock
+        // would fire it the moment the fake server's real-thread reply made the test wait.
+        val confirmed = withContext(Dispatchers.Default) { provider.refreshAfterPurchase() }
 
         assertEquals(Entitlement.Active, confirmed)
         assertNotNull(backend.syncGrantedUntil(), "the renewed token carries sync_until")

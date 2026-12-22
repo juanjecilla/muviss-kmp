@@ -550,7 +550,9 @@ resets the cursors and pulls from the beginning. Its timestamp is the reserved
 `syncCursor` row `_lastFullPullAt`. Co-watch's own cycle does the same for its two
 tables, under `_lastCompanionFullPullAt`, and drops the cached pool rows and link
 statements the server no longer returns: deleting an account removes its rows with no
-tombstone, so only a complete pull shows that a Companion is gone (#1438). A row still
+tombstone, so only a complete pull shows that a Companion is gone (#1438). A pull without a
+grant is `200 []`, which would read as everyone gone, so nothing is dropped unless the grant,
+on the server's clock, still has more than a minute to run (#1742). A row still
 waiting for that account is refused by the server's foreign key, with the whole request it
 is in. The rows then go again one recipient at a time, and the refused ones are marked
 sent, since nobody can receive them; the other Companions sync as usual (#1741). A link to
@@ -689,9 +691,15 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   against a server with no `entitlement` row, which renews once per cycle.
 - **One account per cycle.** A cycle stops, before an owner check, a discard,
   a merge or a push, if a renewal hands it another account's session (a
-  sign-in landed meanwhile). `resolveAccountChange` and `deleteAccount` are
-  bound to the account signed in when they are called: if another one signs in
-  before they run, they apply nothing and answer `AccountChanged`.
+  sign-in landed meanwhile). Every push chunk and every pull page after that
+  point is also bound to the account the cycle started for: a sign-in between
+  two of them makes the backend answer `SyncAccountChangedException` in place
+  of sending, so no row reaches the new account and no page of its rows is
+  applied. The cycle answers `AccountChanged`, and the rows not yet sent stay
+  dirty for their own account (#1313). `resolveAccountChange` and
+  `deleteAccount` are bound to the account signed in when they are called: if
+  another one signs in before they run, they apply nothing and answer
+  `AccountChanged`.
 - **A refused push.** The backend turns a push answered 403 + `42501` into
   `SyncWriteRefusedException`. The engine reads it as `NotEntitled` only if the
   credentials *now* carry no live claim (it ran out mid-cycle, or a 401 renewal

@@ -218,6 +218,22 @@ class CompanionCacheReconcileTest {
         assertNull(lastFullPullAt())
     }
 
+    /** #1742: the server may have ended it already, since the device does not know the server's time exactly. */
+    @Test
+    fun `a complete pull that ends with a minute or less left on the grant drops nothing and is still due`() = runTest {
+        cache("friend", "movie-1")
+
+        backend.grantedUntil = NOW + 60_000
+        syncer(ReconcileCompanionBackend()).syncNow().getOrThrow()
+        assertEquals(listOf("friend" to "movie-1"), cachedKeys())
+        assertNull(lastFullPullAt())
+
+        backend.grantedUntil = NOW + 60_001
+        syncer(ReconcileCompanionBackend()).syncNow().getOrThrow()
+        assertEquals(emptyList(), cachedKeys())
+        assertEquals(NOW, lastFullPullAt())
+    }
+
     @Test
     fun `another account signing in during a complete pull drops nothing and is still due`() = runTest {
         cache("friend", "movie-1")
