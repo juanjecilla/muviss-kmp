@@ -141,11 +141,19 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
     }
 
     /**
-     * Deletes every user-owned row. The `episode` catalog is not among them: it
+     * Deletes every user-owned row, and what this device derived from them. The `episode` catalog is not among them: it
      * is TMDB's data rather than the user's (ADR 0015), and is not what an
      * account switch is about.
      */
     suspend fun deleteAllUserData() {
+        // Not synced, but made for the library being left: the deck's saved position and the For you copy (#1707).
+        database.triageDeckCursorQueries.deleteAll()
+        database.forYouCacheQueries.deleteAll()
+        // Co-watch's links and both halves of its pools hang off the account being left (#1679). "Delete all
+        // data" clears the same three (`SqlDelightLocalDataEraser`).
+        database.companionLinkQueries.deleteAll()
+        database.companionPoolQueries.deleteAllOut()
+        database.companionPoolQueries.deleteAllIn()
         database.collectionEntryQueries.deleteAll()
         database.episodeProgressQueries.deleteAll()
         database.mediaListQueries.deleteAllLists()

@@ -6,6 +6,7 @@ import app.cash.sqldelight.coroutines.mapToOne
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
@@ -106,6 +107,8 @@ class SyncEngine(
     private val clock: AppClock,
     private val entitlementGate: EntitlementGate = EntitlementGate.AlwaysEntitled,
     private val widgetRefresher: WidgetRefresher = AppWidgets,
+    // Shared through Koin with every writer of fetched data; see [discardLocalData].
+    private val erasures: DataEraseFence = DataEraseFence(),
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
@@ -584,11 +587,18 @@ class SyncEngine(
         }
     }
 
+    /**
+     * Fenced like Delete all data: a fetch asked for the library being left (For you, say) answers after this has
+     * finished, and must not store its result for the next one (#1774). The fence goes around the transaction, never
+     * inside it: a writer holds the fence while it waits for the database.
+     */
     private suspend fun discardLocalData(userId: String) {
-        database.transaction {
-            changeLog.deleteAllUserData()
-            changeLog.resetCursors()
-            database.syncStateQueries.setOwner(userId)
+        erasures.erase {
+            database.transaction {
+                changeLog.deleteAllUserData()
+                changeLog.resetCursors()
+                database.syncStateQueries.setOwner(userId)
+            }
         }
         refreshWidgets()
     }
