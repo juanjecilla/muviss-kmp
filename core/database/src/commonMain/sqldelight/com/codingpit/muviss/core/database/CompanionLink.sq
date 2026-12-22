@@ -78,8 +78,8 @@ SELECT *
 FROM companionLink
 WHERE remoteState IS NOT NULL;
 
--- Only for a row that holds nothing of ours. Our own statement goes through
--- softDelete.
+-- Only for a row that holds nothing of ours, or one addressed to the signed-in
+-- account itself. Our own statement to anyone else goes through softDelete.
 delete:
 DELETE FROM companionLink
 WHERE companionUserId = :companionUserId;

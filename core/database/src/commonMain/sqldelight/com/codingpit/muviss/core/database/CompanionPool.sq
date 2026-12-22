@@ -109,6 +109,12 @@ WHERE companionUserId = :companionUserId AND mediaId = :mediaId AND updatedAtEpo
 markAllOutDirty:
 UPDATE companionPoolOut SET isDirty = 1;
 
+-- Only for rows addressed to the signed-in account itself, which can never be
+-- sent. Unlinking anyone else leaves tombstones (softDeleteAllOutForCompanion).
+deleteOutForCompanion:
+DELETE FROM companionPoolOut
+WHERE companionUserId = :companionUserId;
+
 deleteAllOut:
 DELETE FROM companionPoolOut;
 

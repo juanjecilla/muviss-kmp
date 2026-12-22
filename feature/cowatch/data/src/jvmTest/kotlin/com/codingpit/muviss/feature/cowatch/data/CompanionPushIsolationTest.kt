@@ -115,4 +115,35 @@ class CompanionPushIsolationTest {
 
         assertEquals(setOf("gone"), waiting(), "only the version that was refused is settled")
     }
+
+    private suspend fun ownedBy(account: String) {
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner(account)
+    }
+
+    @Test
+    fun `a link to the signed-in account itself is deleted with its pool rows, and not sent`() = runTest {
+        pulledRecently()
+        ownedBy("me")
+        listOf("me", "friend").forEach { dirtyLink(it) }
+        listOf("me", "friend").forEach { dirtyPool(it) }
+        val companion = RefusingCompanionBackend(gone = emptySet())
+
+        assertEquals(CompanionSyncResult.Synced, syncer(companion).syncNow().getOrThrow())
+
+        assertEquals(listOf(setOf("friend")), companion.requests)
+        assertEquals(listOf("friend"), database.companionLinkQueries.selectAll().awaitAsList().map { it.companionUserId })
+        assertEquals(emptySet(), waiting())
+    }
+
+    @Test
+    fun `while the library is still another account's, its link to the signed-in one is kept`() = runTest {
+        pulledRecently()
+        ownedBy("previous")
+        dirtyLink("me")
+
+        syncer(RefusingCompanionBackend(gone = emptySet(), failFor = "me")).syncNow()
+
+        assertEquals(listOf("me"), database.companionLinkQueries.selectAll().awaitAsList().map { it.companionUserId })
+    }
 }

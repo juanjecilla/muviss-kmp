@@ -149,6 +149,7 @@ internal class CompanionSyncer(
         if (!coWatchSwitch.isOn()) return CompanionSyncResult.Disabled
         val now = clock.nowEpochMs()
         val fullPull = FullPullSchedule.isDue(cursors.selectByName(FULL_PULL_KEY).awaitAsOneOrNull()?.seq, now)
+        dropSelfLink(me)
         val pushed = push(me)
         pushed.exceptionOrNull()?.let { failure ->
             // Refused with no live grant is the paywall. Refused under a live grant is a forged or
@@ -194,6 +195,25 @@ internal class CompanionSyncer(
         if (credentialsGrantSync()) return true
         backend.refreshSession().getOrThrow()
         return credentialsGrantSync()
+    }
+
+    /**
+     * Drops a link from this account to itself. `AcceptInviteUseCase` refuses one, but a link does not record which
+     * account wrote it: one that another account on this device made to [me] becomes a self-link when [me] takes the
+     * library over ("Add this device's library"), or signs back in to its own. The server refuses such a row, and
+     * the whole request with it, on every cycle (`cowatch_link_not_self`).
+     *
+     * Only once the library is [me]'s. This cycle also runs after a library cycle that failed, which can be before
+     * the owner was checked, and until the person chooses, the link is still the previous account's.
+     */
+    private suspend fun dropSelfLink(me: String) {
+        if (links.selectById(me).awaitAsOneOrNull() == null) return
+        if (database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId != me) return
+        database.transaction {
+            links.delete(me)
+            pools.deleteOutForCompanion(me)
+            pools.deleteInForCompanion(me)
+        }
     }
 
     private suspend fun push(me: String): Result<Unit> {
