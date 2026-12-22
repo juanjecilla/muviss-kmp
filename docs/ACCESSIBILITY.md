@@ -87,183 +87,168 @@ is a sliding 8-level box in red, green and blue (the lightest box that holds 2%
 of the pill's band), because a photograph never repeats an exact colour. The
 ink's own box is excluded, and anti-aliased glyph edges stay out of the count
 (see "Sampling rule check" below). The analytic bound still holds: over a pure
-white poster the scrim gives #4D4D4D, which is 5.6:1, so no artwork can read
-lighter than that behind the 70% scrim.
+white poster the scrim gives #4D4D4D, which is 5.6:1, so no artwork is
+lighter than that behind the 70% scrim. The sampler can still report a few levels above it
+(see "Measured" below).
 
-#### Measured (2026-10-28)
+#### Measured (2026-12-22)
 
-**Stale for the sampler in use.** These figures were measured with the fixed-bucket rule
-(shift 3, 2%) that #1122 replaced. The sliding box has not been re-run on the real-poster
-set; that needs the owner's poster folder (`MUVISS_POSTER_DIR`, see "How to run it"), and
-the figures here are not re-recorded until it is. The old rule can read up to 9 levels under the
-truth (see "Sampling rule check"), which makes a reported figure more optimistic, within the 5.6:1 cap.
+Measured with the sliding 8-level box (#1122), including the upward window for the darkest
+tone (#1517). One run produced every figure here.
 
-Pool: 116 distinct posters, the first 60 titles with a poster from TMDB
-`/3/movie/popular` and the first 60 from `/3/movie/top_rated` (pages 1 to 3 of
-each), `w500`, `language=en-US`. Files are named `<tmdb-id>.jpg`, so a row
-traces to `themoviedb.org/movie/<id>`.
+Pool: 110 distinct posters, the first 60 titles with a poster from TMDB
+`/3/movie/popular` and the first 60 from `/3/movie/top_rated`, `w500`, `language=en-US`.
+The two lists overlap and move over time, so another run draws a different pool. Files are
+named `<tmdb-id>.jpg`, so a row traces to `themoviedb.org/movie/<id>`. The destination was a
+new, empty folder outside the repo.
 
-Across the pool the lowest lightest-backdrop ratio is 5.73:1, the median is
-9.85:1 and the highest is 14.01:1. **None of the 116 falls below 4.5:1.**
+Across the pool the lowest lightest-backdrop ratio is 5.28:1, the median is
+8.62:1 and the highest is 13.74:1. **None of the 110 falls below 4.5:1.**
+The darkest search found a tone on every poster, and 27 of them reach pure black.
 
-Re-run 2026-11-26 (#469), with the same fetch script and the same two TMDB lists, which have moved since:
-117 posters. Lightest backdrop: lowest 5.73:1, median 10.05:1, highest 14.01:1. **None falls below 4.5:1.**
-The floor is the same #4C4C4C white backdrop, and the pure-black ceiling is unchanged.
-The destination was a new folder outside the repo, created by that run, so it was empty before the fetch. The fetch ran `scripts/a11y/fetch-rating-badge-posters.sh <new empty folder> 60 popular`, then the same with `60 top_rated`, into the same folder. The run's fetch log shows 117 files downloaded: 3 of the 120 titles were on both lists. The test ran with `MUVISS_POSTER_DIR` set to that folder.
+**15 posters read lighter than the scrim allows.** Behind a 70% black scrim no backdrop
+channel can exceed #4D, yet these read up to #53, and ratios as low as 5.28:1. The
+likely cause, not fixed here: a box is anchored at any pixel, so a lone glyph-edge pixel up to
+7 levels above a flat backdrop tone qualifies on that tone's pixels. These rows are pessimistic
+by up to that much. The darkest column is mirrored, so it can likewise read a pixel up to
+7 levels below the tone that holds the share.
 
-**Lightest set**: the five lowest lightest-backdrop ratios. They were chosen
-from the ranking, not by whole-poster brightness, because only the region under
-the badge is sampled. The top two sit at #4C4C4C, the rendered white case from
-the synthetic test (5.73:1). No poster in the pool reads lighter than a white
-backdrop behind the 70% scrim.
-
-| TMDB id | Ink | Lightest backdrop | Lightest : ink | Darkest backdrop | Darkest : ink |
-|---------|-----|-------------------|----------------|------------------|---------------|
-| 14537 | #FFCB6B | #4C4C4C | 5.73:1 | #4C4C4C | 5.73:1 |
-| 311 | #FFCB6B | #4C4C4C | 5.73:1 | #4C4C4C | 5.73:1 |
-| 1712451 | #FFCB6B | #4C4C4A | 5.74:1 | #020302 | 13.78:1 |
-| 510 | #FFCB6B | #4B4B4A | 5.83:1 | #010102 | 13.92:1 |
-| 1101412 | #FFCB6B | #4B4A49 | 5.90:1 | #3D3D3C | 7.25:1 |
-
-**Darkest set**: the twelve posters whose backdrop under the badge is pure black,
-the ceiling of 14.01:1. All twelve tie, so they are listed in full.
+**Lightest set**: the five lowest lightest-backdrop ratios. They are chosen from the ranking,
+not by whole-poster brightness, because only the region under the badge is sampled.
 
 | TMDB id | Ink | Lightest backdrop | Lightest : ink | Darkest backdrop | Darkest : ink |
 |---------|-----|-------------------|----------------|------------------|---------------|
-| 11216 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 12477 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 129 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 1339713 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 1400940 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 238 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 240 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 244786 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 423 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 550 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 696374 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 769 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
+| 13 | #FFCB6B | #53514D | 5.28:1 | #4C4C4C | 5.73:1 |
+| 311 | #FFCB6B | #53514D | 5.28:1 | #4C4A4C | 5.86:1 |
+| 14537 | #FFCB6B | #53514D | 5.28:1 | #4C4C4C | 5.73:1 |
+| 1170608 | #FFCB6B | #535149 | 5.30:1 | #4B4C47 | 5.78:1 |
+| 1623160 | #FFCB6B | #51514D | 5.32:1 | #2C0001 | 12.65:1 |
+
+**Darkest set**: the five highest lightest-backdrop ratios.
+
+| TMDB id | Ink | Lightest backdrop | Lightest : ink | Darkest backdrop | Darkest : ink |
+|---------|-----|-------------------|----------------|------------------|---------------|
+| 1480276 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 1400940 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 1003598 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 696374 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 244786 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
 
 <details>
-<summary>All 116 posters, sorted by lightest-backdrop ratio</summary>
+<summary>All 110 posters, sorted by lightest-backdrop ratio</summary>
 
 | TMDB id | Ink | Lightest backdrop | Lightest : ink | Darkest backdrop | Darkest : ink |
 |---------|-----|-------------------|----------------|------------------|---------------|
-| 14537 | #FFCB6B | #4C4C4C | 5.73:1 | #4C4C4C | 5.73:1 |
-| 311 | #FFCB6B | #4C4C4C | 5.73:1 | #4C4C4C | 5.73:1 |
-| 1712451 | #FFCB6B | #4C4C4A | 5.74:1 | #020302 | 13.78:1 |
-| 510 | #FFCB6B | #4B4B4A | 5.83:1 | #010102 | 13.92:1 |
-| 1101412 | #FFCB6B | #4B4A49 | 5.90:1 | #3D3D3C | 7.25:1 |
-| 1275779 | #FFCB6B | #494A48 | 5.94:1 | #373D3B | 7.40:1 |
-| 637 | #FFCB6B | #4C4949 | 5.94:1 | #0F0C09 | 13.01:1 |
-| 936075 | #FFCB6B | #4B4943 | 6.00:1 | #494335 | 6.55:1 |
-| 278 | #FFCB6B | #4C4844 | 6.04:1 | #493E2A | 6.98:1 |
-| 429 | #FFCB6B | #474748 | 6.19:1 | #444545 | 6.42:1 |
-| 1315772 | #FFCB6B | #4C4441 | 6.34:1 | #4B1E03 | 9.42:1 |
-| 1433583 | #FFCB6B | #46463C | 6.36:1 | #46463C | 6.36:1 |
-| 1375646 | #FFCB6B | #40464A | 6.39:1 | #3F464A | 6.41:1 |
-| 255709 | #FFCB6B | #444545 | 6.42:1 | #060705 | 13.46:1 |
-| 680 | #FFCB6B | #4C4500 | 6.49:1 | #030200 | 13.83:1 |
-| 1288445 | #FFCB6B | #434344 | 6.59:1 | #242425 | 10.34:1 |
-| 755898 | #FFCB6B | #444241 | 6.67:1 | #030303 | 13.76:1 |
-| 389 | #FFCB6B | #4C4214 | 6.68:1 | #1D0A03 | 12.77:1 |
-| 770156 | #FFCB6B | #32454B | 6.71:1 | #0E3943 | 8.31:1 |
-| 1294189 | #FFCB6B | #42413B | 6.83:1 | #040605 | 13.55:1 |
-| 1311031 | #FFCB6B | #33434B | 6.85:1 | #2B3D42 | 7.58:1 |
-| 1108427 | #FFCB6B | #3A4244 | 6.86:1 | #1B2732 | 10.13:1 |
-| 12493 | #FFCB6B | #48400E | 6.95:1 | #000000 | 14.01:1 |
-| 1084244 | #FFCB6B | #453E28 | 7.10:1 | #261B1C | 11.15:1 |
-| 1368337 | #FFCB6B | #463C31 | 7.18:1 | #443A2B | 7.43:1 |
-| 598 | #FFCB6B | #483A0D | 7.42:1 | #473506 | 7.87:1 |
-| 980431 | #FFCB6B | #4B3630 | 7.49:1 | #02070F | 13.47:1 |
-| 1377237 | #FFCB6B | #3F3A34 | 7.51:1 | #0D0504 | 13.46:1 |
-| 13 | #FFCB6B | #313B44 | 7.61:1 | #263441 | 8.49:1 |
-| 378064 | #FFCB6B | #223D49 | 7.65:1 | #152415 | 10.82:1 |
-| 1232449 | #FFCB6B | #323A40 | 7.72:1 | #1E313C | 8.98:1 |
-| 1148365 | #FFCB6B | #2A3B3D | 7.82:1 | #1D363A | 8.54:1 |
-| 496243 | #FFCB6B | #2B3B39 | 7.84:1 | #060A09 | 13.28:1 |
-| 569094 | #FFCB6B | #4C3307 | 7.85:1 | #120D24 | 12.63:1 |
-| 19404 | #FFCB6B | #4C3300 | 7.87:1 | #4C3300 | 7.87:1 |
-| 1561726 | #FFCB6B | #393634 | 8.00:1 | #0A0C0F | 13.06:1 |
-| 1657630 | #FFCB6B | #323536 | 8.25:1 | #030709 | 13.49:1 |
-| 1058424 | #FFCB6B | #303437 | 8.38:1 | #0B0E0F | 12.92:1 |
-| 4935 | #FFCB6B | #243443 | 8.50:1 | #05060A | 13.51:1 |
-| 372058 | #FFCB6B | #133544 | 8.64:1 | #061B32 | 11.57:1 |
-| 1384216 | #FFCB6B | #2D3031 | 8.87:1 | #262A2C | 9.66:1 |
-| 791523 | #FFCB6B | #263039 | 8.95:1 | #122435 | 10.54:1 |
-| 1632181 | #FFCB6B | #1E3040 | 9.02:1 | #15273A | 10.13:1 |
-| 1302904 | #FFCB6B | #3B2B1D | 9.04:1 | #010101 | 13.92:1 |
-| 424 | #FFCB6B | #2E2E2E | 9.06:1 | #000000 | 14.01:1 |
-| 1255833 | #FFCB6B | #04323D | 9.16:1 | #021524 | 12.34:1 |
-| 1780005 | #FFCB6B | #242E31 | 9.27:1 | #020B0F | 13.25:1 |
-| 1228834 | #FFCB6B | #312B21 | 9.35:1 | #140D08 | 12.84:1 |
-| 693134 | #FFCB6B | #45230A | 9.35:1 | #150A0B | 12.97:1 |
-| 1383731 | #FFCB6B | #2C2B2A | 9.43:1 | #0F1213 | 12.55:1 |
-| 1181678 | #FFCB6B | #362902 | 9.50:1 | #261401 | 11.84:1 |
-| 667257 | #FFCB6B | #102D39 | 9.62:1 | #041E2B | 11.43:1 |
-| 620249 | #FFCB6B | #222A35 | 9.66:1 | #06172B | 12.02:1 |
-| 354912 | #FFCB6B | #302437 | 9.77:1 | #150A0C | 12.96:1 |
-| 1204680 | #FFCB6B | #2A2825 | 9.80:1 | #1F2424 | 10.48:1 |
-| 1248832 | #FFCB6B | #481A09 | 9.81:1 | #471909 | 9.93:1 |
-| 1007757 | #FFCB6B | #252924 | 9.85:1 | #0C120F | 12.63:1 |
-| 1621552 | #FFCB6B | #21292E | 9.85:1 | #120A07 | 13.06:1 |
-| 1330021 | #FFCB6B | #32231B | 10.06:1 | #210F09 | 12.32:1 |
-| 1503762 | #FFCB6B | #2A2421 | 10.20:1 | #231E1B | 11.00:1 |
-| 1465063 | #FFCB6B | #242139 | 10.36:1 | #060A0C | 13.26:1 |
-| 1083381 | #FFCB6B | #29240A | 10.37:1 | #000001 | 14.00:1 |
-| 154200 | #FFCB6B | #0D2438 | 10.56:1 | #0C2437 | 10.59:1 |
-| 1734379 | #FFCB6B | #1B2234 | 10.57:1 | #04070C | 13.46:1 |
-| 1101383 | #FFCB6B | #162330 | 10.63:1 | #0F1C2C | 11.45:1 |
-| 155 | #FFCB6B | #11222A | 10.89:1 | #03050A | 13.60:1 |
-| 27205 | #FFCB6B | #410D06 | 10.90:1 | #010000 | 13.99:1 |
-| 1187326 | #FFCB6B | #002134 | 11.05:1 | #002134 | 11.05:1 |
-| 40096 | #FFCB6B | #221E18 | 11.06:1 | #030404 | 13.69:1 |
-| 1765072 | #FFCB6B | #1B1D19 | 11.33:1 | #0E0D09 | 12.97:1 |
-| 1218925 | #FFCB6B | #400206 | 11.39:1 | #2E0001 | 12.54:1 |
-| 1375161 | #FFCB6B | #31130D | 11.39:1 | #0D0506 | 13.45:1 |
-| 1153576 | #FFCB6B | #400200 | 11.42:1 | #150006 | 13.54:1 |
-| 346 | #FFCB6B | #1B1A19 | 11.59:1 | #040403 | 13.68:1 |
-| 299536 | #FFCB6B | #101A27 | 11.68:1 | #01050F | 13.60:1 |
-| 1003596 | #FFCB6B | #0A1C1A | 11.73:1 | #000700 | 13.59:1 |
-| 1263337 | #FFCB6B | #14181B | 11.91:1 | #060C0D | 13.14:1 |
-| 157336 | #FFCB6B | #13181C | 11.92:1 | #070C11 | 13.09:1 |
-| 1236045 | #FFCB6B | #22140D | 11.93:1 | #0B0705 | 13.38:1 |
-| 1630423 | #FFCB6B | #1B140E | 12.15:1 | #060504 | 13.58:1 |
-| 1400837 | #FFCB6B | #340101 | 12.17:1 | #0B0000 | 13.81:1 |
-| 1514026 | #FFCB6B | #121214 | 12.48:1 | #060505 | 13.58:1 |
-| 14836 | #FFCB6B | #09111F | 12.60:1 | #020304 | 13.77:1 |
-| 687163 | #FFCB6B | #051218 | 12.66:1 | #020B0E | 13.25:1 |
-| 1792914 | #FFCB6B | #0F1012 | 12.70:1 | #060705 | 13.46:1 |
-| 807 | #FFCB6B | #120E0D | 12.80:1 | #030505 | 13.63:1 |
-| 1291595 | #FFCB6B | #041014 | 12.86:1 | #000401 | 13.76:1 |
-| 299534 | #FFCB6B | #0C0B1D | 12.95:1 | #000001 | 14.00:1 |
-| 1891 | #FFCB6B | #110C0A | 12.96:1 | #060504 | 13.58:1 |
-| 969681 | #FFCB6B | #010E18 | 13.00:1 | #060000 | 13.90:1 |
-| 1560520 | #FFCB6B | #070B12 | 13.14:1 | #000105 | 13.92:1 |
-| 1423191 | #FFCB6B | #090B0C | 13.15:1 | #020303 | 13.77:1 |
-| 324857 | #FFCB6B | #080A15 | 13.16:1 | #040407 | 13.66:1 |
-| 539 | #FFCB6B | #040A13 | 13.24:1 | #02050D | 13.60:1 |
-| 120 | #FFCB6B | #0A0904 | 13.29:1 | #020200 | 13.85:1 |
-| 1476746 | #FFCB6B | #00090C | 13.41:1 | #000406 | 13.73:1 |
-| 1284046 | #FFCB6B | #08060A | 13.46:1 | #070306 | 13.67:1 |
-| 1283515 | #FFCB6B | #050608 | 13.52:1 | #040607 | 13.54:1 |
-| 1339274 | #FFCB6B | #030609 | 13.55:1 | #020406 | 13.70:1 |
-| 497 | #FFCB6B | #040203 | 13.80:1 | #040203 | 13.80:1 |
-| 9479 | #FFCB6B | #030101 | 13.89:1 | #030101 | 13.89:1 |
-| 1232569 | #FFCB6B | #020102 | 13.90:1 | #020102 | 13.90:1 |
-| 122 | #FFCB6B | #010102 | 13.92:1 | #010102 | 13.92:1 |
-| 121 | #FFCB6B | #030000 | 13.95:1 | #030000 | 13.95:1 |
-| 11216 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 12477 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 129 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 1339713 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 1400940 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 238 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 240 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 244786 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 423 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 550 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 696374 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
-| 769 | #FFCB6B | #000000 | 14.01:1 | #000000 | 14.01:1 |
+| 13 | #FFCB6B | #53514D | 5.28:1 | #4C4C4C | 5.73:1 |
+| 311 | #FFCB6B | #53514D | 5.28:1 | #4C4A4C | 5.86:1 |
+| 14537 | #FFCB6B | #53514D | 5.28:1 | #4C4C4C | 5.73:1 |
+| 1170608 | #FFCB6B | #535149 | 5.30:1 | #4B4C47 | 5.78:1 |
+| 1623160 | #FFCB6B | #51514D | 5.32:1 | #2C0001 | 12.65:1 |
+| 510 | #FFCB6B | #52504B | 5.37:1 | #000000 | 14.01:1 |
+| 1437511 | #FFCB6B | #52504C | 5.37:1 | #4A4A49 | 5.92:1 |
+| 936075 | #FFCB6B | #524E44 | 5.53:1 | #484131 | 6.75:1 |
+| 637 | #FFCB6B | #4C4C4C | 5.73:1 | #0A0704 | 13.40:1 |
+| 671 | #FFCB6B | #4C4C4C | 5.73:1 | #000000 | 14.01:1 |
+| 634649 | #FFCB6B | #4C4C4C | 5.73:1 | #040305 | 13.73:1 |
+| 1137888 | #FFCB6B | #4C4C4C | 5.73:1 | #0A0D0C | 13.02:1 |
+| 1458099 | #FFCB6B | #4C4C4C | 5.73:1 | #202327 | 10.52:1 |
+| 1567605 | #FFCB6B | #4C4B4A | 5.81:1 | #404242 | 6.75:1 |
+| 278 | #FFCB6B | #4C4A48 | 5.88:1 | #49371C | 7.59:1 |
+| 429 | #FFCB6B | #4B4A47 | 5.91:1 | #404142 | 6.82:1 |
+| 680 | #FFCB6B | #524904 | 6.05:1 | #000000 | 14.01:1 |
+| 1003596 | #FFCB6B | #464A3D | 6.07:1 | #080809 | 13.35:1 |
+| 770156 | #FFCB6B | #3A4B4C | 6.11:1 | #093741 | 8.57:1 |
+| 1311031 | #FFCB6B | #4E4739 | 6.13:1 | #010114 | 13.79:1 |
+| 1481600 | #FFCB6B | #4C4740 | 6.14:1 | #3A3123 | 8.52:1 |
+| 771 | #FFCB6B | #4F4705 | 6.26:1 | #001022 | 12.77:1 |
+| 755898 | #FFCB6B | #474645 | 6.28:1 | #020202 | 13.84:1 |
+| 255709 | #FFCB6B | #454647 | 6.31:1 | #040503 | 13.62:1 |
+| 389 | #FFCB6B | #4E461B | 6.32:1 | #120806 | 13.18:1 |
+| 1368337 | #FFCB6B | #494530 | 6.43:1 | #3F3625 | 7.93:1 |
+| 1562642 | #FFCB6B | #4A4338 | 6.51:1 | #3A3129 | 8.48:1 |
+| 1726 | #FFCB6B | #49413B | 6.66:1 | #000000 | 14.01:1 |
+| 533535 | #FFCB6B | #4C4037 | 6.68:1 | #000000 | 14.01:1 |
+| 274 | #FFCB6B | #414243 | 6.72:1 | #010201 | 13.86:1 |
+| 598 | #FFCB6B | #4F400F | 6.76:1 | #463103 | 8.23:1 |
+| 980431 | #FFCB6B | #533C32 | 6.80:1 | #01060E | 13.55:1 |
+| 12493 | #FFCB6B | #49400E | 6.92:1 | #000000 | 14.01:1 |
+| 40096 | #FFCB6B | #4C3B38 | 7.04:1 | #010000 | 13.99:1 |
+| 1260649 | #FFCB6B | #443E34 | 7.06:1 | #040404 | 13.67:1 |
+| 378064 | #FFCB6B | #2C4247 | 7.08:1 | #191817 | 11.83:1 |
+| 19404 | #FFCB6B | #523A04 | 7.13:1 | #4A3002 | 8.17:1 |
+| 99861 | #FFCB6B | #3C3E41 | 7.16:1 | #16191D | 11.76:1 |
+| 1232449 | #FFCB6B | #383F41 | 7.16:1 | #1C2F3A | 9.23:1 |
+| 496243 | #FFCB6B | #31403D | 7.25:1 | #00120F | 12.81:1 |
+| 4935 | #FFCB6B | #303D4A | 7.40:1 | #040307 | 13.72:1 |
+| 1584720 | #FFCB6B | #48372B | 7.54:1 | #1A0803 | 12.97:1 |
+| 603 | #FFCB6B | #253E30 | 7.74:1 | #071409 | 12.58:1 |
+| 1058424 | #FFCB6B | #34393B | 7.81:1 | #0A0C0C | 13.08:1 |
+| 772 | #FFCB6B | #2A3940 | 7.97:1 | #000000 | 14.01:1 |
+| 372058 | #FFCB6B | #183A47 | 8.07:1 | #0F1830 | 11.73:1 |
+| 872585 | #FFCB6B | #49310B | 8.11:1 | #090101 | 13.78:1 |
+| 791523 | #FFCB6B | #2D373B | 8.14:1 | #0F1F32 | 11.10:1 |
+| 1117898 | #FFCB6B | #39342D | 8.22:1 | #000404 | 13.74:1 |
+| 1389765 | #FFCB6B | #38342E | 8.25:1 | #100E0A | 12.86:1 |
+| 617126 | #FFCB6B | #223540 | 8.48:1 | #0C2939 | 10.06:1 |
+| 1181678 | #FFCB6B | #3E3107 | 8.50:1 | #221200 | 12.13:1 |
+| 129 | #FFCB6B | #1C363C | 8.53:1 | #142B31 | 9.87:1 |
+| 656908 | #FFCB6B | #412E24 | 8.54:1 | #070303 | 13.69:1 |
+| 1632181 | #FFCB6B | #24343F | 8.55:1 | #142739 | 10.16:1 |
+| 424 | #FFCB6B | #313131 | 8.68:1 | #000000 | 14.01:1 |
+| 1383731 | #FFCB6B | #322F2E | 8.86:1 | #090C0C | 13.10:1 |
+| 620249 | #FFCB6B | #252F35 | 9.11:1 | #06162A | 12.12:1 |
+| 1007757 | #FFCB6B | #2A2E2B | 9.19:1 | #07100B | 12.87:1 |
+| 24428 | #FFCB6B | #252F2D | 9.20:1 | #050C0F | 13.14:1 |
+| 667257 | #FFCB6B | #132F3D | 9.33:1 | #031C28 | 11.67:1 |
+| 1515392 | #FFCB6B | #1A2F2B | 9.43:1 | #102727 | 10.44:1 |
+| 155 | #FFCB6B | #1C2D32 | 9.52:1 | #000205 | 13.86:1 |
+| 438631 | #FFCB6B | #1F2D2C | 9.53:1 | #1B2929 | 10.03:1 |
+| 1621552 | #FFCB6B | #232B31 | 9.58:1 | #110906 | 13.15:1 |
+| 27205 | #FFCB6B | #132C34 | 9.74:1 | #000000 | 14.01:1 |
+| 1765072 | #FFCB6B | #2C2820 | 9.78:1 | #0A0A07 | 13.22:1 |
+| 1559982 | #FFCB6B | #2D2318 | 10.26:1 | #060606 | 13.51:1 |
+| 346 | #FFCB6B | #242321 | 10.47:1 | #010101 | 13.92:1 |
+| 1263337 | #FFCB6B | #1F2221 | 10.70:1 | #0F161B | 12.17:1 |
+| 299534 | #FFCB6B | #1F1F23 | 10.96:1 | #000000 | 14.01:1 |
+| 687163 | #FFCB6B | #211D17 | 11.18:1 | #000000 | 14.01:1 |
+| 1417487 | #FFCB6B | #131E2E | 11.18:1 | #051127 | 12.55:1 |
+| 299536 | #FFCB6B | #0E1F2B | 11.21:1 | #00030C | 13.75:1 |
+| 1300968 | #FFCB6B | #1E1C1D | 11.30:1 | #070C12 | 13.09:1 |
+| 1218925 | #FFCB6B | #151E1B | 11.36:1 | #040809 | 13.42:1 |
+| 157336 | #FFCB6B | #171C1F | 11.46:1 | #030810 | 13.39:1 |
+| 1630423 | #FFCB6B | #201A10 | 11.51:1 | #040404 | 13.67:1 |
+| 1301248 | #FFCB6B | #2D1404 | 11.54:1 | #180801 | 13.04:1 |
+| 693134 | #FFCB6B | #22140F | 11.92:1 | #140909 | 13.06:1 |
+| 940009 | #FFCB6B | #1A1413 | 12.14:1 | #000104 | 13.92:1 |
+| 1891 | #FFCB6B | #181211 | 12.36:1 | #060101 | 13.83:1 |
+| 1419406 | #FFCB6B | #111211 | 12.52:1 | #020202 | 13.84:1 |
+| 539 | #FFCB6B | #0A121B | 12.56:1 | #000005 | 13.98:1 |
+| 807 | #FFCB6B | #160F0F | 12.63:1 | #010404 | 13.73:1 |
+| 969681 | #FFCB6B | #04111F | 12.67:1 | #030000 | 13.95:1 |
+| 324857 | #FFCB6B | #0A1013 | 12.77:1 | #040307 | 13.72:1 |
+| 986056 | #FFCB6B | #140E09 | 12.77:1 | #080504 | 13.55:1 |
+| 120 | #FFCB6B | #0F0E09 | 12.88:1 | #010100 | 13.93:1 |
+| 1153576 | #FFCB6B | #060D21 | 12.88:1 | #000110 | 13.84:1 |
+| 1381273 | #FFCB6B | #110D0A | 12.90:1 | #070302 | 13.69:1 |
+| 1560520 | #FFCB6B | #080D14 | 12.99:1 | #000003 | 13.99:1 |
+| 122 | #FFCB6B | #0C0A07 | 13.19:1 | #000000 | 14.01:1 |
+| 1339713 | #FFCB6B | #0C0904 | 13.26:1 | #000000 | 14.01:1 |
+| 1423191 | #FFCB6B | #0B0906 | 13.26:1 | #000001 | 14.00:1 |
+| 121 | #FFCB6B | #0D0804 | 13.29:1 | #000000 | 14.01:1 |
+| 1286656 | #FFCB6B | #080808 | 13.36:1 | #000000 | 14.01:1 |
+| 497 | #FFCB6B | #070404 | 13.62:1 | #040203 | 13.80:1 |
+| 12477 | #FFCB6B | #060400 | 13.66:1 | #000000 | 14.01:1 |
+| 238 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 240 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 423 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 550 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 769 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 11216 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 244786 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 696374 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 1003598 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 1400940 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
+| 1480276 | #FFCB6B | #040302 | 13.74:1 | #000000 | 14.01:1 |
 
 </details>
 
@@ -302,17 +287,16 @@ the widest width tested with no glyph counted at 2%.
 What these numbers do and do not show:
 - The truth uses an 8-level grey box, the same geometry as the sampler's 3-D box on a grey
   band. So the match is a check that the implementation is right, not an independent measure
-  of how well it does on coloured artwork. Real posters are the independent check, and they
-  are not yet re-run.
+  of how well it does on coloured artwork. Real posters are the independent check; see "Measured" above.
 - A 1% or 2% patch is still not counted at 2% share: once its glyph pixels are removed it holds
   fewer than the 16 cells of 800 that 2% needs. That is the share, not the window, and it is unchanged.
 - Cost (JVM test only, 800 px, warm): sliding box 0.93 ms per band, the bucket rule 1.08 ms.
   The rule runs in tests only; no app card samples, so there is no per-card cost in the app.
 
 Decision: the sliding 8-level box **replaces** the buckets for the photograph test. Behind
-the 70% scrim no backdrop composites lighter than #4C4C4C, which is 5.6:1 against the ink,
-so the sampler cannot make a poster look worse than it is, and a sampling error can only
-make a reported figure optimistic within that cap.
+the 70% scrim no backdrop composites lighter than #4D4D4D, which is 5.6:1 against the ink.
+A reading above that is the sampler's error, and it makes the figure pessimistic (see
+"Measured" above).
 
 A sliding window in one luminance channel was tried first and rejected: anti-aliased ink
 lies on a line in colour space, and projected onto luminance its pixels stack up and read
