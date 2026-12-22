@@ -114,6 +114,47 @@ class LineupLiveCheckTest < Minitest::Test
     assert_equal ["a: TMDB has no tv/2"], errors(source) { |path, _| {} if path == "movie/1" }
   end
 
+  def set_check(size, gone:, &fails)
+    items = (1..size).map { |id| { "mediaType" => "movie", "tmdbId" => id } }
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "sets"))
+      File.write(File.join(dir, "sets/x.json"), JSON.generate("items" => items))
+      file = File.join(dir, "v1.json")
+      File.write(file, JSON.generate("shelves" => [{ "id" => "a", "source" => { "kind" => "titles", "setRef" => "sets/x.json" } }]))
+      check = LineupLiveCheck.new(get: lambda do |path, _|
+        fails&.call(path)
+        {} unless gone.include?(Integer(path.split("/").last))
+      end)
+      [check.errors(file), check.warnings]
+    end
+  end
+
+  def test_a_few_titles_deleted_from_a_set_only_warn
+    assert_equal [[], ["a: TMDB has no movie/3"]], set_check(12, gone: [3])
+    found, warnings = set_check(100, gone: [1, 2, 3, 4, 5])
+    assert_equal [[], 5], [found, warnings.length]
+  end
+
+  def test_too_many_deleted_titles_or_too_few_left_fail_the_set
+    found, warnings = set_check(100, gone: (1..6).to_a)
+    assert_equal ["a: TMDB has no movie/1", 6, []], [found.first, found.length, warnings]
+    assert_equal ["a: TMDB has no movie/1", "a: 5 titles left, too few for a shelf"], set_check(6, gone: [1]).first
+  end
+
+  def test_an_abort_while_asking_about_a_set_stops_the_check
+    asked = Queue.new
+    stopped = capture_io do
+      assert_raises(SystemExit) do
+        set_check(1000, gone: []) do |path|
+          asked << path
+          abort "TMDB answered 401 for #{path}"
+        end
+      end
+    end
+    assert_includes stopped.last, "answered 401"
+    assert_operator asked.length, :<=, LineupLiveCheck::WORKERS
+  end
+
   def test_a_query_that_cannot_fill_a_shelf_is_reported
     source = { "kind" => "discover", "mediaType" => "movie", "filters" => { "keywordIds" => [7], "sort" => "rating" } }
     seen = nil

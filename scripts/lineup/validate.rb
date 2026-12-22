@@ -83,7 +83,9 @@ if $PROGRAM_NAME == __FILE__
     found = LineupValidator.new.errors(file)
     if found.empty? && live
       require_relative "live"
-      found = LineupLiveCheck.new.errors(file)
+      check = LineupLiveCheck.new
+      found = check.errors(file)
+      check.warnings.each { |w| puts "::warning::#{file}: #{w}" }
     end
     found.each { |e| puts "::error::#{file}: #{e}" }
     puts "ok: #{file}" if found.empty?

@@ -13,6 +13,13 @@ class LineupLiveCheck
   SORTS = { "rating" => "vote_average.desc", "popularity" => "popularity.desc" }.freeze
   ATTEMPTS = 3
   TIMEOUT_SECONDS = 15
+  # A set holds more than a thousand titles: asked one by one it would eat the deploy step's time limit.
+  WORKERS = 8
+  # TMDB deletes titles over time and the app skips them, so a set may have lost a few (always at least one).
+  MISSING_SHARE = 0.05
+
+  # What did not stop the last check but should be seen.
+  attr_reader :warnings
 
   def initialize(get: nil, pause: ->(seconds) { sleep(seconds) })
     @get = get || method(:fetch)
@@ -20,6 +27,7 @@ class LineupLiveCheck
   end
 
   def errors(file)
+    @warnings = []
     JSON.parse(File.read(file))["shelves"].flat_map do |shelf|
       check(shelf, file).map { |e| "#{shelf['id']}: #{e}" }
     end
@@ -30,7 +38,7 @@ class LineupLiveCheck
   def check(shelf, file)
     source = shelf["source"]
     case source["kind"]
-    when "titles" then LineupValidator.items(source, file).flat_map { |i| missing("#{i['mediaType']}/#{i['tmdbId']}") }
+    when "titles" then titles(shelf, source, file)
     when "person" then missing("person/#{source['personId']}")
     when "tmdbCollection" then thin("collection/#{source['id']}", "parts")
     when "tmdbList" then thin("list/#{source['id']}", "items")
@@ -38,6 +46,41 @@ class LineupLiveCheck
     when "discover" then discover(shelf, source)
     else []
     end
+  end
+
+  def titles(shelf, source, file)
+    paths = LineupValidator.items(source, file).map { |i| "#{i['mediaType']}/#{i['tmdbId']}" }
+    gone = each_of(paths) { |path| missing(path) }.flatten
+    return gone unless source["setRef"]
+
+    left = paths.length - gone.length
+    return gone + ["#{left} titles left, too few for a shelf"] if left < LineupValidator::MIN_TITLES
+    return gone if gone.length > [(paths.length * MISSING_SHARE).floor, 1].max
+
+    @warnings.concat(gone.map { |e| "#{shelf['id']}: #{e}" })
+    []
+  end
+
+  # The block's results in order, WORKERS at a time. The first failure, an abort included, stops the rest.
+  def each_of(values)
+    queue = Queue.new
+    values.each_with_index { |value, index| queue << [value, index] }
+    queue.close
+    results = Array.new(values.length)
+    failures = Queue.new
+    Array.new(WORKERS) do
+      Thread.new do
+        while (value, index = queue.pop)
+          results[index] = yield(value)
+        end
+      rescue Exception => e # rubocop:disable Lint/RescueException -- abort raises SystemExit
+        failures << e
+        queue.clear
+      end
+    end.each(&:join)
+    raise failures.pop unless failures.empty?
+
+    results
   end
 
   def discover(shelf, source)
@@ -124,7 +167,9 @@ end
 if $PROGRAM_NAME == __FILE__
   require_relative "validate"
   file = ARGV.fetch(0) { abort "usage: live.rb LINEUP_FILE" }
-  found = LineupLiveCheck.new.errors(file)
+  check = LineupLiveCheck.new
+  found = check.errors(file)
+  check.warnings.each { |w| puts "::warning::#{file}: #{w}" }
   found.each { |e| puts "::error::#{file}: #{e}" }
   abort unless found.empty?
 
