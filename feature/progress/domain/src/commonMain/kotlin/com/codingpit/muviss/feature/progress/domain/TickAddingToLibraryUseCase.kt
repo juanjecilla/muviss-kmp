@@ -50,7 +50,7 @@ class TickAddingToLibraryUseCase(
     fun catalogToken(mediaId: MediaId): CatalogToken = catalog.token(mediaId)
 
     /** Publishes a catalog a screen or a verdict displayed; see [ProgressApi.publishCatalog]. */
-    suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) = catalog.publish(mediaId, seasons, token)
+    suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken) = catalog.publish(mediaId, seasons, unavailableSeasons, token)
 
     /**
      * [details] is what the screen has loaded. It may be null only when the title is saved or removed, because the
@@ -101,7 +101,7 @@ class TickAddingToLibraryUseCase(
             // The tick is committed by now, so a failed publish is reported and dropped: it must not discard the result
             // Detail's Undo is built from.
             if (details != null && mediaId.type == MediaType.TV && details.seasons.isNotEmpty()) {
-                runCatching { catalog.publish(mediaId, details.seasons, publication) }.reportFailure()
+                runCatching { catalog.publish(mediaId, details.seasons, details.unavailableSeasons, publication) }.reportFailure()
             }
         }
         // Detection judges the title as incomplete before the tick: a title this write may add or restore has no

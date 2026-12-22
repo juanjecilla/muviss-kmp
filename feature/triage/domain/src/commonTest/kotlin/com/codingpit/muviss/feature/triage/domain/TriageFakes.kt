@@ -138,7 +138,7 @@ internal class FakeProgressApi : ProgressApi {
     /** When true, [publishCatalog] suspends until its caller is cancelled, as a real write would wait on the database. */
     var publishSuspends = false
 
-    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
+    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken) {
         publishFailure?.let { throw it }
         if (publishSuspends) awaitCancellation()
         publishedCatalogs[mediaId] = seasons

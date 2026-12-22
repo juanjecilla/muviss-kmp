@@ -57,6 +57,12 @@ interface CollectionRepository {
      */
     suspend fun refreshSnapshot(details: MediaDetails)
 
+    /**
+     * [details] with its [MediaDetails.unavailableSeasons] filled from the stored episode catalog, where it has them
+     * (#1781, ADR 0015). Defaulted for the fakes, which store no catalog.
+     */
+    suspend fun withCachedSeasons(details: MediaDetails): MediaDetails = details
+
     /** Soft-deletes the entry (the row is kept for a future sync change-log). */
     suspend fun remove(mediaId: MediaId)
 

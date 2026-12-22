@@ -24,12 +24,13 @@ private class FakeProvider(
     override val source: SourceId = SourceId.TMDB,
     private val seasons: List<Season> = emptyList(),
     private val failWith: Throwable? = null,
+    private val unavailableSeasons: Set<Int> = emptySet(),
 ) : MetadataProvider {
     override suspend fun search(query: String, page: Int): PagedResult<MediaSummary> = PagedResult(emptyList(), 1, 1)
     override suspend fun trending(): List<MediaSummary> = emptyList()
     override suspend fun details(id: MediaId): MediaDetails {
         failWith?.let { throw it }
-        return MediaDetails(MediaSummary(id, "Show"), seasons = seasons)
+        return MediaDetails(MediaSummary(id, "Show"), seasons = seasons, unavailableSeasons = unavailableSeasons)
     }
 }
 
@@ -54,6 +55,12 @@ class RegistryEpisodeCatalogSourceTest {
         val result = source(FakeProvider(seasons = seasons)).fetch(id)
         assertTrue(result.isSuccess)
         assertEquals(seasons, result.getOrThrow())
+    }
+
+    @Test
+    fun fetchCatalog_reports_the_seasons_the_provider_could_not_serve() = runTest {
+        val result = source(FakeProvider(unavailableSeasons = setOf(2))).fetchCatalog(MediaId.tmdbTv("1399"))
+        assertEquals(setOf(2), result.getOrThrow().unavailableSeasons)
     }
 
     @Test

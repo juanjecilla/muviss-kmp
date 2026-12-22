@@ -94,8 +94,8 @@ internal class RealProgressApi(
 
     override fun catalogToken(mediaId: MediaId): CatalogToken = catalog?.token(mediaId) ?: super.catalogToken(mediaId)
 
-    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
-        catalog?.publish(mediaId, seasons, token)
+    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken) {
+        catalog?.publish(mediaId, seasons, unavailableSeasons, token)
     }
 
     // Watch-next (EPIC 22) — this fake's subject never asks for it.

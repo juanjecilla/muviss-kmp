@@ -324,10 +324,11 @@ interface ProgressApi {
 
     /**
      * Publishes [seasons] as [mediaId]'s episode catalog, to the stored copy and to What's next, under [token] (see
-     * [CatalogToken]). Called after the write that displayed the catalog has committed (ADR 0037, #1273). Fakes that have
-     * no catalog need not implement it.
+     * [CatalogToken]). Called after the write that displayed the catalog has committed (ADR 0037, #1273).
+     * [unavailableSeasons] are the details' `unavailableSeasons`, whose stored episodes are kept (ADR 0015, #1781). Fakes
+     * that have no catalog need not implement it.
      */
-    suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken): Unit = throw UnsupportedOperationException("publishCatalog")
+    suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, unavailableSeasons: Set<Int>, token: CatalogToken): Unit = throw UnsupportedOperationException("publishCatalog")
 
     /** The catalog token for [mediaId], taken now. A screen takes it before its details load and passes it to [tickAddingToLibrary]. */
     fun catalogToken(mediaId: MediaId): CatalogToken = CatalogToken(mediaId, erasures = 0L, revision = UNKNOWN_REVISION)

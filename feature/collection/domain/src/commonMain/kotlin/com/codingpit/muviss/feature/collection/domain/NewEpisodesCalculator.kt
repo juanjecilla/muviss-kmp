@@ -39,7 +39,7 @@ object NewEpisodesCalculator {
         val beforeByMediaId = before.associateBy { it.mediaId }
         return after.mapNotNull { details ->
             val mediaId = details.id
-            if (mediaId in mutedMediaIds) return@mapNotNull null
+            if (mediaId in mutedMediaIds || !details.countsAreComplete) return@mapNotNull null
 
             val previous = beforeByMediaId[mediaId] ?: return@mapNotNull null
             val newAiredCount = details.airedEpisodeCount(todayEpochDay)
