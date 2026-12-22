@@ -2887,10 +2887,12 @@ Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing
 exists and each query fills a shelf, with your own credential (the PR checks have none).
 A few titles TMDB has deleted from a set file (5%, always at least one) only warn; the app skips them.
 
-**The Criterion set.** `website/public/lineup/sets/criterion.json` is generated: don't edit it. To refresh it, run
-`scripts/lineup/criterion.py` (Wikidata only, no credential), read what it says it left out, then run
-`scripts/lineup/validate.sh --live` and open a PR. Nothing runs this on a schedule yet. An id Wikidata has wrong is fixed
-there, or listed in the script's `EXCLUDED` until it is.
+**The Criterion set.** `website/public/lineup/sets/criterion.json` is generated: don't edit it. On the 3rd of each month
+`lineup-criterion.yml` (also *Run workflow*) asks Wikidata again and, only if the set changed, opens or updates one draft
+PR from `bot/criterion-set` into `develop`. **That PR shows no checks**: GitHub starts no workflow for a PR opened or
+pushed to with `GITHUB_TOKEN`. Close and reopen it to run them, read what the description says was left out, and run
+`scripts/lineup/validate.sh --live` before merging. An answer that is empty, cut off or over 10% smaller fails the run
+instead. An id Wikidata has wrong is fixed there, or listed in the script's `EXCLUDED` until it is.
 
 **Publishing it.** After the merge, deploy from `main`:
 

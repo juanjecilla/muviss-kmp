@@ -1,0 +1,38 @@
+name: Lineup Criterion set
+
+# Once a month, asks Wikidata for the Criterion Collection again and, only when the set changed, opens or updates one
+# draft PR against develop (scripts/lineup/criterion_pr.sh, #1135). Nothing is published until someone merges it.
+#
+# A PR opened or pushed to with GITHUB_TOKEN starts no workflow, so it shows no checks: close and reopen it to run
+# them. The job uses no other secret, and these two permissions belong to it alone.
+on:
+  schedule:
+    - cron: '41 6 3 * *'
+  workflow_dispatch: { }
+
+concurrency:
+  group: lineup-criterion
+  cancel-in-progress: false
+
+permissions: { }
+
+jobs:
+  refresh:
+    name: Refresh the Criterion set
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          persist-credentials: false
+      - name: Open or update the PR if the set changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          scripts/lineup/criterion_pr.sh

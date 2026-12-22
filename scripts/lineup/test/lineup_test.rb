@@ -393,6 +393,14 @@ class LineupWorkflowsTest < Minitest::Test
     assert_equal [nil], job["steps"].map { |step| step["uses"] }
   end
 
+  def test_the_criterion_job_alone_may_write_and_only_contents_and_pull_requests
+    criterion = workflow("lineup-criterion.yml")
+    assert_equal %w[schedule workflow_dispatch], triggers(criterion).keys
+    assert_equal({}, criterion["permissions"])
+    assert_equal({ "refresh" => { "contents" => "write", "pull-requests" => "write" } }, criterion["jobs"].transform_values { |job| job["permissions"] })
+    refute_includes criterion.to_s, "secrets."
+  end
+
   def test_the_overlay_runs_before_the_site_is_built
     deploy = workflow("deploy-pages.yml")
     assert_equal %w[push workflow_dispatch], triggers(deploy).keys
@@ -458,5 +466,98 @@ class LineupCriterionTest < Minitest::Test
     kept = held.map { |i| i.values_at("mediaType", "tmdbId", "spine") }
     assert_equal [false, nil], generate([])
     assert_equal [false, kept], generate([row("Q1", 1, movie: 1)], held: held)
+  end
+end
+
+# The monthly job's script, against a local remote and a `gh` that only records what it was asked.
+class LineupCriterionPrTest < Minitest::Test
+  SET = "website/public/lineup/sets/criterion.json"
+  GH = <<~SH
+    #!/bin/bash
+    echo "$1 $2 ${*:3}" >> "$GH_LOG"
+    [ "$2" = list ] && cat "$GH_OPEN" 2>/dev/null
+    exit 0
+  SH
+
+  def git(dir, *args)
+    out, status = Open3.capture2e("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", *args)
+    assert status.success?, out
+    out
+  end
+
+  def bindings(ids)
+    rows = ids.map do |id|
+      { "item" => "http://www.wikidata.org/entity/Q#{id}", "spine" => id.to_s, "movie" => id.to_s }.transform_values { |v| { "value" => v } }
+    end
+    JSON.generate("results" => { "bindings" => rows })
+  end
+
+  def setup
+    @dir = Dir.mktmpdir
+    @remote, @repo = File.join(@dir, "remote.git"), File.join(@dir, "repo")
+    FileUtils.mkdir_p([File.join(@repo, "scripts"), File.join(@repo, "website/public/lineup/sets"), File.join(@dir, "bin")])
+    FileUtils.cp_r(File.join(ROOT, "scripts/lineup"), File.join(@repo, "scripts"))
+    FileUtils.cp(File.join(ROOT, "website/lineup.schema.json"), File.join(@repo, "website"))
+    shelf = { "id" => "c", "category" => "editorial", "title" => { "en" => "C" }, "source" => { "kind" => "titles", "setRef" => "sets/criterion.json" } }
+    File.write(File.join(@repo, "website/public/lineup/v1.json"), JSON.generate("schemaVersion" => 1, "shelves" => [shelf]))
+    File.write(File.join(@dir, "bin/gh"), GH, perm: 0o755)
+    File.write(File.join(@dir, "held.json"), bindings(1..10))
+    system("python3", File.join(ROOT, "scripts/lineup/criterion.py"), "--input", File.join(@dir, "held.json"), "--output", File.join(@repo, SET), out: File::NULL)
+    git(@dir, "init", "-q", "--bare", @remote)
+    git(@dir, "init", "-q", "-b", "develop", @repo)
+    git(@repo, "add", "-A")
+    git(@repo, "commit", "-qm", "base")
+    git(@repo, "remote", "add", "origin", @remote)
+    git(@repo, "push", "-q", "origin", "develop")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  # Runs the job on a fresh develop checkout. Returns whether it passed and what `gh` was asked to change.
+  def run_job(response, open: nil)
+    git(@repo, "checkout", "-q", "-f", "develop")
+    File.write(File.join(@dir, "response.json"), response)
+    File.write(File.join(@dir, "open"), "#{open}\n") if open
+    log = File.join(@dir, "gh.log")
+    FileUtils.rm_f(log)
+    env = { "PATH" => "#{File.join(@dir, 'bin')}:#{ENV.fetch('PATH')}", "GH_LOG" => log, "GH_OPEN" => File.join(@dir, "open"),
+            "CRITERION" => "scripts/lineup/criterion.py --input #{File.join(@dir, 'response.json')}" }
+    _, status = Open3.capture2e(env, File.join(@repo, "scripts/lineup/criterion_pr.sh"), chdir: @repo)
+    asked = File.file?(log) ? File.readlines(log).grep(/\Apr (create|edit)/).map { |l| l.split[0, 2].join(" ") } : []
+    [status.success?, asked]
+  end
+
+  def branch_commits
+    out, status = Open3.capture2e("git", "-C", @remote, "rev-list", "--count", "develop..bot/criterion-set")
+    status.success? ? out.to_i : nil
+  end
+
+  def test_an_unchanged_set_opens_nothing
+    assert_equal [true, []], run_job(bindings(1..10))
+    assert_nil branch_commits
+  end
+
+  def test_a_changed_set_opens_one_draft_pr_and_later_changes_add_to_it
+    assert_equal [true, ["pr create"]], run_job(bindings(1..11))
+    assert_includes File.read(File.join(@dir, "gh.log")), "--draft --base develop --head bot/criterion-set"
+    assert_equal 1, branch_commits
+    assert_equal [true, []], run_job(bindings(1..11), open: 7)
+    assert_equal [true, ["pr edit"]], run_job(bindings(1..12), open: 7)
+    assert_equal 2, branch_commits
+  end
+
+  def test_a_branch_left_by_a_finished_pr_is_replaced
+    run_job(bindings(1..11))
+    assert_equal [true, ["pr create"]], run_job(bindings(1..12))
+    assert_equal 1, branch_commits
+  end
+
+  def test_an_empty_cut_off_or_much_smaller_answer_fails_before_anything_is_pushed
+    [bindings([]), bindings(1..8), bindings(1..20)[0, 200]].each do |response|
+      assert_equal [false, []], run_job(response)
+      assert_nil branch_commits
+    end
   end
 end
