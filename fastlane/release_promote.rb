@@ -7,6 +7,10 @@
 #   ruby fastlane/release_promote.rb complete X.Y.Z            the ramp reached 100%: close the release issue
 #   ruby fastlane/release_promote.rb record-production X.Y.Z   release.yml promoted it (the manual path)
 #   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
+#   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
+#     retire reads what production carries from Play and refuses when the version's code or a later one is there,
+#     and refuses while the iOS track is in production or in flight. It is a manual command, not in any workflow, so
+#     it is not yet serialised with production changes (#1582); run it only while no play-promote run is in progress.
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
@@ -24,6 +28,7 @@ require_relative "release_stages"
 require_relative "release_merge"
 require_relative "sentry_gate"
 require_relative "play_target"
+require_relative "app_store_connect"
 
 module ReleaseGates
   GREEN = %w[success skipped neutral].freeze
@@ -86,6 +91,7 @@ module ReleaseGates
         reasons << "the beta track's newest build is not #{facts[:rc_tag]} (versionCode #{facts[:rc_code]}): production promotes from beta"
       end
     end
+    reasons << "the beta track could not be read" if facts[:check_beta] && facts[:beta_has_rc].nil?
     reasons << "Sentry: #{facts[:sentry]}" if facts[:sentry]
     Array(facts[:others_in_beta]).each do |other|
       reasons << "#{other} is still on the beta track; it moves to production first"
@@ -136,11 +142,18 @@ end
 class ReleasePromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
 
-  def initialize(github:, git:, play:, sentry:, today:, apply:, out: $stdout)
+  # Commands whose stdout a workflow captures into a variable (`$(ruby ...)`) and writes to GITHUB_OUTPUT or a gate. Their
+  # stdout is the answer alone: every diagnostic goes to stderr. A diagnostic on stdout (a warning about a malformed
+  # marker, say) reached GITHUB_OUTPUT as a second line and broke the output file (review on #1572). The test pins this
+  # list against the workflows.
+  CAPTURED_ANSWERS = %w[rc-track ios-retired retired].freeze
+
+  def initialize(github:, git:, play:, sentry:, today:, apply:, out: $stdout, ios: nil)
     @github = github
     @git = git
     @play = play
     @sentry = sentry
+    @ios = ios
     @today = today
     @apply = apply
     @out = out
@@ -241,6 +254,206 @@ class ReleasePromotion
       end
       record_superseded(version, mark["by"])
     end
+  end
+
+  # Retires a version still in internal or beta that never reached production, because a newer release (`by`) carries
+  # its changes (#1571). Its stage becomes done, so the nightly mergeability check and the one-beta-track hold stop
+  # counting it (both read the live stages). The issue closes with what is true: it never shipped, and its changes ship
+  # in `by`. Not record_superseded, whose message says the release was replaced in production. The release branch is
+  # not deleted here: that is a push to a release branch, which the owner does by hand.
+  def retire(version, by, ios_never_built: false)
+    return @out.puts("#{version} is #{by}'s own release; nothing to retire") if same_version?(version, by)
+    raise ArgumentError, "#{by} must be a newer release than #{version}" unless Gem::Version.new(by) > Gem::Version.new(version)
+
+    issue, state = find(version)
+    return @out.puts("no release issue for #{version}; nothing to retire") unless issue
+    raise "the release issue for #{version} has no readable marker; the retire cannot be recorded" unless state
+
+    if state["production_started_on"] || state["completed_on"] || state["stage"] == ReleaseStages::PRODUCTION
+      raise "#{version} has begun production; a release that reached production is superseded, not retired"
+    end
+    # iOS has its own track: an override can send it to production without a Play date (review on #1572). Its
+    # production, and an iOS track still in flight, both refuse, whatever the Play dates say.
+    if ios_production_started?(state)
+      raise "#{version}'s iOS track has begun production; a release that reached production is superseded, not retired"
+    end
+    if ReleaseStages.ios_of(state) && ios_still_ramping?(state)
+      raise "#{version}'s iOS track is still in flight; retire waits until it finishes or is superseded"
+    end
+    # A retirement already recorded for this version by this release is being finished (the save landed, the close did
+    # not): production may have moved past the version since, and that must not stop the recovery. Only a new
+    # retirement asks production, which is why the production check follows this one.
+    recovering = recovery_of?(state, by)
+    unless recovering
+      # The marker alone cannot prove production never began: a Play promotion can succeed and its marker save fail,
+      # leaving the version in beta. Play is asked what is on production (fail closed if it cannot be read).
+      newest = @play.newest("production")
+      floor = ReleasePromotion.version_code_floor(version)
+      if newest >= floor
+        raise "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}): it has begun production, so it is superseded, not retired"
+      end
+    end
+
+    if state["stage"] == ReleaseStages::DONE
+      # Idempotent: a rerun after the save finishes the close if the first one failed, and says nothing new otherwise.
+      return @out.puts("#{version} is already retired in #{state['retired_in']}; nothing to retire") if recovering && issue["state"].to_s.casecmp?("closed")
+      raise "#{version} is #{state['stage']}, not a version still in internal or beta: retire applies only to those" unless recovering
+    else
+      raise "#{version} is in #{state['stage']}, not internal or beta: retire applies only to those" unless [ReleaseStages::INTERNAL, ReleaseStages::BETA].include?(state["stage"])
+    end
+
+    raise "no release issue for #{by}: the retire cannot say where #{version}'s changes ship" unless find(by).first
+    # The replacement must be a live release. One the train already retired ships nothing, so the changes would point at a
+    # version the guarded promotion refuses (review on #1572, round 9). Recorded retirements are followed to the live one.
+    # A recorded retirement being finished is not a new one: its replacement may have retired since (into a newer release),
+    # so the recovery accepts the replacement the marker records or the live release that its chain resolves to.
+    unless recovering
+      live = live_release_for(by)
+      raise "#{by} was retired in favour of #{live}: retire names #{live}, the live release, not #{by}; nothing was retired" unless live == by
+    end
+
+    state = state.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => []) unless state["stage"] == ReleaseStages::DONE
+    # A dormant iOS track (internal, nothing uploaded, not in flight) ends with the release. The iOS run selects only its
+    # internal and beta tracks, so an unmarked one would be picked again and hold on a closed issue. DONE is the marker
+    # the iOS code already treats as ended (ios_still_ramping? and IosPromotion's live records).
+    ios = ReleaseStages.ios_of(state)
+    # A version with no iOS track (cut before ADR 0033) is checked too: the RC workflow's iOS job uploads its candidates
+    # whether or not a track exists, and record-testflight writes nothing without one, so TestFlight is the only record
+    # of such an upload (review on #1572). Only a version that has a track gets the track's marker written below.
+    confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) unless ios && ios["stage"] == ReleaseStages::DONE
+    state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
+      if ios && ios["stage"] != ReleaseStages::DONE
+    # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
+    # from the upload job). The merge keeps a newer testflight_rc and the furthest stage, so DONE would be written over
+    # it: the marker is read again here, and a track that took an upload is not ended. Nothing closes the window
+    # between this read and the write's own read; the retire command is manual (issue #1589).
+    _issue, fresh = find(version)
+    raise "#{version}'s marker cannot be read again; nothing was retired" unless fresh
+    fresh_ios = ReleaseStages.ios_of(fresh)
+    if fresh_ios && fresh_ios["stage"] != ReleaseStages::DONE && (fresh_ios["rc_tag"] || fresh_ios["testflight_rc"] || ios_still_ramping?(fresh))
+      raise "#{version}'s iOS track took an upload while it was being retired; nothing was retired"
+    end
+    # The replacement this retirement keeps: the one the marker records once the write below lands. A recovery keeps the
+    # replacement it recorded (a rerun naming a later live release does not move it), so the report and the close both say
+    # this value, never the `by` the caller named (review on #1616).
+    retained = state["retired_in"]
+    # A dry run (DRY_RUN=true in retire-release.yml) runs every check above and stops here: nothing is saved or closed.
+    unless @apply
+      named = retained == by ? "" : " (named #{by}; the marker keeps the replacement it already records)"
+      @out.puts("dry run: #{version} would be retired in favour of #{retained}#{named}: its marker would record #{retained}, " \
+                "and its issue would close with that replacement. Nothing was saved or closed.")
+      return
+    end
+    ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
+    # Another session may have written its own replacement after ours: the write has no precondition (#1589). The issue
+    # is closed only with the replacement the marker records now, and not at all when that is not ours.
+    _issue, recorded = find(version)
+    recorded_by = recorded && recorded["retired_in"]
+    raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
+          "nothing was closed" unless recorded_by == by || recovery_of?(recorded, by)
+    @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+    # The close is the last write this command makes, and a writer that read the marker before it can still write a whole
+    # body over it (the lost update, #1596). Read it once more: a marker that no longer records the retirement fails the
+    # job, visibly, rather than reporting a retirement that the production guard cannot see. The window after this read is
+    # the remaining race, filed on its own (see docs/RELEASING.md, "Retiring a version").
+    _issue, durable = find(version)
+    kept = durable && durable["retired_in"]
+    raise "#{version} was closed, but its marker now records #{kept.inspect}, not #{recorded_by}: the retirement is not " \
+          "durable and the production guard cannot see it. Run retire again to finish it, and check the release issue." \
+      unless kept == recorded_by
+  end
+
+  # Whether the marker already records a retirement that this command finishes: the version is DONE with a replacement,
+  # and the replacement named now is that replacement or the live release its chain resolves to. A new retirement, one
+  # the marker does not record, is judged on its own (its replacement must be live: #1572 round 9).
+  def recovery_of?(state, by)
+    return false unless state && state["stage"] == ReleaseStages::DONE && state["retired_in"]
+
+    recorded = state["retired_in"]
+    return true if recorded == by
+
+    live_release_for(by) == live_release_for(recorded)
+  rescue RuntimeError
+    # A chain that cannot be read is not the one recorded: the caller's own refusal names the mismatch.
+    false
+  end
+
+  # Whether the retire command ended this version's iOS track. The RC workflow asks before its TestFlight upload, so a
+  # retired version is not uploaded after its retirement. An unreadable marker answers false, with a notice: the upload
+  # then goes on as it did before this check, so a marker that cannot be read cannot stall iOS (and Play is not asked).
+  def ios_retired_answer(version)
+    _issue, state = find(version)
+    return false unless state
+
+    ios = ReleaseStages.ios_of(state)
+    return ios["stage"] == ReleaseStages::DONE && !ios["retired_in"].nil? if ios
+
+    # No iOS track (cut before ADR 0033): retire recorded the retirement on the top-level marker and created no track,
+    # so that marker is the answer. Without it the next branch push would upload to a closed version (review on #1572).
+    retired_marker?(state)
+  rescue StandardError => e
+    warn "::notice::the iOS retirement of #{version} cannot be read (#{e.class}); the upload goes on as before"
+    false
+  end
+
+  # Whether retire ended this version, asked at the production promote boundary (release.yml's promote job): the job
+  # replays a candidate that was tagged earlier, so a retirement recorded after the tag must stop it here. This fails
+  # CLOSED, unlike ios_retired_answer: a retired version must not reach production, and a release issue whose marker
+  # cannot be read raises, which stops the step; rerunning the job asks again. A version with no release issue is not
+  # retired, since retire needs an issue to have happened.
+  def retired?(version)
+    issue, state = find(version)
+    return false unless issue
+    raise "#{version}'s release marker cannot be read; nothing is promoted" unless state
+
+    retired_marker?(state)
+  end
+
+  def retired_marker?(state)
+    state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
+  end
+
+  # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
+  # continue-on-error, so a successful upload whose marker save failed leaves the marker showing nothing. Every RC tag of
+  # the version is asked of App Store Connect (the same build lookup the iOS promotion makes). No RC tag means nothing
+  # could have been uploaded. An answer that cannot be read refuses (it raises), so nothing is retired on a guess.
+  #
+  # App Store Connect's answer for a build is either "found, in any processing state" or "not found", and "not found" is
+  # not proof that nothing was uploaded: a build can still be processing, or not yet listed. So when an RC tag exists
+  # and TestFlight lists no build for it, the retirement refuses, unless the operator says that iOS never built this
+  # version (ios_never_built). An RC cut before the iOS credentials were set has no build, and is the reason for that
+  # flag; an RC whose upload is still being processed is the reason to wait and run again.
+  def confirm_no_unrecorded_upload(version, ios_never_built: false)
+    tags = @git.retire_rc_tags(version)
+    return if tags.empty?
+    raise "#{version}'s iOS track cannot be checked against TestFlight; nothing was retired" unless @ios
+
+    tags.each do |tag|
+      code = @git.version_code(tag)
+      if @ios.build_listed?(version, code)
+        raise "#{version}'s build #{code} (#{tag}) is on TestFlight but the iOS track has no record of it: nothing was " \
+              "retired (record it, then the track is in flight)"
+      end
+      next if ios_never_built
+
+      raise "TestFlight lists no build for #{tag} (versionCode #{code}), and #{version}'s iOS track has no record of one: " \
+            "nothing was retired. If its iOS job is still processing the upload, wait for processing and run retire " \
+            "again. If iOS never built this version's release candidates, run it again with --ios-never-built."
+    end
+  end
+
+  # The lowest versionCode of a version's release candidates (major*1_000_000 + minor*10_000 + patch*100; rcN adds N).
+  def self.version_code_floor(version)
+    major, minor, patch = Gem::Version.new(version).segments
+    major * 1_000_000 + minor * 10_000 + patch * 100
+  end
+
+  # Whether iOS's track has begun production: a production date, the production stage, or a phased ramp started.
+  def ios_production_started?(state)
+    track = ReleaseStages.ios_of(state)
+    return false unless track
+
+    !track["production_started_on"].nil? || track["stage"] == ReleaseStages::PRODUCTION || !track.dig("ramp", "phased_state").nil?
   end
 
   # Idempotent from any partial state: the end state is checked, not the marker. DONE with the
@@ -416,6 +629,22 @@ class ReleasePromotion
     [issue, state_of(issue)]
   end
 
+  # The live release a version's retirement names: the version itself unless its own marker is retired, then the version
+  # that retirement names, followed. A release whose marker cannot be read raises (nothing is retired on a guess), and so
+  # does a chain that does not end in a live release (a loop, or too many hops).
+  def live_release_for(version)
+    current = version
+    8.times do
+      issue, state = find(current)
+      raise "no release issue for #{current}; nothing was retired" unless issue
+      raise "#{current}'s release marker cannot be read; nothing was retired" unless state
+      return current unless state["stage"] == ReleaseStages::DONE && state["retired_in"]
+
+      current = state["retired_in"]
+    end
+    raise "the retirements from #{version} do not end in a live release; nothing was retired"
+  end
+
   # People edit the marker by hand to move a date, so it can stop parsing. That
   # version is skipped, loudly and by name, rather than crashing the step for
   # every other version (the train holds on it too, ReleaseStages.plan).
@@ -449,6 +678,13 @@ class ReleasePromotion
     facts[:ci_green] = safe("CI") { head && @github.checks_green?(head) } if head
     facts[:rc_code] = safe("version code") { @git.version_code(rc) }
     facts[:sentry] = facts[:rc_code] ? sentry_hold(version, facts[:rc_code]) : nil
+    # Only the RC workflow records a candidate's track (record-track), so a candidate uploaded to beta by hand
+    # (play-promote upload) reads as not on beta. Ask Play before the beta step promotes it again: a second upload
+    # of the same versionCode is a conflict, not a no-op.
+    if step == :beta && facts[:rc_code] && facts[:rc_track] != "beta"
+      facts[:check_beta] = true
+      facts[:beta_has_rc] = safe("beta track") { @play.carries?("beta", facts[:rc_code]) }
+    end
     # Production promotes from the beta track, so it must carry this RC before
     # anything is merged (#349): checked after the merge, a mismatch would
     # leave main released and Play not.
@@ -534,7 +770,7 @@ class ReleasePromotion
       # A candidate that went straight to beta (a fix RC on a version whose stage is
       # still internal, or a release cut to beta by hand) is already where this step
       # puts it: the step is a no-op, and the beta week starts when it arrived.
-      already = facts[:rc_track] == "beta"
+      already = facts[:rc_track] == "beta" || facts[:beta_has_rc] == true
       unless already
         problem = act("promote #{rc} to open beta") { @play.promote_to_beta(facts[:rc_code]) }
         return [problem, state] if problem
@@ -795,8 +1031,22 @@ module ReleasePromotionAdapters
 
   class Git
     def latest_rc(version)
-      tags = Shell.capture("git", "tag", "-l", "v#{version}-rc*").lines.map(&:strip).reject(&:empty?)
-      tags.max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
+      rc_tags(version).max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
+    end
+
+    def rc_tags(version)
+      Shell.capture("git", "tag", "-l", "v#{version}-rc*").lines.map(&:strip).reject(&:empty?)
+    end
+
+    # Every RC tag of a version that exists, on this checkout or on origin. Local tags alone miss an RC the RC workflow
+    # pushed from another checkout, and then an empty set would skip TestFlight. origin is read with ls-remote, and an
+    # unreadable origin raises, so nothing is judged on a partial answer. Only vX.Y.Z-rcN names are RC tags.
+    def retire_rc_tags(version)
+      remote = Shell.capture("git", "ls-remote", "--tags", "origin", "refs/tags/v#{version}-rc*").lines.map do |line|
+        line.split("\t", 2).last.to_s.strip.delete_prefix("refs/tags/")
+      end
+      names = (rc_tags(version) + remote).reject { |tag| tag.empty? || tag.end_with?("^{}") }
+      names.uniq.select { |tag| tag.match?(/\Av#{Regexp.escape(version)}-rc\d+\z/) }.sort
     end
 
     def sha_of(ref)
@@ -859,9 +1109,65 @@ module ReleasePromotionAdapters
       end
     end
 
+    # The newest versionCode on a track, from the same lane as carries?. Raises when the answer is not a number, so
+    # a caller that needs it refuses rather than guessing.
+    def newest(track)
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "latest")
+        Shell.capture("bundle", "exec", "fastlane", "android", "track_latest", "track:#{track}",
+                      env: @env.merge("TRACK_RESULT_FILE" => file))
+        self.class.parse_newest(track, File.read(file))
+      end
+    end
+
+    # The lane's file holds one number, the newest versionCode on the track. Empty, a non-number or a blank is refused:
+    # a failed or truncated write must never read as a track with no release.
+    def self.parse_newest(track, text)
+      text = text.strip
+      raise "the #{track} track's newest versionCode could not be read" unless text.match?(/\A\d+\z/)
+
+      text.to_i
+    end
+
     # Open beta → production at 20%, for the RC with this versionCode.
     def promote_to_production(version_code)
       Shell.capture("bundle", "exec", "fastlane", "android", "promote", "rollout:0.2", "version_code:#{version_code}", env: @env)
+    end
+  end
+
+  # App Store Connect, read only: whether a build with this versionCode is on TestFlight for the version. Raises when the
+  # key is not set or the answer cannot be read.
+  class AppStore
+    BUNDLE_ID = "com.codingpit.muviss".freeze
+    KEYS = { key_id: "APP_STORE_CONNECT_KEY_ID", issuer_id: "APP_STORE_CONNECT_ISSUER_ID",
+             key_pem: "APP_STORE_CONNECT_KEY_P8" }.freeze
+
+    # transport and token_source exist for the tests, which drive this adapter over a scripted answer; production uses the
+    # real HTTP transport and the key.
+    def initialize(env, transport: nil, token_source: nil)
+      @env = env
+      @transport = transport
+      @token_source = token_source
+    end
+
+    # Whether TestFlight lists a build of this version and code, in any processing state. The lookups are strict: a
+    # failed answer (a 404 included) raises, and only a successful empty list is "no build".
+    def build_listed?(version, code)
+      missing = KEYS.values.select { |name| @env[name].to_s.empty? }
+      raise "the App Store Connect key is not set (#{missing.join(', ')}): TestFlight cannot be checked" unless missing.empty?
+
+      client = AppStoreConnect::Client.new(**connection)
+      app = client.app_id(BUNDLE_ID, strict: true)
+      raise "App Store Connect has no app for #{BUNDLE_ID}; TestFlight cannot be checked" unless app
+
+      !client.build_ids(app, version, code).empty?
+    end
+
+    def connection
+      args = KEYS.to_h { |arg, name| [arg, @env.fetch(name)] }
+      args[:transport] = @transport if @transport
+      args[:token_source] = @token_source if @token_source
+      args
     end
   end
 
@@ -898,14 +1204,24 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "mark-superseding", "finalize-superseded"
-    # rc-track prints its answer on stdout for $(...): everything else goes to stderr.
-    promotion = ReleasePromotion.new(github: github, git: nil, play: nil, sentry: nil, today: Date.today, apply: true,
-                                     out: command == "rc-track" ? $stderr : $stdout)
+  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "retired", "mark-superseding", "finalize-superseded"
+    # The captured answers (ReleasePromotion::CAPTURED_ANSWERS) print their answer on stdout for $(...): all diagnostics
+    # go to stderr there, and everything else goes to stdout.
+    # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
+    promotion = ReleasePromotion.new(github: github, git: ReleasePromotionAdapters::Git.new,
+                                     play: ReleasePromotionAdapters::Play.new(ENV.to_h.select { |k, _| %w[PLAY_SERVICE_ACCOUNT_JSON PLAY_RELEASE_STATUS].include?(k) }),
+                                     sentry: nil, today: Date.today,
+                                     # Only retire has a dry run (DRY_RUN=true); the other commands always act.
+                                     apply: command != "retire" || ENV["DRY_RUN"] != "true",
+                                     out: ReleasePromotion::CAPTURED_ANSWERS.include?(command) ? $stderr : $stdout,
+                                     ios: ReleasePromotionAdapters::AppStore.new(ENV.to_h))
     case command
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
+    when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"))
+    when "ios-retired" then puts(promotion.ios_retired_answer(args.fetch(0)) ? "true" : "false")
+    when "retired" then puts(promotion.retired?(args.fetch(0)) ? "true" : "false")
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
     when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0, "").split(",").reject(&:empty?))
     when "record-rc" then promotion.record_rc(args.fetch(0))
@@ -914,7 +1230,7 @@ if __FILE__ == $PROGRAM_NAME
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end
