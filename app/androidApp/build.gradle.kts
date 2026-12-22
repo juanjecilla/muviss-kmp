@@ -256,7 +256,7 @@ tasks.named("check") {
 
 // The declared npm runtime above is what the build asks for. This reads what webpack put in the two production
 // bundles (#1282), from their source maps, and fails when the list and the bundles differ. It builds both bundles,
-// which takes minutes, so `check` does not run it.
+// which takes minutes, so `check` does not run it; CI's `web-distribution` job does (#1738).
 tasks.register("verifyWebBundleLicenses") {
     group = "verification"
     description = "Fails if About > Licenses differs from the npm packages in the production web bundles (#1282)."

@@ -2090,7 +2090,7 @@ package that needs one is a decision for the owner, not a silent entry. The
 decisions live in build-logic's `OssNonMavenLicenses` (unit-tested there).
 
 **What the bundle holds (#1282).** The declared set can be larger than what
-users download. After a change to the web dependencies, run:
+users download. CI's `web-distribution` job checks it. To run it yourself:
 
 ```bash
 ./gradlew :app:androidApp:verifyWebBundleLicenses
@@ -2098,8 +2098,8 @@ users download. After a change to the web dependencies, run:
 
 It builds both production bundles, reads the npm packages from their source
 maps, and fails when a bundled package has no entry or an entry's package is in
-neither bundle. `check` does not run it, and neither does CI, so it is a manual
-step. A declared package that neither bundle holds goes in
+neither bundle. `check` does not run it, because building both takes minutes.
+A declared package that neither bundle holds goes in
 `OssNonMavenLicenses.NOT_BUNDLED_PACKAGES`, which takes it out of the set
 `verifyOssLicenses` expects.
 
