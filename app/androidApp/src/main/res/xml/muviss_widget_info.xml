@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
     "Watch next" widget (EPIC 22). The minimum size is one row plus padding;
-    resizing vertically is what moves it between the one-, three- and
-    five-row layouts WidgetSize picks (see WatchNextWidgetState.kt).
+    resizing vertically is what changes how many of the one to five
+    rows WidgetSize picks (see WatchNextWidgetState.kt).
 
     No updatePeriodMillis: the widget is redrawn by a push from the write
     itself (WidgetRefresher) plus the daily reload, not by the host polling

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -98,8 +99,13 @@ class MuvissWidget :
             val justTickedTitle = marker[JustTickedTitleKey]
 
             GlanceTheme(colors = MuvissGlanceColors) {
-                val size = WidgetSize.forHeightDp(LocalSize.current.height.value.toInt())
-                WidgetBody(watchNextWidgetUi(items, size, justTicked, justTickedTitle))
+                val heightDp = LocalSize.current.height.value.toInt()
+                val fontScale = LocalContext.current.resources.configuration.fontScale
+                val size = WidgetSize.forHeightDp(heightDp, fontScale)
+                WidgetBody(
+                    ui = watchNextWidgetUi(items, size, justTicked, justTickedTitle),
+                    verticalPadding = widgetVerticalPaddingDp(heightDp, fontScale).dp,
+                )
             }
         }
     }
@@ -124,18 +130,18 @@ class MuvissWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 @Composable
-private fun WidgetBody(ui: WatchNextWidgetUi) {
+private fun WidgetBody(ui: WatchNextWidgetUi, verticalPadding: Dp) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(GlanceTheme.colors.background)
             .cornerRadius(16.dp)
-            .padding(12.dp),
+            .padding(horizontal = WIDGET_PADDING_DP.dp, vertical = verticalPadding),
     ) {
         when (ui) {
             is WatchNextWidgetUi.Rows -> ui.rows.forEach { row ->
                 WidgetRowView(row)
-                Spacer(GlanceModifier.height(8.dp))
+                Spacer(GlanceModifier.height(ROW_GAP_DP.dp))
             }
 
             is WatchNextWidgetUi.Empty -> EmptyView(ui)
@@ -185,7 +191,9 @@ private fun EmptyView(ui: WatchNextWidgetUi.Empty) {
 @Composable
 private fun WidgetRowView(row: WidgetRow) {
     // A button brings its own height, so it takes that space from the row's padding and the row does not grow.
-    val verticalPadding = if (row.undoable != null || row.tickable != null) 4.dp else 10.dp
+    // With a large font the text is the taller of the two, so a row without a button takes the same padding.
+    val largeFont = LocalContext.current.resources.configuration.fontScale > 1f
+    val verticalPadding = if (row.undoable != null || row.tickable != null || largeFont) 4.dp else 10.dp
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()
