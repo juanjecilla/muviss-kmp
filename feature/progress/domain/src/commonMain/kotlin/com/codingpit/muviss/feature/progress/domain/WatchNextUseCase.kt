@@ -64,7 +64,7 @@ class WatchNextUseCase(
         // A play that leaves the order alone must not rebuild every row's flow.
         .distinctUntilChanged()
         .flatMapLatest { watching -> itemsWhileLoadingCatalogs(watching) }
-        // A title whose only unseen aired episodes are specials has no next episode to prompt (ADR 0037), so it
+        // A title whose only unseen aired episodes are specials has no next episode to prompt (ADR 0038), so it
         // leaves the list. Done here, once, so the Progress tab and both widgets drop it together.
         .map { items -> items.filterNot { it.hasOnlySpecialsLeft } }
 

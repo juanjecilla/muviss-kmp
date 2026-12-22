@@ -80,7 +80,7 @@ class RecordDecisionUseCase(
     private val progressApi: ProgressApi,
     private val detailsSource: TriageDetailsSource,
     private val clock: AppClock,
-    /** The device's "Count specials toward progress" setting (ADR 0037), read once per verdict. Off unless wired. */
+    /** The device's "Count specials toward progress" setting (ADR 0038), read once per verdict. Off unless wired. */
     private val countSpecials: Flow<Boolean> = flowOf(false),
 ) {
     suspend operator fun invoke(summary: MediaSummary, verdict: TriageVerdict): Result<Unit> {

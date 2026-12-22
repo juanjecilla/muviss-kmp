@@ -338,7 +338,7 @@ class TmdbProvider internal constructor(
          */
         const val MAX_APPENDED_SEASONS = 20
 
-        /** TMDB's season number for "Specials" (ADR 0037). Loaded on its own request and never counted by default (#938). */
+        /** TMDB's season number for "Specials" (ADR 0038). Loaded on its own request and never counted by default (#938). */
         const val SPECIALS_SEASON_NUMBER = 0
     }
 }

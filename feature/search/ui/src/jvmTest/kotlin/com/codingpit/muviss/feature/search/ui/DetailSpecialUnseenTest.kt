@@ -36,7 +36,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 
 /**
- * "Special unseen" (ADR 0037, #797): every regular episode is seen and an aired special is not. The primary button
+ * "Special unseen" (ADR 0038, #797): every regular episode is seen and an aired special is not. The primary button
  * names that state and, tapped, opens the Specials season and scrolls to its header. The Specials season is last
  * in the list here, so its header is off screen until the button brings it into view, which is the case the
  * anchor index exists for.

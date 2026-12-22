@@ -42,7 +42,7 @@ selectAll:
 SELECT *
 FROM episodeProgress;
 
--- Regular seasons only, the same predicate as the snapshot floors (ADR 0037, #938): this count feeds
+-- Regular seasons only, the same predicate as the snapshot floors (ADR 0038, #938): this count feeds
 -- WatchStatusCalculator against the snapshot's regular aired count, so a special tick must not add to it.
 countSeenForMedia:
 SELECT COUNT(*)

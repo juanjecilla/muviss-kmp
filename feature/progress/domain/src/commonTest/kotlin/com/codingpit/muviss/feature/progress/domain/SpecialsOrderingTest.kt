@@ -7,7 +7,7 @@ import com.codingpit.muviss.models.Season
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Specials sort before season 1, so the ordering must keep them out of a regular walk (#938, ADR 0037). */
+/** Specials sort before season 1, so the ordering must keep them out of a regular walk (#938, ADR 0038). */
 class SpecialsOrderingTest {
 
     private val show = MediaId.tmdbTv("1399")

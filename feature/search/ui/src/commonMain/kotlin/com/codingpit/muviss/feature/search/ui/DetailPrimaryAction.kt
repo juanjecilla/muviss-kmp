@@ -23,7 +23,7 @@ internal sealed interface PrimaryAction {
     data class TickNext(val episode: Episode) : PrimaryAction
 
     /**
-     * Every regular episode is seen but an aired special is not (ADR 0037, #797). The button scrolls to the Specials
+     * Every regular episode is seen but an aired special is not (ADR 0038, #797). The button scrolls to the Specials
      * season, which is expanded so [special] can be ticked from its row. [special] is the first unseen one.
      */
     data class SpecialUnseen(val special: Episode) : PrimaryAction
@@ -61,7 +61,7 @@ internal fun primaryActionFor(state: DetailUiState, next: NextEpisodes): Primary
 
     next.aired?.let { return PrimaryAction.TickNext(it) }
     // The next-episode answer skips specials, so with only one left the title would read "Caught up" while WatchStatus
-    // still counts it (ADR 0037). Finished cannot hold here: it needs every aired special seen too. Only when the setting
+    // still counts it (ADR 0038). Finished cannot hold here: it needs every aired special seen too. Only when the setting
     // counts specials (#938): with it off, an unseen special is not progress, so the title really is caught up.
     if (state.specialsCounted) {
         next.unseenSpecial?.let { return PrimaryAction.SpecialUnseen(it) }

@@ -1,7 +1,7 @@
 package com.codingpit.muviss.core.model
 
 /**
- * The seen and aired counts a status is derived from, after the per-device choice about specials (ADR 0037, #938).
+ * The seen and aired counts a status is derived from, after the per-device choice about specials (ADR 0038, #938).
  */
 data class CountedProgress(val seen: Int, val aired: Int)
 

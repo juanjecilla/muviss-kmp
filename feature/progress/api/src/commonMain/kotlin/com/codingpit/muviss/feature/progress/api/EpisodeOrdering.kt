@@ -14,7 +14,7 @@ import com.codingpit.muviss.models.Season
  */
 object EpisodeOrdering {
 
-    /** TMDB's season number for "Specials" (ADR 0037). */
+    /** TMDB's season number for "Specials" (ADR 0038). */
     const val SPECIALS_SEASON = 0
 
     /** Every episode across [seasons], in air order (season number, then episode number). */
@@ -25,7 +25,7 @@ object EpisodeOrdering {
     /**
      * The first aired episode not in [seen], or null if fully caught up (or nothing has aired).
      *
-     * Season 0 specials are never "next" (ADR 0037): this walks regular seasons only, so an aired special
+     * Season 0 specials are never "next" (ADR 0038): this walks regular seasons only, so an aired special
      * that was never watched does not stand in for the next episode. The consequence for Watch Next: a title
      * whose only unseen aired episodes are specials gets a null next episode and is dropped from the list
      * (`WatchNextItem.hasOnlySpecialsLeft`), rather than shown as "open the app" or prompted with a special.
@@ -45,7 +45,7 @@ object EpisodeOrdering {
 
     /**
      * The first season-0 special that has aired and is not in [seen], in show order, or null. Only meaningful once no
-     * regular episode is left to tick: the state Detail names "Special unseen" (ADR 0037, #797).
+     * regular episode is left to tick: the state Detail names "Special unseen" (ADR 0038, #797).
      */
     fun firstUnseenSpecial(seasons: List<Season>, seen: Set<EpisodeId>, todayEpochDay: Long): Episode? = seasons
         .filter { it.number == SPECIALS_SEASON }

@@ -95,7 +95,7 @@ data class DetailUiState(
     /** Seen episode ids (movies use the single id from [EpisodeId.forMovie]) — drives checkmarks, season bars, and the movie toggle. */
     val seenEpisodes: Set<EpisodeId> = emptySet(),
     /**
-     * Whether the per-device "Count specials toward progress" setting is on (#938, ADR 0037). Off by default; while off,
+     * Whether the per-device "Count specials toward progress" setting is on (#938, ADR 0038). Off by default; while off,
      * an unseen aired special leaves the primary action on "Caught up" rather than "Special unseen".
      */
     val specialsCounted: Boolean = false,
