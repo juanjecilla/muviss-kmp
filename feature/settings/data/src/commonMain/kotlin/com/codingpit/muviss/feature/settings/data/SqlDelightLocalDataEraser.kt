@@ -55,9 +55,8 @@ class SqlDelightLocalDataEraser(
     // After a confirmed account deletion (#1442). The backend has ended the deleted account's session
     // already, and only if it was still that account's; a sign-in since then is another account's, so
     // nothing here signs out or clears the session row. The rest is the same erase Delete all data runs.
-    // A session clear that failed after the confirmation (SyncDeletionCleanupException) leaves its row
-    // here too: the row cannot be told apart from a sign-in that replaced it, so it is left for the next
-    // sync to reject.
+    // A session clear that failed after the confirmation (SyncDeletionCleanupException) is the engine's to
+    // retry, before this runs (#1510): it knows which account was deleted, and this does not.
     override suspend fun eraseAfterAccountDeletion() = eraseWithSyncIdle {
         deviceBackupWrites.erase { eraseEverythingKeepingSession() }
     }

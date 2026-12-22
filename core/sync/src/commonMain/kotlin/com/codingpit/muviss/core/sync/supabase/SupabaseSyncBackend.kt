@@ -228,7 +228,7 @@ internal class SupabaseSyncBackend(
         // GoTrue gave, so it is compared with the device clock and not with the server's.
         val expiresAt = current.expiresAtEpochMs
         if (expiresAt != null && clock.nowEpochMs() >= expiresAt) return null
-        return syncUntilClaimEpochMs(current.accessToken)?.let(serverClock::toDeviceClock)
+        return syncUntilClaimEpochMs(current.accessToken)?.let { serverClock.toDeviceClock(it, current) }
     }
 
     override suspend fun refreshSession(): Result<SyncSession> = runCatching {

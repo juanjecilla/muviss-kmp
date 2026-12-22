@@ -505,14 +505,17 @@ class SyncEngine(
         if (failure == null) return confirmedDeletion(libraryIsRequesters, sessionNotCleared = null)
         if (failure is CancellationException) throw failure
         // The server deleted the account and only the local session clear failed (#1254): erase all the same.
-        if (failure is SyncDeletionCleanupException) return confirmedDeletion(libraryIsRequesters, sessionNotCleared = failure.cause ?: failure)
+        if (failure is SyncDeletionCleanupException) {
+            val sessionNotCleared = if (clearDeletedAccountsSession(requestedBy)) null else failure.cause ?: failure
+            return confirmedDeletion(libraryIsRequesters, sessionNotCleared)
+        }
         return AccountDeletionOutcome.Failed(SyncFailureReason.classify(failure))
     }
 
     /**
      * The server has confirmed the deletion. The library is erased when it is the requester's, and the outcome
      * is not a success while either the erasure or the session clear failed: [sessionNotCleared] is the clear's
-     * failure, if it had one.
+     * failure, if it had one and the second try ([clearDeletedAccountsSession]) failed too.
      *
      * When the library is another account's it is kept, but the deleted account's last failure goes with the
      * session: a session-expired notice describes the sign-in that failed, and with that session gone it would
@@ -527,6 +530,16 @@ class SyncEngine(
             libraryIsRequesters -> AccountDeletionOutcome.Deleted
             else -> AccountDeletionOutcome.DeletedOtherAccountsLibraryKept
         }
+    }
+
+    /**
+     * A second try at a session clear that failed after the server confirmed the deletion (#1510), so a restart does
+     * not restore the deleted account. The row is cleared only while it still holds [deletedAccountId]: a sign-in
+     * since the confirmation has replaced it with a session that must survive. Returns whether the deleted account's
+     * session is off the disk. Before the erasure, which can be cancelled, and for a kept library too, which has none.
+     */
+    private suspend fun clearDeletedAccountsSession(deletedAccountId: String): Boolean = withContext(NonCancellable) {
+        runCatching { database.syncAccountQueries.clearSessionOf(deletedAccountId) }.isSuccess
     }
 
     /** Clears the last failure only, non-cancellably: the server has confirmed the deletion whatever the caller does. Returns null, as an erasure that did not fail does. */

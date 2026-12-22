@@ -356,11 +356,11 @@ class FakeSupabaseServer(
     private fun MockRequestHandleScope.signUpAnonymously(): HttpResponseData = json(newSession("anon-${nextUser++}"))
 
     private fun newSession(userId: String): String {
-        val access = accessToken(userId, syncUntil = claimFor(userId), id = "access-$userId-${nextToken++}")
+        val access = accessToken(userId, syncUntil = claimFor(userId), id = "access-$userId-${nextToken++}", issuedAtEpochMs = serverClock())
         val refresh = "refresh-$userId-${nextToken++}"
         accessTokens[access] = userId
         refreshTokens[refresh] = userId
-        return """{"access_token":"$access","refresh_token":"$refresh","expires_in":3600,"user":{"id":"$userId","is_anonymous":false}}"""
+        return """{"access_token":"$access","refresh_token":"$refresh","expires_in":$TOKEN_LIFETIME_SECONDS,"user":{"id":"$userId","is_anonymous":false}}"""
     }
 
     /**
@@ -607,12 +607,17 @@ class FakeSupabaseServer(
          * since ADR 0019. Unsigned: the client reads the payload without
          * verifying it, and this server recognises tokens by the registry, not
          * the signature. [id] keeps two tokens for one user distinct.
+         * [issuedAtEpochMs] adds the `iat` and `exp` GoTrue stamps from its own clock.
          */
-        fun accessToken(userId: String, syncUntil: String? = SYNC_FOREVER, id: String = "access-$userId"): String {
+        fun accessToken(userId: String, syncUntil: String? = SYNC_FOREVER, id: String = "access-$userId", issuedAtEpochMs: Long? = null): String {
             val payload = buildJsonObject {
                 put("sub", userId)
                 put("jti", id)
                 put("role", "authenticated")
+                if (issuedAtEpochMs != null) {
+                    put("iat", issuedAtEpochMs / MILLIS_PER_SECOND)
+                    put("exp", issuedAtEpochMs / MILLIS_PER_SECOND + TOKEN_LIFETIME_SECONDS)
+                }
                 if (syncUntil != null) put("sync_until", syncUntil)
             }.toString()
             val encoder = Base64.getUrlEncoder().withoutPadding()
@@ -620,6 +625,10 @@ class FakeSupabaseServer(
         }
 
         private const val ENTITLEMENT = "entitlement"
+
+        /** `[auth] jwt_expiry` in `supabase/config.toml`. */
+        const val TOKEN_LIFETIME_SECONDS = 3600L
+        private const val MILLIS_PER_SECOND = 1000L
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
 
         /** RFC 9110 IMF-fixdate, the form of the `Date` header. */
