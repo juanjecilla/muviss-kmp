@@ -9,6 +9,12 @@ plugins {
 }
 
 kotlin {
+    // Warnings are errors, as in muviss.kmp.library (#485, #1738), for JS and Wasm alike.
+    // `-PallowWarnings` switches it off for a local experiment, never for CI.
+    compilerOptions {
+        allWarningsAsErrors = !providers.gradleProperty("allowWarnings").isPresent
+    }
+
     js {
         browser()
         binaries.executable()
