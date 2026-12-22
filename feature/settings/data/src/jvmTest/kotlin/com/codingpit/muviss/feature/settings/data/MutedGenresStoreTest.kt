@@ -12,6 +12,7 @@ import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -28,6 +29,7 @@ import kotlin.test.assertTrue
  * The Muted Genres store (ADR 0036, #644): the conversion from the legacy string from each state a device can be in,
  * the first explicit change, and the export that derives the legacy string from the effective set.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class MutedGenresStoreTest {
 
     private val dispatchers = object : AppDispatchers {
