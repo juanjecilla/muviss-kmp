@@ -133,6 +133,7 @@ class SentryPlatformOptionsTest {
     @Test
     fun a_device_identity_is_removed_from_contexts_and_the_model_is_kept() {
         // Foundation-backed, as Cocoa's own contexts are; a Kotlin map cannot be added to NSMutableDictionary.
+        @Suppress("UNCHECKED_CAST") // Its keys are the JSON's, all strings.
         val contexts = NSString.create(string = """{"device":{"id":"marker-id","name":"marker-name","boot_time":"marker-boot","model":"kept-model"},"app":{"device_app_hash":"marker-hash","version":"kept-version"}}""")
             .dataUsingEncoding(NSUTF8StringEncoding)
             ?.let { NSJSONSerialization.JSONObjectWithData(it, 0u, null) } as Map<String, Any?>
