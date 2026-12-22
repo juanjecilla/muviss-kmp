@@ -118,8 +118,12 @@ The browse screen a person lands on: a column of Shelves, beside the Triage entr
 _Avoid_: home (a place on the screen, not a concept), feed (this product has none).
 
 **Shelf**:
-One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. Muted Genres apply to every Shelf, including a Person's Filmography Shelf, which is a narrowed view of that Filmography; the Filmography itself, as its own page, is never muted.
+One titled row on Discover: seasonal, editor's picks, a Person's Filmography, a chart, "For you". Chosen for everyone by the Lineup, apart from what a Shelf Source derives from the person's own library. Muted Genres apply to every Shelf, including a Person's Filmography Shelf, which is a narrowed view of that Filmography; the Filmography itself, as its own page, is never muted. The same holds for a studio or network Shelf and its Studio page.
 _Avoid_: section, row (UI mechanics), collection (that is the user's library), list (a list is the user's own).
+
+**Studio page**:
+Everything one production company or one TV network has of one media type, opened from the header of that studio's Shelf. A company is who produced a title, not who distributed it.
+_Avoid_: distributor page.
 
 **Shelf Source**:
 Where a Shelf's titles come from: picked titles, a query, a Person, a franchise, a chart, or something built in.

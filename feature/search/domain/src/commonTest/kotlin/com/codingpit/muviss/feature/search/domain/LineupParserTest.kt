@@ -75,6 +75,37 @@ class LineupParserTest {
     }
 
     @Test
+    fun company_and_network_filters_are_read_and_a_films_network_skips_the_shelf() {
+        fun discover(type: String, filters: String) = sourceOf("""{"kind":"discover","mediaType":"$type","filters":{$filters}}""")
+
+        assertEquals(ShelfFilters(companyIds = setOf(3)), (discover("movie", """"companyIds":[3]""") as ShelfSource.Discover).filters)
+        assertEquals(ShelfFilters(networkIds = setOf(49)), (discover("tv", """"networkIds":[49]""") as ShelfSource.Discover).filters)
+        assertNull(discover("movie", """"networkIds":[49]"""))
+        assertNull(discover("movie", """"companyIds":[]"""))
+        assertNull(discover("tv", """"networkIds":["HBO"]"""))
+    }
+
+    @Test
+    fun a_shelf_with_a_filter_from_a_later_build_is_skipped_and_the_others_still_show() {
+        val later = shelf("""{"kind":"discover","mediaType":"movie","filters":{"labelIds":[1]}}""", id = "later")
+
+        assertEquals(listOf("a"), read(lineup(later, shelf("""{"kind":"tmdbList","id":1}"""))).map { it.id })
+    }
+
+    @Test
+    fun only_a_shelf_that_is_the_whole_of_one_studio_has_a_studio_page() {
+        fun studio(filters: ShelfFilters, type: MediaType = MediaType.TV) = ShelfSource.Discover(type, filters).studio
+
+        assertEquals(Studio(3, MediaType.MOVIE, isNetwork = false), studio(ShelfFilters(companyIds = setOf(3), minVoteCount = 100, sort = ShelfSort.RATING), MediaType.MOVIE))
+        assertEquals(Studio(49, MediaType.TV, isNetwork = true), studio(ShelfFilters(networkIds = setOf(49))))
+        assertNull(studio(ShelfFilters(companyIds = setOf(3, 4))))
+        assertNull(studio(ShelfFilters(companyIds = setOf(3), networkIds = setOf(49))))
+        assertNull(studio(ShelfFilters(companyIds = setOf(3), genreIds = setOf("27"))))
+        assertNull(studio(ShelfFilters()))
+        assertNull(ShelfSource.TmdbList(1).studio)
+    }
+
+    @Test
     fun a_later_format_is_told_apart_from_a_file_that_is_no_lineup() {
         assertEquals(LineupResult.NewerFormat, LineupParser.parse(lineup(shelf(builtin), version = 2)))
         listOf("<html>", "{}", "[]", lineup(), """{"schemaVersion":"1","shelves":[]}""").forEach {

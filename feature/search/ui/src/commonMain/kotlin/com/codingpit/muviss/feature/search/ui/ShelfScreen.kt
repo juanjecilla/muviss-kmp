@@ -49,17 +49,35 @@ private const val LOAD_MORE_THRESHOLD = 6
 @Composable
 fun ShelfScreen(viewModel: ShelfViewModel, onBack: () -> Unit, onOpenDetail: (MediaId) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    TitleGridPage(state, EmptyCopy(stringResource(Res.string.shelf_empty_title), stringResource(Res.string.shelf_empty_body)), onBack, viewModel::loadMore, viewModel::retry, onOpenDetail)
+}
+
+/** What a page says when it has no titles. */
+internal class EmptyCopy(val title: String, val body: String)
+
+/** A named, paged grid of posters: a shelf's page, or a studio's with the [note] that says what it lists. */
+@Composable
+internal fun TitleGridPage(
+    state: ShelfUiState,
+    empty: EmptyCopy,
+    onBack: () -> Unit,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenDetail: (MediaId) -> Unit,
+    note: String? = null,
+) {
     Column(Modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l)) {
         Row(Modifier.fillMaxWidth().padding(vertical = MuvissSpacing.s), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(MuvissIcons.Back, contentDescription = stringResource(Res.string.action_back)) }
             Text(state.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = MuvissSpacing.s).semantics { heading() })
         }
+        note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = MuvissSpacing.m)) }
         val error = state.error
         when {
-            state.items.isNotEmpty() -> ShelfGrid(state, viewModel::loadMore, viewModel::retry, onOpenDetail)
+            state.items.isNotEmpty() -> ShelfGrid(state, onLoadMore, onRetry, onOpenDetail)
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ErrorState(error, viewModel::retry) }
-            else -> EmptyState(MuvissIcons.SearchOff, stringResource(Res.string.shelf_empty_title), stringResource(Res.string.shelf_empty_body))
+            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ErrorState(error, onRetry) }
+            else -> EmptyState(MuvissIcons.SearchOff, empty.title, empty.body)
         }
     }
 }

@@ -28,6 +28,10 @@ data class DiscoverFilters(
     val excludedGenreIds: Set<String> = emptySet(),
     /** Titles tagged with *any* of these TMDB keywords. */
     val keywordIds: Set<Long> = emptySet(),
+    /** Titles made by *any* of these production companies. */
+    val companyIds: Set<Long> = emptySet(),
+    /** Shows first aired on *any* of these networks. TMDB has no such filter for films, so none is sent for them. */
+    val networkIds: Set<Long> = emptySet(),
     val minRuntimeMinutes: Int? = null,
     val maxRuntimeMinutes: Int? = null,
     /** An ISO 639-1 code, matched against the title's original language. */

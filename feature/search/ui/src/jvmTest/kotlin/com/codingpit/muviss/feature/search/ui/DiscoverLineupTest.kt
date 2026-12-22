@@ -17,8 +17,10 @@ import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.GoldenSurface
 import com.codingpit.muviss.core.testing.assertMatchesGolden
 import com.codingpit.muviss.feature.search.domain.BuiltinShelf
+import com.codingpit.muviss.feature.search.domain.Studio
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonId
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +105,15 @@ class DiscoverLineupTest {
     }
 
     @Test
+    fun a_studios_page_says_what_it_lists() = runComposeUiTest {
+        val viewModel = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", ShelvesRig().repository)
+        setContent { MuvissTheme(darkTheme = false) { StudioScreen(viewModel, isNetwork = false, onBack = {}, onOpenDetail = {}) } }
+
+        onNodeWithText("A24").assertIsDisplayed()
+        onNodeWithText("list this company as a producer", substring = true).assertIsDisplayed()
+    }
+
+    @Test
     fun an_empty_shelf_does_not_tell_the_user_to_try_another_genre() = runComposeUiTest {
         val rig = ShelvesRig()
         rig.repository.answer = { _ -> Result.success(PagedResult<MediaSummary>(emptyList(), 1, 1)) }
@@ -111,6 +122,17 @@ class DiscoverLineupTest {
         setContent { MuvissTheme(darkTheme = false) { ShelfScreen(viewModel, onBack = {}, onOpenDetail = {}) } }
 
         onNodeWithText("Nothing on this shelf").assertIsDisplayed()
+        onNodeWithText("Try another genre.").assertDoesNotExist()
+    }
+
+    @Test
+    fun an_empty_studio_page_does_not_tell_the_user_to_try_another_genre() = runComposeUiTest {
+        val rig = ShelvesRig()
+        rig.repository.answer = { _ -> Result.success(PagedResult<MediaSummary>(emptyList(), 1, 1)) }
+        val viewModel = StudioViewModel(Studio(41077, MediaType.MOVIE, isNetwork = false), "A24", rig.repository)
+        setContent { MuvissTheme(darkTheme = false) { StudioScreen(viewModel, isNetwork = false, onBack = {}, onOpenDetail = {}) } }
+
+        onNodeWithText("Nothing is listed for it yet.").assertIsDisplayed()
         onNodeWithText("Try another genre.").assertDoesNotExist()
     }
 

@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.search.ui.di
 
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.flags.tickAnimationsActive
+import com.codingpit.muviss.feature.search.domain.Studio
 import com.codingpit.muviss.feature.search.ui.AddToListViewModel
 import com.codingpit.muviss.feature.search.ui.DetailPeers
 import com.codingpit.muviss.feature.search.ui.DetailViewModel
@@ -14,6 +15,7 @@ import com.codingpit.muviss.feature.search.ui.PersonViewModel
 import com.codingpit.muviss.feature.search.ui.SearchViewModel
 import com.codingpit.muviss.feature.search.ui.ShelfViewModel
 import com.codingpit.muviss.feature.search.ui.ShelvesViewModel
+import com.codingpit.muviss.feature.search.ui.StudioViewModel
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
@@ -29,6 +31,7 @@ val searchUiModule: Module = module {
     viewModelOf(::DiscoverIntroViewModel)
     viewModelOf(::ShelvesViewModel)
     viewModel { (shelfId: String) -> ShelfViewModel(shelfId, get(), get()) }
+    viewModel { (studio: Studio, name: String) -> StudioViewModel(studio, name, get()) }
     viewModel { (id: MediaId) -> DetailViewModel(id, get(), DetailPeers(get(), get(), get(), get()), get(), get(), get(), get(), get<FeatureFlags>().tickAnimationsActive, get<FeatureFlags>().countSpecialsTowardProgress) }
     viewModel { (id: MediaId) -> AddToListViewModel(id, get()) }
     viewModel { (id: MediaId) -> NotificationNudgeViewModel(id, get(), get()) }

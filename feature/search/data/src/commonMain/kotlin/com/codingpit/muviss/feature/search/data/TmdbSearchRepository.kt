@@ -92,6 +92,8 @@ class TmdbSearchRepository(
     private fun ShelfFilters.toDiscoverFilters(region: String) = DiscoverFilters(
         genreIds = genreIds,
         keywordIds = keywordIds,
+        companyIds = companyIds,
+        networkIds = networkIds,
         originalLanguage = originalLanguage,
         releasedOnOrAfterEpochDay = releasedOnOrAfterEpochDay,
         releasedOnOrBeforeEpochDay = releasedOnOrBeforeEpochDay,

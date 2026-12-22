@@ -12,6 +12,8 @@ import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverShelves
 import com.codingpit.muviss.feature.search.domain.Shelf
 import com.codingpit.muviss.feature.search.domain.ShelfSource
+import com.codingpit.muviss.feature.search.domain.Studio
+import com.codingpit.muviss.feature.search.domain.studio
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MutedGenres
@@ -42,6 +44,8 @@ sealed interface DiscoverRow {
         val loading: Boolean = true,
         /** The person whose work this is: "See all" opens their page. */
         val person: PersonId? = null,
+        /** The studio this is a shelf of: "See all" opens its page. */
+        val studio: Studio? = null,
     ) : DiscoverRow
 
     companion object {
@@ -153,7 +157,7 @@ class ShelvesViewModel(
                 is ShelfSource.Builtin -> DiscoverRow.Builtin(shelf.id, source.section)
 
                 // The parser keeps no such shelf without a title.
-                else -> DiscoverRow.Titles(shelf.id, shelf.title(language).orEmpty(), before[shelf.id]?.items.orEmpty(), person = (source as? ShelfSource.Person)?.id)
+                else -> DiscoverRow.Titles(shelf.id, shelf.title(language).orEmpty(), before[shelf.id]?.items.orEmpty(), person = (source as? ShelfSource.Person)?.id, studio = source.studio)
             }
         }
     }

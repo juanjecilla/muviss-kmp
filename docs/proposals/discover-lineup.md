@@ -47,6 +47,13 @@ Sample files, the field names and the expected behaviour are in
 `discover.filters` maps onto `DiscoverFilters` (`:core:network`), extended with
 keywords, companies, networks, cast and crew. TV discover has no person filter.
 
+`companyIds` (production companies) and `networkIds` (TV only) make a studio
+shelf. A `discover` shelf of exactly one of them, narrowed by nothing but `sort`
+and `minVoteCount`, opens the studio page from its header: everything that
+company or network has of the shelf's media type, named by the shelf's title, no
+logo, without Muted Genres (#1139). A build that does not know these keys skips
+the shelf.
+
 Not available from TMDB: awards, box office, "born this week".
 
 ### Rules

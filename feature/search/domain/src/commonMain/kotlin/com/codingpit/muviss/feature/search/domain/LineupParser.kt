@@ -40,7 +40,8 @@ object LineupParser {
 
     /** Any leap year, so 29 February is a real yearly date. */
     private const val LEAP_YEAR = 2024
-    private val FILTER_KEYS = setOf("genreIds", "keywordIds", "watchProviderIds", "originalLanguage", "releasedOnOrAfter", "releasedOnOrBefore", "minVoteCount", "sort")
+    private val FILTER_KEYS =
+        setOf("genreIds", "keywordIds", "watchProviderIds", "companyIds", "networkIds", "originalLanguage", "releasedOnOrAfter", "releasedOnOrBefore", "minVoteCount", "sort")
     private val SET_REF = Regex("sets/[a-z0-9]+(-[a-z0-9]+)*\\.json")
 
     /** [set] returns the text of a set file by its path, or null when there is none; its shelf is then left out. */
@@ -96,12 +97,20 @@ object LineupParser {
     private fun source(source: JsonObject, set: (String) -> String?): ShelfSource? = when (source.string("kind")) {
         "builtin" -> BuiltinShelf.entries.firstOrNull { it.key == source.string("name") }?.let(ShelfSource::Builtin)
         "titles" -> titles(source, set)
-        "discover" -> source.mediaType()?.let { type -> filters(source["filters"] as? JsonObject)?.let { ShelfSource.Discover(type, it) } }
+        "discover" -> discover(source)
         "person" -> person(source)
         "tmdbCollection" -> source.id("id")?.let(ShelfSource::TmdbCollection)
         "tmdbList" -> source.id("id")?.let(ShelfSource::TmdbList)
         "chart" -> ShelfChart.entries.firstOrNull { it.key == source.string("chart") }?.let { chart -> source.mediaType()?.takeIf { it in chart.types }?.let { ShelfSource.Chart(chart, it) } }
         else -> null
+    }
+
+    private fun discover(source: JsonObject): ShelfSource.Discover? {
+        val type = source.mediaType() ?: return null
+        val filters = filters(source["filters"] as? JsonObject) ?: return null
+        // TMDB ignores the network of a film, so the shelf would show any film.
+        if (filters.networkIds.isNotEmpty() && type != MediaType.TV) return null
+        return ShelfSource.Discover(type, filters)
     }
 
     private fun person(source: JsonObject): ShelfSource.Person? {
@@ -143,6 +152,8 @@ object LineupParser {
             genreIds = json.array("genreIds").orEmpty().mapNotNull { it.text() }.toSet(),
             keywordIds = json.array("keywordIds").orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.toSet(),
             watchProviderIds = json.array("watchProviderIds").orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull }.toSet(),
+            companyIds = json.array("companyIds").orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.toSet(),
+            networkIds = json.array("networkIds").orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.toSet(),
             originalLanguage = json.string("originalLanguage"),
             releasedOnOrAfterEpochDay = json.string("releasedOnOrAfter")?.let(::epochDay),
             releasedOnOrBeforeEpochDay = json.string("releasedOnOrBefore")?.let(::epochDay),
@@ -153,6 +164,8 @@ object LineupParser {
             "genreIds" to filters.genreIds.isNotEmpty(),
             "keywordIds" to filters.keywordIds.isNotEmpty(),
             "watchProviderIds" to filters.watchProviderIds.isNotEmpty(),
+            "companyIds" to filters.companyIds.isNotEmpty(),
+            "networkIds" to filters.networkIds.isNotEmpty(),
             "originalLanguage" to (filters.originalLanguage != null),
             "releasedOnOrAfter" to (filters.releasedOnOrAfterEpochDay != null),
             "releasedOnOrBefore" to (filters.releasedOnOrBeforeEpochDay != null),
