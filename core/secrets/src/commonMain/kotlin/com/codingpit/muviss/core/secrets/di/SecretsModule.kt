@@ -1,8 +1,7 @@
 package com.codingpit.muviss.core.secrets.di
 
 import com.codingpit.muviss.core.common.secrets.SecretStore
-import com.codingpit.muviss.core.secrets.KSafeSecretStore
-import com.codingpit.muviss.core.secrets.createPlatformKSafe
+import com.codingpit.muviss.core.secrets.createPlatformSecretStore
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -12,5 +11,5 @@ import org.koin.dsl.module
  * binding wins.
  */
 val secretsModule: Module = module {
-    single<SecretStore> { KSafeSecretStore(createPlatformKSafe()) }
+    single<SecretStore> { createPlatformSecretStore() }
 }
