@@ -2,7 +2,9 @@
 
 package com.codingpit.muviss.feature.search.data
 
+import app.cash.sqldelight.db.QueryResult
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.core.network.DiscoverSort
 import com.codingpit.muviss.core.network.MetadataProvider
@@ -10,6 +12,7 @@ import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.core.network.MutableMetadataLocale
 import com.codingpit.muviss.core.network.TitleChart
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.feature.search.domain.ShelfChart
 import com.codingpit.muviss.feature.search.domain.ShelfFilters
 import com.codingpit.muviss.feature.search.domain.ShelfKey
@@ -103,6 +106,28 @@ class TmdbShelfTest {
     fun every_chart_and_sort_has_its_counterpart_in_the_network_layer() {
         assertEquals(ShelfChart.entries.map { it.name }, TitleChart.entries.map { it.name })
         ShelfSort.entries.forEach { DiscoverSort.valueOf(it.name) }
+    }
+
+    @Test
+    fun a_long_source_is_hashed_into_the_stored_key() = runTest {
+        val driver = inMemoryDriver()
+        val database = MuvissDatabase(driver)
+        val cache = SqlDelightDiscoverCache(database.discoverCacheQueries, database.forYouCacheQueries, locale, dispatchers)
+        // As long as the Criterion set's: the Lineup's own text must not become part of a row's key.
+        val key = ShelfKey("criterion", "x".repeat(21_000))
+        cache.saveShelf(key, 1, PagedResult(emptyList<MediaSummary>(), page = 1, totalPages = 1), fetchedAtEpochMs = 5, "en-US")
+
+        val stored = driver.executeQuery(
+            null,
+            "SELECT cacheKey FROM discoverCache",
+            { cursor ->
+                cursor.next()
+                QueryResult.Value(cursor.getString(0).orEmpty())
+            },
+            0,
+        ).value
+        assertTrue(stored.startsWith("shelf:criterion:") && stored.length < 64, stored.take(100))
+        assertNull(cache.shelf(key.copy(source = key.source.dropLast(1) + "y"), 1, "en-US"))
     }
 
     @Test
