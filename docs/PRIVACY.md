@@ -61,8 +61,8 @@ copy is yours, not Muviss's.
 
    When it is on, a crash or an unexpected error sends a report to Sentry
    containing: a stack trace, the app version and build, the environment
-   (`production` or `development`), and basic device info (OS version, device
-   model). It does **not** include your collection, watch progress, or any TMDB
+   (`production` or `development`), and device info: OS version, device model,
+   timezone, language, screen size, and memory and storage sizes. It does **not** include your collection, watch progress, or any TMDB
    query content, and no user identifier or cookies are attached.
    Before a report leaves the device, anything that looks like a credential
    (`api_key=…`, `token=…`, `Authorization: Bearer …`) is removed from its
