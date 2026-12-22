@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -218,15 +220,19 @@ internal fun OnboardingContent(
     onDismissKeyProblem: () -> Unit,
     onGenreMutedToggled: (MutedGenreChoice, Boolean) -> Unit = { _, _ -> },
     onTasteToggled: (TasteItem, Boolean) -> Unit = { _, _ -> },
+    /**
+     * The bottom band the buttons must clear. The introduction has no navigation bar of its own (MuvissApp gives it
+     * `NavigationSuiteType.None`), so nothing else insets it. Read here, not inherited: [ScreenInsets] pads only the top
+     * and sides, by design. Consumed by [windowInsetsPadding], so an ancestor that already applied it leaves nothing.
+     */
+    insets: WindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
 ) {
     val page = state.page ?: return
     Column(
         modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            // The page's own buttons sit at the bottom: they clear the system navigation bar (a replay from Settings drew
-            // "Siguiente" under it, #1230 review).
-            .windowInsetsPadding(WindowInsets.navigationBars)
+            .windowInsetsPadding(insets)
             .padding(horizontal = MuvissSpacing.xl, vertical = MuvissSpacing.l),
     ) {
         Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {

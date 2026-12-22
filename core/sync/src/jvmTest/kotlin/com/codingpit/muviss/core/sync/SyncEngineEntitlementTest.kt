@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -200,6 +201,50 @@ class SyncEngineEntitlementTest {
         assertNull(database.syncStateQueries.selectState().executeAsOneOrNull(), "the state row belonged to the account and is erased")
         assertTrue(database.syncCursorQueries.selectAll().executeAsList().isEmpty())
         assertEquals(0, database.collectionEntryQueries.selectAll().executeAsList().size, "the library is erased with the account")
+    }
+
+    @Test
+    fun deleting_an_account_never_erases_a_library_that_belongs_to_another_account() = runTest {
+        // Two accounts on one device: A synced, B signed in over A's library and has not chosen yet.
+        // B then deletes its own account. A's library, including edits A never uploaded, must survive.
+        seedDirtyEntry()
+        assertIs<SyncOutcome.Success>(engine.syncNow())
+        database.collectionEntryQueries.upsert(
+            mediaId = "tmdb:movie:550", mediaType = "MOVIE", title = "Fight Club", posterUrl = null, releaseYear = 1999L,
+            productionStatus = "RELEASED", totalEpisodes = 0L, airedEpisodes = 0L, favorite = false, genres = "", runtimeMinutes = null,
+            addedAtEpochMs = 500L, updatedAtEpochMs = 950L, isDirty = true, deleted = false, notificationsMuted = false,
+            rating = null, note = null, revisitWillingness = null, coWatchPinned = false,
+        )
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+
+        val outcome = engine.deleteAccount()
+
+        assertEquals(AccountDeletionOutcome.DeletedOtherAccountsLibraryKept, outcome)
+        assertEquals(1, backend.deletions, "the server still deletes the account that asked")
+        assertEquals(0, erasures, "the library belongs to another account, so nothing local is erased")
+        assertEquals(2, database.collectionEntryQueries.selectAll().executeAsList().size, "A's library is still there")
+        assertTrue(database.collectionEntryQueries.selectAll().executeAsList().any { it.isDirty }, "A's unsent edits are still unsent")
+        assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId, "still A's, not adopted by B")
+    }
+
+    @Test
+    fun deleting_another_accounts_kept_library_forgets_the_expired_session_it_left_behind() = runTest {
+        // A's session expired during a sync, so the failure says so. B then signed in over A's library and
+        // deleted its own account. Nothing local is erased, but the session-expired notice describes A's
+        // sign-in, and once B's session is gone it would read as a sign-out nobody chose.
+        backend.pullFailure = SyncSessionExpiredException()
+        assertIs<SyncOutcome.Failed>(engine.syncNow())
+        assertEquals(SyncFailureReason.Unauthorised, engine.observeStatus().first().lastFailure)
+        backend.pullFailure = null
+        seedDirtyEntry()
+        backend.setSession(FAKE_SESSION.copy(userId = "someone-else"))
+
+        val outcome = engine.deleteAccount()
+
+        assertEquals(AccountDeletionOutcome.DeletedOtherAccountsLibraryKept, outcome)
+        assertNull(engine.observeStatus().first().lastFailure, "the obsolete expiry is not carried past the deletion")
+        assertEquals(FAKE_SESSION.userId, database.syncStateQueries.selectState().executeAsOne().ownerAccountId, "still A's, not reset")
+        assertTrue(database.collectionEntryQueries.selectAll().executeAsList().any { it.isDirty }, "A's unsent edits are still unsent")
     }
 
     @Test
