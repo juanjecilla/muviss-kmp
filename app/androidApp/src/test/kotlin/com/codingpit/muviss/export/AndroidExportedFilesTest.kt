@@ -1,0 +1,60 @@
+package com.codingpit.muviss.export
+
+import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
+import kotlinx.coroutines.test.runTest
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** The file behind the share sheet (#1547), over a plain directory. */
+class AndroidExportedFilesTest {
+
+    @get:Rule
+    val cache = TemporaryFolder()
+
+    private val exports get() = File(cache.root, AndroidExportedFiles.DIRECTORY)
+
+    @Test
+    fun `an export larger than a Binder buffer is written whole`() = runTest {
+        val json = "\"é\",".repeat(1_500_000)
+
+        val file = AndroidExportedFiles(cache.root).write(json, "backup.json")
+
+        assertEquals(exports, file.parentFile)
+        assertEquals(json, file.readText())
+    }
+
+    @Test
+    fun `a new export replaces the last one`() = runTest {
+        val files = AndroidExportedFiles(cache.root)
+        files.write("one", "monday.json")
+        files.write("two", "tuesday.json")
+
+        assertEquals(listOf("tuesday.json"), exports.list()?.toList())
+    }
+
+    @Test
+    fun `clearing removes the export and leaves the rest of the cache alone`() = runTest {
+        val images = cache.newFile("poster.jpg")
+        val files = AndroidExportedFiles(cache.root)
+        files.clear() // Nothing exported yet: not a failure.
+        files.write("one", "monday.json")
+
+        files.clear()
+
+        assertTrue(exports.list().isNullOrEmpty())
+        assertTrue(images.exists())
+    }
+
+    @Test
+    fun `a directory that cannot be created is a failure, not a silent nothing`() = runTest {
+        val notADirectory = cache.newFile("file")
+
+        assertFailsWith<IOException> { AndroidExportedFiles(notADirectory).write("one", "monday.json") }
+    }
+}

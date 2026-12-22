@@ -16,7 +16,7 @@ import java.io.File
  * deadlocking the caller).
  */
 private class JvmDataExporter : DataExporter {
-    override fun export(json: String, fileName: String) {
+    override suspend fun export(json: String, fileName: String) {
         val dialog = FileDialog(null as Frame?, "Export Muviss data", FileDialog.SAVE)
         dialog.file = fileName
         dialog.isVisible = true

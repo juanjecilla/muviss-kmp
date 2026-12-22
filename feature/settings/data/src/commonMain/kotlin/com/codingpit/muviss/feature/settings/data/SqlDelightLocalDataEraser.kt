@@ -1,7 +1,9 @@
 package com.codingpit.muviss.feature.settings.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.crash.reportFailure
 import com.codingpit.muviss.core.common.erase.DataEraseFence
+import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.DeviceBackupExclusion
@@ -40,6 +42,7 @@ class SqlDelightLocalDataEraser(
     private val syncIdle: SyncIdleLock = SyncIdleLock.None,
     // Fences the erase against the writers of fetched local data (For you, Discover) that may still be in flight (#965).
     private val erasures: DataEraseFence,
+    private val exportedFiles: ExportedFiles = ExportedFiles.None,
 ) : LocalDataEraser {
 
     // Signs out first, so once the erase starts nothing can pull the library back (#645), and does
@@ -72,6 +75,9 @@ class SqlDelightLocalDataEraser(
             secrets.clearAll()
         }
         widgetRefresher.refresh()
+        // The last export is a full copy of the library (#1547). A file that cannot be deleted is
+        // reported, and does not stop the steps after it: the rows are already gone.
+        runCatching { exportedFiles.clear() }.reportFailure()
         // The settings row is gone, so Device Backup is back to its default, off (ADR 0034). The OS
         // exclusion follows it: an iOS directory left un-excluded would back a deleted library up. Last,
         // because it can throw; the data is already gone by then, and the next open applies it again.

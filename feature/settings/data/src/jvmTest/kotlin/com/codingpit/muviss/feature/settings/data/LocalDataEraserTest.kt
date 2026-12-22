@@ -6,6 +6,7 @@ import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.erase.DataEraseFence
+import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
@@ -261,11 +262,30 @@ class LocalDataEraserTest {
         assertNull(secrets.get(OwnTmdbKey.STORE_NAME), "nor stored after the erase wiped the store")
     }
 
+    @Test
+    fun `the last export goes with everything else, and one that cannot be deleted does not stop the erase`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        var cleared = 0
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                cleared++
+                error("the file is locked")
+            }
+        }
+
+        eraser(database, NoOpSyncBackend(), exportedFiles = exports).deleteAllData()
+
+        assertEquals(1, cleared)
+        assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull())
+    }
+
     private fun eraser(
         database: MuvissDatabase,
         backend: SyncBackend,
         idle: SyncIdleLock = SyncIdleLock.None,
         erasures: DataEraseFence = DataEraseFence(),
+        exportedFiles: ExportedFiles = ExportedFiles.None,
     ) = SqlDelightLocalDataEraser(
         database,
         dispatchers,
@@ -275,6 +295,7 @@ class LocalDataEraserTest {
         syncBackend = backend,
         syncIdle = idle,
         erasures = erasures,
+        exportedFiles = exportedFiles,
     )
 
     private suspend fun signedIn(database: MuvissDatabase) {

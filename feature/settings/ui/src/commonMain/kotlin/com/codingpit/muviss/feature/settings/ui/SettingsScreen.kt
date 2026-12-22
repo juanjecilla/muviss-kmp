@@ -156,8 +156,8 @@ fun SettingsScreen(
 
     LaunchedEffect(state.exportJson) {
         val json = state.exportJson ?: return@LaunchedEffect
-        exporter.export(json, state.exportFileName)
-        viewModel.exportHandled()
+        // The JSON stays in the state until the hand-off ends: it is this effect's key, so clearing it cancels the export.
+        viewModel.exportHandled(runCatching { exporter.export(json, state.exportFileName) })
     }
 
     if (state.loading) {
