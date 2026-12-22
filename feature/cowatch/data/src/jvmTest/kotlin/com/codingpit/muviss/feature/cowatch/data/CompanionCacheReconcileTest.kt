@@ -67,8 +67,9 @@ class CompanionCacheReconcileTest {
     private val backend = GateSyncBackend(grantedUntil = NOW + DAY_MS)
 
     @BeforeTest
-    fun setUp() {
+    fun setUp() = runTest {
         database = inMemoryDatabase()
+        database.libraryOwnedBy("me")
     }
 
     private suspend fun cache(companion: String, mediaId: String) = database.companionPoolQueries.upsertIn(

@@ -556,6 +556,8 @@ is in. The rows then go again one recipient at a time, and the refused ones are 
 sent, since nobody can receive them; the other Companions sync as usual (#1741). A link to
 the signed-in account itself, left by another account that used this device, is deleted before
 the push: the server refuses it (`cowatch_link_not_self`), again with the whole request.
+Co-watch's cycle checks `syncState.ownerAccountId` itself and waits, sending and reading
+nothing, until the library is the signed-in account's.
 
 **What the Profile section shows.** The switch (only when the build has it, only
 usable when signed in and entitled), a per-platform description ("in the

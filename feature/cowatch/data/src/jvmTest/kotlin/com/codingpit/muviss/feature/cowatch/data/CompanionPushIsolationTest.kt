@@ -13,6 +13,7 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -44,6 +45,9 @@ class CompanionPushIsolationTest {
 
     private val database = inMemoryDatabase()
     private val backend = GateSyncBackend(grantedUntil = 10_000L)
+
+    @BeforeTest
+    fun setUp() = runTest { database.libraryOwnedBy("me") }
 
     private fun syncer(companion: CompanionBackend) = CompanionSyncer(
         database = database,
@@ -116,15 +120,9 @@ class CompanionPushIsolationTest {
         assertEquals(setOf("gone"), waiting(), "only the version that was refused is settled")
     }
 
-    private suspend fun ownedBy(account: String) {
-        database.syncStateQueries.ensureRow()
-        database.syncStateQueries.setOwner(account)
-    }
-
     @Test
     fun `a link to the signed-in account itself is deleted with its pool rows, and not sent`() = runTest {
         pulledRecently()
-        ownedBy("me")
         listOf("me", "friend").forEach { dirtyLink(it) }
         listOf("me", "friend").forEach { dirtyPool(it) }
         val companion = RefusingCompanionBackend(gone = emptySet())
@@ -139,7 +137,7 @@ class CompanionPushIsolationTest {
     @Test
     fun `while the library is still another account's, its link to the signed-in one is kept`() = runTest {
         pulledRecently()
-        ownedBy("previous")
+        database.libraryOwnedBy("previous")
         dirtyLink("me")
 
         syncer(RefusingCompanionBackend(gone = emptySet(), failFor = "me")).syncNow()

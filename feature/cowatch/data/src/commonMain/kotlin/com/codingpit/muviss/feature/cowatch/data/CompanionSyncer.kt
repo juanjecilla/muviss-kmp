@@ -43,6 +43,9 @@ sealed interface CompanionSyncResult {
 
     /** No account: nothing was sent or read, so nothing is synced. */
     data object NotSignedIn : CompanionSyncResult
+
+    /** This device's library is not the signed-in account's, or nobody's yet. Its co-watch rows wait for the library cycle to settle that. */
+    data object NotLibraryOwner : CompanionSyncResult
 }
 
 /** The session changed accounts mid-cycle; what was read for the old one is not applied. */
@@ -56,6 +59,10 @@ internal class CompanionAccountChangedException : IllegalStateException("The sig
  * session once, and still none means [CompanionSyncResult.NotEntitled] with no push and no pull. An
  * unpaid pull is `200 []` and would read as "nothing new"; an unpaid push is a 403 that would read as a
  * failure. Neither is reported as such.
+ *
+ * The rows are the library owner's (`syncState.ownerAccountId`, ADR 0020) and do not record who wrote them, so a cycle
+ * runs only for that account. The library cycle's own owner check does not stand in for this one: a cycle can fail
+ * before it, and another account can sign in after it.
  *
  * The part worth reading is [applyPage]. A pull returns rows in both
  * directions — the policy grants a read to the author and to the addressee — so
@@ -104,7 +111,7 @@ internal class CompanionSyncer(
     ) { dirtyLinks, dirtyPool -> (dirtyLinks.size + dirtyPool.size).toLong() }.distinctUntilChanged()
 
     /**
-     * Runs from [com.codingpit.muviss.core.sync.SyncEngine.syncNow] once a library cycle has succeeded (#1437). It is
+     * Runs from [com.codingpit.muviss.core.sync.SyncEngine.syncNow] once a library cycle has run, failed or not (#1437). It is
      * called after the engine has released its lock, so [syncNow]'s [SyncIdleLock] is not held by the caller. Its
      * outcome is not reported: the library's outcome is the one the coordinator and the Profile screen read.
      */
@@ -139,6 +146,10 @@ internal class CompanionSyncer(
     }
 
     private suspend fun cycle(me: String): CompanionSyncResult {
+        // One check is enough: the owner only changes under the engine's lock, which [syncIdle] holds for this whole
+        // cycle, and [ensureStillSignedIn] covers the session. The pull needs it as much as the push: the cursors and
+        // the cached rows are the owner's too.
+        if (database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId != me) return CompanionSyncResult.NotLibraryOwner
         val accepted = serverWillAcceptSync()
         // A renewal returns whatever session is stored, so a sign-in during it hands this cycle another
         // account's credentials. Stop before the push, as SyncEngine does: the rows are stamped for `me`.
@@ -203,12 +214,10 @@ internal class CompanionSyncer(
      * library over ("Add this device's library"), or signs back in to its own. The server refuses such a row, and
      * the whole request with it, on every cycle (`cowatch_link_not_self`).
      *
-     * Only once the library is [me]'s. This cycle also runs after a library cycle that failed, which can be before
-     * the owner was checked, and until the person chooses, the link is still the previous account's.
+     * [cycle] only gets here once the library is [me]'s; until the person chooses, the link is still the previous account's.
      */
     private suspend fun dropSelfLink(me: String) {
         if (links.selectById(me).awaitAsOneOrNull() == null) return
-        if (database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId != me) return
         database.transaction {
             links.delete(me)
             pools.deleteOutForCompanion(me)

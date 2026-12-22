@@ -84,8 +84,9 @@ class CompanionSyncerEraseTest {
     private val clock = FakeClock(1_000L)
 
     @BeforeTest
-    fun setUp() {
+    fun setUp() = runTest {
         database = inMemoryDatabase()
+        database.libraryOwnedBy("me")
     }
 
     @Test

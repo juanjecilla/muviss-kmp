@@ -62,8 +62,9 @@ class CoWatchSwitchedOffLocalWritesTest {
     private val friend = InviteCode(userId = "friend", nonce = "nonce-1")
 
     @BeforeTest
-    fun setUp() {
+    fun setUp() = runTest {
         database = inMemoryDatabase()
+        database.libraryOwnedBy("me")
         clock = FakeClock(1_000L)
         dispatchers = GateDispatchers(Dispatchers.Unconfined)
     }
