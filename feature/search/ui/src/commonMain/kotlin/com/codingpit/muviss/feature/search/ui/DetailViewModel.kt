@@ -349,7 +349,7 @@ class DetailViewModel(
             )
         }
         loadWhereToWatch()
-        loadMoreLikeThisRow()
+        loadMoreLikeThisRow(generation)
     }
 
     /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
@@ -437,15 +437,18 @@ class DetailViewModel(
      * Loaded independently of [load], same as [loadWhereToWatch]: "More like
      * this" is a nice-to-have, so a failure just leaves the row hidden rather
      * than surfacing an error. [MoreLikeThisUseCase] owns the
-     * recommendations-with-similar-fallback choice.
+     * recommendations-with-similar-fallback choice. Like [load], only the latest
+     * started one writes, and a failure keeps the row an earlier one showed (#1516).
      */
-    private fun loadMoreLikeThisRow() {
+    private fun loadMoreLikeThisRow(generation: Int) {
         viewModelScope.launchReporting {
             // Suggestions follow Muted Genres like the other suggestion surfaces (ADR 0031), the session
             // chip included. The title being viewed was opened on purpose and is never filtered.
             val muted = peers.settings.observeMuting().first().effective
-            val items = loadMoreLikeThis(mediaId).getOrNull()?.items.orEmpty().filterNot(muted::hides)
-            _state.update { it.copy(moreLikeThis = items) }
+            loadMoreLikeThis(mediaId).onSuccess { page ->
+                if (generation != loadGeneration) return@onSuccess
+                _state.update { it.copy(moreLikeThis = page.items.filterNot(muted::hides)) }
+            }
         }
     }
 

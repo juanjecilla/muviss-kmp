@@ -82,7 +82,11 @@ internal class FakeDetailRepo(
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean) = Result.success(PagedResult(emptyList<MediaSummary>(), 1, 1))
     override suspend fun genres(type: MediaType, fresh: Boolean) = Result.success(emptyList<Genre>())
     override suspend fun watchProviders(id: MediaId) = watchProviders
-    override suspend fun recommendations(id: MediaId, page: Int, fresh: Boolean) = recommendations
+
+    /** Held like [heldAnswers], one per [recommendations] call (#1516). */
+    val heldRecommendations = ArrayDeque<CompletableDeferred<Result<PagedResult<MediaSummary>>>>()
+
+    override suspend fun recommendations(id: MediaId, page: Int, fresh: Boolean) = heldRecommendations.removeFirstOrNull()?.await() ?: recommendations
     override suspend fun similar(id: MediaId, page: Int, fresh: Boolean) = similar
     override suspend fun episodeDetails(episodeId: EpisodeId) = Result.success(EpisodeDetails(episodeId, "Episode", episodeId.seasonNumber, episodeId.episodeNumber))
 }
