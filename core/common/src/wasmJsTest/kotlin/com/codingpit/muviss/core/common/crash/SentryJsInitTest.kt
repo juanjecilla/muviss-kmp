@@ -219,6 +219,38 @@ class SentryJsInitTest {
         assertTrue(copy.contains("[Truncated]"))
         assertTrue(copy.length < 200_000)
     }
+
+    @Test
+    fun an_object_key_is_scrubbed_as_well_as_its_value() {
+        assertEquals("""{"token=[redacted]":1}""", scrubbedCopyOf("""({"token=x": 1})"""))
+    }
+
+    @Test
+    fun a_date_subclass_is_copied_to_a_plain_date_so_its_own_toJSON_is_not_sent() {
+        assertEquals(
+            "\"1970-01-01T00:00:00.000Z\"",
+            scrubbedCopyOf("""(function () { class D extends Date { toJSON() { return {t: "token=x"}; } } return new D(0); })()"""),
+        )
+    }
+
+    @Test
+    fun an_invalid_date_is_kept_as_null() {
+        assertEquals("null", scrubbedCopyOf("""new Date(NaN)"""))
+    }
+
+    @Test
+    fun inherited_entries_are_charged_to_the_budget() {
+        val copy = scrubbedCopyOf("""(function () { var p = {}; for (var i = 0; i < 200000; i++) p["k" + i] = i; return Object.create(p); })()""")
+
+        assertTrue(copy.contains("[Truncated]"))
+    }
+
+    @Test
+    fun with_consent_off_no_breadcrumb_is_kept_and_no_argument_is_read() {
+        SentryJs.init("https://key@o1.ingest.sentry.io/1", "test", "r", "1", { false }, CrashScrubber::scrub)
+
+        assertFalse(keepsBreadcrumb("""{"message":"m","data":{"arguments":[1]}}"""))
+    }
 }
 
 private fun installFakeSentry(): Unit = js(

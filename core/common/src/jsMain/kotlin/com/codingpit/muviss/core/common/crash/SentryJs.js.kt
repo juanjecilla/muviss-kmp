@@ -109,7 +109,8 @@ private fun sentryInit(
             if (typeof v === "symbol") return scrubText(String(v));
             if (typeof v === "function") return "[Function " + scrubText(String(v.name || "anonymous")) + "]";
             if (!v || typeof v !== "object") return v;
-            if (v instanceof Date) return v;
+            // A base Date: Sentry serializes it by toJSON, and a subclass may override that.
+            if (v instanceof Date) return new Date(Date.prototype.getTime.call(v));
             if (v instanceof RegExp) return scrubText(String(v));
             if (ctx.done.has(v)) return ctx.done.get(v);
             if (ctx.ancestors.indexOf(v) >= 0) return "[Circular]";
@@ -149,14 +150,14 @@ private fun sentryInit(
                 setOwn(out, "stack", scrubText(read(v, "stack")));
             }
             for (var k in v) {
-                if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
                 if (!take(ctx)) {
                     if (Array.isArray(out)) out.push("[Truncated]");
                     else setOwn(out, "[Truncated]", "[Truncated]");
                     break;
                 }
+                if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
                 var value = read(v, k);
-                setOwn(out, k, (k === skippedKey) ? value : copyValue(value, undefined, ctx));
+                setOwn(out, scrubText(k), (k === skippedKey) ? value : copyValue(value, undefined, ctx));
             }
             return out;
         }
@@ -197,6 +198,7 @@ private fun sentryInit(
                 return isEnabled() ? scrubEvent(event) : null;
             },
             beforeBreadcrumb: function (breadcrumb) {
+                if (!isEnabled()) return null;
                 if (isNetworkCrumb(breadcrumb)) return null;
                 if (breadcrumb.message) breadcrumb.message = scrubText(breadcrumb.message);
                 if (breadcrumb.data) breadcrumb.data = scrubCopy(breadcrumb.data);
