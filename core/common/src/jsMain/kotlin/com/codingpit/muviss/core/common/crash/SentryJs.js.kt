@@ -31,7 +31,7 @@ internal actual object SentryJs {
         isEnabled: () -> Boolean,
         scrub: (String) -> String,
     ) {
-        sentryInit(dsn, environment, release, dist, isEnabled, scrub)
+        sentryInit(dsn, environment, release, dist, isEnabled, scrub) { type, category -> isNetworkBreadcrumb(type, category) }
     }
 
     actual fun captureException(type: String, message: String, stack: String) {
@@ -66,9 +66,14 @@ private fun injectScript(url: String, onLoad: () -> Unit): Unit = js(
  *
  * `event`/`breadcrumb` fields scrubbed below mirror `SentryBackend.scrubbed()`
  * (`SentryBackend.kt`) field-for-field — `message`, `exception[].value`,
- * `tags`, string-valued `contexts`, plus `request.url` and string-valued
- * `extra`, which that file's KDoc notes the Kotlin Multiplatform SDK's event
- * type does not even expose; this SDK's does, so they are covered too.
+ * `tags`, string-valued `contexts`, plus string-valued `extra`, which that
+ * file's KDoc notes the Kotlin Multiplatform SDK's event type does not even
+ * expose; this SDK's does, so it is covered too.
+ *
+ * The SDK records no requests by itself (#1668): fetch/XHR breadcrumbs are
+ * switched off at the integration and refused again in `beforeBreadcrumb`,
+ * `event.request` is dropped whole, and `httpClientIntegration` (failed-request
+ * capture) is not one of this SDK's defaults, so it is simply never added.
  */
 @Suppress("UnusedParameter", "LongParameterList")
 private fun sentryInit(
@@ -78,6 +83,7 @@ private fun sentryInit(
     dist: String,
     isEnabled: () -> Boolean,
     scrub: (String) -> String,
+    isNetwork: (String, String) -> Boolean,
 ): Unit = js(
     """(function () {
         function scrubText(v) { return (typeof v === "string") ? scrub(v) : v; }
@@ -87,6 +93,7 @@ private fun sentryInit(
                 if (typeof o[k] === "string") o[k] = scrubText(o[k]);
             });
         }
+        function isNetworkCrumb(b) { return isNetwork(b.type || "", b.category || ""); }
         function scrubEvent(event) {
             if (event.message) event.message = scrubText(event.message);
             if (event.exception && event.exception.values) {
@@ -94,7 +101,10 @@ private fun sentryInit(
                     if (ex.value) ex.value = scrubText(ex.value);
                 });
             }
-            if (event.request && event.request.url) event.request.url = scrubText(event.request.url);
+            delete event.request;
+            if (event.breadcrumbs) {
+                event.breadcrumbs = event.breadcrumbs.filter(function (b) { return !isNetworkCrumb(b); });
+            }
             scrubStringValues(event.tags);
             scrubStringValues(event.contexts);
             scrubStringValues(event.extra);
@@ -106,10 +116,12 @@ private fun sentryInit(
             release: release,
             dist: dist,
             dataCollection: { userInfo: false, cookies: false, httpHeaders: false, urlQueryParams: false },
+            integrations: [window.Sentry.breadcrumbsIntegration({ fetch: false, xhr: false })],
             beforeSend: function (event) {
                 return isEnabled() ? scrubEvent(event) : null;
             },
             beforeBreadcrumb: function (breadcrumb) {
+                if (isNetworkCrumb(breadcrumb)) return null;
                 if (breadcrumb.message) breadcrumb.message = scrubText(breadcrumb.message);
                 scrubStringValues(breadcrumb.data);
                 return breadcrumb;

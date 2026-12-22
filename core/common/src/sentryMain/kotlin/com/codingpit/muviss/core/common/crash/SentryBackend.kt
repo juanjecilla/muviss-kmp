@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.common.crash
 import io.sentry.kotlin.multiplatform.Sentry
 import io.sentry.kotlin.multiplatform.SentryEvent
 import io.sentry.kotlin.multiplatform.SentryLevel
+import io.sentry.kotlin.multiplatform.SentryOptions
 import io.sentry.kotlin.multiplatform.protocol.Breadcrumb
 
 /**
@@ -27,27 +28,7 @@ internal actual fun platformCrashBackend(): CrashBackend = SentryBackend
  */
 internal object SentryBackend : CrashBackend {
     override fun start(config: CrashReportingConfig, gate: CrashReportGate) {
-        Sentry.init { options ->
-            options.dsn = config.dsn
-            options.environment = config.environment
-            options.release = config.release
-            options.dist = config.dist
-            // Anonymous by promise (docs/PRIVACY.md): no IP, no user, no cookies.
-            options.sendDefaultPii = false
-            // The gate is what makes the Settings switch live: it covers
-            // captureException *and* the SDK's own uncaught-exception handler.
-            options.beforeSend = { event -> if (gate.enabled) event.scrubbed() else null }
-            options.beforeBreadcrumb = { breadcrumb -> breadcrumb.scrubbed() }
-            // Release-health "session" envelopes bypass beforeSend entirely
-            // (they are not events), so the opt-out above cannot stop them —
-            // that gap is #125. Nothing in the app reads a crash-free-session
-            // rate and there is no Sentry project measuring one, so rather than
-            // ship a heartbeat the "Send crash reports" switch cannot silence,
-            // this turns the integration off outright. Revisit only alongside
-            // wiring up release health for real, and note it stays init-time
-            // either way — unlike [gate], it cannot be flipped live.
-            options.enableAutoSessionTracking = false
-        }
+        Sentry.init { options -> options.configure(config, gate) }
     }
 
     override fun capture(throwable: Throwable) {
@@ -63,6 +44,42 @@ internal object SentryBackend : CrashBackend {
         Sentry.addBreadcrumb(crumb)
     }
 }
+
+/**
+ * Every option this app sets, separate from `Sentry.init` so a test can read
+ * them back off a real [SentryOptions] without starting the SDK.
+ */
+internal fun SentryOptions.configure(config: CrashReportingConfig, gate: CrashReportGate) {
+    dsn = config.dsn
+    environment = config.environment
+    release = config.release
+    dist = config.dist
+    // Anonymous by promise (docs/PRIVACY.md): no IP, no user, no cookies.
+    sendDefaultPii = false
+    // Apple only, and on by default there: the SDK watches every NSURLSession
+    // request and turns a 5xx answer into an event carrying the request URL.
+    // SentryEvent does not expose that `request`, so [beforeSend] could not
+    // take it out; the capture itself has to be off (#1668).
+    enableCaptureFailedRequests = false
+    // The gate is what makes the Settings switch live: it covers
+    // captureException *and* the SDK's own uncaught-exception handler.
+    beforeSend = { event -> if (gate.enabled) event.scrubbed() else null }
+    // The SDK has no common option for its network breadcrumbs (Cocoa's
+    // `enableNetworkBreadcrumbs` is not exposed), so they are dropped here,
+    // before the SDK stores them.
+    beforeBreadcrumb = { breadcrumb -> if (breadcrumb.isNetwork()) null else breadcrumb.scrubbed() }
+    // Release-health "session" envelopes bypass beforeSend entirely
+    // (they are not events), so the opt-out above cannot stop them —
+    // that gap is #125. Nothing in the app reads a crash-free-session
+    // rate and there is no Sentry project measuring one, so rather than
+    // ship a heartbeat the "Send crash reports" switch cannot silence,
+    // this turns the integration off outright. Revisit only alongside
+    // wiring up release health for real, and note it stays init-time
+    // either way — unlike [gate], it cannot be flipped live.
+    enableAutoSessionTracking = false
+}
+
+private fun Breadcrumb.isNetwork(): Boolean = isNetworkBreadcrumb(type, category)
 
 /**
  * Runs [CrashScrubber] over every free-text field an event carries — message,
@@ -82,7 +99,9 @@ internal fun SentryEvent.scrubbed(): SentryEvent {
     }
     // The SDK hands these over as mutable lists; edit them in place.
     exceptions.indices.forEach { i -> exceptions[i] = exceptions[i].copy(value = CrashScrubber.scrubOrNull(exceptions[i].value)) }
-    breadcrumbs.forEach { it.scrubbed() }
+    // Filtered again here: a report of an earlier run can carry breadcrumbs an
+    // older version of the app stored.
+    breadcrumbs = breadcrumbs.filterNot { it.isNetwork() }.onEach { it.scrubbed() }.toMutableList()
     // tags/contexts are exposed as immutable `Map`s with a setter, not a
     // mutable map to edit in place — reassign rather than mutate.
     tags = tags.mapValues { (_, value) -> CrashScrubber.scrub(value) }.toMutableMap()
