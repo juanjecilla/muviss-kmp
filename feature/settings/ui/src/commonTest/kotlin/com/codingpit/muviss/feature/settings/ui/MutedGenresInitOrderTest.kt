@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.ui
 
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
