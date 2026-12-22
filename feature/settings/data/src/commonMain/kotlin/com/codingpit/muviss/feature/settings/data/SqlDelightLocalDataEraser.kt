@@ -71,12 +71,16 @@ class SqlDelightLocalDataEraser(
         // erase is then dropped by it, and cannot store its answer after the store is wiped (#1056).
         // The last export is a full copy of the library (#1547), so its removal sits inside the fence
         // too: an export requested after the erase count moves must not lose its file to this cleanup.
-        // A file that cannot be deleted is reported, and does not stop the steps after it.
+        // It runs in a `finally`, so a failed step above still leaves no copy of the library behind; the
+        // failure is reported and cannot replace the original exception.
         erasures.erase {
-            eraseRows()
-            ownTmdbKey.clear()
-            secrets.clearAll()
-            runCatching { exportedFiles.clear() }.reportFailure()
+            try {
+                eraseRows()
+                ownTmdbKey.clear()
+                secrets.clearAll()
+            } finally {
+                runCatching { exportedFiles.clear() }.reportFailure()
+            }
         }
         widgetRefresher.refresh()
         // The settings row is gone, so Device Backup is back to its default, off (ADR 0034). The OS

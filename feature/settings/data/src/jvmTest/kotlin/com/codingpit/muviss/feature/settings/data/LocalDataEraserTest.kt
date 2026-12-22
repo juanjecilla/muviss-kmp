@@ -8,6 +8,7 @@ import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
+import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
@@ -44,6 +45,7 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -296,6 +298,35 @@ class LocalDataEraserTest {
 
         // Inside the fence the count has not moved yet; after it, it would read countBeforeErase + 1.
         assertEquals(countBeforeErase, countSeenByClear)
+    }
+
+    @Test
+    fun `the last export is cleared even when a step before it fails, and the original failure is kept`() = runTest {
+        val database = inMemoryDatabase()
+        var cleared = 0
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                cleared++
+            }
+        }
+        val failingSecrets = object : SecretStore by InMemorySecretStore() {
+            override suspend fun clearAll() = error("the keychain is locked")
+        }
+        val eraser = SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            OwnTmdbKey(InMemorySecretStore(), HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
+            failingSecrets,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = DataEraseFence(),
+            exportedFiles = exports,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> { eraser.deleteAllData() }
+
+        assertEquals("the keychain is locked", failure.message)
+        assertEquals(1, cleared)
     }
 
     private fun eraser(
