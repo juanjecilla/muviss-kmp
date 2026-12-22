@@ -55,6 +55,10 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         changes.triageSnoozes.forEach { applyTriageSnooze(it) }
         changes.episodePlays.forEach { applyEpisodePlay(it) }
         changes.tasteProfileItems.forEach { applyTasteProfileItem(it) }
+        changes.displayPreferences.forEach { applyDisplayPreferences(it) }
+        // The marker before its decisions, as the table order says; neither touches a title, so neither is in `touched`.
+        changes.mutedGenreChoices.forEach { applyMutedGenreChoice(it) }
+        changes.mutedGenres.forEach { applyMutedGenre(it) }
 
         val touched = buildSet {
             changes.collectionEntries.mapTo(this) { it.mediaId }
@@ -277,6 +281,120 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             deleted = change.deleted,
         )
     }
+
+    /**
+     * The Display Preferences group (ADR 0036, #643). Writes the group's members and its stamp, never a
+     * device switch.
+     *
+     * - A clean group takes the account's copy whole.
+     * - A group stamped `0` (a backfill or a legacy restore) takes it whole too, and never merges:
+     *   `0` means older than anything on the account.
+     * - A dirty, stamped group merges. A member still at its first-run value yields to the account's
+     *   value; a member the person changed keeps this device's. The merged group keeps the local stamp
+     *   and stays dirty, so it is pushed with it. Only a pulled copy newer than the last one applied
+     *   reaches here: a pre-push read resumes from the cursor, and the main pull delivers nothing older.
+     *   That is what makes the merge idempotent when the same copy is read twice in one cycle.
+     */
+    private suspend fun applyDisplayPreferences(change: DisplayPreferencesChange) {
+        val queries = database.appSettingsQueries
+        queries.ensureRow()
+        val local = queries.selectSettings().awaitAsOneOrNull() ?: return
+        val localStamp = local.displayPreferencesUpdatedAtEpochMs
+        if (!local.displayPreferencesDirty || localStamp == null || localStamp == 0L) {
+            writeDisplayPreferences(change.toGroup(), stamp = change.updatedAtEpochMs, isDirty = false)
+            return
+        }
+        val remote = change.toGroup()
+        val merged = DisplayPreferencesGroup(
+            theme = if (local.theme == DisplayPreferenceDefaults.THEME) remote.theme else local.theme,
+            language = if (local.language == DisplayPreferenceDefaults.LANGUAGE) remote.language else local.language,
+            region = if (local.region == DisplayPreferenceDefaults.REGION) remote.region else local.region,
+            animationsEnabled = if (local.animationsEnabled == DisplayPreferenceDefaults.ANIMATIONS_ENABLED) remote.animationsEnabled else local.animationsEnabled,
+            triageDeckAnimations = if (local.triageDeckAnimations == DisplayPreferenceDefaults.TRIAGE_DECK_ANIMATIONS) remote.triageDeckAnimations else local.triageDeckAnimations,
+            tickAnimations = if (local.tickAnimations == DisplayPreferenceDefaults.TICK_ANIMATIONS) remote.tickAnimations else local.tickAnimations,
+            triageControlScheme = if (local.triageControlScheme == DisplayPreferenceDefaults.TRIAGE_CONTROL_SCHEME) remote.triageControlScheme else local.triageControlScheme,
+            triageSnoozePeriod = if (local.triageSnoozePeriod == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD) remote.triageSnoozePeriod else local.triageSnoozePeriod,
+            triageSnoozePlacement = if (local.triageSnoozePlacement == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT) remote.triageSnoozePlacement else local.triageSnoozePlacement,
+            mutedGenresInSearch = if (local.mutedGenresInSearch == DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH) remote.mutedGenresInSearch else local.mutedGenresInSearch,
+            discoverSeasonal = if (local.discoverSeasonal == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverSeasonal else local.discoverSeasonal,
+            discoverEditorial = if (local.discoverEditorial == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverEditorial else local.discoverEditorial,
+            discoverSpotlight = if (local.discoverSpotlight == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverSpotlight else local.discoverSpotlight,
+            discoverCharts = if (local.discoverCharts == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverCharts else local.discoverCharts,
+            discoverForYou = if (local.discoverForYou == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverForYou else local.discoverForYou,
+            discoverGenres = if (local.discoverGenres == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverGenres else local.discoverGenres,
+            discoverPopular = if (local.discoverPopular == DisplayPreferenceDefaults.DISCOVER_CATEGORY) remote.discoverPopular else local.discoverPopular,
+        )
+        writeDisplayPreferences(merged, stamp = localStamp, isDirty = true)
+    }
+
+    private suspend fun writeDisplayPreferences(group: DisplayPreferencesGroup, stamp: Long, isDirty: Boolean) {
+        database.appSettingsQueries.restoreDisplayPreferences(
+            theme = group.theme,
+            language = group.language,
+            region = group.region,
+            animationsEnabled = group.animationsEnabled,
+            triageDeckAnimations = group.triageDeckAnimations,
+            tickAnimations = group.tickAnimations,
+            triageControlScheme = group.triageControlScheme,
+            triageSnoozePeriod = group.triageSnoozePeriod,
+            triageSnoozePlacement = group.triageSnoozePlacement,
+            mutedGenresInSearch = group.mutedGenresInSearch,
+            discoverSeasonal = group.discoverSeasonal,
+            discoverEditorial = group.discoverEditorial,
+            discoverSpotlight = group.discoverSpotlight,
+            discoverCharts = group.discoverCharts,
+            discoverForYou = group.discoverForYou,
+            discoverGenres = group.discoverGenres,
+            discoverPopular = group.discoverPopular,
+            stampEpochMs = stamp,
+            isDirty = isDirty,
+        )
+    }
+
+    /**
+     * The Muted Genres marker (ADR 0036, #644). It is a snapshot, not a set to merge, so the plain rule applies: a
+     * clean local marker takes the account's, and a dirty one is kept unless the account's stamp is newer.
+     */
+    private suspend fun applyMutedGenreChoice(change: MutedGenreChoiceChange) {
+        val queries = database.mutedGenreChoiceQueries
+        val local = queries.select().awaitAsOneOrNull()
+        if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) return
+        queries.upsert(defaultsAtChoice = change.defaultsAtChoice, updatedAtEpochMs = change.updatedAtEpochMs, isDirty = false)
+    }
+
+    /** One Muted Genres decision, last-write-wins per genre like every other row. A tombstone arrives as a tombstone. */
+    private suspend fun applyMutedGenre(change: MutedGenreChange) {
+        val local = database.mutedGenreQueries.selectOne(change.mediaType, change.genreId).awaitAsOneOrNull()
+        if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) return
+        database.mutedGenreQueries.upsert(
+            mediaType = change.mediaType,
+            genreId = change.genreId,
+            name = change.name,
+            deleted = change.deleted,
+            isDirty = false,
+            updatedAtEpochMs = change.updatedAtEpochMs,
+        )
+    }
+
+    private fun DisplayPreferencesChange.toGroup() = DisplayPreferencesGroup(
+        theme = theme,
+        language = language,
+        region = region,
+        animationsEnabled = animationsEnabled,
+        triageDeckAnimations = triageDeckAnimations,
+        tickAnimations = tickAnimations,
+        triageControlScheme = triageControlScheme,
+        triageSnoozePeriod = triageSnoozePeriod,
+        triageSnoozePlacement = triageSnoozePlacement,
+        mutedGenresInSearch = mutedGenresInSearch,
+        discoverSeasonal = discoverSeasonal,
+        discoverEditorial = discoverEditorial,
+        discoverSpotlight = discoverSpotlight,
+        discoverCharts = discoverCharts,
+        discoverForYou = discoverForYou,
+        discoverGenres = discoverGenres,
+        discoverPopular = discoverPopular,
+    )
 
     private suspend fun applyEpisodePlay(change: EpisodePlayChange) {
         val local = database.episodePlayQueries.selectById(change.id).awaitAsOneOrNull()

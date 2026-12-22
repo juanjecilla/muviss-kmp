@@ -1029,11 +1029,32 @@ checks the beta track before it waits, so the missed promotion fails early.
   `release/X.Y.Z` (or `hotfix/X.Y.Z`), labelled into that milestone
   automatically. When it merges, `release-forward.yml` opens it again, as the
   release App, into every newer open `release/*` branch and into `develop`, each
-  linking the original. A forward PR that conflicts is still opened, empty, and
-  stays open for a person. It is opened with `needs-owner` beside `no-landing`,
-  so `needs-owner-notice.yml` posts the notice; remove the label once it is
-  resolved. A forward PR into a release branch holds that
+  linking the original. A forward PR that conflicts is still opened, and it carries
+  the pick with its conflict markers in place, so the change is visible and a person
+  resolves it there. A binary file has no markers: git keeps the target's bytes, the PR
+  says so under "Binary conflicts", and before merging a person compares each such path
+  with the original fix and applies its change by hand; it is never an empty commit, and nothing closes it as empty
+  (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
+  Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
+  both sides' lines (a union). The PR carries `needs-owner`, and a person must judge the
+  union before it merges. The auto-merge (`forward-auto.yml`) never merges it, but the
+  App's approval workflow (`release-pr-approve.yml`, judged by `release_approval.rb`) can
+  still approve it, because that judge does not refuse unions yet (#1656). A code
+  conflict, or a file the line lacks, is a person's too. A forward PR that conflicts
+  stays open for a person.
+  It is opened with `needs-owner` beside `no-landing`, so `needs-owner-notice.yml`
+  posts the notice; remove the label once it is resolved. A forward PR into a release branch holds that
   version's promotion until it merges. Each push to a release branch is a new RC.
+  Two conflicts open no PR. The first is a fix whose cherry-pick leaves nothing to commit
+  (a deletion of a file the line modified, for example). The second is a conflicting
+  submodule pointer (a `160000` stage), even when other changes of the fix would make the
+  forward nonempty: the bot refuses it before it stages anything. In both, no branch is
+  pushed and no PR is opened, so no PR holds promotion; the only signal is the
+  `needs-owner` issue the bot opens (`Forward #N to TARGET needs a decision`). Close it
+  once a person has decided. A resolved pick whose commit a hook refuses is a failed run,
+  not a conflict: nothing is pushed and the run exits non-zero. So is a pick git refuses
+  outright (an untracked file in the checkout that it would overwrite): it is never
+  taken for "already there".
   A hand edit to the release notes (`fastlane/release-notes/`), which exist only
   on the release branch, makes git report a delete/modify conflict, which the
   forward resolves by itself: it takes the notes as the release branch wrote
@@ -1090,8 +1111,11 @@ checks the beta track before it waits, so the missed promotion fails early.
     If the line's version is already tagged, that push fails the RC tag job and builds
     no candidate. A person deletes the leftover branch, and the fix ships in a new
     version, as under "Not present".
-  - Not present: the forward opens unless its cherry-pick comes out empty (below), and
-    the merged forward is a push to the release branch, so it is a new RC on that
+  - Not present: the forward opens unless its cherry-pick comes out empty (below). A
+    code conflict still opens it, with its markers in place (a binary file has none, and
+    the PR names it), for a person. A conflicting submodule pointer opens no PR at all, as
+    above. The merged
+    forward is a push to the release branch, so it is a new RC on that
     line's own track. Unless that line's version is already tagged: a release branch
     can outlive its shipping, because its delete is best-effort (`release.yml`
     logs a notice and goes on). Its next push then fails the RC tag job before it
@@ -1280,10 +1304,11 @@ with no `--write` to preview). One file per listing locale,
   which notes were left out, so the person resolving it leaves them out too.
   When putting a note back would drop another file the fix changes (the fix made
   the note's path a directory, or put a file where the note's directory is), the
-  forward opens empty for a person, as a conflict does, and its PR names that
-  file; `forward-approve.sh` holds such a forward too.
-  Leaving notes out stops at that note, and nothing left out before it carries
-  over to the branch, so its PR asks the person to put every other version's
+  note is not put back: the forward carries the pick as it applied and waits for
+  a person, as a conflict does, and its PR names that file; `forward-approve.sh`
+  holds such a forward too.
+  Leaving notes out stops at that note, so the branch may still carry other
+  versions' notes, and its PR asks the person to put every other version's
   notes back to the line's state by hand, except the one in the way.
 
 ### Cutting a release

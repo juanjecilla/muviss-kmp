@@ -32,7 +32,6 @@ data class MutedGenresUiState(
     val loadingAvailable: Boolean = true,
     /** The genre lists could not be fetched (offline). The muted list above still works. */
     val availableFailed: Boolean = false,
-    val inSearch: Boolean = false,
 )
 
 /** Drives the Muted genres screen. */
@@ -68,7 +67,7 @@ class MutedGenresViewModel(
         observeSettings()
             .onEach { settings ->
                 stored = settings.mutedGenres
-                _state.update { it.copy(loading = false, inSearch = settings.mutedGenresInSearch) }
+                _state.update { it.copy(loading = false) }
                 publish()
             }
             .catch { _state.update { it.copy(loading = false) } }
@@ -95,10 +94,6 @@ class MutedGenresViewModel(
 
     fun onToggle(option: GenreOption) {
         viewModelScope.launchReporting { actions.setGenreMuted(option.key, option.name, muted = !option.muted) }
-    }
-
-    fun onInSearchToggled(enabled: Boolean) {
-        viewModelScope.launchReporting { actions.setMutedGenresInSearch(enabled) }
     }
 
     /** Recomputes both lists from [stored], [catalog] and [catalogNames]. */

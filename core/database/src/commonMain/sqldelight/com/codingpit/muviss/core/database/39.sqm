@@ -1,0 +1,13 @@
+-- The Discover category switches (EPIC 56, #1134). The filename is the version this migrates FROM:
+-- 39.sqm takes a v39 database to v40 (fixture 40.db).
+--
+-- Seven Display Preferences (ADR 0036), one column per category, appended last. The DEFAULT turns every
+-- category on for an install that already has the app. There is no backfill and no stamp: a default is
+-- never data, so an upgraded install that never touches a switch has nothing new to sync.
+ALTER TABLE appSettings ADD COLUMN discoverSeasonal INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN discoverEditorial INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN discoverSpotlight INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN discoverCharts INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN discoverForYou INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN discoverGenres INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN discoverPopular INTEGER NOT NULL DEFAULT 1;

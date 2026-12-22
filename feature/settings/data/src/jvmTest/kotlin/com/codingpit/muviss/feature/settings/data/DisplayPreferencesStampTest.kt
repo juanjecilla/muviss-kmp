@@ -11,6 +11,8 @@ import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.settings.domain.AppTheme
+import com.codingpit.muviss.models.ShelfCategory
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -39,6 +41,7 @@ class DisplayPreferencesStampTest {
         dispatchers,
         clock,
         AppVersion("test", 1L),
+        database,
     )
     private val flags = AppSettingsFeatureFlags(
         database.appSettingsQueries,
@@ -88,6 +91,21 @@ class DisplayPreferencesStampTest {
         clock.epochMs = 7_500L
         flags.setTriageSnoozePeriod(SnoozePeriod.ONE_MONTH)
         assertEquals(7_500L, row().displayPreferencesUpdatedAtEpochMs, "each choice moves the group's stamp forward")
+    }
+
+    @Test
+    fun `each Discover category switches its own column, stamps the group and reads back`() = runTest {
+        ShelfCategory.entries.forEachIndexed { index, category ->
+            clock.epochMs = 8_000L + index
+            repository.setShelfCategoryShown(category, shown = false)
+
+            assertEquals(setOf(category), repository.observeSettings().first().hiddenShelfCategories)
+            assertEquals(clock.epochMs, row().displayPreferencesUpdatedAtEpochMs)
+            repository.setShelfCategoryShown(category, shown = true)
+        }
+
+        assertEquals(emptySet(), repository.observeSettings().first().hiddenShelfCategories)
+        assertTrue(row().displayPreferencesDirty)
     }
 
     @Test

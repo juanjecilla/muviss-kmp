@@ -24,6 +24,7 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
+import com.codingpit.muviss.models.ShelfCategory
 import com.codingpit.muviss.models.WatchProviders
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,6 +125,9 @@ internal class FakeMutingApi(configured: MutedGenres = MutedGenres.NONE, inSearc
     val configured = MutableStateFlow(configured)
     val inSearch = MutableStateFlow(inSearch)
     val showMuted = MutableStateFlow(false)
+    val hiddenCategories = MutableStateFlow(emptySet<ShelfCategory>())
+
+    override fun observeHiddenShelfCategories(): Flow<Set<ShelfCategory>> = hiddenCategories
 
     override fun observeMuting(): Flow<GenreMuting> = combine(this.configured, showMuted, this.inSearch) { muted, show, search -> GenreMuting(muted, show, search) }
 

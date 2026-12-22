@@ -13,7 +13,6 @@ import com.codingpit.muviss.feature.search.domain.LineupRepository
 import com.codingpit.muviss.feature.search.domain.Saved
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.feature.search.domain.Shelf
-import com.codingpit.muviss.feature.search.domain.ShelfCategory
 import com.codingpit.muviss.feature.search.domain.ShelfKey
 import com.codingpit.muviss.feature.search.domain.ShelfSource
 import com.codingpit.muviss.models.Genre
@@ -24,6 +23,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,6 +127,53 @@ class ShelvesViewModelTest {
         rig.lineups.gate?.complete(Unit)
 
         assertEquals(20, row(viewModel, "classics").items.size)
+    }
+
+    @Test
+    fun a_category_switched_off_leaves_at_once_and_its_shelves_are_not_asked_for() = runTest {
+        rig.lineups.fetched = listOf(rig.shelf("classics"), rig.shelf("trending").copy(category = ShelfCategory.CHARTS), rig.builtin(BuiltinShelf.POPULAR_TV))
+        rig.settings.hiddenCategories.value = setOf(ShelfCategory.CHARTS)
+        val viewModel = rig.viewModel()
+        assertEquals(listOf("classics", "popularTv"), ids(viewModel))
+        assertEquals(1, rig.repository.asked)
+
+        rig.settings.hiddenCategories.value = setOf(ShelfCategory.EDITORIAL, ShelfCategory.POPULAR)
+
+        assertEquals(listOf("trending"), ids(viewModel))
+        assertEquals(20, row(viewModel, "trending").items.size)
+    }
+
+    @Test
+    fun a_category_switched_back_on_returns_to_its_place_without_reading_a_newer_lineup() = runTest {
+        rig.lineups.fetched = listOf(rig.shelf("classics"), rig.shelf("trending").copy(category = ShelfCategory.CHARTS))
+        val viewModel = rig.viewModel()
+        val asked = rig.repository.asked
+        rig.lineups.fetched = listOf(rig.shelf("christmas"))
+
+        rig.settings.hiddenCategories.value = setOf(ShelfCategory.EDITORIAL)
+        rig.settings.hiddenCategories.value = emptySet()
+
+        assertEquals(listOf("classics", "trending"), ids(viewModel))
+        assertEquals(20, row(viewModel, "classics").items.size)
+        assertEquals(asked, rig.repository.asked, "the stored titles are still fresh")
+    }
+
+    @Test
+    fun a_section_that_is_off_is_not_drawn_while_the_lineup_is_being_read() = runTest {
+        rig.lineups.gate = CompletableDeferred()
+        rig.settings.hiddenCategories.value = setOf(ShelfCategory.FOR_YOU, ShelfCategory.GENRES)
+
+        val viewModel = rig.viewModel()
+
+        assertEquals(listOf("popularMovies", "popularTv"), ids(viewModel))
+    }
+
+    @Test
+    fun a_built_in_section_follows_its_own_switch_whatever_the_lineup_files_it_under() = runTest {
+        rig.lineups.fetched = listOf(rig.builtin(BuiltinShelf.FOR_YOU).copy(category = ShelfCategory.EDITORIAL), rig.shelf("classics"))
+        rig.settings.hiddenCategories.value = setOf(ShelfCategory.FOR_YOU)
+
+        assertEquals(listOf("classics"), ids(rig.viewModel()))
     }
 
     @Test

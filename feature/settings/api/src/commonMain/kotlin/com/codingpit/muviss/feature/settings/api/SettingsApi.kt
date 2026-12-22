@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.api
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MutedGenres
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -46,6 +47,9 @@ interface SettingsApi {
      * leave out. Emits again whenever the setting or the session's "show muted" chip changes.
      */
     fun observeMuting(): Flow<GenreMuting>
+
+    /** The kinds of shelf the person switched off on Discover (EPIC 56). Empty by default: every category shows. */
+    fun observeHiddenShelfCategories(): Flow<Set<ShelfCategory>>
 
     /** The chip on Triage and Discover: shows muted titles for this session only. Resets on relaunch. */
     fun setShowMutedThisSession(show: Boolean)

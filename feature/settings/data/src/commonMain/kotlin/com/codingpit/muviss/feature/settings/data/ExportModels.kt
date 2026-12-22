@@ -210,6 +210,14 @@ data class SettingsExport(
     val mutedGenresInSearch: Boolean,
     /** The group's stamp (#642, ADR 0036). Defaulted: a file from before it existed has none. */
     val displayPreferencesUpdatedAtEpochMs: Long? = null,
+    /** The Discover category switches (#1134). Defaulted to on: a file from before them says nothing else. */
+    val discoverSeasonal: Boolean = true,
+    val discoverEditorial: Boolean = true,
+    val discoverSpotlight: Boolean = true,
+    val discoverCharts: Boolean = true,
+    val discoverForYou: Boolean = true,
+    val discoverGenres: Boolean = true,
+    val discoverPopular: Boolean = true,
 )
 
 /** The Muted Genres choice marker (ADR 0036, #642): [defaultsAtChoice] is in `MutedGenresCodec`'s format. */

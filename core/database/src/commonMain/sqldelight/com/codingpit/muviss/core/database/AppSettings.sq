@@ -92,8 +92,9 @@
 --
 -- `mutedGenres` and `mutedGenresInSearch` were added in `18.sqm` (Muted Genres,
 -- ADR 0031). `mutedGenresInSearch` is a Display Preference (ADR 0036) and travels
--- with the group. `mutedGenres` is the legacy list and stays the live store until #644 moves it into
--- the `mutedGenre` decisions and the `mutedGenreChoice` marker (ADR 0036). It is a `;`-joined list of
+-- with the group. `mutedGenres` is the legacy list and is DEAD since #644: the live set is the `mutedGenre`
+-- decisions over the `mutedGenreChoice` marker (ADR 0036). It is converted once, on a device's first open, and
+-- then pinned to this default, so a later reset cannot convert it again. It is a `;`-joined list of
 -- `<movie|tv>:<tmdb genre id>:<name>` (the name is kept so Settings can list what is muted
 -- offline); the column DEFAULT is what mutes Talk, News and Reality on a fresh
 -- install, and `ALTER TABLE ADD COLUMN ... DEFAULT` is what gives an upgraded
@@ -131,6 +132,10 @@
 -- device, NOT synced, NOT exported. A null install date is "not yet stamped", which the
 -- policy treats as ineligible; existing installs are stamped on their first launch after
 -- upgrading, so they wait the full install period from there.
+--
+-- `discoverSeasonal` .. `discoverPopular` were added in `39.sqm` (EPIC 56, #1134): whether Discover shows each
+-- category of shelf, one column per `ShelfCategory`. On by default. Display Preferences (ADR 0036): they travel with
+-- the group.
 --
 -- `triageSnoozeHintSeen` is a second one-shot onboarding flag beside
 -- `triageTutorialSeen` rather than a reuse of it, because `triageTutorialSeen`
@@ -173,7 +178,14 @@ CREATE TABLE appSettings (
     reviewLastAskedVersion TEXT,
     displayPreferencesUpdatedAtEpochMs INTEGER,
     displayPreferencesDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
-    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    discoverSeasonal INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    discoverEditorial INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    discoverSpotlight INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    discoverCharts INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    discoverForYou INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    discoverGenres INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
+    discoverPopular INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1
 );
 
 selectSettings:
@@ -362,6 +374,27 @@ UPDATE appSettings SET triageSnoozePlacement = :triageSnoozePlacement, displayPr
 updateMutedGenresInSearchStamped:
 UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
 
+updateDiscoverSeasonalStamped:
+UPDATE appSettings SET discoverSeasonal = :discoverSeasonal, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
+updateDiscoverEditorialStamped:
+UPDATE appSettings SET discoverEditorial = :discoverEditorial, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
+updateDiscoverSpotlightStamped:
+UPDATE appSettings SET discoverSpotlight = :discoverSpotlight, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
+updateDiscoverChartsStamped:
+UPDATE appSettings SET discoverCharts = :discoverCharts, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
+updateDiscoverForYouStamped:
+UPDATE appSettings SET discoverForYou = :discoverForYou, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
+updateDiscoverGenresStamped:
+UPDATE appSettings SET discoverGenres = :discoverGenres, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
+updateDiscoverPopularStamped:
+UPDATE appSettings SET discoverPopular = :discoverPopular, displayPreferencesUpdatedAtEpochMs = :nowEpochMs, displayPreferencesDirty = 1 WHERE id = 0;
+
 -- A restore of the whole group (ADR 0036, #642). It takes the backup's stamp, not the clock, and the
 -- dirty flag is written explicitly: a restored group is a change the account has not seen, and it must
 -- still lose to anything newer there. Device switches are never in this statement.
@@ -377,6 +410,57 @@ SET theme = :theme,
     triageSnoozePeriod = :triageSnoozePeriod,
     triageSnoozePlacement = :triageSnoozePlacement,
     mutedGenresInSearch = :mutedGenresInSearch,
+    discoverSeasonal = :discoverSeasonal,
+    discoverEditorial = :discoverEditorial,
+    discoverSpotlight = :discoverSpotlight,
+    discoverCharts = :discoverCharts,
+    discoverForYou = :discoverForYou,
+    discoverGenres = :discoverGenres,
+    discoverPopular = :discoverPopular,
     displayPreferencesUpdatedAtEpochMs = :stampEpochMs,
     displayPreferencesDirty = :isDirty
+WHERE id = 0;
+
+-- Display Preferences sync (ADR 0036, #643). The group is one row per account, so the sync reads it
+-- as one: the stamped, dirty group is the one `SyncChangeSet.displayPreferences` element. A group
+-- that was never stamped (a fresh install, or one the person never changed) has nothing to send.
+selectDisplayPreferencesIfDirty:
+SELECT *
+FROM appSettings
+WHERE id = 0 AND displayPreferencesDirty = 1 AND displayPreferencesUpdatedAtEpochMs IS NOT NULL;
+
+-- Clears the flag only if the group is still the version that was sent (ADR 0020's conditional
+-- clearDirty): an edit made while the push was on the wire keeps the group dirty.
+clearDisplayPreferencesDirty:
+UPDATE appSettings SET displayPreferencesDirty = 0 WHERE id = 0 AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs;
+
+-- Owner adoption and "resync everything" put the group back on the change-log only if it has ever
+-- been changed. A group with no stamp has only defaults, and defaults are never data (ADR 0036).
+markDisplayPreferencesDirtyIfStamped:
+UPDATE appSettings SET displayPreferencesDirty = 1 WHERE id = 0 AND displayPreferencesUpdatedAtEpochMs IS NOT NULL;
+
+-- "Replace with <account>'s library" (DiscardLocalData): the group goes back to the first-run values
+-- and no stamp, so the account's copy is what the next pull writes and nothing of the old account stays.
+-- Device switches are not touched; they were never the account's.
+resetDisplayPreferences:
+UPDATE appSettings
+SET theme = 'SYSTEM',
+    language = '',
+    region = 'US',
+    animationsEnabled = 1,
+    triageDeckAnimations = 1,
+    tickAnimations = 1,
+    triageControlScheme = 'FOUR_WAY',
+    triageSnoozePeriod = 'ONE_WEEK',
+    triageSnoozePlacement = 'MIXED_IN',
+    mutedGenresInSearch = 0,
+    discoverSeasonal = 1,
+    discoverEditorial = 1,
+    discoverSpotlight = 1,
+    discoverCharts = 1,
+    discoverForYou = 1,
+    discoverGenres = 1,
+    discoverPopular = 1,
+    displayPreferencesUpdatedAtEpochMs = NULL,
+    displayPreferencesDirty = 0
 WHERE id = 0;

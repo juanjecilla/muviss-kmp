@@ -32,6 +32,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -283,9 +284,10 @@ class SearchViewModel(
             collectionApi.observeSummaries(),
             triageApi.observeDecidedIds(),
             triageApi.observeSnoozedIds(),
-            settings.observeMuting().map { it.effective }.distinctUntilChanged(),
+            // Off in Settings (EPIC 56) is a library with no seeds: nothing is asked for and the stored copy stays out of sight.
+            combine(settings.observeMuting().map { it.effective }, settings.observeHiddenShelfCategories().map { ShelfCategory.FOR_YOU in it }, ::Pair).distinctUntilChanged(),
             forYouAgain,
-        ) { library, decided, snoozed, muted, _ -> Triple(library, decided + snoozed, muted) }
+        ) { library, decided, snoozed, (muted, off), _ -> Triple(if (off) emptyList() else library, decided + snoozed, muted) }
             // The flag is set here, before flatMapLatest starts the request, and cleared only by its emission. A
             // cancelled request (a newer library) never clears it, so the skeleton stays up until the live one answers.
             .onEach { (library, _, _) ->

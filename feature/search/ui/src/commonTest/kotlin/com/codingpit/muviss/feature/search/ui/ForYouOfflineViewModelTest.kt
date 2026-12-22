@@ -20,6 +20,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
+import com.codingpit.muviss.models.ShelfCategory
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +111,61 @@ class ForYouOfflineViewModelTest {
 
         assertEquals(listOf(recommended), vm.state.value.forYou, "the stored copy is on screen with every request failing")
         assertEquals(emptyList(), asks.seeds, "the copy is fresh (6 hours is not up), so no request is made at all")
+    }
+
+    @Test
+    fun switched_off_the_stored_copy_is_hidden_and_nothing_is_asked_even_on_a_retry() = runTest {
+        val cache = ForYouMemoryCache()
+        cache.saveForYou(listOf(seed), listOf(ForYouAnswer(seed, listOf(recommended), fetchedAtEpochMs = 0L)), "en-US")
+        val settings = FakeMutingApi().apply { hiddenCategories.value = setOf(ShelfCategory.FOR_YOU) }
+        val asks = Asks()
+        val vm = viewModel(offlineRepo(asks), cache, FakeSearchCollectionApi(listOf(favorite(seed))), settings)
+        advanceUntilIdle()
+
+        vm.retry()
+        advanceUntilIdle()
+
+        assertEquals(emptyList(), vm.state.value.forYou)
+        assertFalse(vm.state.value.forYouSkeleton, "a section that is off leaves no placeholder")
+        assertEquals(emptyList(), asks.seeds)
+    }
+
+    @Test
+    fun switched_off_and_on_again_the_stored_copy_comes_back_without_a_request() = runTest {
+        val cache = ForYouMemoryCache()
+        cache.saveForYou(listOf(seed), listOf(ForYouAnswer(seed, listOf(recommended), fetchedAtEpochMs = 0L)), "en-US")
+        val settings = FakeMutingApi()
+        val asks = Asks()
+        val vm = viewModel(offlineRepo(asks), cache, FakeSearchCollectionApi(listOf(favorite(seed))), settings)
+        advanceUntilIdle()
+
+        settings.hiddenCategories.value = setOf(ShelfCategory.FOR_YOU)
+        advanceUntilIdle()
+        assertEquals(emptyList(), vm.state.value.forYou)
+
+        settings.hiddenCategories.value = emptySet()
+        advanceUntilIdle()
+        assertEquals(listOf(recommended), vm.state.value.forYou)
+        assertEquals(emptyList(), asks.seeds)
+    }
+
+    @Test
+    fun switching_it_off_clears_the_banner_its_own_failure_raised() = runTest {
+        val cache = ForYouMemoryCache()
+        cache.saveForYou(listOf(seed), listOf(ForYouAnswer(seed, listOf(recommended), fetchedAtEpochMs = 0L)), "en-US")
+        val settings = FakeMutingApi()
+        // Discover itself answers: only For you fails.
+        val repo = FakeRepo(recommendationsResult = { Result.failure(MetadataError.Offline()) })
+        val vm = viewModel(repo, cache, FakeSearchCollectionApi(listOf(favorite(seed))), settings)
+        advanceUntilIdle()
+        vm.refresh()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.discoverSaved, "the person asked, and For you failed")
+
+        settings.hiddenCategories.value = setOf(ShelfCategory.FOR_YOU)
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.discoverSaved)
     }
 
     @Test

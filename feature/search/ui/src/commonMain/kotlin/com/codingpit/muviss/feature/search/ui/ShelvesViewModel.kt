@@ -16,11 +16,13 @@ import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -46,7 +48,7 @@ sealed interface DiscoverRow {
 
     companion object {
         /** Discover before the Lineup has been read: the built-in Lineup's order. */
-        val BUILTIN: List<DiscoverRow> = BuiltinShelf.entries.map { Builtin(it.key, it) }
+        val BUILTIN: List<Builtin> = BuiltinShelf.entries.map { Builtin(it.key, it) }
     }
 }
 
@@ -56,7 +58,8 @@ sealed interface DiscoverRow {
  * touch Discover's own error, banner or refresh rules.
  *
  * The rows never move under the person: a Lineup that was just fetched is read by the next load, which is a new screen,
- * their own refresh, or coming back after [DiscoverFeed.TTL_MS].
+ * their own refresh, or coming back after [DiscoverFeed.TTL_MS]. A category the person switches off in Settings
+ * (EPIC 56) leaves at once, and its shelves are not asked for.
  */
 class ShelvesViewModel(
     private val shelves: DiscoverShelves,
@@ -65,11 +68,15 @@ class ShelvesViewModel(
     connectivity: ConnectivityMonitor,
 ) : ViewModel() {
 
-    private val _rows = MutableStateFlow(DiscoverRow.BUILTIN)
+    /** Empty until Settings answers, so a category that is off never flashes by. */
+    private val _rows = MutableStateFlow(emptyList<DiscoverRow>())
     val rows: StateFlow<List<DiscoverRow>> = _rows.asStateFlow()
 
     /** Null until Settings answers: no shelf is loaded unmuted and then replaced. */
     private var muted: MutedGenres? = null
+    private var hidden: Set<ShelfCategory> = emptySet()
+
+    /** The Lineup's shelves on show today, the hidden ones included: switching a category back on reads nothing again. */
     private var onShow: List<Shelf> = emptyList()
     private var readAtEpochMs = 0L
     private var readFor: Pair<String, String>? = null
@@ -83,11 +90,12 @@ class ShelvesViewModel(
     private var loadJob: Job? = null
 
     init {
-        settings.observeMuting()
-            .map { it.effective }
+        combine(settings.observeMuting().map { it.effective }, settings.observeHiddenShelfCategories(), ::Pair)
             .distinctUntilChanged()
-            .onEach { next ->
-                muted = next
+            .onEach { (nextMuted, nextHidden) ->
+                muted = nextMuted
+                hidden = nextHidden
+                if (readFor == null) _rows.value = DiscoverRow.BUILTIN.filterNot { it.section.category in nextHidden }
                 load()
             }
             .launchInReporting(viewModelScope)
@@ -121,7 +129,9 @@ class ShelvesViewModel(
             if (forced) shelves.refreshLineup()
             if (owesRead) read()
             failed = false
-            val titled = onShow.filter { it.source !is ShelfSource.Builtin }
+            val visible = onShow.filterNot { it.isHiddenBy(hidden) }
+            publish(visible)
+            val titled = visible.filter { it.source !is ShelfSource.Builtin }
             // Every stored copy first, so the rows are in place before any request answers.
             titled.forEach { shelf ->
                 val stored = shelves.stored(shelf, muted)
@@ -147,8 +157,13 @@ class ShelvesViewModel(
         owesRead = false
         readFor = language to region
         readAtEpochMs = clock.nowEpochMs()
+    }
+
+    /** Puts [visible] on screen in its order. A shelf that was there keeps its titles until its load answers. */
+    private fun publish(visible: List<Shelf>) {
+        val language = readFor?.first ?: return
         val before = _rows.value.filterIsInstance<DiscoverRow.Titles>().associateBy { it.id }
-        _rows.value = onShow.map { shelf ->
+        _rows.value = visible.map { shelf ->
             when (val source = shelf.source) {
                 is ShelfSource.Builtin -> DiscoverRow.Builtin(shelf.id, source.section)
 

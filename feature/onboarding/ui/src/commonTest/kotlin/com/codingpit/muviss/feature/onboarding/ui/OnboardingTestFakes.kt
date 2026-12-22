@@ -18,6 +18,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,7 @@ internal class FakeSettingsApi : SettingsApi {
     val muted = MutableStateFlow(MutedGenres(setOf("10767", "10763", "10764").mapTo(linkedSetOf()) { GenreKey(MediaType.TV, it) }))
     val showMuted = MutableStateFlow(false)
 
+    override fun observeHiddenShelfCategories(): Flow<Set<ShelfCategory>> = MutableStateFlow(emptySet())
     override fun observeMuting(): Flow<GenreMuting> = combine(muted, showMuted) { configured, show -> GenreMuting(configured, show) }
 
     /** Posters the best-effort strip gets per genre id; a genre with no entry returns none. */

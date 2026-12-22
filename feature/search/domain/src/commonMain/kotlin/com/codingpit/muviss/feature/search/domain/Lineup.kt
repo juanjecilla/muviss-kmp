@@ -4,20 +4,10 @@ import com.codingpit.muviss.core.common.civilDateOf
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.ShelfCategory
 
 /** The shelves Discover shows, in order (EPIC 54, ADR 0040). Read from a published file by [LineupParser]. */
 data class Lineup(val shelves: List<Shelf>)
-
-/** What kind of shelf it is. People will switch these off, not single shelves (#1134). */
-enum class ShelfCategory(val key: String) {
-    SEASONAL("seasonal"),
-    EDITORIAL("editorial"),
-    SPOTLIGHT("spotlight"),
-    CHARTS("charts"),
-    FOR_YOU("forYou"),
-    GENRES("genres"),
-    POPULAR("popular"),
-}
 
 /**
  * One row of Discover.
@@ -40,6 +30,9 @@ data class Shelf(
 
     /** Whether the shelf is on show on the person's day [epochDay] in [region]. */
     fun isOnShow(epochDay: Long, region: String): Boolean = (regions.isEmpty() || region in regions) && window?.contains(epochDay) != false
+
+    /** Whether the person switched this kind of shelf off (EPIC 56). */
+    fun isHiddenBy(hidden: Set<ShelfCategory>): Boolean = ((source as? ShelfSource.Builtin)?.section?.category ?: category) in hidden
 
     private companion object {
         const val FALLBACK_LANGUAGE = "en"
@@ -88,12 +81,13 @@ sealed interface ShelfSource {
     data class Chart(val chart: ShelfChart, val type: MediaType) : ShelfSource
 }
 
-enum class BuiltinShelf(val key: String) {
-    FOR_YOU("forYou"),
-    MOVIE_GENRES("movieGenres"),
-    TV_GENRES("tvGenres"),
-    POPULAR_MOVIES("popularMovies"),
-    POPULAR_TV("popularTv"),
+/** [category] is the switch that hides the section, whatever category the Lineup files it under. */
+enum class BuiltinShelf(val key: String, val category: ShelfCategory) {
+    FOR_YOU("forYou", ShelfCategory.FOR_YOU),
+    MOVIE_GENRES("movieGenres", ShelfCategory.GENRES),
+    TV_GENRES("tvGenres", ShelfCategory.GENRES),
+    POPULAR_MOVIES("popularMovies", ShelfCategory.POPULAR),
+    POPULAR_TV("popularTv", ShelfCategory.POPULAR),
 }
 
 /** [types] is what TMDB has the chart for. */

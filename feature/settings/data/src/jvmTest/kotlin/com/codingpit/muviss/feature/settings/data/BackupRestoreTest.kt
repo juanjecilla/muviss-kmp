@@ -13,6 +13,9 @@ import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
 import com.codingpit.muviss.feature.settings.domain.ImportFileException
+import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
+import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -37,6 +40,7 @@ class BackupRestoreTest {
         dispatchers,
         FakeClock(9_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
 
     private fun restorer(database: MuvissDatabase, widgets: WidgetRefresher = NoOpWidgetRefresher) = SqlDelightBackupRestorer(database, dispatchers, widgets)
@@ -139,8 +143,50 @@ class BackupRestoreTest {
         assertEquals("TWO_WAY", row.triageControlScheme)
         assertEquals("ONE_MONTH", row.triageSnoozePeriod)
         assertEquals("FIRST", row.triageSnoozePlacement)
-        assertEquals("movie:27:Horror", row.mutedGenres)
+        // The list is decisions now (ADR 0036): the effective set is what a restore must bring back.
+        assertEquals(listOf(MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")), MutedGenresStore(fresh).effective())
         assertEquals(true, row.mutedGenresInSearch)
+    }
+
+    /** Off for every other category, so a restore that crossed two of them fails. */
+    private suspend fun switchSomeCategoriesOff(database: MuvissDatabase) = database.appSettingsQueries.run {
+        ensureRow()
+        updateDiscoverSeasonalStamped(false, 9_000L)
+        updateDiscoverSpotlightStamped(false, 9_000L)
+        updateDiscoverForYouStamped(false, 9_000L)
+        updateDiscoverPopularStamped(false, 9_000L)
+    }
+
+    private suspend fun categories(database: MuvissDatabase) = database.appSettingsQueries.selectSettings().awaitAsOne().run {
+        listOf(discoverSeasonal, discoverEditorial, discoverSpotlight, discoverCharts, discoverForYou, discoverGenres, discoverPopular)
+    }
+
+    @Test
+    fun `the Discover categories switched off come back with a backup, stamped or not`() = runTest {
+        val source = newDatabase()
+        switchSomeCategoriesOff(source)
+        val backup = exporter(source).exportData()
+
+        listOf(backup, legacy(backup)).forEach { file ->
+            val fresh = newDatabase()
+            restorer(fresh).restore(file)
+
+            assertEquals(listOf(false, true, false, true, false, true, false), categories(fresh))
+        }
+    }
+
+    @Test
+    fun `a backup from before the category switches restores with every category on`() = runTest {
+        val source = newDatabase()
+        changePreferences(source)
+        val old = exporter(source).exportData().replace(Regex(",\\s*\"discover[A-Za-z]+\"\\s*:\\s*true"), "")
+        assertEquals(false, "discoverForYou" in old, "the file must look like the old one")
+
+        val fresh = newDatabase()
+        restorer(fresh).restore(old)
+
+        assertEquals(List(7) { true }, categories(fresh))
+        assertEquals("DARK", fresh.appSettingsQueries.selectSettings().awaitAsOne().theme)
     }
 
     @Test
@@ -221,7 +267,11 @@ class BackupRestoreTest {
         restorer(newerLocal).restore(backup)
         val kept = newerLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", kept.theme, "the newer local group is kept")
-        assertEquals("movie:27:Horror", kept.mutedGenres, "the list sits outside the group, so the losing stamp does not skip it")
+        assertEquals(
+            listOf(MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")),
+            MutedGenresStore(newerLocal).effective(),
+            "the list sits outside the group, so the losing stamp does not skip it",
+        )
 
         // A tied stamp: the group still keeps local, and a list the person already changed is kept as well.
         val tiedLocal = newDatabase()
@@ -234,7 +284,12 @@ class BackupRestoreTest {
         restorer(tiedLocal).restore(backup)
         val tied = tiedLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", tied.theme, "a tie keeps local")
-        assertEquals("tv:99:Custom", tied.mutedGenres, "a list chosen here is never replaced")
+        // The device's own list is kept, and the backup's decision for Horror merges in per row (ADR 0036).
+        assertEquals(
+            setOf(MutedGenreEntry(GenreKey(MediaType.TV, "99"), "Custom"), MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")),
+            MutedGenresStore(tiedLocal).effective().toSet(),
+            "a list chosen here is never replaced, only added to by the backup's decisions",
+        )
     }
 
     @Test

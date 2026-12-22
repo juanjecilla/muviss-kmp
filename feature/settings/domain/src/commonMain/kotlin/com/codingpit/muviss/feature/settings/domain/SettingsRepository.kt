@@ -1,6 +1,7 @@
 package com.codingpit.muviss.feature.settings.domain
 
 import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.ShelfCategory
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -39,6 +40,9 @@ interface SettingsRepository {
 
     /** Whether typed search also hides muted genres. */
     suspend fun setMutedGenresInSearch(enabled: Boolean)
+
+    /** Shows or hides one kind of shelf on Discover. */
+    suspend fun setShelfCategoryShown(category: ShelfCategory, shown: Boolean)
 
     /** A JSON dump of the saved library (`collectionEntry`) + watch progress (`episodeProgress`) tables. */
     suspend fun exportData(): String

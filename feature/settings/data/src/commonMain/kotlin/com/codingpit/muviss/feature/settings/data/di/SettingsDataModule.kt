@@ -53,6 +53,7 @@ import com.codingpit.muviss.feature.settings.domain.SetDeviceBackupEnabledUseCas
 import com.codingpit.muviss.feature.settings.domain.SetLanguageUseCase
 import com.codingpit.muviss.feature.settings.domain.SetNotificationsEnabledUseCase
 import com.codingpit.muviss.feature.settings.domain.SetRegionUseCase
+import com.codingpit.muviss.feature.settings.domain.SetShelfCategoryShownUseCase
 import com.codingpit.muviss.feature.settings.domain.SetTasteItemUseCase
 import com.codingpit.muviss.feature.settings.domain.SetThemeUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsActions
@@ -92,7 +93,7 @@ val settingsDataModule: Module = module {
             get(),
             get(),
             get(),
-            get(),
+            get<MuvissDatabase>(),
         )
     }
     single { DeviceBackupWrites() }
@@ -128,6 +129,7 @@ val settingsDataModule: Module = module {
     factory { SetCrashReportsEnabledUseCase(get()) }
     factory { SetDeviceBackupEnabledUseCase(get()) }
     factory { MutedGenresActions(get()) }
+    factory { SetShelfCategoryShownUseCase(get()) }
     factory { ExportDataUseCase(get()) }
     factory { ObserveTmdbDataSourceUseCase(get()) }
     factory { SaveTmdbKeyUseCase(get()) }

@@ -63,6 +63,7 @@ import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
+import com.codingpit.muviss.models.ShelfCategory
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -404,6 +405,7 @@ internal class FakeMutingApi(configured: MutedGenres = MutedGenres.NONE) : Setti
     val configured = MutableStateFlow(configured)
     val showMuted = MutableStateFlow(false)
 
+    override fun observeHiddenShelfCategories(): Flow<Set<ShelfCategory>> = MutableStateFlow(emptySet())
     override fun observeMuting(): Flow<GenreMuting> = combine(this.configured, showMuted) { muted, show -> GenreMuting(muted, show) }
 
     override fun setShowMutedThisSession(show: Boolean) {
