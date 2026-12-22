@@ -254,6 +254,32 @@ tasks.named("check") {
     dependsOn(verifyOssLicenses)
 }
 
+// The declared npm runtime above is what the build asks for. This reads what webpack put in the two production
+// bundles (#1282), from their source maps, and fails when the list and the bundles differ. It builds both bundles,
+// which takes minutes, so `check` does not run it.
+tasks.register("verifyWebBundleLicenses") {
+    group = "verification"
+    description = "Fails if About > Licenses differs from the npm packages in the production web bundles (#1282)."
+    dependsOn(":app:webApp:jsBrowserProductionWebpack", ":app:webApp:wasmJsBrowserProductionWebpack")
+    val bundleDirs = listOf("js", "wasmJs").map {
+        rootProject.file("app/webApp/build/kotlin-webpack/$it/productionExecutable")
+    }
+    val data = ossNonMavenData
+    doLast {
+        val maps = bundleDirs.flatMap { dir ->
+            val found = dir.listFiles { file -> file.name.endsWith(".js.map") }.orEmpty()
+            check(found.isNotEmpty()) { "no source map in $dir" }
+            found.map { it.readText() }
+        }
+        val drift = OssNonMavenLicenses.bundleDrift(OssNonMavenLicenses.bundledNpmPackages(maps), data.readText())
+        check(drift.isEmpty()) {
+            "About > Licenses differs from the production web bundles: ${drift.joinToString("; ")}. " +
+                "See docs/RELEASING.md item 6."
+        }
+        logger.lifecycle("About > Licenses matches the production web bundles (#1282)")
+    }
+}
+
 tasks.register("regenerateOssLicenses") {
     group = "help"
     description = "Rewrites feature/settings/domain's OssLicenses.kt from the licensee reports of every shipped target (#562, #615)."

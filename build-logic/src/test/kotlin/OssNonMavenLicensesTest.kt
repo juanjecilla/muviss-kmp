@@ -324,4 +324,50 @@ class OssNonMavenLicensesTest {
         assertContains(source, "package com.example")
     }
 
+
+    private fun sourceMap(vararg sources: String) = """{"version": 3, "sources": [${sources.joinToString { "\"$it\"" }}]}"""
+
+    private val loader = "webpack:///../node_modules/source-map-loader/dist/node_modules"
+
+    @Test
+    fun bundled_packages_come_from_the_last_node_modules_segment() {
+        val map = sourceMap(
+            "$loader/@js-joda/core/dist/js-joda.esm.js",
+            "$loader/ws/browser.js",
+            "$loader/muviss-sqljs-worker/muviss-sqljs.worker.js",
+            "webpack:///./kotlin/app.js",
+        )
+        assertEquals(setOf("@js-joda/core", "ws"), OssNonMavenLicenses.bundledNpmPackages(listOf(map)))
+    }
+
+    @Test
+    fun the_bundle_check_ignores_the_two_entries_that_are_never_bundle_modules() {
+        val json = tail(
+            npmEntry("npm", "@js-joda/core@3.2.0", "MIT"),
+            npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
+            npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
+        )
+        assertEquals(emptyList<String>(), OssNonMavenLicenses.bundleDrift(setOf("@js-joda/core"), json))
+    }
+
+    @Test
+    fun red_the_bundle_check_names_a_package_on_either_side() {
+        val json = tail(npmEntry("npm", "format-util@1.0.5", "MIT"))
+        assertEquals(
+            listOf("ws is in a web bundle and has no entry", "format-util has an entry and is in no web bundle"),
+            OssNonMavenLicenses.bundleDrift(setOf("ws"), json),
+        )
+        assertFailsWith<IllegalArgumentException> { OssNonMavenLicenses.bundleDrift(emptySet(), json) }
+    }
+
+    @Test
+    fun a_package_the_bundles_do_not_hold_needs_no_entry() {
+        val keys = OssNonMavenLicenses.expectedKeys(
+            npm = listOf(OssNonMavenLicenses.NpmPackage("format-util", "1.0.5")),
+            sentryBrowserVersion = "11.1.0",
+            sqlDelightVersion = "2.4.1",
+            cocoaVersion = "9.29.2",
+        )
+        assertFalse(keys.any { it.startsWith("npm:format-util") })
+    }
 }

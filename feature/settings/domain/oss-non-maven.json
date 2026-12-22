@@ -15,13 +15,6 @@
   },
   {
     "groupId": "npm",
-    "artifactId": "format-util@1.0.5",
-    "name": "format-util",
-    "licenseName": "MIT",
-    "licenseUrl": "https://opensource.org/license/mit"
-  },
-  {
-    "groupId": "npm",
     "artifactId": "sql.js@1.17.0",
     "name": "sql.js (SQLite engine, web database worker)",
     "licenseName": "MIT",
@@ -30,7 +23,7 @@
   {
     "groupId": "npm",
     "artifactId": "ws@8.23.0",
-    "name": "ws (web build dev server)",
+    "name": "ws (WebSocket library, browser stub in the web bundle)",
     "licenseName": "MIT",
     "licenseUrl": "https://opensource.org/license/mit"
   },
