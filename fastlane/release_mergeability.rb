@@ -42,6 +42,18 @@ module ReleaseMergeability
     "<!-- release-mergeability: #{paths.sort.join(', ')} -->"
   end
 
+  # The one judge of a nightly sync merge (#1577). The commit is the nightly's own merge when it has two parents, the
+  # first the release head or an earlier one, the second main or an earlier main, and its tree is exactly the merge
+  # verify_sync recomputes from those parents. The nightly checker and the forward workflow both ask this, so the
+  # parent rule and the tree check have one definition. Any exception is for the caller to treat as "not its own".
+  def self.own_sync?(git, sha, release_head:, main:)
+    parents = git.parents_of(sha)
+    return false unless parents.size == 2
+    return false unless git.ancestor?(parents[0], release_head) && git.ancestor?(parents[1], main)
+
+    git.verify_sync(sha, release: parents[0], main: parents[1]).nil?
+  end
+
   class Checker
     def initialize(git:, issues:, out: $stdout)
       @git = git
@@ -152,11 +164,7 @@ module ReleaseMergeability
     # of either is a person's edit, and replacing it would drop that edit. verify_sync recomputes the merge from the
     # parents it is given, so it cannot tell a foreign parent from a real one (review on #1577).
     def own_sync?(sha, release_head)
-      parents = @git.parents_of(sha)
-      return false unless parents.size == 2
-      return false unless @git.ancestor?(parents[0], release_head) && @git.ancestor?(parents[1], @main)
-
-      @git.verify_sync(sha, release: parents[0], main: parents[1]).nil?
+      ReleaseMergeability.own_sync?(@git, sha, release_head: release_head, main: @main)
     end
 
     def sync_body(result)

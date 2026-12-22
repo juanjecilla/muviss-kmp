@@ -57,38 +57,17 @@ jobs:
           AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          # Whether the head commit is the nightly's own sync merge (#1570): two parents, the first an ancestor-or-equal
-          # of the PR base, the second of main. This mirrors the parent rule in ReleaseMergeability#own_sync? and
-          # ReleaseMerge#verify_sync (parents are [release head, main], in that order), kept in step by
-          # forward_trigger_test.rb's parity test. Unlike verify_sync this does not recompute the tree; the approver
-          # does. Any uncertainty (an API error, a missing parent) answers no, and the commit is forwarded as a fix:
-          # a forward is a PR a person reviews, a skip silently drops a fix (#1577 review).
-          is_nightly_sync() {
-            local parents p1 p2 s1 s2
-            parents="$(gh api "repos/${REPO}/commits/${HEAD_SHA}" --jq '.parents[].sha' 2>/dev/null)" || return 1
-            [[ "$(printf '%s\n' "$parents" | grep -c .)" == 2 ]] || return 1
-            p1="$(printf '%s\n' "$parents" | sed -n 1p)"
-            p2="$(printf '%s\n' "$parents" | sed -n 2p)"
-            # compare base...head reports "ahead" when head holds base, so identical or ahead means ancestor-or-equal.
-            s1="$(gh api "repos/${REPO}/compare/${p1}...${BASE_SHA}" --jq .status 2>/dev/null)" || return 1
-            s2="$(gh api "repos/${REPO}/compare/${p2}...main" --jq .status 2>/dev/null)" || return 1
-            [[ "$s1" == identical || "$s1" == ahead ]] && [[ "$s2" == identical || "$s2" == ahead ]]
-          }
-
           if [[ "$HEAD_REF" == forward/* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "A forward PR from ${SLUG}[bot]; its original was already forwarded." >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "$HEAD_REF" == sync/main-into-release-* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]] && is_nightly_sync; then
-            # The nightly sync (#c) carries main into a release line: a merge of main, not a fix, so forwarding it
-            # would copy main's changes into the other lines again (#1570).
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "A sync of main into release from ${SLUG}[bot]; it is not a fix and is not forwarded." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$HEAD_REF" == sync/main-into-release-* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
+            # A candidate only: whether it is the nightly's own merge is decided after the checkout, by the
+            # same Ruby judge the nightly uses (see the next steps). Until then it is not skipped.
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           elif [[ "$BASE_REF" == main && "$HEAD_REPO" == "$REPO" && ( "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ) ]]; then
             # A release or hotfix merged into main: its own merge already forwarded
             # the fix, so a second forward would duplicate it.
@@ -96,9 +75,6 @@ jobs:
             echo "$HEAD_REF into main: its fix was forwarded from its own merge." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
-            if [[ "$HEAD_REF" == sync/main-into-release-* ]]; then
-              echo "$HEAD_REF is not the nightly's own sync merge; it is forwarded as a fix, for a person to review." >> "$GITHUB_STEP_SUMMARY"
-            fi
           fi
 
       # The base branch's revision: the script that runs below comes from here,
@@ -110,8 +86,41 @@ jobs:
           persist-credentials: false
         if: steps.own.outputs.skip != 'true'
 
+      # The nightly's own sync merge (#1570, #1577) is skipped only when the same Ruby judge the nightly uses says so:
+      # two parents (the first an ancestor-or-equal of the PR base, the second of main) and a tree that is exactly the
+      # recomputed merge (ReleaseMerge#verify_sync). The judge is the base's own code, checked out above, never the
+      # merged change. Any failure, including a head this runner cannot read, answers no, and the commit is forwarded
+      # as a fix for a person to review: a forward is a visible PR, a skip silently drops a fix.
+      - name: Is the sync head the nightly's own merge
+        id: nightly
+        if: steps.own.outputs.sync == 'true' && steps.own.outputs.skip != 'true'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          nightly=no
+          if git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --quiet origin "$HEAD_SHA" 2>/dev/null; then
+            if ruby -e '
+              require "./fastlane/release_mergeability"
+              repo = ReleaseMerge::Repo.new(dir: Dir.pwd)
+              exit(ReleaseMergeability.own_sync?(repo, ENV.fetch("HEAD_SHA"), release_head: ENV.fetch("BASE_SHA"),
+                                                 main: repo.rev_parse("origin/main")) ? 0 : 1)
+            '; then
+              nightly=yes
+            fi
+          fi
+          if [[ "$nightly" == yes ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A sync of main into release from ${SLUG}[bot]; it is the nightly's own merge and is not forwarded." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "$HEAD_REF is not the nightly's own sync merge; it is forwarded as a fix, for a person to review." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Commit as the release App
-        if: steps.own.outputs.skip != 'true'
+        if: steps.own.outputs.skip != 'true' && steps.nightly.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SLUG: ${{ steps.app.outputs.app-slug }}
@@ -121,7 +130,7 @@ jobs:
           git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
 
       - name: Forward the fix to the newer lines and develop
-        if: steps.own.outputs.skip != 'true'
+        if: steps.own.outputs.skip != 'true' && steps.nightly.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}

@@ -1,13 +1,13 @@
 # The forward bot's triggers (ADR 0030): a fix merged into main is forwarded to
 # every open release line and develop, and a release or hotfix merged into main
 # is skipped, because its own merge already forwarded its fix. The workflow is
-# YAML and its skip decision is a shell step, so these tests read the workflow as
-# data and run that step's own script, the way hotfix_path_test.rb does.
+# YAML and its skip decisions are shell steps, so these tests read the workflow as
+# data and run those steps' own scripts, the way hotfix_path_test.rb does.
 #
-# The nightly sync (#1570, #1577) is skipped only when its head is the nightly's own merge. The step asks the
-# GitHub API for the commit's parents and for two compares; here `gh` is a fake that answers those calls from a
-# real git repository, so the parent rule is tested against git's own ancestry, and the parity test builds the
-# merge with ReleaseMerge itself.
+# A sync-branch PR is skipped only when the nightly's Ruby judge says it is the
+# nightly's own merge (ReleaseMergeability.own_sync?, #1570, #1577). That step runs
+# after the checkout, inside a real repository here, so the judge reads git's own
+# ancestry and the tree is recomputed by ReleaseMerge#verify_sync.
 #   ruby fastlane/test/forward_trigger_test.rb
 require "minitest/autorun"
 require "fileutils"
@@ -19,40 +19,13 @@ require_relative "../release_merge"
 REPO = File.expand_path("../..", __dir__)
 
 class ForwardTriggerTest < Minitest::Test
-  STEP = "Is this the App's own forward PR"
-
-  # What the workflow step runs for `gh api`: commits/<sha> prints the parent shas (as its --jq does), and
-  # compare/<a>...<b> prints GitHub's status for a...b, where "ahead" means a is an ancestor of b.
-  FAKE_GH = <<~SH
-    #!/bin/bash
-    path="$2"
-    case "$path" in
-      repos/*/commits/*)
-        sha="${path##*/}"
-        git -C "$FAKE_REPO" rev-list --parents -n 1 "$sha" 2>/dev/null | cut -d' ' -f2- | tr ' ' '\\n' | grep -v '^$'
-        ;;
-      repos/*/compare/*...*)
-        spec="${path#*/compare/}"
-        a="$(git -C "$FAKE_REPO" rev-parse --verify -q "${spec%%...*}^{commit}")" || exit 1
-        b="$(git -C "$FAKE_REPO" rev-parse --verify -q "${spec#*...}^{commit}")" || exit 1
-        if [ "$a" = "$b" ]; then echo identical
-        elif git -C "$FAKE_REPO" merge-base --is-ancestor "$a" "$b"; then echo ahead
-        elif git -C "$FAKE_REPO" merge-base --is-ancestor "$b" "$a"; then echo behind
-        else echo diverged
-        fi
-        ;;
-      *) exit 1 ;;
-    esac
-  SH
+  OWN_STEP = "Is this the App's own forward PR"
+  NIGHTLY_STEP = "Is the sync head the nightly's own merge"
 
   def setup
     @tmp = Dir.mktmpdir
     @repo_dir = File.join(@tmp, "repo")
     FileUtils.mkdir_p(@repo_dir)
-    @bin = File.join(@tmp, "bin")
-    FileUtils.mkdir_p(@bin)
-    File.write(File.join(@bin, "gh"), FAKE_GH)
-    File.chmod(0o755, File.join(@bin, "gh"))
   end
 
   def teardown
@@ -63,8 +36,8 @@ class ForwardTriggerTest < Minitest::Test
     @workflow ||= YAML.load_file(File.join(REPO, ".github/workflows/release-forward.yml"))
   end
 
-  def step
-    workflow.dig("jobs", "forward", "steps").find { |s| s["name"] == STEP }
+  def run_of(name)
+    workflow.dig("jobs", "forward", "steps").find { |s| s["name"] == name }.fetch("run")
   end
 
   def git(*args)
@@ -81,27 +54,37 @@ class ForwardTriggerTest < Minitest::Test
     git("rev-parse", "HEAD")
   end
 
-  # main, the release line, and the nightly's sync merge of main into it; plus the fixtures the cases need.
+  # main, the release line, and the nightly's sync merge of main into it; plus the fixtures the cases need. The
+  # nightly judge runs from the repository's own fastlane/ (the base checkout on the runner), so the same files are
+  # copied in first.
   def fixture
     @fixture ||= begin
       git("init", "-q", "-b", "main")
       git("config", "user.email", "t@example.com")
       git("config", "user.name", "test")
       git("config", "commit.gpgsign", "false")
+      FileUtils.mkdir_p(File.join(@repo_dir, "fastlane"))
+      Dir[File.join(REPO, "fastlane", "*.rb")].each { |f| FileUtils.cp(f, File.join(@repo_dir, "fastlane")) }
       main0 = write_and_commit("m.txt", "m0\n", "main 0")
       git("checkout", "-q", "-b", "release", main0)
       release0 = write_and_commit("r.txt", "r0\n", "release 0")
       git("checkout", "-q", "main")
       main1 = write_and_commit("m.txt", "m1\n", "main 1")
+      git("update-ref", "refs/remotes/origin/main", main1)
       git("checkout", "-q", "release")
-      # The sync is the same merge the nightly builds: release head first, main second.
       sync = ReleaseMerge::Repo.new(dir: @repo_dir).sync_merge(release0, main1, message: "sync")[:commit]
       git("checkout", "-q", "-b", "release-next", release0)
       release1 = write_and_commit("r.txt", "r1\n", "release 1")
       git("checkout", "-q", "-b", "fix-on-sync", sync)
       person_fix = write_and_commit("p.txt", "a person's fix\n", "a fix on the sync branch")
+      git("checkout", "-q", "--detach", sync)
+      # --amend keeps both parents of the sync merge, so only the tree differs.
+      File.write(File.join(@repo_dir, "amended.txt"), "a fix squeezed into the sync merge\n")
+      git("add", "-A")
+      git("commit", "-q", "--amend", "--no-edit")
+      amended = git("rev-parse", "HEAD")
       git("checkout", "-q", "-b", "hand", release0)
-      hand = write_and_commit("h.txt", "a hand change\n", "hand change under the release")
+      write_and_commit("h.txt", "a hand change\n", "hand change under the release")
       git("merge", "-q", "--no-ff", "-m", "hand merge", main1)
       hand_merge = git("rev-parse", "HEAD")
       git("checkout", "-q", "-b", "side", release0)
@@ -111,28 +94,38 @@ class ForwardTriggerTest < Minitest::Test
       side_merge = git("rev-parse", "HEAD")
       {
         main0: main0, release0: release0, main1: main1, sync: sync, release1: release1,
-        person_fix: person_fix, hand: hand, hand_merge: hand_merge, side_merge: side_merge
+        person_fix: person_fix, amended: amended, hand_merge: hand_merge, side_merge: side_merge
       }
     end
   end
 
-  # The skip decision for a merged PR, run as the workflow runs it. The App's login is fixed here: a forward is
-  # only one the App itself opened.
+  # Runs one workflow step's script with the given environment, in dir; returns the outputs it wrote.
+  def run_step(name, env, dir)
+    out = File.join(dir, "github-output")
+    summary = File.join(dir, "github-summary")
+    File.write(out, "")
+    env = { "PATH" => ENV["PATH"], "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => summary }.merge(env)
+    stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", run_of(name), chdir: dir)
+    assert status.success?, "#{name} failed: #{stderr}#{stdout}"
+    File.read(out).scan(/^(\w+)=(\w+)$/).to_h
+  end
+
+  # The forward decision for a merged PR, run as the workflow runs it: the own-PR step, then, for a sync candidate
+  # after the checkout, the nightly judge in the repository. The App's login is fixed: a forward is only one the App
+  # itself opened.
   def decide(base:, head:, author: "someone", head_repo: "muviss/repo", head_sha: "", base_sha: "")
     Dir.mktmpdir do |dir|
-      out = File.join(dir, "output")
-      summary = File.join(dir, "summary")
-      File.write(out, "")
-      env = {
-        "PATH" => "#{@bin}:#{ENV['PATH']}", "FAKE_REPO" => @repo_dir,
-        "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => summary,
-        "SLUG" => "release-app", "AUTHOR" => author, "HEAD_REF" => head,
-        "HEAD_REPO" => head_repo, "BASE_REF" => base, "REPO" => "muviss/repo",
-        "HEAD_SHA" => head_sha, "BASE_SHA" => base_sha, "GH_TOKEN" => "unused"
-      }
-      stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", step["run"], chdir: dir)
-      assert status.success?, "the skip step failed: #{stderr}#{stdout}"
-      File.read(out).scan(/^skip=(\w+)$/).flatten.last
+      own = run_step(OWN_STEP, {
+        "SLUG" => "release-app", "AUTHOR" => author, "HEAD_REF" => head, "HEAD_REPO" => head_repo,
+        "BASE_REF" => base, "REPO" => "muviss/repo"
+      }, dir)
+      return own["skip"] unless own["sync"] == "true"
+
+      fixture
+      nightly = run_step(NIGHTLY_STEP, {
+        "HEAD_SHA" => head_sha, "BASE_SHA" => base_sha, "HEAD_REF" => head, "SLUG" => "release-app"
+      }, @repo_dir)
+      nightly["skip"]
     end
   end
 
@@ -150,6 +143,12 @@ class ForwardTriggerTest < Minitest::Test
     run = workflow.dig("jobs", "forward", "steps").find { |s| s["name"] == "Forward the fix to the newer lines and develop" }
     assert_includes run.dig("env", "SOURCE"), "github.event.pull_request.base.ref"
     assert_includes run["run"], 'forward-fix.sh all "$PR" "$SOURCE" "$MERGE_SHA"'
+  end
+
+  def test_the_commit_and_forward_steps_wait_for_the_nightly_judge
+    workflow.dig("jobs", "forward", "steps").select { |s| ["Commit as the release App", "Forward the fix to the newer lines and develop"].include?(s["name"]) }.each do |s|
+      assert_includes s["if"], "steps.nightly.outputs.skip != 'true'", s["name"]
+    end
   end
 
   def test_a_production_fix_merged_into_main_is_forwarded
@@ -179,7 +178,7 @@ class ForwardTriggerTest < Minitest::Test
                                  author: "someone", head_repo: "someone/fork")
   end
 
-  # Parity (#1577): the merge ReleaseMerge builds is the one this step skips. Its parents are [release, main].
+  # Parity (#1577): the merge ReleaseMerge builds is the one the nightly judge skips.
   def test_the_nightly_merge_the_ruby_side_builds_is_skipped
     f = fixture
     assert_equal [f[:release0], f[:main1]], git("rev-list", "--parents", "-n", "1", f[:sync]).split[1..]
@@ -194,6 +193,15 @@ class ForwardTriggerTest < Minitest::Test
   def test_a_fix_committed_on_top_of_the_sync_is_forwarded
     f = fixture
     assert_equal "false", sync_pr(head_sha: f[:person_fix], base_sha: f[:release0])
+  end
+
+  # Round 3 of #1577: a writer amends the nightly's merge, keeping both parents, with a fix in its tree. The parents
+  # match, so only the tree check tells it apart: it is forwarded.
+  def test_an_amended_sync_merge_that_keeps_its_parents_is_forwarded
+    f = fixture
+    assert_equal git("rev-list", "--parents", "-n", "1", f[:sync]).split[1..], git("rev-list", "--parents", "-n", "1", f[:amended]).split[1..]
+    refute_equal f[:sync], f[:amended]
+    assert_equal "false", sync_pr(head_sha: f[:amended], base_sha: f[:release0])
   end
 
   def test_a_merge_built_on_a_hand_change_under_the_release_is_forwarded
