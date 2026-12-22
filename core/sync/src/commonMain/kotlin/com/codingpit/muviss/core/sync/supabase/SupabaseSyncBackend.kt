@@ -17,6 +17,7 @@ import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncDeletionCleanupException
 import com.codingpit.muviss.core.sync.SyncPage
+import com.codingpit.muviss.core.sync.SyncPullReport
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
@@ -197,10 +198,11 @@ internal class SupabaseSyncBackend(
         }
     }
 
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> = runCatching {
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<SyncPullReport> = runCatching {
+        var sawEveryRow = true
         for (table in SyncTable.entries) {
             val start = after[table]?.position ?: 0L
-            when (table) {
+            val drained = when (table) {
                 SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, accountId, onPage)
                 SyncTable.EPISODE_PROGRESS -> drain(RemoteTable(table, TABLE_EPISODE_PROGRESS, EpisodeProgressChange.serializer()) { SyncChangeSet(episodeProgress = it) }, start, accountId, onPage)
                 SyncTable.MEDIA_LIST -> drain(RemoteTable(table, TABLE_MEDIA_LIST, MediaListChange.serializer()) { SyncChangeSet(mediaLists = it) }, start, accountId, onPage)
@@ -210,7 +212,9 @@ internal class SupabaseSyncBackend(
                 SyncTable.EPISODE_PLAY -> drain(RemoteTable(table, TABLE_EPISODE_PLAY, EpisodePlayChange.serializer()) { SyncChangeSet(episodePlays = it) }, start, accountId, onPage)
                 SyncTable.TASTE_PROFILE -> drain(RemoteTable(table, TABLE_TASTE_PROFILE, TasteProfileItemChange.serializer()) { SyncChangeSet(tasteProfileItems = it) }, start, accountId, onPage)
             }
+            sawEveryRow = sawEveryRow && drained
         }
+        SyncPullReport(sawEveryRow)
     }
 
     /**
@@ -273,22 +277,10 @@ internal class SupabaseSyncBackend(
     }
 
     private suspend fun deleteOnServer(accountId: String) {
-        // Not withAccessToken: its 401 retry takes whatever session is stored by then, and a sign-in
-        // while the first request was out would make the retry delete that other account. Every
-        // request here carries the account that asked, and the session is cleared only if it is
-        // still that account's.
-        val token = requireAccessToken()
-        val account = sessionState.value?.takeIf { it.accessToken == token }?.userId ?: error(ACCOUNT_CHANGED_DURING_DELETION)
-        // The engine checked the account before calling in, but a sign-in can land in between.
-        check(account == accountId) { ACCOUNT_CHANGED_DURING_DELETION }
-        try {
-            functions.deleteAccount(token)
-        } catch (e: SupabaseHttpException) {
-            if (e.status != HTTP_UNAUTHORIZED) throw e
-            val renewed = renewSession(replacing = token)
-            check(renewed.userId == account) { ACCOUNT_CHANGED_DURING_DELETION }
-            functions.deleteAccount(renewed.accessToken)
-        }
+        // Pinned to the account that asked: a sign-in can land after the engine checked it, or while the first
+        // request is out, and either request would otherwise delete the account that signed in. A sign-in is
+        // SyncAccountChangedException, so the engine can say so instead of reporting a failure (#1360).
+        withAccessTokenOf(accountId) { token -> functions.deleteAccount(token) }
     }
 
     /** One synced table as this backend addresses it: its seam name, its PostgREST name, and how its rows decode and wrap into a [SyncChangeSet]. */
@@ -311,17 +303,31 @@ internal class SupabaseSyncBackend(
      * The order is verified rather than trusted: a server that ignored `order`
      * would hand back an arbitrary subset, and taking its highest `server_seq`
      * as the cursor would skip the rest for good.
+     *
+     * Returns whether the empty page can be believed: without a live claim in the token that asked for it, the
+     * server's policy hides every row and answers just the same. Read from that token and not from the stored
+     * session, which a renewal may have replaced meanwhile (#1360).
      */
-    private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, accountId: String, onPage: suspend (SyncPage) -> Unit) {
+    private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, accountId: String, onPage: suspend (SyncPage) -> Unit): Boolean {
         var position = start
         while (true) {
-            val rows = withAccessTokenOf(accountId) { token -> postgrest.selectPage(remote.remoteName, token, position, PULL_PAGE_ROWS, remote.serializer) }
-            if (rows.isEmpty()) return
+            var usedToken = ""
+            val rows = withAccessTokenOf(accountId) { token ->
+                usedToken = token
+                postgrest.selectPage(remote.remoteName, token, position, PULL_PAGE_ROWS, remote.serializer)
+            }
+            if (rows.isEmpty()) return carriesLiveGrant(usedToken)
             val ascending = rows.zipWithNext().all { (previous, next) -> previous.serverSeq < next.serverSeq }
             check(ascending && rows.first().serverSeq > position) { "${remote.remoteName} was not returned in ascending server_seq order past $position" }
             position = rows.last().serverSeq
             onPage(SyncPage(remote.table, remote.wrap(rows.map { it.value }), SyncCursor(position)))
         }
+    }
+
+    private fun carriesLiveGrant(token: String): Boolean {
+        // The session only lends the clock offset, which is this device's whichever token is stored by now.
+        val session = sessionState.value ?: return false
+        return syncUntilClaimEpochMs(token)?.let { serverClock.toDeviceClock(it, session) > clock.nowEpochMs() } ?: false
     }
 
     private suspend fun ensureRestored() {
@@ -377,14 +383,6 @@ internal class SupabaseSyncBackend(
         val current = session ?: throw SyncAccountChangedException(expectedAccountId = accountId, currentAccountId = null)
         if (current.userId != accountId) throw SyncAccountChangedException(expectedAccountId = accountId, currentAccountId = current.userId)
         return current
-    }
-
-    private suspend fun requireAccessToken(): String {
-        ensureRestored()
-        val current = sessionState.value ?: error("Sync attempted while signed out")
-        val expiresAt = current.expiresAtEpochMs ?: return current.accessToken
-        if (clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return current.accessToken
-        return renewSession(replacing = current.accessToken).accessToken
     }
 
     /**
@@ -475,8 +473,6 @@ internal class SupabaseSyncBackend(
 
         /** Refresh a minute early rather than at the stroke of expiry, so a request in flight cannot age out mid-round-trip. */
         const val REFRESH_LEEWAY_MS = 60_000L
-
-        const val ACCOUNT_CHANGED_DURING_DELETION = "The signed-in account changed while its deletion was in progress"
     }
 }
 

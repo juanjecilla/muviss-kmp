@@ -324,6 +324,9 @@ class SyncEngine(
         if (failure is SyncAccountChangedException) {
             return@getOrElse failure.currentAccountId?.let { SyncOutcome.AccountChanged(previousAccountId = failure.expectedAccountId, currentAccountId = it) } ?: SyncOutcome.NotSignedIn
         }
+        // A sign-in while the write was out: its refusal was for the account the cycle started for, whose grant can
+        // no longer be read (#1360).
+        if (failure.isSyncWriteRefusal()) sessionMovedFrom(userId)?.let { return@getOrElse it }
         // A refused push is the paywall only when the credentials that made it
         // carry no live grant (ADR 0019). The same refusal answers a write the
         // policy forbids for any other reason — a forged co-watch row is the
@@ -374,7 +377,7 @@ class SyncEngine(
         val advanced = cursors.toMutableMap()
         val touched = mutableSetOf<String>()
         var pulled = 0
-        backend.pull(cursors, accountId = userId) { page ->
+        val pull = backend.pull(cursors, accountId = userId) { page ->
             pulled += page.changes.size
             touched += applier.applyPage(page)
             advanced[page.table] = page.cursor
@@ -398,7 +401,9 @@ class SyncEngine(
         // Read for the cycle's account, and only after checking the stored session is still it: a sign-in during
         // the pull must not have the grant of the account that signed in judged, nor a success recorded for this one.
         sessionMovedFrom(userId)?.let { return it }
-        if (!credentialsGrantSync(userId)) return SyncOutcome.NotEntitled
+        // The stored token is not enough on its own: a purchase confirmed during the pull renews it too, so it can
+        // carry a grant although some tables were read without one (#1360). The next cycle reads those.
+        if (!pull.sawEveryRow || !credentialsGrantSync(userId)) return SyncOutcome.NotEntitled
 
         // "Last synced" answers "when did this device last complete a cycle",
         // and must advance even when the pull came back empty.
@@ -504,6 +509,10 @@ class SyncEngine(
         val failure = backend.deleteAccount(requestedBy).exceptionOrNull()
         if (failure == null) return confirmedDeletion(libraryIsRequesters, sessionNotCleared = null)
         if (failure is CancellationException) throw failure
+        // Another account signed in, or this one signed out, before a request could go out: nothing was deleted (#1360).
+        if (failure is SyncAccountChangedException) {
+            return if (failure.currentAccountId == null) AccountDeletionOutcome.NotSignedIn else AccountDeletionOutcome.AccountChanged
+        }
         // The server deleted the account and only the local session clear failed (#1254): erase all the same.
         if (failure is SyncDeletionCleanupException) {
             val sessionNotCleared = if (clearDeletedAccountsSession(requestedBy)) null else failure.cause ?: failure

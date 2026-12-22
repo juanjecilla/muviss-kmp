@@ -477,6 +477,29 @@ class SyncEngineEntitlementTest {
     }
 
     @Test
+    fun a_refused_push_during_which_another_account_signed_in_is_an_account_change_not_a_paywall() = runTest {
+        // #1360: the refusal was the first account's, and its grant can no longer be read, so it proves nothing about payment.
+        seedDirtyEntry()
+        backend.onPush = { backend.setSession(FAKE_SESSION.copy(userId = "user-2", accessToken = "other-token")) }
+        backend.pushFailure = SyncWriteRefusedException(IllegalStateException("42501"))
+
+        assertEquals("user-2", assertIs<SyncOutcome.AccountChanged>(engine.syncNow()).currentAccountId)
+        assertNull(database.syncStateQueries.selectState().executeAsOne().lastOutcome, "and it is not a failure either")
+    }
+
+    @Test
+    fun a_sign_in_while_the_deletion_gets_its_token_says_the_account_changed_and_erases_nothing() = runTest {
+        seedDirtyEntry()
+        backend.deleteFailure = SyncAccountChangedException(expectedAccountId = FAKE_SESSION.userId, currentAccountId = "user-2")
+        assertEquals(AccountDeletionOutcome.AccountChanged, engine.deleteAccount())
+
+        backend.deleteFailure = SyncAccountChangedException(expectedAccountId = FAKE_SESSION.userId, currentAccountId = null)
+        assertEquals(AccountDeletionOutcome.NotSignedIn, engine.deleteAccount())
+
+        assertEquals(0, erasures)
+    }
+
+    @Test
     fun a_renewal_between_the_grant_read_and_the_expiry_read_cannot_pass_the_check() = runTest {
         // A concurrent renewal stores a fresh token without the claim right after the grant was read:
         // the expiry then looks fresh, and the check passed on a grant the current token does not have.

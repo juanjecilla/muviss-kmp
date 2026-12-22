@@ -95,6 +95,9 @@ internal class FakeSyncBackend(
      */
     var pushGate: CompletableDeferred<Unit>? = null
 
+    /** Runs while a push is out, before it is answered, so a test can sign another account in during it. */
+    var onPush: () -> Unit = {}
+
     fun setSession(session: SyncSession?) {
         sessionState.value = session
     }
@@ -148,6 +151,7 @@ internal class FakeSyncBackend(
     override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> {
         pushes += changes
         pushGate?.await()
+        onPush()
         pushFailure?.let { return Result.failure(it) }
         if (failPushOnCall == pushes.size) return Result.failure(IllegalStateException("connection lost on push #${pushes.size}"))
         changes.collectionEntries.forEach { upsertIfNewer(collectionEntries, it.mediaId, it) { c -> c.updatedAtEpochMs } }
@@ -161,7 +165,7 @@ internal class FakeSyncBackend(
         return Result.success(Unit)
     }
 
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<SyncPullReport> {
         pullRequests += after
         pullFailure?.let { return Result.failure(it) }
         var delivered = 0
@@ -184,7 +188,7 @@ internal class FakeSyncBackend(
             }
         }
         onPulled()
-        return Result.success(Unit)
+        return Result.success(SyncPullReport(sawEveryRow = true))
     }
 
     /** What [syncGrantedUntil] reports — the token claim, as far as the engine can see. Unbounded by default, as a backend with no server-side gate is. */

@@ -17,6 +17,7 @@ import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncPage
+import com.codingpit.muviss.core.sync.SyncPullReport
 import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSwitch
 import com.codingpit.muviss.core.sync.SyncTable
@@ -60,7 +61,7 @@ class CoreSyncRepositoryGatingTest {
         override suspend fun completeOAuth(authCode: String) = error("not used")
         override suspend fun signOut() = Unit
         override suspend fun push(changes: SyncChangeSet, accountId: String) = Result.success(Unit)
-        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit) = Result.success(Unit)
+        override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit) = Result.success(SyncPullReport(sawEveryRow = true))
         override suspend fun syncGrantedUntil(accountId: String): Long? = Long.MAX_VALUE
         override suspend fun refreshSession() = error("not used")
         override suspend fun fetchEntitlement(accountId: String) = error("not used")
