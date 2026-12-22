@@ -173,8 +173,8 @@
     <string name="shelves_editorial_body">Clásicos, colecciones y listas temáticas</string>
     <string name="shelves_spotlight">En primer plano</string>
     <string name="shelves_spotlight_body">El trabajo de una persona, como un director</string>
-    <string name="shelves_charts">Listas</string>
-    <string name="shelves_charts_body">Lo que es tendencia y lo que está en emisión</string>
+    <string name="shelves_charts">Tendencias</string>
+    <string name="shelves_charts_body">Lo más visto ahora y lo que está en emisión</string>
     <string name="shelves_for_you">Para ti</string>
     <string name="shelves_for_you_body">Sugerencias según tu biblioteca</string>
     <string name="shelves_genres">Géneros</string>
