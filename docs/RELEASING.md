@@ -2886,6 +2886,11 @@ Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing
 `scripts/lineup/validate.sh`. Run `scripts/lineup/validate.sh --live` before merging: it asks TMDB whether each id
 exists and each query fills a shelf, with your own credential (the PR checks have none).
 
+**The Criterion set.** `website/public/lineup/sets/criterion.json` is generated: don't edit it. To refresh it, run
+`scripts/lineup/criterion.py` (Wikidata only, no credential), read what it says it left out, then run
+`scripts/lineup/validate.sh --live` and open a PR. Nothing runs this on a schedule yet. An id Wikidata has wrong is fixed
+there, or listed in the script's `EXCLUDED` until it is.
+
 **Publishing it.** After the merge, deploy from `main`:
 
 ```bash

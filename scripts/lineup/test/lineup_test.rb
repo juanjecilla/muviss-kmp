@@ -382,3 +382,40 @@ class LineupWorkflowsTest < Minitest::Test
     assert_equal "steps.lineup.outcome != 'success'", deploy.dig("jobs", "build", "steps").find { |s| s["name"] == "Keep the served Lineup" }["if"]
   end
 end
+
+class LineupCriterionTest < Minitest::Test
+  def row(qid, spine, movie: nil, tv: nil, classes: ["Q11424"])
+    values = { "item" => "http://www.wikidata.org/entity/#{qid}", "spine" => spine.to_s, "movie" => movie&.to_s, "tv" => tv&.to_s,
+               "classes" => classes.map { |c| "http://www.wikidata.org/entity/#{c}" }.join(" ") }
+    values.compact.transform_values { |v| { "value" => v } }
+  end
+
+  # The items written, and whether the script succeeded. +held+ is the set already in the file.
+  def generate(rows, held: nil)
+    Dir.mktmpdir do |dir|
+      input, output = File.join(dir, "response.json"), File.join(dir, "criterion.json")
+      File.write(input, JSON.generate("results" => { "bindings" => rows }))
+      File.write(output, JSON.generate("items" => held)) if held
+      _, status = Open3.capture2e("python3", File.join(ROOT, "scripts/lineup/criterion.py"), "--input", input, "--output", output)
+      [status.success?, File.file?(output) ? JSON.parse(File.read(output))["items"].map { |i| i.values_at("mediaType", "tmdbId", "spine") } : nil]
+    end
+  end
+
+  def test_one_title_per_item_in_spine_order
+    rows = [row("Q1", 10, movie: 5), row("Q2", 2, movie: 6, tv: 7), row("Q3", 3, tv: 8), row("Q4", 1, movie: 5)]
+    assert_equal [true, [["movie", 5, 1], ["movie", 6, 2], ["tv", 8, 3]]], generate(rows)
+  end
+
+  def test_box_sets_are_left_out_and_a_film_or_a_series_that_is_also_a_set_is_not
+    rows = [row("Q1", 1, classes: ["Q13593818"]), row("Q2", 2, movie: 2, classes: ["Q24856"]),
+            row("Q3", 3, movie: 3, classes: ["Q24856", "Q11424"]), row("Q4", 4, tv: 4, classes: ["Q24856"])]
+    assert_equal [true, [["movie", 3, 3], ["tv", 4, 4]]], generate(rows)
+  end
+
+  def test_an_empty_or_much_smaller_result_leaves_the_set_alone
+    held = (1..10).map { |n| { "mediaType" => "movie", "tmdbId" => n, "spine" => n } }
+    kept = held.map { |i| i.values_at("mediaType", "tmdbId", "spine") }
+    assert_equal [false, nil], generate([])
+    assert_equal [false, kept], generate([row("Q1", 1, movie: 1)], held: held)
+  end
+end
