@@ -11,6 +11,7 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +27,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RecordDecisionUseCaseTest {
 
     private val ongoingShow = show("1399", "Game of Thrones")

@@ -3,13 +3,18 @@
 package com.codingpit.muviss.feature.triage.data
 
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.collection.data.SqlDelightCollectionRepository
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
+import com.codingpit.muviss.feature.progress.data.SqlDelightEpisodeCatalogStore
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
+import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
+import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogSource
+import com.codingpit.muviss.feature.progress.domain.FetchEpisodeCatalogUseCase
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.feature.triage.domain.DeckCursor
 import com.codingpit.muviss.feature.triage.domain.DeckFilter
@@ -19,15 +24,19 @@ import com.codingpit.muviss.feature.triage.domain.LoadDeckUseCase
 import com.codingpit.muviss.feature.triage.domain.RecordDecisionUseCase
 import com.codingpit.muviss.feature.triage.domain.TriageSnoozeRepository
 import com.codingpit.muviss.feature.triage.domain.UndoDecisionUseCase
+import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaDetails
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.ProductionStatus
+import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
@@ -119,6 +128,31 @@ class TriageCollectionProgressIntegrationTest {
         assertEquals(5, ticked.count { it.seen })
         assertTrue(ticked.none { it.seasonNumber == 0L && it.seen })
         assertEquals(WatchStatus.WATCHED, statusOf(withSpecial))
+    }
+
+    // #1446: the catalog reaches the store, not only the ticks. Without it the seen count cannot include the special (#1273).
+    @Test
+    fun `caught up on a show with a counted special stores the catalog it fetched`() = runTest {
+        val id = MediaId.tmdbTv("1401")
+        val special = Episode(EpisodeId(id, 0, 1), 0, 1, "Behind the scenes", airDateEpochDay = TODAY_EPOCH_DAY - 1)
+        val details = showDetails(id = "1401", airedCount = 3).let { it.copy(seasons = listOf(Season(0, "Specials", listOf(special))) + it.seasons) }
+        val dispatchers = ImmediateDispatchers(UnconfinedTestDispatcher(testScheduler))
+        val clock = FakeClock(NOW_EPOCH_MS)
+        val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, dispatchers, clock)
+        val noFetch = object : EpisodeCatalogSource {
+            override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = error("a verdict publishes what it already fetched")
+        }
+        val catalog = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(noFetch), store, DataEraseFence())
+        val progress = RealProgressApi(
+            SqlDelightProgressRepository(database.episodeProgressQueries, database.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher),
+            catalog,
+        )
+        val verdict = RecordDecisionUseCase(triageRepository, collectionApi, progress, CountingDetailsSource(mapOf(id to details)), clock, countSpecials = flowOf(true))
+
+        verdict(details.summary, TriageVerdict.CAUGHT_UP).getOrThrow()
+
+        assertTrue(database.episodeProgressQueries.selectForMedia(id.toString()).executeAsList().single { it.episodeId == special.id.toString() }.seen)
+        assertEquals(details.seasons, store.load(listOf(id))[id])
     }
 
     @Test

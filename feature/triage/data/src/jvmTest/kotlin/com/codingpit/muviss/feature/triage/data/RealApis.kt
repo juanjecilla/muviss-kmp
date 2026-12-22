@@ -15,6 +15,7 @@ import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
+import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
 import com.codingpit.muviss.feature.triage.domain.TriageDetailsSource
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
@@ -81,14 +82,21 @@ internal class RealCollectionApi(private val repository: SqlDelightCollectionRep
     override suspend fun refreshAndFindNewEpisodes(): List<NewEpisodesResult> = emptyList()
 }
 
-internal class RealProgressApi(private val repository: SqlDelightProgressRepository) : ProgressApi {
+internal class RealProgressApi(
+    private val repository: SqlDelightProgressRepository,
+    /** Wired only by the tests that read the stored catalog; without it a verdict's publish goes nowhere. */
+    private val catalog: EpisodeCatalogCache? = null,
+) : ProgressApi {
     override fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>> = repository.observeForMedia(mediaId)
         .map { rows -> rows.filter { it.seen }.map { it.episodeId }.toSet() }
 
     override suspend fun <T> inTransaction(block: suspend () -> T): T = repository.inTransaction(block)
 
-    /** The episode catalog is not part of this fixture's database assertions: a verdict's publish is covered in the progress module (#1273). */
-    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) = Unit
+    override fun catalogToken(mediaId: MediaId): CatalogToken = catalog?.token(mediaId) ?: super.catalogToken(mediaId)
+
+    override suspend fun publishCatalog(mediaId: MediaId, seasons: List<Season>, token: CatalogToken) {
+        catalog?.publish(mediaId, seasons, token)
+    }
 
     // Watch-next (EPIC 22) — this fake's subject never asks for it.
     override fun observeWatchNext(): Flow<List<WatchNextItem>> = flowOf(emptyList())
