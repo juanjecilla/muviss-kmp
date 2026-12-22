@@ -558,7 +558,9 @@ sign in again" when the session died. `AccountChanged` opens a blocking
 "Which library should this device keep?" dialog (#148, the ADR 0019 decision
 on #75): **Replace with <account>'s library** (`DiscardLocalData`, the default) or
 **Add this device's library to <account>** (`MergeLocalDataIntoAccount`). Both
-reset the cursors and make the signed-in account the owner. "Decide later",
+reset the cursors and make the signed-in account the owner. Replace runs inside
+`DataEraseFence`, as Delete all data does, so a TMDB fetch already in flight
+cannot store its answer afterwards (#1774). "Decide later",
 Back or Escape choose nothing: the status line keeps saying why nothing syncs
 and offers **Choose** to bring the dialog back, and every trigger keeps
 returning `AccountChanged` without pushing.

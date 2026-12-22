@@ -5,7 +5,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 
 /**
- * Keeps data fetched before Delete all data from being written after it (#965).
+ * Keeps data fetched before Delete all data from being written after it (#965). "Replace with this account" is an
+ * erase too: it deletes the library the data was fetched for (#1774).
  *
  * A request for local data (a For you refresh, say) asks TMDB, and TMDB answers after the erase may have
  * finished. A lock alone would not help: the late write would take it afterwards and still store the answer
@@ -14,7 +15,7 @@ import kotlin.concurrent.Volatile
  * write run under the same lock the erase takes, so neither interleaves with the other.
  *
  * Shaped like [com.codingpit.muviss.feature.settings.data.DeviceBackupWrites], which orders a toggle the same way.
- * Shared through Koin: the eraser and every writer must see the same instance.
+ * Shared through Koin: both erasers (`SqlDelightLocalDataEraser`, `SyncEngine`) and every writer must see the same instance.
  *
  * **Not reentrant.** [write] and [erase] hold one [Mutex], so a block passed to either must not call [write] or
  * [erase] again: the inner call would wait on the lock its own outer call holds, and nothing would ever resume. No
@@ -60,7 +61,7 @@ class DataEraseFence {
         suspend fun write(block: suspend () -> Unit): Boolean = fence.write(requestedAt, block)
     }
 
-    /** Runs [block] unless Delete all data has run since [requestedAt]; reports whether it ran. */
+    /** Runs [block] unless an erase has run since [requestedAt]; reports whether it ran. */
     suspend fun write(requestedAt: Long, block: suspend () -> Unit): Boolean = lock.withLock {
         if (requestedAt != erasures) return@withLock false
         block()
