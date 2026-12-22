@@ -42,6 +42,9 @@ class ObserveSeenActivityEpochDaysUseCase(private val repository: ProgressReposi
 fun interface AiredCoverage {
     suspend fun of(mediaId: MediaId, shown: Collection<EpisodeId>): Set<EpisodeId>
 
+    /** Whether [episodeId] is known to have not aired. False when nothing is known about it: the catalog is a cache. */
+    suspend fun knowsUnaired(episodeId: EpisodeId): Boolean = false
+
     companion object {
         val None: AiredCoverage = AiredCoverage { _, shown -> shown.toSet() }
     }
@@ -55,6 +58,12 @@ class CatalogAiredCoverage(
     override suspend fun of(mediaId: MediaId, shown: Collection<EpisodeId>): Set<EpisodeId> {
         val stored = catalog.load(listOf(mediaId))[mediaId]?.let { EpisodeOrdering.airedBy(it, clock.todayEpochDay()) }.orEmpty()
         return stored.toSet() + shown
+    }
+
+    // A movie has no catalog rows, so it is never known as unaired.
+    override suspend fun knowsUnaired(episodeId: EpisodeId): Boolean {
+        val episode = catalog.load(listOf(episodeId.show))[episodeId.show]?.flatMap { it.episodes }?.firstOrNull { it.id == episodeId }
+        return episode != null && !EpisodeOrdering.hasAired(episode, clock.todayEpochDay())
     }
 }
 
@@ -139,9 +148,19 @@ class UndoBulkMarkUseCase(private val repository: ProgressRepository) {
     suspend operator fun invoke(episodeIds: List<EpisodeId>) = repository.removeLatestPlays(episodeIds)
 }
 
-/** "I watched this again": records another viewing without disturbing the ones before it. */
+/**
+ * "I watched this again": records another viewing without disturbing the ones before it.
+ *
+ * Refuses an episode the stored catalog says has not aired, so seen cannot pass aired whichever surface asks
+ * (ADR 0005, #1615). [shown], what the caller's screen knows has aired, wins over an older stored date.
+ * Returns whether the viewing was written.
+ */
 class RecordPlayUseCase(private val repository: ProgressRepository, private val coverage: AiredCoverage = AiredCoverage.None) {
-    suspend operator fun invoke(episodeId: EpisodeId) = repository.recordPlay(episodeId, coverage.of(episodeId.show, listOf(episodeId)))
+    suspend operator fun invoke(episodeId: EpisodeId, shown: Collection<EpisodeId> = emptyList()): Boolean {
+        if (episodeId !in shown && coverage.knowsUnaired(episodeId)) return false
+        repository.recordPlay(episodeId, coverage.of(episodeId.show, listOf(episodeId)))
+        return true
+    }
 }
 
 /** "I ticked that by mistake": drops the newest viewing only. */

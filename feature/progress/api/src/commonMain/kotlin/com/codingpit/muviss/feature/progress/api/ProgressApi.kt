@@ -210,7 +210,7 @@ interface ProgressApi {
      */
     suspend fun setEpisodeSeen(episodeId: EpisodeId, seen: Boolean)
 
-    /** "I watched this again": adds a viewing, leaving the ones before it intact. */
+    /** "I watched this again": adds a viewing, leaving the ones before it intact. Does nothing for an episode known to have not aired. */
     suspend fun recordPlay(episodeId: EpisodeId)
 
     /**

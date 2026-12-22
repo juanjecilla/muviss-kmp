@@ -113,7 +113,7 @@ class TickAddingToLibraryUseCase(
         is LibraryTick.SeasonAired -> writes.bulk.markSeasonAiredSeen(tick.season, tick.todayEpochDay)
         is LibraryTick.ShowAired -> writes.bulk.markShowAiredSeen(tick.seasons, tick.todayEpochDay)
         is LibraryTick.UpTo -> writes.bulk.markPreviousSeen(tick.seasons, tick.target)
-        is LibraryTick.Rewatch -> listOf(tick.episodeId).also { writes.recordPlay(tick.episodeId) }
+        is LibraryTick.Rewatch -> if (writes.recordPlay(tick.episodeId, shown)) listOf(tick.episodeId) else emptyList()
         LibraryTick.Add -> emptyList()
     }
 }
