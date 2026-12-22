@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.cowatch.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
@@ -16,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** Refuses a request with a row for one of [gone], as the server's foreign key does, and [failFor] with another failure. */
 private class RefusingCompanionBackend(private val gone: Set<String>, private val failFor: String? = null) : CompanionBackend {
@@ -63,6 +65,16 @@ class CompanionPushIsolationTest {
     private suspend fun dirtyLink(companion: String) = database.companionLinkQueries.upsert(companion, null, "nonce", "ACCEPTED", null, 1L, 100L, true, false)
 
     private suspend fun dirtyPool(companion: String) = database.companionPoolQueries.upsertOut(companion, "movie-1", "MOVIE", "A title", null, "", null, false, false, false, 100L, true, false, "")
+
+    /** A link both sides accepted, with one title they published. */
+    private suspend fun activeCompanion(companion: String, mine: String = "ACCEPTED", dirty: Boolean = false) {
+        database.companionLinkQueries.upsert(companion, null, "nonce", mine, "ACCEPTED", 1L, 100L, dirty, false)
+        database.companionPoolQueries.upsertIn(companion, "movie-2", "MOVIE", "Their title", null, "", null, false, false, false, 100L, "")
+    }
+
+    private suspend fun linkTo(companion: String) = database.companionLinkQueries.selectById(companion).awaitAsOneOrNull()
+
+    private suspend fun cachedPools(): List<String> = database.companionPoolQueries.selectAllIn().awaitAsList().map { it.companionUserId }
 
     private suspend fun waiting(): Set<String> = (
         database.companionLinkQueries.selectDirty().awaitAsList().map { it.companionUserId } +
@@ -118,6 +130,69 @@ class CompanionPushIsolationTest {
         syncer(companion).syncNow().getOrThrow()
 
         assertEquals(setOf("gone"), waiting(), "only the version that was refused is settled")
+    }
+
+    /** #1775: the refusal is the news that they are gone, so it does not wait for the next complete pull. */
+    @Test
+    fun `a companion the server says is gone stops being active at once, and nobody else does`() = runTest {
+        pulledRecently()
+        listOf("gone", "friend").forEach { activeCompanion(it, dirty = true) }
+
+        syncer(RefusingCompanionBackend(gone = setOf("gone"))).syncNow().getOrThrow()
+
+        assertNull(linkTo("gone")?.remoteState)
+        assertEquals("ACCEPTED", linkTo("gone")?.state, "our own statement is ours to withdraw")
+        assertEquals("ACCEPTED", linkTo("friend")?.remoteState)
+        assertEquals(listOf("friend"), cachedPools())
+        assertEquals(emptySet(), waiting(), "dropping cache queues nothing")
+    }
+
+    @Test
+    fun `a refused pool row alone is enough to know they are gone`() = runTest {
+        pulledRecently()
+        activeCompanion("gone")
+        dirtyPool("gone")
+
+        syncer(RefusingCompanionBackend(gone = setOf("gone"))).syncNow().getOrThrow()
+
+        assertNull(linkTo("gone")?.remoteState)
+        assertEquals(emptyList(), cachedPools())
+    }
+
+    /** Such a row holds nothing but their statement; kept without it, it would read as an invitation we sent. */
+    @Test
+    fun `an unanswered invitation from a gone companion is deleted`() = runTest {
+        pulledRecently()
+        activeCompanion("gone", mine = "INVITED", dirty = true)
+
+        syncer(RefusingCompanionBackend(gone = setOf("gone"))).syncNow().getOrThrow()
+
+        assertNull(linkTo("gone"))
+    }
+
+    @Test
+    fun `an invitation accepted while its row is refused is kept`() = runTest {
+        pulledRecently()
+        activeCompanion("gone", mine = "INVITED", dirty = true)
+        val companion = RefusingCompanionBackend(gone = setOf("gone"))
+        companion.onPush = { database.companionLinkQueries.setState(state = "ACCEPTED", now = 200L, companionUserId = "gone") }
+
+        syncer(companion).syncNow().getOrThrow()
+
+        assertEquals("ACCEPTED", linkTo("gone")?.state)
+        assertNull(linkTo("gone")?.remoteState)
+        assertEquals(setOf("gone"), waiting())
+    }
+
+    @Test
+    fun `another failure says nothing about the companion`() = runTest {
+        pulledRecently()
+        activeCompanion("offline", dirty = true)
+
+        syncer(RefusingCompanionBackend(gone = emptySet(), failFor = "offline")).syncNow()
+
+        assertEquals("ACCEPTED", linkTo("offline")?.remoteState)
+        assertEquals(listOf("offline"), cachedPools())
     }
 
     @Test

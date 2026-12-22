@@ -239,8 +239,9 @@ internal class CompanionSyncer(
      * at a time and only that recipient's are refused (#1741).
      *
      * Those are marked sent. Deleting the account took its rows off the server, so there is nothing left to tell or
-     * withdraw, and an id is never reused, so they could only be refused again every cycle. What this device still
-     * shows of that Companion goes with the next complete pull ([reconcile]), or when they are unlinked.
+     * withdraw, and an id is never reused, so they could only be refused again every cycle. What this device holds of
+     * that Companion goes with them (#1775), in the same transaction: with nothing left to send, no later refusal
+     * would say it again. One nothing is addressed to is found by the next complete pull ([reconcile]).
      *
      * Any other failure stops here, as it does for a single request; the recipients already sent stay sent.
      */
@@ -252,7 +253,12 @@ internal class CompanionSyncer(
             val theirPool = poolFor[recipient].orEmpty()
             send(me, theirLinks, theirPool).onFailure { failure ->
                 if (failure !is CompanionRecipientGoneException) return Result.failure(failure)
-                markSent(theirLinks, theirPool)
+                database.transaction {
+                    markSent(theirLinks, theirPool)
+                    pools.deleteInForCompanion(recipient)
+                    // Read now, not from the rows sent: the person can accept an invitation while it is refused.
+                    links.selectById(recipient).awaitAsOneOrNull()?.let { dropTheirStatement(it.companionUserId, it.state) }
+                }
             }
         }
         return Result.success(Unit)
@@ -333,14 +339,17 @@ internal class CompanionSyncer(
         pools.selectAllIn().awaitAsList()
             .filter { (it.companionUserId to it.mediaId) !in served.pool }
             .forEach { pools.deleteIn(companionUserId = it.companionUserId, mediaId = it.mediaId) }
-        links.selectAnswered().awaitAsList().filter { it.companionUserId !in served.links }.forEach { link ->
-            if (link.state == SqlDelightCoWatchRepository.STATE_INVITED) {
-                links.delete(link.companionUserId)
-            } else {
-                links.setRemoteState(remoteState = null, companionUserId = link.companionUserId)
-            }
-        }
+        links.selectAnswered().awaitAsList().filter { it.companionUserId !in served.links }.forEach { dropTheirStatement(it.companionUserId, it.state) }
         cursors.upsert(tableName = FULL_PULL_KEY, seq = pulledAtEpochMs)
+    }
+
+    /** Takes a Companion's statement off their link, which this account left in [state]. An invitation this account never answered was nothing else, so its row goes. */
+    private suspend fun dropTheirStatement(companionUserId: String, state: String) {
+        if (state == SqlDelightCoWatchRepository.STATE_INVITED) {
+            links.delete(companionUserId)
+        } else {
+            links.setRemoteState(remoteState = null, companionUserId = companionUserId)
+        }
     }
 
     private suspend fun applyPage(page: CompanionPage, me: String, served: Served) {

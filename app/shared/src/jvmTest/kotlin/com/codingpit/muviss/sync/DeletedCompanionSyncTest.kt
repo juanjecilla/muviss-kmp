@@ -63,12 +63,34 @@ class DeletedCompanionSyncTest {
         sync(app)
         assertEquals(1, pool.selectAllIn().executeAsList().size, "an incremental pull cannot see it")
 
-        // An edit addressed to them, which the server now refuses.
-        coWatch.confirmCompanion("friend").getOrThrow()
+        // Nothing is addressed to them, so only the complete pull can show that they are gone.
         now += 1
         sync(app)
         assertEquals(0, pool.selectAllIn().executeAsList().size)
         assertEquals(CompanionState.INVITED, coWatch.observeCompanions().first().single().state, "no longer a link both sides hold")
+    }
+
+    /** #1775: a row the server refuses because they are gone says so before the weekly pull does. */
+    @Test
+    fun a_companion_the_server_refuses_a_row_for_is_no_longer_active_inside_the_week() = runTest {
+        val app = SyncApp(server, UnconfinedTestDispatcher(testScheduler), LambdaClock { now }).also { this@DeletedCompanionSyncTest.app = it }
+        app.signIn()
+        val friendToken = server.signUp("friend")
+        val coWatch = app.koin.get<CoWatchApi>()
+        server.seed("cowatch_link", "friend", friendsLink())
+        server.seed("cowatch_pool_entry", "friend", friendsPoolEntry())
+        sync(app)
+        coWatch.confirmCompanion("friend").getOrThrow()
+        sync(app)
+        assertEquals(CompanionState.ACTIVE, coWatch.observeCompanions().first().single().state)
+        HttpClient(server.engine).post("$FAKE_PROJECT_URL/functions/v1/delete-account") { header("Authorization", "Bearer $friendToken") }
+
+        now += 1_000
+        coWatch.confirmCompanion("friend").getOrThrow()
+        sync(app)
+
+        assertEquals(CompanionState.INVITED, coWatch.observeCompanions().first().single().state)
+        assertEquals(0, app.database.companionPoolQueries.selectAllIn().executeAsList().size)
     }
 
     /** #1741: unlinking them queues a withdrawal addressed to nobody, which used to stop the cycle for everyone. */
