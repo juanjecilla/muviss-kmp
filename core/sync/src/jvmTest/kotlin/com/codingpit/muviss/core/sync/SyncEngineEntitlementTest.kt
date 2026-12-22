@@ -211,7 +211,7 @@ class SyncEngineEntitlementTest {
         assertIs<SyncOutcome.Success>(engine.syncNow())
         database.collectionEntryQueries.upsert(
             mediaId = "tmdb:movie:550", mediaType = "MOVIE", title = "Fight Club", posterUrl = null, releaseYear = 1999L,
-            productionStatus = "RELEASED", totalEpisodes = 0L, airedEpisodes = 0L, favorite = false, genres = "", runtimeMinutes = null,
+            productionStatus = "RELEASED", totalEpisodes = 0L, airedEpisodes = 0L, favorite = false, genres = "", genreIds = "", runtimeMinutes = null,
             addedAtEpochMs = 500L, updatedAtEpochMs = 950L, isDirty = true, deleted = false, notificationsMuted = false,
             rating = null, note = null, revisitWillingness = null, coWatchPinned = false,
         )
