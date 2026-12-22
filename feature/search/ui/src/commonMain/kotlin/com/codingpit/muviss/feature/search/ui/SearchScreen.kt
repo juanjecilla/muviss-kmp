@@ -77,9 +77,11 @@ import com.codingpit.muviss.core.designsystem.component.WhatsNextButton
 import com.codingpit.muviss.core.designsystem.component.posterGridCells
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.UiText
+import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.domain.BuiltinShelf
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
+import com.codingpit.muviss.feature.search.ui.generated.resources.action_retry
 import com.codingpit.muviss.feature.search.ui.generated.resources.back_to_discover
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_for_you
 import com.codingpit.muviss.feature.search.ui.generated.resources.carousel_popular_movies
@@ -244,10 +246,11 @@ fun SearchScreen(
                     state,
                     onClear = viewModel::clearGenre,
                     onLoadMore = viewModel::loadMore,
+                    onRetryPage = viewModel::retryNextPage,
                     onOpenDetail = onOpenDetail,
                 )
 
-                SearchMode.SEARCH_RESULTS -> SearchResults(state, onLoadMore = viewModel::loadMore, onOpenDetail = onOpenDetail)
+                SearchMode.SEARCH_RESULTS -> SearchResults(state, onLoadMore = viewModel::loadMore, onRetryPage = viewModel::retryNextPage, onOpenDetail = onOpenDetail)
             }
         }
     }
@@ -650,6 +653,7 @@ private fun GenreResults(
     state: SearchUiState,
     onClear: () -> Unit,
     onLoadMore: () -> Unit,
+    onRetryPage: () -> Unit,
     onOpenDetail: (MediaId) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -671,7 +675,7 @@ private fun GenreResults(
                 body = stringResource(Res.string.genre_empty_body),
             )
         } else {
-            PagedResultsGrid(state.genreResults, state.loadingMore, onLoadMore, onOpenDetail)
+            PagedResultsGrid(state.genreResults, PageFooter(state.loadingMore, state.pageError, onRetryPage), onLoadMore, onOpenDetail)
         }
     }
 }
@@ -680,6 +684,7 @@ private fun GenreResults(
 private fun SearchResults(
     state: SearchUiState,
     onLoadMore: () -> Unit,
+    onRetryPage: () -> Unit,
     onOpenDetail: (MediaId) -> Unit,
 ) {
     if (state.results.isEmpty()) {
@@ -689,15 +694,21 @@ private fun SearchResults(
             body = stringResource(Res.string.search_empty_body),
         )
     } else {
-        PagedResultsGrid(state.results, state.loadingMore, onLoadMore, onOpenDetail)
+        PagedResultsGrid(state.results, PageFooter(state.loadingMore, state.pageError, onRetryPage), onLoadMore, onOpenDetail)
     }
 }
+
+/** What sits below the results: the spinner of a page in flight, or why the last one failed (#1674). */
+private class PageFooter(val loading: Boolean, val error: UiText?, val onRetry: () -> Unit)
+
+/** Test tag of the message below the results when their next page failed (#1674). */
+internal const val PAGE_ERROR_TAG = "pageError"
 
 /** A results grid that asks [onLoadMore] for the next page once the user nears the end (infinite scroll). */
 @Composable
 private fun PagedResultsGrid(
     results: List<MediaSummary>,
-    loadingMore: Boolean,
+    footer: PageFooter,
     onLoadMore: () -> Unit,
     onOpenDetail: (MediaId) -> Unit,
 ) {
@@ -726,7 +737,15 @@ private fun PagedResultsGrid(
                 onClick = { onOpenDetail(item.id) },
             )
         }
-        if (loadingMore) {
+        footer.error?.let { error ->
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().testTag(PAGE_ERROR_TAG), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(error.resolve(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = footer.onRetry) { Text(stringResource(Res.string.action_retry)) }
+                }
+            }
+        }
+        if (footer.loading) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(vertical = MuvissSpacing.m), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(24.dp))
