@@ -548,13 +548,43 @@ function createDatabase() {
   return snapshotReady;
 }
 
+// Removes `--` line comments and `/* */` block comments, scanning once from left
+// to right. A regex with a lazy `[\s\S]*?` here was quadratic on an unclosed `/*`
+// followed by many more, so this walks the string instead: each `*/` and newline
+// is searched for once, and once no `*/` follows, later `/*` openers are literal.
+function stripSqlComments(sql) {
+  let out = "";
+  let i = 0;
+  let blockCommentsOpen = true;
+  while (i < sql.length) {
+    if (sql.startsWith("--", i)) {
+      const newline = sql.indexOf("\n", i);
+      if (newline === -1) break;
+      i = newline;
+      continue;
+    }
+    if (blockCommentsOpen && sql.startsWith("/*", i)) {
+      const close = sql.indexOf("*/", i + 2);
+      if (close === -1) {
+        blockCommentsOpen = false;
+      } else {
+        i = close + 2;
+        continue;
+      }
+    }
+    out += sql[i];
+    i += 1;
+  }
+  return out;
+}
+
 // Everything but a plain SELECT changes bytes on disk. Rather than parse SQL,
 // treat anything that is not a read as dirtying — the debounce means the cost
 // of being wrong in this direction is one extra export per burst, while being
 // wrong the other way loses data.
 function isMutation(sql) {
   // Nothing to run (only whitespace or comments) changes nothing.
-  if (sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim() === "") return false;
+  if (stripSqlComments(sql).trim() === "") return false;
   // More than one statement: the read check below only sees the first one, so a
   // `select 1; delete ...` would look like a read. Treated as a change, which is
   // the safe direction (see above).
