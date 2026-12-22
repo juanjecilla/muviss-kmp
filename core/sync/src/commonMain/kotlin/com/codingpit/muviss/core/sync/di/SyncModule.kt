@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.sync.AccountLocalDataEraser
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
 import com.codingpit.muviss.core.sync.BuildSyncAvailability
 import com.codingpit.muviss.core.sync.CoWatchSwitch
+import com.codingpit.muviss.core.sync.CompanionSync
 import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.MuvissBuildConfig
@@ -33,6 +34,7 @@ import com.codingpit.muviss.core.sync.supabase.SupabaseSyncBackend
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -111,6 +113,8 @@ val syncModule: Module = module {
             titleRefresher = get(),
             localDataEraser = get(),
             syncSwitch = get(),
+            // Optional: a graph without co-watch has nothing to run after a cycle (#1437).
+            companion = { getOrNull<CompanionSync>() ?: CompanionSync.None },
         )
     }
     single<SyncRunner> { get<SyncEngine>() }
@@ -119,7 +123,10 @@ val syncModule: Module = module {
         val engine = get<SyncEngine>()
         SyncCoordinator(
             runner = engine,
-            pendingChanges = engine.observePendingChanges(),
+            // A co-watch write is a change too: its rows wake the change trigger the same way a library write does.
+            pendingChanges = combine(engine.observePendingChanges(), (getOrNull<CompanionSync>() ?: CompanionSync.None).pendingChanges) { library, companionRows ->
+                library + companionRows
+            },
             // Not just the switch: a build without background sync never
             // watches, however the stored preference reads.
             automaticEnabled = get<AutomaticSyncSettings>().enabled,

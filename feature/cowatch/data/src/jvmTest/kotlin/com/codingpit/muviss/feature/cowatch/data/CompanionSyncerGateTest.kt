@@ -72,6 +72,12 @@ internal class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant
     override suspend fun deleteAccount(accountId: String): Result<Unit> = error("not used by the syncer")
 }
 
+/** Makes [account] the owner of this device's library, as its first library cycle does. A companion cycle runs for nobody else. */
+internal suspend fun MuvissDatabase.libraryOwnedBy(account: String) {
+    syncStateQueries.ensureRow()
+    syncStateQueries.setOwner(account)
+}
+
 /** The co-watch transport, scripted: [onPush] and [onPull] run first, so a test can make the grant lapse at that moment. */
 private class ScriptedCompanionBackend(
     var pushResult: Result<Unit> = Result.success(Unit),
@@ -111,8 +117,9 @@ class CompanionSyncerGateTest {
     private val lapsed: Long? = null
 
     @BeforeTest
-    fun setUp() {
+    fun setUp() = runTest {
         database = inMemoryDatabase()
+        database.libraryOwnedBy("me")
     }
 
     private fun syncer(backend: SyncBackend, companion: CompanionBackend, switch: CoWatchSwitch = CoWatchSwitch.AlwaysOn) = CompanionSyncer(

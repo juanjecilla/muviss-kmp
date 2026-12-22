@@ -548,6 +548,8 @@ always runs** (it skips the first two layers only).
 A weekly full pull bounds the sequence-gap risk from ADR 0020: once a week a cycle
 resets the cursors and pulls from the beginning. Its timestamp is the reserved
 `syncCursor` row `_lastFullPullAt`.
+Co-watch's cycle checks `syncState.ownerAccountId` itself and waits, sending and reading
+nothing, until the library is the signed-in account's.
 
 **What the Profile section shows.** The switch (only when the build has it, only
 usable when signed in and entitled), a per-platform description ("in the

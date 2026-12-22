@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.cowatch.data.di
 import com.codingpit.muviss.core.network.NotFoundTitles
 import com.codingpit.muviss.core.network.WatchProviderFill
 import com.codingpit.muviss.core.network.WatchProviderLookup
+import com.codingpit.muviss.core.sync.CompanionSync
 import com.codingpit.muviss.core.sync.secureRandomHex
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.ListsApi
@@ -37,6 +38,8 @@ import org.koin.dsl.module
 val coWatchDataModule: Module = module {
     single<CoWatchRepository> { SqlDelightCoWatchRepository(get(), get(), get(), get()) }
     single { CompanionSyncer(get(), get(), get(), get(), get(), get(), get()) }
+    // The engine runs the companion cycle after each library cycle, and reads its dirty count for the change trigger (#1437).
+    single<CompanionSync> { get<CompanionSyncer>() }
     // #122 (EPIC 41 follow-up): the local cache and the TMDB-backed source
     // behind it, plus the bounded/TTL'd refresher that sits between them and
     // the pool use cases below.
