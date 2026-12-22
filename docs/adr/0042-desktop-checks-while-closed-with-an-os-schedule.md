@@ -44,6 +44,15 @@ nobody chose, and an agent that runs in the background must not follow from it.
 - A window can still open while a check runs. SQLite's locking covers the writes;
   the migration itself re-reads the version inside its transaction.
 
+## The secret store
+
+Building the desktop secret store (KSafe) tests the OS key store by writing,
+reading and deleting an item. A scheduled run has no window to explain a prompt,
+so it binds a store that never builds it. It reads KSafe's file only to learn
+whether an Own TMDB Key is stored, and if one is, it checks nothing: reading the
+key means building the store, and ADR 0027 keeps other credentials out of that
+person's requests.
+
 ## Consequences
 
 - Only a packaged app registers. An unpackaged run, or a macOS app opened from
@@ -52,6 +61,7 @@ nobody chose, and an agent that runs in the background must not follow from it.
 ## Known gaps
 
 - No schedule on Windows until the installer is signed (#179).
+- Someone using an Own TMDB Key gets no check while Muviss is closed.
 - macOS shows an `osascript` notification under Script Editor, not Muviss.
 - People who already had notifications on must turn them off and on once.
 - A schedule the OS refuses (a Linux without systemd) is not reported in the app.
