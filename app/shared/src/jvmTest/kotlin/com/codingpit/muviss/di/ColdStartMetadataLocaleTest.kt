@@ -121,7 +121,7 @@ class ColdStartMetadataLocaleTest {
                     single { DatabaseDriverFactory(directory) }
                     single<SecretStore> { InMemorySecretStore() }
                     single<SettingsRepository> { SlowSettings(storedSettings) }
-                    single { recordingClient() }
+                    single { recordingTmdbClient(asked) }
                 },
             )
         }.koin
@@ -136,21 +136,22 @@ class ColdStartMetadataLocaleTest {
         return koin
     }
 
-    private fun recordingClient() = HttpClient(
-        MockEngine { request ->
-            request.url.parameters["language"]?.let { asked += it }
-            respond("", HttpStatusCode.NotFound)
-        },
-    ) { install(ContentNegotiation) { json() } }
-
     private companion object {
         const val SETTLE_MS = 300L
         const val TIMEOUT_MS = 10_000L
     }
 }
 
+/** A client for TMDB that notes the `language` of each request and answers 404. */
+internal fun recordingTmdbClient(asked: MutableList<String>) = HttpClient(
+    MockEngine { request ->
+        request.url.parameters["language"]?.let { asked += it }
+        respond("", HttpStatusCode.NotFound)
+    },
+) { install(ContentNegotiation) { json() } }
+
 /** Settings whose first read has not come back yet, as on a cold start. */
-private class SlowSettings(private val stored: CompletableDeferred<AppSettings>) : SettingsRepository {
+internal class SlowSettings(private val stored: CompletableDeferred<AppSettings>) : SettingsRepository {
     override fun observeSettings(): Flow<AppSettings> = flow { emit(stored.await()) }
     override suspend fun setTheme(theme: AppTheme) = error("not used")
     override suspend fun setLanguage(language: String) = error("not used")

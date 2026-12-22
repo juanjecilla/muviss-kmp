@@ -1,5 +1,6 @@
 package com.codingpit.muviss.appfunctions
 
+import com.codingpit.muviss.awaitMetadataLocale
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
@@ -30,6 +31,7 @@ internal class AppFunctionLibrary(
     private val collection: CollectionApi,
     private val providers: MetadataProviderRegistry,
     private val clock: AppClock,
+    private val awaitLocale: suspend () -> Unit = ::awaitMetadataLocale,
 ) {
 
     suspend fun watchNext(): List<WatchNextEntry> = withContext(Dispatchers.IO) {
@@ -116,6 +118,8 @@ internal class AppFunctionLibrary(
         if (providers.all.none { it.source == mediaId.source }) {
             throw invalidArgument("mediaId names a source Muviss does not use. Use an id returned by searchTitles.")
         }
+        // An app function can be what starts the process, and the title is saved as TMDB answers it (#1762).
+        awaitLocale()
         collection.add(providers.require(mediaId.source).details(mediaId))
     }
 

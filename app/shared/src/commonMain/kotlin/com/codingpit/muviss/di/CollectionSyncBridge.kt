@@ -2,6 +2,7 @@ package com.codingpit.muviss.di
 
 import com.codingpit.muviss.core.sync.TitleRefresher
 import com.codingpit.muviss.feature.collection.api.CollectionApi
+import com.codingpit.muviss.feature.settings.data.SettingsLocaleSync
 import com.codingpit.muviss.models.MediaId
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -16,10 +17,17 @@ import org.koin.dsl.module
  * Must come after both `syncModule` and `collectionDataModule` in
  * [appModules]: `syncModule` binds [TitleRefresher]'s permissive default, and
  * Koin's last binding wins.
+ *
+ * It waits for the stored metadata language first (#1762): a sync can be what starts the process (the Android hourly
+ * worker, a coordinator run), and its pull would otherwise refetch the titles in the default language.
  */
 val collectionSyncBridgeModule: Module = module {
     single<TitleRefresher> {
         val collection = get<CollectionApi>()
-        TitleRefresher { mediaIds -> collection.refreshTitles(mediaIds.map(MediaId::parse).toSet()) }
+        val localeSync = get<SettingsLocaleSync>()
+        TitleRefresher { mediaIds ->
+            localeSync.awaitApplied()
+            collection.refreshTitles(mediaIds.map(MediaId::parse).toSet())
+        }
     }
 }
