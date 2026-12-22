@@ -40,6 +40,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.codingpit.muviss.MainActivity
 import com.codingpit.muviss.R
+import com.codingpit.muviss.awaitMetadataLocale
 import com.codingpit.muviss.core.designsystem.theme.muvissColorScheme
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.models.EpisodeId
@@ -90,6 +91,9 @@ class MuvissWidget :
      * advances on its own.
      */
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        // Watch Next fetches a catalog that is not stored yet, so a cold process waits for the stored language first
+        // (#1762). No widget data is read here, so nothing is frozen for the session.
+        awaitMetadataLocale()
         provideContent {
             val items by progressApi.observeWatchNext().collectAsState(initial = emptyList())
             val marker = currentState<Preferences>()
