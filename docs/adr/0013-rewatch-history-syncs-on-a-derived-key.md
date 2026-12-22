@@ -245,3 +245,27 @@ third device meets both plays in one pull and cannot tell them apart, and an
 interrupted pull loses the evidence on the others. Also rejected: **a device id on
 the row**, which would answer the question exactly but puts a device identifier on
 the server to settle something the person already said.
+
+## Amendment (2026-12-22, #1681): a stand-in gives way to the real viewing
+
+Ticks are pushed before viewings, so a push that stops in between leaves another
+device with a tick and no viewing. `insertMissingPlaysForSeen` writes one dated at
+the tick's stamp. While that stamp was also the moment watched, the real viewing had
+the same id and the two were one row. It is not when the tick is stamped just after
+the row it edits (ADR 0020), or when the viewing is dated earlier. The real viewing
+then arrived as a second one, beyond the five-minute merge.
+
+A viewing and its tick are now written with one stamp. A live viewing dated at
+another live viewing's stamp, and later than it, is therefore that one's stand-in,
+and `tombstoneStandInPlays` removes it before the near-duplicate merge. A real
+rewatch does not match, because each write to an episode takes a later stamp than
+the one before.
+
+**Not covered.** An edit that moves the tick without writing a viewing (removing the
+latest of several, or ticking an episode already seen) leaves no viewing with the
+tick's stamp. If none of that episode's viewings had been sent and the push stops
+there, the stand-in stays. The same goes for a device more than a minute fast, whose
+two stamps the server clamps at different moments.
+
+**Rejected: pushing viewings before ticks.** A device still holding the un-tick would
+tombstone the viewing on arrival.

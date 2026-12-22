@@ -152,4 +152,17 @@ class SqlDelightTriageSnoozeRepositoryTest {
         assertTrue(repository.observeAll().first().isEmpty())
         assertTrue(repository.due(today = 99_999L).isEmpty())
     }
+
+    /** #1681: the clock went back, as it does for a row pulled from a device whose clock is ahead. */
+    @Test
+    fun `every edit is stamped after the row it edits`() = runTest {
+        fun stamp() = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().updatedAtEpochMs
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L))
+        clock.advanceBy(-1_000)
+
+        repository.unsnooze(matrix)
+        assertEquals(NOW_EPOCH_MS + 1, stamp())
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_009L))
+        assertEquals(NOW_EPOCH_MS + 2, stamp())
+    }
 }

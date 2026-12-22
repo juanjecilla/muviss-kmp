@@ -1,11 +1,13 @@
 package com.codingpit.muviss.feature.triage.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.stampAfter
 import com.codingpit.muviss.core.database.TriageDecisionQueries
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.feature.triage.domain.TriageDecision
@@ -51,7 +53,8 @@ class SqlDelightTriageDecisionRepository(
         .map { row -> row?.takeUnless { it.deleted }?.toDomain() }
 
     override suspend fun record(decision: TriageDecision) = withContext(dispatchers.io) {
-        val now = clock.nowEpochMs()
+        // Read tombstones included: deciding again after a restore edits that row.
+        val held = queries.selectById(decision.mediaId.toString()).awaitAsOneOrNull()
         queries.upsert(
             mediaId = decision.mediaId.toString(),
             mediaType = decision.mediaId.type.wireName,
@@ -60,7 +63,7 @@ class SqlDelightTriageDecisionRepository(
             posterUrl = decision.posterUrl,
             decidedAtEpochMs = decision.decidedAtEpochMs,
             resolved = decision.resolved,
-            updatedAtEpochMs = now,
+            updatedAtEpochMs = clock.stampAfter(held?.updatedAtEpochMs),
             isDirty = true,
             // Re-triaging a restored title revives its row rather than
             // leaving a tombstone that would hide the new decision.

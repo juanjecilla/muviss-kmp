@@ -62,7 +62,7 @@ VALUES (:id, :kind, :itemValue, :label, :updatedAtEpochMs, :isDirty, :deleted);
 -- device pushing the item back.
 softDelete:
 UPDATE tasteProfile
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE id = :id;
 
 selectDirty:

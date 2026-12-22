@@ -95,9 +95,19 @@ VALUES (?, ?, ?, ?, ?, ?);
 
 renameList:
 UPDATE mediaList
-SET name = :name, updatedAtEpochMs = :now, isDirty = 1
+SET name = :name, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE id = :id;
 
+-- The stamp for deleting a list: later than the list and than every entry, removed ones included (#1681). One
+-- stamp for all of them, because `restoreEntriesForList` finds the entries a delete took by it.
+latestStampOfList:
+SELECT MAX(stamp) AS latest FROM (
+    SELECT updatedAtEpochMs AS stamp FROM mediaList WHERE id = :listId
+    UNION ALL
+    SELECT updatedAtEpochMs AS stamp FROM listEntry WHERE listId = :listId
+);
+
+-- Writes `:now` as given: see `latestStampOfList`.
 softDeleteList:
 UPDATE mediaList
 SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
@@ -114,14 +124,14 @@ WHERE listId = :listId AND deleted = 0;
 -- wins carries the restore to other devices like any edit.
 restoreList:
 UPDATE mediaList
-SET deleted = 0, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 0, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE id = :id AND deleted = 1;
 
 -- Only the entries that delete cascaded, matched by the stamp it wrote: an
 -- entry removed before the list was deleted stays removed.
 restoreEntriesForList:
 UPDATE listEntry
-SET deleted = 0, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 0, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE listId = :listId AND deleted = 1 AND updatedAtEpochMs = :deletedAt;
 
 -- Every list and membership, unjoined — the data export (EPIC 29, #72).
@@ -197,7 +207,7 @@ VALUES (?, ?, ?, ?, ?, ?);
 
 removeEntry:
 UPDATE listEntry
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE listId = :listId AND mediaId = :mediaId;
 
 selectDirtyEntries:

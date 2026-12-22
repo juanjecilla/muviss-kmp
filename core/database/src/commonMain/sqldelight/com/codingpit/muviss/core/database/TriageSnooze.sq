@@ -102,7 +102,7 @@ VALUES (
 -- the tombstone propagates instead of the other device pushing the row back.
 softDelete:
 UPDATE triageSnooze
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 selectDirty:
