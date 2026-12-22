@@ -98,6 +98,11 @@ Poor Things,792307,tt14230458,8,2024-03-01
 
 `name` is accepted as an alias for `movie_name`.
 
+Every row in this file marks its movie watched, including a row with a
+`rating` and no `watched_at`: a rating alone counts as watched. TV Time's movies
+file lists the movies you have seen, so the rating is the only signal the
+file gives. The `watched_at` column is not needed.
+
 Column lookup is by header name (case-insensitive), not position, and the
 importer auto-detects episodes vs. movies files (and TV Time vs. the generic
 format below) from which columns are present — see `ImportFormatDetector`.
