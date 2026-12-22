@@ -153,10 +153,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # Nothing here has ever legitimately approached this. The point is the
-    # ceiling, not the number: the default is 360 minutes, and a job that hangs
-    # rather than fails burns all of it.
-    timeout-minutes: 45
+    # The point is the ceiling, not the number: the default is 360 minutes, and
+    # a job that hangs rather than fails burns all of it. Measured on 2026-12-22
+    # (#1370): successful pull_request runs took 18-31 minutes and successful
+    # develop runs 17-31, so 45 left too little margin for a cold cache or a busy
+    # runner, and one PR run was cancelled at that limit. 60 keeps the same
+    # order of magnitude for a hang.
+    timeout-minutes: 60
     steps:
       # Full history: the release build below takes its versionCode from
       # `git rev-list --count HEAD` and refuses a shallow clone.
