@@ -2,6 +2,10 @@ require "minitest/autorun"
 require "date"
 require "json"
 require "stringio"
+require "open3"
+require "rbconfig"
+require "tmpdir"
+require "yaml"
 require_relative "../release_promote"
 
 # Fakes for the four adapters. Each records what it was asked; a value set to
@@ -78,8 +82,20 @@ class FakeGitHub
 
   def update_issue(number, body)
     @calls << [:update_issue, number]
+    raise_injected(:update_issue)
     fire_foreign_write
     @issues.find { |i| i["number"] == number }["body"] = body
+  end
+
+  # One-shot failure injection: the next call to `op` raises before it changes anything, as a
+  # step that was killed or failed would.
+  def fail_once(op, error = RuntimeError.new("injected: #{op}"))
+    (@fail_once ||= {})[op] = error
+  end
+
+  def raise_injected(op)
+    error = (@fail_once ||= {}).delete(op)
+    raise error if error
   end
 
   def fire_foreign_write
@@ -89,13 +105,36 @@ class FakeGitHub
 
   def comment(number, body)
     @calls << [:comment, number, body]
+    raise_injected(:comment)
   end
 
   def close_issue(number, body)
     @calls << [:close_issue, number, body]
+    raise_injected(:close_issue)
     issue = @issues.find { |i| i["number"] == number }
     issue["closed"] = true
     issue["state"] = "CLOSED"
+  end
+end
+
+# App Store Connect as the retire check reads it: the builds on TestFlight by versionCode. error makes the read fail;
+# on_check runs after the read, which is where a race (an upload landing between two steps) is faked.
+class FakeIos
+  attr_accessor :listed, :error, :on_check
+  attr_reader :checked
+
+  def initialize
+    @listed = {}
+    @checked = []
+  end
+
+  def build_listed?(version, code)
+    @checked << [version, code]
+    result = @listed.fetch(code, false)
+    @on_check&.call
+    raise @error if @error
+
+    result
   end
 end
 
@@ -126,6 +165,19 @@ class FakeGit
 
   def version_code(tag)
     @codes.fetch(tag)
+  end
+
+  def rc_tags(version)
+    [@rc_by_version[version]].compact
+  end
+
+  # The retire path's set: the local tag plus origin's (remote_by_version), which remote_error makes unreadable.
+  attr_accessor :remote_by_version, :remote_error
+
+  def retire_rc_tags(version)
+    raise @remote_error if @remote_error
+
+    (rc_tags(version) + (@remote_by_version || {}).fetch(version, [])).uniq
   end
 
   # #1332: what main carries that the candidate was not built from. [] unless a path is set; drift_error makes it unreadable.
@@ -206,6 +258,18 @@ class FakePlay
   # Unset tracks carry whatever is asked, so only the tests about #349 set one.
   attr_accessor :beta_latest, :track_error
 
+  # The newest versionCode per track; unset tracks have no release (0), so the retire tests need no production.
+  attr_accessor :newest_error
+  attr_writer :newest_codes
+
+  # The text the track_latest lane writes for the track ("0" for an empty track, as the fixed lane does), read by the same
+  # parser as the real reader.
+  def newest(track)
+    raise @newest_error if @newest_error
+
+    ReleasePromotionAdapters::Play.parse_newest(track, (@newest_codes || {}).fetch(track) { "0" }.to_s)
+  end
+
   def carries?(track, code)
     raise @track_error if @track_error
     return true if track != "beta" || @beta_latest.nil?
@@ -237,6 +301,7 @@ class ReleasePromotionTest < Minitest::Test
     @git = FakeGit.new
     @play = FakePlay.new
     @sentry = FakeSentry.new
+    @ios = FakeIos.new
     @out = StringIO.new
     add_version("1.1.0", "internal")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
@@ -284,6 +349,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_a_clear_internal_version_goes_to_open_beta_and_is_recorded
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     outcomes = run_on(SUNDAY_BETA)
     assert_equal :done, outcome_for(outcomes, "1.1.0").status
     assert_equal [1_010_003], @play.calls
@@ -460,6 +526,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_a_failed_beta_promotion_holds_with_the_reason
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     @play.error = RuntimeError.new("Play said no")
     outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
     assert_equal :held, outcome.status
@@ -468,6 +535,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_production_runs_before_beta_so_the_beta_track_is_free
+    @play.beta_latest = 1_010_003 # 1.1.0's candidate is the beta build until production takes it; 1.2.0 is not on beta
     @github.issues.clear
     add_version("1.1.0", "beta", "beta_done_on" => "2026-10-11")
     add_rc("1.1.0", rc: 3, code: 1_010_003)
@@ -1066,9 +1134,39 @@ class ReleasePromotionTest < Minitest::Test
     refute_includes @github.calls.map(&:first), :merge
   end
 
-  def test_the_beta_step_does_not_ask_the_beta_track
+  # A candidate uploaded to beta by hand is never recorded as on beta (only the RC workflow records its track), so
+  # the beta step asks Play first (#1572). When the track cannot be read it holds, and promotes nothing.
+  def test_the_beta_step_holds_when_the_beta_track_cannot_be_read
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
     @play.track_error = RuntimeError.new("not asked")
-    assert_equal :done, outcome_for(run_on(SUNDAY_BETA), "1.1.0").status
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_includes outcome.reasons, "the beta track could not be read"
+    assert_empty @play.calls
+    assert_equal "internal", state_of("1.1.0")["stage"]
+  end
+
+  # The owner's tracker case: a candidate already on Play beta (uploaded by hand, unrecorded) is recorded as done by the
+  # Sunday step, with no second upload, and the next Sunday does not record it again.
+  def test_a_candidate_already_on_beta_is_recorded_once_with_no_second_upload
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @play.beta_latest = 1_010_003
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_empty @play.calls, "the beta track already carries this build: no second upload"
+    state = state_of("1.1.0")
+    assert_equal "beta", state["stage"]
+    assert_equal SUNDAY_BETA.iso8601, state["beta_done_on"]
+    assert(@github.calls.any? { |c| c.first == :comment && c.last.include?("already on open beta") })
+    comments_before = @github.calls.count { |c| c.first == :comment }
+    run_on(SUNDAY_BETA + 3) # midweek: the beta step is not due again, and production is not due until the next Sunday
+    assert_empty @play.calls, "nothing is promoted or recorded again"
+    assert_equal SUNDAY_BETA.iso8601, state_of("1.1.0")["beta_done_on"]
+    assert_equal comments_before, @github.calls.count { |c| c.first == :comment }, "and says nothing new"
   end
 
   def test_the_sentry_release_name_is_the_one_the_app_reports
@@ -1099,6 +1197,7 @@ class ReleasePromotionTest < Minitest::Test
   end
 
   def test_an_impossible_beta_on_holds_that_version_and_says_why_without_promoting_it
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
     add_version("1.0.0", "internal", "beta_on" => "2026-13-01")
     outcomes = run_on(SUNDAY_BETA)
     outcome = outcome_for(outcomes, "1.0.0")
@@ -1128,5 +1227,1127 @@ class ReleasePromotionTest < Minitest::Test
     outcome = outcome_for(run_on(SUNDAY_BETA), "1.0.0")
     refute_includes outcome.reasons.join(" "), "not a real YYYY-MM-DD"
     refute_includes outcome.reasons.join(" "), "ios."
+  end
+
+  # ---- the Play track a candidate reached (#1519) --------------------------
+
+  def promotion_for_tracks
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 18), apply: true, out: @out)
+  end
+
+  def track_for(version, branch_kind)
+    promotion_for_tracks.rc_track(version, branch_kind)
+  end
+
+  def test_a_release_in_internal_stage_is_uploaded_to_internal
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    assert_equal "internal", track_for("1.1.0", "release")
+  end
+
+  def test_a_release_in_beta_stage_is_uploaded_to_beta_for_its_fix
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18")
+    assert_equal "beta", track_for("1.1.0", "release")
+  end
+
+  def test_a_hotfix_is_not_uploaded_when_pushed
+    @github.issues.clear
+    add_version("1.1.0", "production")
+    assert_equal "none", track_for("1.1.0", "hotfix")
+  end
+
+  def test_a_release_already_in_production_is_not_uploaded_when_pushed
+    @github.issues.clear
+    add_version("1.1.0", "production")
+    assert_output(nil, /not uploaded to a track/) do
+      assert_equal "none", track_for("1.1.0", "release")
+    end
+  end
+
+  def test_a_version_with_no_release_issue_goes_to_internal
+    @github.issues.clear
+    assert_equal "internal", track_for("9.9.9", "release")
+  end
+
+  def test_record_track_writes_the_track_on_the_marker
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18")
+    promotion_for_tracks.record_track("v1.1.0-rc4", "beta")
+    assert_equal({ "tag" => "v1.1.0-rc4", "track" => "beta" }, state_of("1.1.0")["rc_track"])
+  end
+
+  def test_record_track_rejects_production_and_unknown_tracks
+    assert_raises(ArgumentError) { promotion_for_tracks.record_track("v1.1.0-rc4", "production") }
+    assert_raises(ArgumentError) { promotion_for_tracks.record_track("v1.1.0", "beta") }
+  end
+
+  def test_an_rc_recorded_on_beta_makes_the_internal_stage_beta_step_a_no_op
+    @github.issues.clear
+    add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc3", "track" => "beta" })
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    refute(@play.calls.any? { |c| c.is_a?(Integer) }, "the candidate is not promoted to beta again")
+    state = state_of("1.1.0")
+    assert_equal "beta", state["stage"]
+    assert_equal SUNDAY_BETA.iso8601, state["beta_done_on"]
+    comments = @github.calls.select { |c| c.first == :comment }.map(&:last)
+    assert(comments.any? { |text| text.include?("already on open beta") }, "the issue says so")
+  end
+
+  def test_a_recorded_track_for_an_older_candidate_is_ignored
+    @play.beta_latest = 1_000_000 # the beta track carries an older build, so the candidate is promoted
+    @github.issues.clear
+    add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc2", "track" => "beta" })
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_includes @play.calls, 1_010_003, "rc3 was never on beta, so it is promoted"
+  end
+
+  def test_a_beta_fix_does_not_reset_the_beta_week
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18",
+                "rc_track" => { "tag" => "v1.1.0-rc4", "track" => "beta" })
+    add_rc("1.1.0", rc: 4, code: 1_010_004)
+    outcome = outcome_for(run_on(Date.new(2026, 10, 25)), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_equal "2026-10-18", state_of("1.1.0")["beta_done_on"],
+                 "a fix RC on beta is not a new beta step"
+    assert_equal "2026-10-25", state_of("1.1.0")["production_on"], "production stays on the original beta week"
+  end
+
+  # ---- retire a version that never reached production (#1571) ---------------
+
+  def retire(version, by, ios_never_built: false)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 12, 15), apply: true, out: @out, ios: @ios)
+                    .retire(version, by, ios_never_built: ios_never_built)
+  end
+
+  def test_a_beta_only_version_retires_with_a_truthful_close_and_leaves_the_live_set
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    retire("1.8.0", "1.9.0")
+    issue = issue_for("1.8.0")
+    assert issue["closed"], "the retired version's issue closes"
+    state = ReleaseStages.parse(issue["body"])
+    assert_equal "done", state["stage"]
+    assert_equal "1.9.0", state["retired_in"]
+    assert_equal [], state["holds"]
+    closes = @github.calls.select { |kind, _n, _body| kind == :close_issue }.map(&:last)
+    assert(closes.any? { |body| body.include?("retired without reaching production") && body.include?("its changes ship in 1.9.0") },
+           "the close says it never shipped and where its changes ship")
+    refute(closes.any? { |body| body.include?("superseded") }, "the close does not claim a production replacement")
+    promotion = ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                                     today: Date.new(2026, 12, 15), apply: true, out: @out)
+    refute_includes promotion.send(:others_in_beta, "1.9.0"), "1.8.0", "1.9.0's beta hold no longer counts 1.8.0"
+    refute_includes promotion.send(:live_records).map { |_, s| s["version"] }, "1.8.0", "the nightly set drops it"
+  end
+
+  def test_retire_refuses_a_version_that_reached_production
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/superseded, not retired/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  # The retire workflow's dry run (DRY_RUN=true): every check runs, and what it would do is printed. Nothing is saved or closed.
+  def test_a_dry_run_retire_saves_and_closes_nothing_and_says_what_it_would_do
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    before = issue_for("1.8.0")["body"]
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: false, out: @out, ios: @ios).retire("1.8.0", "1.9.0")
+    assert_includes @out.string, "dry run: 1.8.0 would be retired in favour of 1.9.0"
+    assert_equal before, issue_for("1.8.0")["body"], "the marker is not saved"
+    refute issue_for("1.8.0")["closed"], "the issue is not closed"
+    assert_empty @github.calls.select { |kind, *| %i[close_issue save].include?(kind) }, "no write reaches GitHub"
+  end
+
+  def test_a_dry_run_retire_still_refuses_what_an_apply_would_refuse
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) do
+      ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                           apply: false, out: @out, ios: @ios).retire("1.8.0", "1.8.1")
+    end
+    assert_match(/superseded, not retired/, error.message)
+  end
+
+  # Retire review (#1572): an iOS-only override reaches production without a Play date, so the iOS track is checked too.
+  def test_retire_refuses_a_version_whose_ios_track_has_begun_production
+    @github.issues.clear
+    add_version("1.8.0", "beta", "ios" => { "stage" => "production", "production_started_on" => "2026-12-06", "rc_tag" => "v1.8.0-rc1" })
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/iOS track has begun production/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  def test_retire_refuses_a_version_whose_ios_track_is_still_in_flight
+    @github.issues.clear
+    add_version("1.8.0", "beta", "ios" => { "stage" => "beta", "rc_tag" => "v1.8.0-rc1" })
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/iOS track is still in flight/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # The marker can lag Play: a promotion that succeeded with its marker save failing leaves the version in beta.
+  # Root 1: a successful TestFlight upload whose marker save failed reads as an empty track. App Store Connect is asked
+  # for the RC's build, so the track is not empty: it is refused, and nothing is ended.
+  def test_retire_refuses_an_ios_track_whose_rc_is_on_testflight_without_a_record
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.listed = { 1_080_001 => true }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/is on TestFlight but the iOS track has no record/, error.message)
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "internal", ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))["stage"]
+  end
+
+  # The confirmed-empty case: the RC is looked up in App Store Connect and is not there, so the dormant track retires.
+  def test_retire_retires_an_ios_track_that_is_confirmed_empty_on_testflight
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.listed = {}
+    retire("1.8.0", "1.8.1", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+    assert_equal [["1.8.0", 1_080_001]], @ios.checked
+  end
+
+  # ---- the RC set and the TestFlight answer (#1572 round 5) ----------------------------------------
+
+  def stale_ios_track
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+  end
+
+  # The RC workflow pushed v1.8.0-rc1 and uploaded it, but its marker write failed: this checkout has no such tag.
+  def test_retire_refuses_an_rc_only_origin_has_when_testflight_lists_no_build
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/--ios-never-built/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_with_ios_never_built_retires_when_origin_has_an_rc_but_testflight_lists_none
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    retire("1.8.0", "1.8.1", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_the_acknowledgement_never_retires_past_a_build_testflight_lists
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = { 1_080_001 => true }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_an_unreadable_origin_refuses_the_retirement_without_asking_testflight
+    stale_ios_track
+    @git.remote_error = "git ls-remote exited 128"
+    @ios.listed = {}
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+    assert_empty @ios.checked
+  end
+
+  def test_a_version_with_no_rc_tag_anywhere_retires_without_asking_testflight
+    stale_ios_track
+    @ios.listed = {}
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+    assert_empty @ios.checked
+  end
+
+  # The adapter's own reading of git: local tags and origin's ls-remote lines, the peeled and non-RC names dropped.
+  def test_retire_rc_tags_unions_local_and_origin_and_keeps_only_rc_names
+    answers = {
+      ["git", "tag", "-l", "v1.8.0-rc*"] => "v1.8.0-rc1\n",
+      ["git", "ls-remote", "--tags", "origin", "refs/tags/v1.8.0-rc*"] =>
+        "aaa\trefs/tags/v1.8.0-rc2\naaa\trefs/tags/v1.8.0-rc2^{}\naaa\trefs/tags/v1.8.0-rc2-beta\n" \
+        "bbb\trefs/tags/v1.8.0-rc1\n",
+    }
+    shell = ReleasePromotionAdapters::Shell
+    original = shell.method(:capture)
+    shell.define_singleton_method(:capture) { |*cmd, **_options| answers.fetch(cmd) }
+    assert_equal ["v1.8.0-rc1", "v1.8.0-rc2"], ReleasePromotionAdapters::Git.new.retire_rc_tags("1.8.0")
+  ensure
+    shell.define_singleton_method(:capture, original) if original
+  end
+
+  def test_retire_rc_tags_raises_when_origin_cannot_be_read
+    shell = ReleasePromotionAdapters::Shell
+    original = shell.method(:capture)
+    shell.define_singleton_method(:capture) do |*cmd, **_options|
+      raise "git exited 128" if cmd[1] == "ls-remote"
+
+      "v1.8.0-rc1\n"
+    end
+    assert_raises(RuntimeError) { ReleasePromotionAdapters::Git.new.retire_rc_tags("1.8.0") }
+  ensure
+    shell.define_singleton_method(:capture, original) if original
+  end
+
+  # The real App Store Connect adapter over a scripted transport: /v1/apps answers one app, /v1/builds answers what each
+  # test gives. No network and no key: the token source is a fixed string.
+  class ScriptedAsc
+    attr_reader :paths
+
+    def initialize(builds_status:, builds_body:)
+      @builds_status = builds_status
+      @builds_body = builds_body
+      @paths = []
+    end
+
+    def call(_method, uri, _token, _body)
+      @paths << uri.path
+      case uri.path
+      when "/v1/apps" then [200, JSON.generate("data" => [{ "id" => "app1" }])]
+      when "/v1/builds" then [@builds_status, @builds_body]
+      else raise "unexpected #{uri.path}"
+      end
+    end
+  end
+
+  def stale_track_with_a_remote_rc
+    stale_ios_track
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+  end
+
+  def retire_against_asc(status:, body:, ios_never_built:)
+    env = { "APP_STORE_CONNECT_KEY_ID" => "k", "APP_STORE_CONNECT_ISSUER_ID" => "i", "APP_STORE_CONNECT_KEY_P8" => "p" }
+    ios = ReleasePromotionAdapters::AppStore.new(env, transport: ScriptedAsc.new(builds_status: status, builds_body: body),
+                                                      token_source: -> { "token" })
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: true, out: @out, ios: ios).retire("1.8.0", "1.8.1", ios_never_built: ios_never_built)
+  end
+
+  # A failed build-list lookup is never "no build", so the acknowledgement cannot retire past it (CodeRabbit, #1572 r6).
+  def test_a_404_on_the_build_list_refuses_even_with_the_acknowledgement
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 404, body: "", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_503_on_the_build_list_refuses_even_with_the_acknowledgement
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 503, body: "", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_successful_empty_build_list_with_the_acknowledgement_retires
+    stale_track_with_a_remote_rc
+    retire_against_asc(status: 200, body: JSON.generate("data" => []), ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_successful_empty_build_list_without_the_acknowledgement_refuses
+    stale_track_with_a_remote_rc
+    assert_raises(RuntimeError) { retire_against_asc(status: 200, body: JSON.generate("data" => []), ios_never_built: false) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_listed_build_refuses_with_the_acknowledgement
+    stale_track_with_a_remote_rc
+    listed = JSON.generate("data" => [{ "id" => "b1", "type" => "builds" }])
+    assert_raises(RuntimeError) { retire_against_asc(status: 200, body: listed, ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_200_without_a_data_list_is_a_failed_lookup_not_an_empty_one
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 200, body: "{}", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_strict_build_list_raises_on_a_404_where_the_ios_run_reads_none
+    transport = ->(_method, uri, _token, _body) { uri.path == "/v1/builds" ? [404, ""] : [200, "{}"] }
+    client = AppStoreConnect::Client.new(key_id: "k", issuer_id: "i", key_pem: "p", transport: transport, token_source: -> { "t" })
+    error = assert_raises(AppStoreConnect::Error) { client.build_ids("app1", "1.8.0", 1_080_001) }
+    assert_match(/HTTP 404/, error.message)
+  end
+
+  # The iOS run keeps the reading it has always had: a 404 on the build lookup is nil there, and the client's strict
+  # read is only for retirement. Pinned so that changing one does not silently change the other.
+  def test_the_ios_run_build_lookup_still_reads_a_404_as_no_build
+    transport = ->(_method, uri, _token, _body) { uri.path == "/v1/builds" ? [404, ""] : [200, JSON.generate("data" => [{ "id" => "app1" }])] }
+    client = AppStoreConnect::Client.new(key_id: "k", issuer_id: "i", key_pem: "p", transport: transport, token_source: -> { "t" })
+    assert_nil client.build_id("app1", "1.8.0", 1_080_001)
+  end
+
+  # A second session's replacement written after ours is not closed under ours (CodeRabbit round 7, #1572). The write
+  # has no precondition, so the marker is re-read after it, and the issue closes only with the recorded replacement.
+  def test_a_replacement_another_session_recorded_after_ours_closes_nothing
+    stale_ios_track
+    original = ReleaseStages.method(:save)
+    ReleaseStages.define_singleton_method(:save) do |github, issue, state|
+      original.call(github, issue, state)
+      marker = ReleaseStages.parse(issue["body"])
+      marker["retired_in"] = "1.9.1"
+      github.update_issue(issue["number"], ReleaseStages.render(marker))
+    end
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/records "1\.9\.1" as its replacement, not 1\.8\.1/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  ensure
+    ReleaseStages.define_singleton_method(:save, original) if original
+  end
+
+  def promotion_for_test
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: true, out: @out, ios: @ios)
+  end
+
+  # The RC workflow's question before a TestFlight upload: true only for a version whose iOS track retire ended.
+  def test_ios_retired_is_true_only_once_retire_has_ended_the_ios_track
+    stale_ios_track
+    refute promotion_for_test.ios_retired_answer("1.8.0")
+    retire("1.8.0", "1.8.1")
+    assert promotion_for_test.ios_retired_answer("1.8.0")
+  end
+
+  def test_ios_retired_is_false_for_a_version_with_no_release_issue
+    refute promotion_for_test.ios_retired_answer("9.9.9")
+  end
+
+  # An unreadable marker answers false, so the upload goes on as it did before the check (fail open, not a stall).
+  def test_an_unreadable_marker_answers_false_so_the_upload_is_not_stalled
+    @github.define_singleton_method(:release_issues) { raise "gh exited 1" }
+    refute promotion_for_test.ios_retired_answer("1.8.0")
+  end
+
+  # Review on #1572, round 8. A version cut before the iOS track has no track, so the RC workflow's upload leaves no
+  # marker: the TestFlight build is the only record. Retirement checks TestFlight for such a version too.
+  def pre_ios_beta(version = "1.8.0")
+    @github.issues.clear
+    add_version(version, "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "internal", "ios" => nil)
+  end
+
+  def test_retire_refuses_a_pre_ios_version_whose_build_testflight_lists
+    pre_ios_beta
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = { 1_080_001 => true }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/is on TestFlight/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  def test_retire_refuses_a_pre_ios_version_with_an_rc_and_no_build_unless_the_operator_says_ios_never_built
+    pre_ios_beta
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    assert_match(/--ios-never-built/, assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }.message)
+    refute issue_for("1.8.0")["closed"]
+
+    retire("1.8.0", "1.8.1", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  # The retirement of a pre-iOS version ends on the top-level marker only: no iOS track is created for it.
+  def test_retire_of_a_pre_ios_version_creates_no_ios_track
+    pre_ios_beta
+    retire("1.8.0", "1.8.1")
+    assert_nil ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
+  end
+
+  # The RC workflow's question for a pre-iOS version: its top-level retirement answers true, so the upload is skipped.
+  def test_ios_retired_is_true_for_a_pre_ios_version_retire_ended
+    pre_ios_beta
+    refute promotion_for_test.ios_retired_answer("1.8.0")
+    retire("1.8.0", "1.8.1")
+    assert promotion_for_test.ios_retired_answer("1.8.0")
+  end
+
+  # The production job's question at the promote boundary: a retired version is refused, an active one is not.
+  def test_retired_is_true_once_retire_has_ended_the_version
+    pre_ios_beta
+    refute promotion_for_test.retired?("1.8.0")
+    retire("1.8.0", "1.8.1")
+    assert promotion_for_test.retired?("1.8.0")
+  end
+
+  def test_retired_is_false_for_a_version_with_no_release_issue
+    refute promotion_for_test.retired?("9.9.9")
+  end
+
+  # Fails closed: a marker that cannot be read is not answered false, because a retired version must not be promoted.
+  def test_retired_raises_for_an_unreadable_marker_so_nothing_is_promoted
+    @github.issues.clear
+    @github.issues << { "number" => 9, "title" => ReleaseStages.title("1.8.0"), "body" => "<!-- muviss-release: {broken -->" }
+    assert_raises(RuntimeError) { promotion_for_test.retired?("1.8.0") }
+  end
+
+  # An unreadable App Store Connect answer refuses: the track is never called empty on a guess.
+  def test_retire_refuses_when_testflight_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.error = RuntimeError.new("App Store Connect is unreachable")
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # Root 2: an RC upload that records its marker while the retire is deciding. The check saw no upload (the read came
+  # before the record), so the fresh re-read before the save is what refuses; DONE is not written over the upload.
+  def test_a_testflight_record_landing_between_the_check_and_the_save_refuses_the_retirement
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    add_rc("1.8.0", rc: 1, code: 1_080_001)
+    @ios.listed = {}
+    @ios.on_check = lambda do
+      issue = issue_for("1.8.0")
+      state = ReleaseStages.parse(issue["body"])
+      state["ios"] = state["ios"].merge("testflight_rc" => "v1.8.0-rc1")
+      issue["body"] = ReleaseStages.render(state)
+    end
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", ios_never_built: true) }
+    assert_match(/took an upload while it was being retired/, error.message)
+    refute issue_for("1.8.0")["closed"]
+    ios = ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
+    assert_equal "v1.8.0-rc1", ios["testflight_rc"]
+    refute_equal ReleaseStages::DONE, ios["stage"]
+  end
+
+  def test_retire_refuses_a_version_whose_code_is_on_production_even_though_its_marker_says_beta
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_080_002 }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/on production or behind it/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_refuses_a_version_that_a_later_release_has_already_passed_on_production
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_090_001 }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_fails_closed_when_production_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_error = RuntimeError.new("the production track's newest versionCode could not be read")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/could not be read/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # An empty production track (no release has reached production yet) is a confirmed 0, not an unreadable answer.
+  def test_retire_proceeds_when_production_has_no_release_yet
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_newest_reads_an_empty_track_as_zero_and_refuses_unreadable_output
+    assert_equal 0, ReleasePromotionAdapters::Play.parse_newest("production", "0\n")
+    assert_equal 1_090_001, ReleasePromotionAdapters::Play.parse_newest("production", "1090001")
+    ["", "  ", "12abc", "n/a"].each do |text|
+      assert_raises(RuntimeError, text.inspect) { ReleasePromotionAdapters::Play.parse_newest("production", text) }
+    end
+  end
+
+  # A retirement saved while production was behind the version, whose close then failed. Production later moves past
+  # the version (1.9.0 reached production); the rerun must still finish the close, not refuse on production.
+  def test_a_recorded_retirement_finishes_closing_after_production_moves_past_it
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    @play.newest_codes = { "production" => 1_070_103 }
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    refute issue_for("1.8.0")["closed"]
+    @play.newest_codes = { "production" => 1_090_001 }
+    retire("1.8.0", "1.9.0")
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  # The sequence from review of #1572 (round 10): the close fails after the save, the recorded replacement then retires
+  # into a newer release, and the rerun names either the recorded replacement or that release. Both must close the issue,
+  # and the marker must stay coherent: it keeps the replacement it recorded, which the newer release succeeds.
+  def retire_then_replacement_retires
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    add_version("1.10.0", "internal")
+    @play.newest_codes = { "production" => 1_070_103 }
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    refute issue_for("1.8.0")["closed"], "the first close failed"
+    retire("1.9.0", "1.10.0")
+    assert_equal "1.9.0", state_of("1.8.0")["retired_in"]
+  end
+
+  def test_a_failed_close_is_finished_when_retried_with_the_recorded_replacement_after_it_retires
+    retire_then_replacement_retires
+    retire("1.8.0", "1.9.0")
+    assert issue_for("1.8.0")["closed"], "the retry with the recorded replacement closes the issue"
+    assert_equal "1.9.0", state_of("1.8.0")["retired_in"], "the marker keeps the replacement it recorded"
+    assert_equal "done", state_of("1.8.0")["stage"]
+  end
+
+  def test_a_failed_close_is_finished_when_retried_with_the_live_release_the_replacement_retired_into
+    retire_then_replacement_retires
+    retire("1.8.0", "1.10.0")
+    assert issue_for("1.8.0")["closed"], "the retry with the live release closes the issue"
+    assert_equal "1.9.0", state_of("1.8.0")["retired_in"], "the marker stays coherent with the chain it recorded"
+    assert_equal "done", state_of("1.8.0")["stage"]
+  end
+
+  # A NEW retirement naming an already-retired replacement is still refused: only a recorded retirement is finished.
+  def test_a_new_retirement_naming_a_retired_replacement_is_still_refused
+    retire_then_replacement_retires
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.1", "1.9.0") }
+    assert_match(/was retired in favour of 1\.10\.0/, error.message)
+    refute issue_for("1.8.1")["closed"]
+  end
+
+  def test_a_version_below_production_retires_once_production_is_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_070_103 }
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  # Without the App Store Connect key the TestFlight check cannot run, so it refuses by name (never an empty answer).
+  def test_the_app_store_check_refuses_without_its_key
+    error = assert_raises(RuntimeError) { ReleasePromotionAdapters::AppStore.new({}).build_listed?("1.8.0", 1_080_001) }
+    assert_match(/App Store Connect key is not set/, error.message)
+  end
+
+  def test_the_version_code_floor_follows_the_documented_formula
+    assert_equal 1_070_100, ReleasePromotion.version_code_floor("1.7.1")
+    assert_equal 1_080_000, ReleasePromotion.version_code_floor("1.8.0")
+    assert_equal 1_080_002, ReleasePromotion.version_code_floor("1.8.0") + 2, "1.8.0-rc2 is versionCode 1080002"
+  end
+
+  # A dormant iOS track (internal, nothing uploaded) is ended by the retirement, so no later iOS run selects it.
+  def test_retire_ends_a_dormant_ios_track_so_no_later_ios_run_selects_it
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal" })
+    add_version("1.8.1", "internal")
+    retire("1.8.0", "1.8.1")
+    ios = ReleaseStages.ios_of(ReleaseStages.parse(issue_for("1.8.0")["body"]))
+    assert_equal ReleaseStages::DONE, ios["stage"]
+    assert_equal "1.8.1", ios["retired_in"]
+  end
+
+  # An iOS track whose RC is already uploaded is in flight, so retirement still refuses (the existing iOS safety check).
+  def test_retire_still_refuses_an_ios_track_in_flight
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => { "stage" => "internal", "rc_tag" => "v1.8.0-rc1" })
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/iOS track is still in flight/, error.message)
+  end
+
+  # Review on #1572 (round 9): a replacement the train already retired ships nothing. A retirement naming it would point
+  # the changes at a version the guarded promotion refuses, so the retirement names the live release, or refuses.
+  def test_retire_refuses_a_replacement_that_was_itself_retired_and_names_the_live_successor
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "done", "retired_in" => "1.8.2", "ios" => nil)
+    add_version("1.8.2", "internal", "ios" => nil)
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/retire names 1\.8\.2, the live release/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  # The happy path through the same chain: naming the live release retires the version, and the marker records it.
+  def test_retire_names_the_live_release_at_the_end_of_a_retirement_chain
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "done", "retired_in" => "1.8.2", "ios" => nil)
+    add_version("1.8.2", "internal", "ios" => nil)
+    retire("1.8.0", "1.8.2")
+    assert issue_for("1.8.0")["closed"]
+    assert_equal "1.8.2", ReleaseStages.parse(issue_for("1.8.0")["body"])["retired_in"]
+  end
+
+  # Review on #1616: a close that failed after 1.8.0 recorded 1.9.0, and 1.9.0 was later retired into 1.10.0. A rerun naming
+  # 1.10.0 is valid, and apply keeps the replacement the marker records (1.9.0). The dry run reports that value, not `by`.
+  def recovery_fixture
+    @github.issues.clear
+    add_version("1.8.0", "done", "retired_in" => "1.9.0", "ios" => nil)
+    add_version("1.9.0", "done", "retired_in" => "1.10.0", "ios" => nil)
+    add_version("1.10.0", "internal", "ios" => nil)
+  end
+
+  def test_a_dry_run_of_a_recovery_reports_the_replacement_apply_keeps_not_the_one_named
+    recovery_fixture
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: false, out: @out, ios: @ios).retire("1.8.0", "1.10.0")
+    assert_includes @out.string, "would be retired in favour of 1.9.0"
+    refute_includes @out.string, "would record 1.10.0", "the marker would keep 1.9.0, so the report does not say 1.10.0"
+    refute issue_for("1.8.0")["closed"], "a dry run closes nothing"
+  end
+
+  def test_apply_of_that_recovery_closes_with_the_replacement_it_keeps
+    recovery_fixture
+    retire("1.8.0", "1.10.0")
+    assert issue_for("1.8.0")["closed"]
+    body = issue_for("1.8.0")["body"]
+    assert_equal "1.9.0", ReleaseStages.parse(body)["retired_in"], "the marker keeps 1.9.0"
+    closes = @github.calls.select { |kind, _n, _body| kind == :close_issue }.map(&:last)
+    assert(closes.any? { |text| text.include?("its changes ship in 1.9.0") }, "the close names 1.9.0, not 1.10.0")
+  end
+
+  # The close is followed by a read of the marker (review on #1616): a writer that read before the close and wrote a whole
+  # body after it leaves a marker that no longer records the retirement, and the job must fail rather than report success.
+  def test_a_marker_overwritten_after_the_close_fails_the_retirement_visibly
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.9.0", "internal", "ios" => nil)
+    @github.singleton_class.prepend(Module.new do
+      def close_issue(number, body)
+        super
+        issue = issues.find { |i| i["number"] == number }
+        state = ReleaseStages.parse(issue["body"])
+        state["retired_in"] = "1.10.0"
+        issue["body"] = ReleaseStages.render(state)
+      end
+    end)
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_match(/was closed, but its marker now records "1\.10\.0", not 1\.9\.0/, error.message)
+  end
+
+  # A replacement whose marker cannot be read is not guessed at: nothing is retired.
+  def test_retire_refuses_when_the_replacements_marker_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    @github.issues << { "number" => 9, "title" => ReleaseStages.title("1.8.1"), "body" => "<!-- muviss-release: {broken -->" }
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_retire_refuses_a_target_that_is_not_newer_or_has_no_issue
+    @github.issues.clear
+    add_version("1.8.0", "beta")
+    add_version("1.7.9", "internal")
+    assert_raises(ArgumentError) { retire("1.8.0", "1.7.9") }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_match(/no release issue for 1.9.0/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_a_rerun_after_the_save_says_nothing_new_and_closes_nothing_twice
+    @github.issues.clear
+    add_version("1.8.0", "beta")
+    add_version("1.9.0", "internal")
+    retire("1.8.0", "1.9.0")
+    retire("1.8.0", "1.9.0")
+    assert_equal 1, @github.calls.count { |kind, _n, _body| kind == :close_issue }
+    assert_includes @out.string, "already retired in 1.9.0"
+  end
+
+  # ---- a hotfix that took over a staged release (CodeRabbit, #1518) --------
+
+  def supersede(version, by, today: Date.new(2026, 10, 12))
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: today, apply: true, out: @out).record_superseded(version, by)
+  end
+
+  def test_a_hotfix_that_replaces_1_8_0_closes_its_issue_as_superseded
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    supersede("1.8.0", "1.8.1")
+    issue = issue_for("1.8.0")
+    assert issue["closed"], "the replaced release is no longer rolled out, so its issue closes"
+    assert_equal "done", ReleaseStages.stage_of(issue["body"])
+    assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseded_by"]
+    assert(@github.calls.any? { |kind, _n, body| kind == :close_issue && body.include?("superseded in production by 1.8.1") })
+  end
+
+  # An rc over its own release (1.8.0-rc1 under 1.8.0-rc2) names the release as its own replacement: it marks nothing,
+  # records nothing, and a mark left by an earlier build is dropped without closing the issue.
+  def test_a_mark_naming_the_release_itself_is_not_written
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.0", 1_080_002)
+    assert_nil ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_finalize_drops_an_earlier_self_mark_and_closes_nothing
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    issue = issue_for("1.8.0")
+    state = ReleaseStages.parse(issue["body"]).merge("superseding" => { "by" => "1.8.0", "code" => 1_080_002 })
+    ReleaseStages.save(@github, issue, state)
+    finalize([1_080_002])
+    assert_nil ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
+    refute issue_for("1.8.0")["closed"]
+    assert_equal 0, closes
+  end
+
+  def test_record_superseded_refuses_a_release_superseded_by_itself
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).record_superseded("1.8.0", "1.8.0")
+    refute issue_for("1.8.0")["closed"]
+    assert_equal 0, closes
+  end
+
+  def test_a_hotfix_over_1_8_0_is_still_marked_and_finalized
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    assert_equal "1.8.1", ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]["by"]
+    finalize([HOTFIX_CODE])
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_superseding_keeps_the_issue_open_while_ios_is_still_ramping
+    @github.issues.clear
+    ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08", "ios" => ios)
+    supersede("1.8.0", "1.8.1")
+    refute issue_for("1.8.0")["closed"], "iOS keeps its own track, as complete does"
+    assert_equal "done", ReleaseStages.stage_of(issue_for("1.8.0")["body"])
+  end
+
+  def test_superseding_a_release_already_done_records_nothing
+    @github.issues.clear
+    add_version("1.8.0", "done", "completed_on" => "2026-10-20")
+    issue_for("1.8.0")["state"] = "closed"
+    supersede("1.8.0", "1.8.1")
+    assert_includes @out.string, "already done"
+    assert_empty @github.calls.select { |c| c.first == :close_issue }
+  end
+
+  def test_superseding_a_version_with_no_issue_records_nothing
+    supersede("9.9.9", "9.9.10")
+    assert_includes @out.string, "no release issue for 9.9.9"
+  end
+
+  # ---- the supersede path from every partial state (CodeRabbit round 2, #1518) -------------
+  # A hotfix's lane runs mark-superseding, the upload, then finalize-superseded. A kill can land
+  # between any two of those, or inside either command, and a rerun is a fresh process with only
+  # the GitHub state to go on. Each test starts from one such state and checks the end state.
+
+  HOTFIX_CODE = 1_080_100 # 1.8.1's candidate
+
+  def mark(version, by, code = HOTFIX_CODE)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).mark_superseding(version, by, code)
+  end
+
+  # Finalize with the codes Play lists on production (the lane passes exactly these).
+  def finalize(codes)
+    codes = Array(codes)
+    codes = [HOTFIX_CODE] if codes == ["1.8.1"]
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).finalize_superseded(codes)
+  end
+
+  def closes
+    @github.calls.count { |c| c.first == :close_issue }
+  end
+
+  def test_killed_after_the_mark_before_any_upload_changes_nothing_visible
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    issue = issue_for("1.8.0")
+    refute issue["closed"], "a mark alone closes nothing"
+    assert_equal "production", ReleaseStages.stage_of(issue["body"])
+    assert_equal({ "by" => "1.8.1", "code" => HOTFIX_CODE }, ReleaseStages.parse(issue["body"])["superseding"])
+    assert_equal 0, closes
+  end
+
+  def test_a_noop_rerun_after_an_upload_that_was_killed_before_finalize_still_closes
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    # The upload landed; the process died before finalize. The rerun is a noop: finalize only.
+    finalize(HOTFIX_CODE)
+    issue = issue_for("1.8.0")
+    assert issue["closed"]
+    assert_equal "1.8.1", ReleaseStages.parse(issue["body"])["superseded_by"]
+    assert_equal 1, closes
+  end
+
+  def test_a_close_that_fails_after_the_save_is_finished_by_the_rerun
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    @github.fail_once(:close_issue)
+    assert_raises(RuntimeError) { finalize(HOTFIX_CODE) }
+    issue = issue_for("1.8.0")
+    assert_equal "done", ReleaseStages.stage_of(issue["body"]), "the save landed before the close failed"
+    refute issue["closed"]
+    finalize(HOTFIX_CODE)
+    assert issue_for("1.8.0")["closed"], "the rerun closes the issue the earlier run saved as done"
+  end
+
+  def test_a_rerun_after_everything_finished_closes_nothing_more
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    finalize(HOTFIX_CODE)
+    before = closes
+    finalize(HOTFIX_CODE)
+    finalize(HOTFIX_CODE)
+    assert_equal before, closes
+  end
+
+  def test_a_failed_save_leaves_the_mark_and_the_rerun_finishes_it
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    @github.fail_once(:update_issue)
+    assert_raises(RuntimeError) { finalize(HOTFIX_CODE) }
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "1.8.1", ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]["by"]
+    finalize(HOTFIX_CODE)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  def test_an_ios_held_supersede_stays_open_and_is_not_commented_twice
+    @github.issues.clear
+    ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08", "ios" => ios)
+    mark("1.8.0", "1.8.1")
+    finalize(HOTFIX_CODE)
+    finalize(HOTFIX_CODE)
+    refute issue_for("1.8.0")["closed"], "iOS keeps its own track"
+    assert_equal 1, @github.calls.count { |c| c.first == :comment && c[2].include?("still on its own track") }
+    assert_equal 0, closes
+  end
+
+  def test_a_mark_is_not_finalized_while_production_does_not_list_its_code
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+    finalize([1_090_000]) # production lists some other code: the 1.8.1 change never reached it
+    refute issue_for("1.8.0")["closed"]
+    assert_equal "production", ReleaseStages.stage_of(issue_for("1.8.0")["body"])
+  end
+
+  # CodeRabbit round 3 (#1518): a later hotfix must finish an earlier one's confirmed mark, not just its own.
+  def test_a_later_change_finishes_an_earlier_confirmed_mark_too
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.7.5", "production", "production_started_on" => "2026-10-01")
+    mark("1.8.0", "1.7.1", 1_070_102)
+    mark("1.7.5", "1.8.1", HOTFIX_CODE) # later change displaced the other one
+    finalize([1_070_102, HOTFIX_CODE]) # production lists both
+    assert issue_for("1.8.0")["closed"], "the confirmed mark of the earlier change is finished"
+    assert issue_for("1.7.5")["closed"]
+  end
+
+  def test_a_mark_whose_change_never_reached_production_stays_pending
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.7.1", 1_070_102) # its upload failed; production never listed 1_070_102
+    finalize([HOTFIX_CODE])
+    refute issue_for("1.8.0")["closed"]
+    assert_equal({ "by" => "1.7.1", "code" => 1_070_102 }, ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"])
+  end
+
+  # CodeRabbit round 3 (#1518): an unreadable marker must stop the change, not report a mark that was never saved.
+  def test_a_mark_on_an_unreadable_marker_fails_and_saves_nothing
+    @github.issues.clear
+    @github.issues << { "number" => 300, "title" => ReleaseStages.title("1.8.0"), "body" => "a hand edit, no marker" }
+    assert_raises(RuntimeError) { mark("1.8.0", "1.8.1") }
+    assert_empty @github.calls.select { |c| c.first == :update_issue }
+  end
+
+  def test_an_open_done_issue_from_an_earlier_save_is_closed_by_record_superseded_too
+    @github.issues.clear
+    add_version("1.8.0", "done", "superseded_by" => "1.8.1")
+    issue_for("1.8.0")["state"] = "open"
+    supersede("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"], "DONE with the issue open is an interrupted close, not a finished one"
+  end
+
+  # A missing issue and an issue whose marker cannot be read are different: only the first may default to internal
+  # (CodeRabbit round 1, #1530). The second names the issue and chooses nothing.
+  def test_a_missing_issue_defaults_the_track_to_internal
+    @github.issues.clear
+    assert_equal "internal", track_for("1.1.0", "release")
+  end
+
+  def test_an_issue_whose_marker_cannot_be_read_chooses_no_track
+    ["", "not json", "{broken"].each do |body|
+      @github.issues.clear
+      @github.issues << { "number" => 200, "title" => ReleaseStages.title("1.1.0"), "body" => body }
+      err = assert_raises(RuntimeError, "body #{body.inspect}") { track_for("1.1.0", "release") }
+      assert_includes err.message, "#200", "the error names the issue"
+      assert_includes err.message, "unreadable marker"
+    end
+  end
+
+  def test_record_track_names_a_missing_issue_and_refuses_an_unreadable_marker
+    @github.issues.clear
+    record("v1.1.0-rc3", "beta")
+    assert_includes @out.string, "no release issue for 1.1.0; nothing to record"
+
+    @github.issues.clear
+    @github.issues << { "number" => 201, "title" => ReleaseStages.title("1.1.0"), "body" => "not json" }
+    err = assert_raises(RuntimeError) { record("v1.1.0-rc3", "beta") }
+    assert_includes err.message, "#201"
+    assert_includes err.message, "rerun this job", "the failed record is retried, not finished green"
+    assert_equal "not json", @github.issues.first["body"], "the unreadable marker is left as it was"
+  end
+
+  # ---- record-track from every partial state (#1519 audit, round 3) ------------------------
+  # The record job runs only after the upload (uploaded=true), and a failed record is finished
+  # by rerunning the job. The marker it writes is what the Sunday beta step reads.
+
+  def record(tag, track)
+    promotion_for_tracks.record_track(tag, track)
+  end
+
+  def test_a_record_that_fails_after_the_upload_is_finished_by_a_rerun
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    @github.fail_once(:update_issue)
+    assert_raises(RuntimeError) { record("v1.1.0-rc3", "beta") }
+    assert_nil state_of("1.1.0")["rc_track"], "the write that failed changed nothing"
+    record("v1.1.0-rc3", "beta")
+    assert_equal({ "tag" => "v1.1.0-rc3", "track" => "beta" }, state_of("1.1.0")["rc_track"])
+  end
+
+  def test_a_replayed_older_record_does_not_take_the_track_back_from_a_newer_candidate
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    record("v1.1.0-rc3", "internal")
+    record("v1.1.0-rc2", "beta") # an older run's record job, rerun after rc3 landed
+    assert_equal({ "tag" => "v1.1.0-rc3", "track" => "internal" }, state_of("1.1.0")["rc_track"])
+    assert_includes @out.string, "older than the recorded v1.1.0-rc3"
+  end
+
+  def test_recording_the_same_candidate_again_writes_nothing
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    record("v1.1.0-rc3", "beta")
+    writes = @github.calls.count { |c| c.first == :update_issue }
+    record("v1.1.0-rc3", "beta")
+    assert_equal writes, @github.calls.count { |c| c.first == :update_issue }
+    assert_includes @out.string, "already recorded"
+  end
+
+  def test_a_newer_candidate_is_recorded_over_an_older_one
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    record("v1.1.0-rc2", "beta")
+    record("v1.1.0-rc3", "internal")
+    assert_equal({ "tag" => "v1.1.0-rc3", "track" => "internal" }, state_of("1.1.0")["rc_track"])
+  end
+
+  def test_a_beta_step_rerun_after_its_persist_failed_does_not_promote_again
+    @github.issues.clear
+    add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc3", "track" => "beta" })
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @github.fail_once(:update_issue)
+    assert_raises(RuntimeError) { run_on(SUNDAY_BETA) } # the persist fails after Play was asked
+    assert_equal "internal", state_of("1.1.0")["stage"], "nothing was saved"
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :done, outcome.status
+    assert_equal "beta", state_of("1.1.0")["stage"]
+    refute(@play.calls.any? { |c| c.is_a?(Integer) }, "the recorded beta candidate is not promoted again")
+  end
+end
+
+# The workflows read release_promote.rb's stdout into variables and GITHUB_OUTPUT (review on #1572). Pinned against the
+# workflows themselves: a command a workflow captures must be on the list, and nothing else may be.
+class CapturedAnswersTest < Minitest::Test
+  WORKFLOWS = Dir[File.expand_path("../../.github/workflows/*.yml", __dir__)].freeze
+
+  def test_the_commands_the_workflows_capture_are_exactly_the_captured_answers
+    captured = WORKFLOWS.flat_map { |path| File.read(path).scan(/\$\(ruby fastlane\/release_promote\.rb (\S+)/).flatten }
+    refute_empty captured
+    assert_equal captured.uniq.sort, ReleasePromotion::CAPTURED_ANSWERS.sort
+  end
+end
+
+# The workflow's own answer, run as a process with a gh on the PATH (the real CLI, stdout as the workflow reads it).
+class RetirementAnswerProcessTest < Minitest::Test
+  SCRIPT = File.expand_path("../release_promote.rb", __dir__)
+  BROKEN_MARKER = { "number" => 5, "title" => "Release 1.8.0", "body" => "<!-- muviss-release: {\"version\":\"1.8.0\",} -->", "state" => "open" }.freeze
+
+  # A gh that lists one release issue whose marker is malformed: the warning the CLI prints for it must not reach stdout.
+  def run_cli(*args)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "listing.json"), "#{JSON.generate(BROKEN_MARKER)}\n")
+      File.write(File.join(dir, "gh"), "#!/bin/sh\ncat \"#{dir}/listing.json\"\n")
+      File.chmod(0o755, File.join(dir, "gh"))
+      env = { "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "GH_REPO" => "muviss/app", "GH_TOKEN" => "test-token" }
+      Open3.capture3(env, RbConfig.ruby, SCRIPT, *args)
+    end
+  end
+
+  # The workflow assigns the answer to GITHUB_OUTPUT, so stdout is exactly the answer and nothing else.
+  def test_ios_retired_stdout_is_exactly_the_boolean_and_the_warning_goes_to_stderr
+    out, err, status = run_cli("ios-retired", "1.8.0")
+    assert status.success?, err
+    assert_equal "false\n", out
+    assert_includes err, "not valid JSON"
+  end
+
+  # Unreadable is a failed step for the production job: its stdout is empty and its exit status is nonzero.
+  def test_retired_fails_closed_with_empty_stdout_when_the_marker_cannot_be_read
+    out, err, status = run_cli("retired", "1.8.0")
+    refute status.success?
+    assert_equal "", out
+    assert_includes err, "cannot be read"
+  end
+end
+
+# The production job checks retirement before either promote path, and fails closed (review on #1572, body).
+class ProductionRetirementPinTest < Minitest::Test
+  def steps
+    YAML.load_file(File.expand_path("../../.github/workflows/release.yml", __dir__)).fetch("jobs").fetch("promote").fetch("steps")
+  end
+
+  def test_the_retirement_check_runs_before_either_promote_step
+    names = steps.map { |step| step["name"].to_s }
+    check = names.index("Refuse to promote a retired version")
+    assert check, "the production job must check retirement"
+    assert check < names.index("Promote the beta RC to production (20%)")
+    assert check < names.index("Promote the hotfix candidate straight to production")
+    run = steps[check]["run"]
+    assert_includes run, "release_promote.rb retired"
+    assert_includes run, "set -euo pipefail"
   end
 end
