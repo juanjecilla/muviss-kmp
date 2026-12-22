@@ -14,8 +14,8 @@ kotlin {
             implementation(projects.feature.collection.api)
         }
         commonTest.dependencies {
-            // `FakeClock` (the shared `AppClock` fake).
-            implementation(projects.core.testing)
+            // `FakeClock`. Not `:core:testing`, which brings Compose with it (#1318).
+            implementation(projects.core.fakes)
             implementation(libs.kotlinx.coroutinesTest)
             implementation(libs.turbine)
         }

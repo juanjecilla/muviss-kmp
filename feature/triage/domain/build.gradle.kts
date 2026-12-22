@@ -14,8 +14,8 @@ kotlin {
             implementation(projects.feature.progress.api)
         }
         commonTest.dependencies {
-            // `FakeClock` (the shared `AppClock` fake).
-            implementation(projects.core.testing)
+            // `FakeClock`. Not `:core:testing`, which brings Compose with it (#1318).
+            implementation(projects.core.fakes)
             // Test-only: verdicts are asserted through the *derived* status
             // (ADR 0005), never through anything triage stores itself.
             implementation(projects.core.model)

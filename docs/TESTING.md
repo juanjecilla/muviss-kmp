@@ -104,6 +104,11 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 and test insets. Add a fake there once a second module needs it, rather than
 copying it (EPIC 38, #71, is moving the existing copies in).
 
+`FakeClock` and `FakeFeatureFlags` live in `:core:fakes`, which has no Compose, and
+`:core:testing` exposes them. A `:domain` module depends on `:core:fakes` directly:
+`:core:testing` puts Skiko on its test classpath, and its Wasm browser tests then
+cannot start (#1318).
+
 ## Device-only checks
 
 Some things only a device shows: Glance widgets (they render through the

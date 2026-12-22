@@ -85,23 +85,6 @@ kotlin {
     }
 }
 
-// #1295: a non-Compose module's JS browser test bundle reaches Skiko through the
-// test classpath, but Skiko's `skiko.mjs` is only copied into a test package
-// when the module has Compose resources, so webpack cannot resolve it. Add a
-// stand-in to the JS test resources, and only where the compose plugin is
-// absent: a UI module would otherwise get two `skiko.mjs` files in one folder.
-// Wasm is not covered: the stand-in leaves its bundle waiting for Skiko's
-// loader (the browser disconnects), so wasm keeps the resolve error until the
-// Compose dependency is out of those test classpaths.
-afterEvaluate {
-    if (!pluginManager.hasPlugin("org.jetbrains.compose")) {
-        val stubDir = rootProject.file("config/js-test-stubs")
-        kotlin.sourceSets.matching { it.name == "jsTest" }.configureEach {
-            resources.srcDir(stubDir)
-        }
-    }
-}
-
 // Warnings are errors in shipped code (#485). Main compilations only: the test
 // compilations still call Compose's deprecated `runComposeUiTest`, whose v2 move
 // changes test-dispatcher semantics and is its own piece of work (#492). A
