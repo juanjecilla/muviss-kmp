@@ -299,6 +299,32 @@ class LocalDataEraserTest {
     }
 
     @Test
+    fun `the widgets are refreshed even when the last export cannot be cleared, and the failure is still thrown`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        var refreshed = 0
+        val exports = object : ExportedFiles {
+            override suspend fun clear() = error("the file is locked")
+        }
+        val eraser = SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            OwnTmdbKey(InMemorySecretStore(), HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
+            InMemorySecretStore(),
+            widgetRefresher = WidgetRefresher { refreshed++ },
+            syncBackend = NoOpSyncBackend(),
+            erasures = DataEraseFence(),
+            exportedFiles = exports,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> { eraser.deleteAllData() }
+
+        assertEquals("the file is locked", failure.message)
+        assertEquals(1, refreshed)
+        assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull(), "the rows went as well")
+    }
+
+    @Test
     fun `a later failure is attached to the first, and every step still runs`() = runTest {
         val database = inMemoryDatabase()
         signedIn(database)

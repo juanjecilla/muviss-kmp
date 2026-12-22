@@ -73,19 +73,24 @@ class SqlDelightLocalDataEraser(
         // it goes first, inside the fence: an export requested after the erase count moves cannot lose its
         // file to this cleanup, and a process death after the rows commit cannot strand a copy behind an
         // empty library (the copy is gone before the rows are).
+        var failure: Throwable? = null
+        var rowsErased = false
         erasures.erase {
-            var failure: Throwable? = null
             failure = attempt(failure) { exportedFiles.clear() }
-            failure = attempt(failure) { eraseRows() }
+            failure = attempt(failure) {
+                eraseRows()
+                rowsErased = true
+            }
             failure = attempt(failure) { ownTmdbKey.clear() }
             failure = attempt(failure) { secrets.clearAll() }
-            failure?.let { throw it }
         }
-        widgetRefresher.refresh()
-        // The settings row is gone, so Device Backup is back to its default, off (ADR 0034). The OS
-        // exclusion follows it: an iOS directory left un-excluded would back a deleted library up. Last,
-        // because it can throw; the data is already gone by then, and the next open applies it again.
-        DeviceBackupExclusion.apply(enabled = false)
+        // After the fence, and run even when a step above failed, so a failed file cleanup cannot skip them.
+        failure = attempt(failure) { widgetRefresher.refresh() }
+        // The OS exclusion follows the settings row, which only went with the rows. A failed row erase keeps
+        // the stored setting, so the exclusion is left as it was. An iOS directory left un-excluded would back
+        // a deleted library up, so this step runs before the failure is thrown.
+        if (rowsErased) failure = attempt(failure) { DeviceBackupExclusion.apply(enabled = false) }
+        failure?.let { throw it }
     }
 
     // Runs one step of the erase even when an earlier one failed. Keeps the first failure; a later one is
