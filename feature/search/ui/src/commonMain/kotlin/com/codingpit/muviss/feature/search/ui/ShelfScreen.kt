@@ -35,8 +35,8 @@ import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.action_back
-import com.codingpit.muviss.feature.search.ui.generated.resources.genre_empty_body
-import com.codingpit.muviss.feature.search.ui.generated.resources.genre_empty_title
+import com.codingpit.muviss.feature.search.ui.generated.resources.shelf_empty_body
+import com.codingpit.muviss.feature.search.ui.generated.resources.shelf_empty_title
 import com.codingpit.muviss.models.MediaId
 import org.jetbrains.compose.resources.stringResource
 
@@ -59,7 +59,7 @@ fun ShelfScreen(viewModel: ShelfViewModel, onBack: () -> Unit, onOpenDetail: (Me
             state.items.isNotEmpty() -> ShelfGrid(state, viewModel::loadMore, viewModel::retry, onOpenDetail)
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { ErrorState(error, viewModel::retry) }
-            else -> EmptyState(MuvissIcons.SearchOff, stringResource(Res.string.genre_empty_title), stringResource(Res.string.genre_empty_body))
+            else -> EmptyState(MuvissIcons.SearchOff, stringResource(Res.string.shelf_empty_title), stringResource(Res.string.shelf_empty_body))
         }
     }
 }
