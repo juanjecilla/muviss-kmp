@@ -10,6 +10,14 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Warnings are errors, as in muviss.kmp.library (#485, #1738).
+// `-PallowWarnings` switches it off for a local experiment, never for CI.
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors = !providers.gradleProperty("allowWarnings").isPresent
+    }
+}
+
 android {
     namespace = "com.codingpit.muviss.baselineprofile"
     compileSdk =
