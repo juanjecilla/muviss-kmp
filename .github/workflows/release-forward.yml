@@ -99,6 +99,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           SLUG: ${{ steps.app.outputs.app-slug }}
+          # The judge recomputes a merge with commit-tree, which needs an identity this checkout does not have. The
+          # commit is never pushed and only its parents and tree are compared, so a fixed placeholder is enough
+          # (review on #1577).
+          GIT_AUTHOR_NAME: release-forward-judge
+          GIT_AUTHOR_EMAIL: release-forward-judge@invalid
+          GIT_COMMITTER_NAME: release-forward-judge
+          GIT_COMMITTER_EMAIL: release-forward-judge@invalid
         run: |
           nightly=no
           if git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --quiet origin "$HEAD_SHA" 2>/dev/null; then

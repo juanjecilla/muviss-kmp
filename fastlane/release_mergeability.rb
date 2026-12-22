@@ -89,7 +89,8 @@ module ReleaseMergeability
       merged = @git.merge_commit(base, head, message: "Merge release/#{version} into main (nightly check, not pushed)")
       if merged[:commit].nil?
         sync = sync_result(version, head, base)
-        return [sync, base] if sync
+        # A sync is the merge the next version is judged onto, as the sync branch will hold it (review on #1577).
+        return [sync, sync.commit] if sync
 
         [Result.new(version, :blocked, merged[:conflicts], "conflicts in #{merged[:conflicts].join(', ')}"), base]
       else
@@ -106,13 +107,14 @@ module ReleaseMergeability
     # main by a merge the nightly builds and the approver recomputes. nil when a person must judge it.
     # Only a conflict with main itself is a sync. When release/X merges cleanly into main and only collides with an
     # earlier version in the chain, main is not the cause, and a sync would not clear it: that stays blocked.
-    # Once an earlier release is merged into the base, the sync must also merge onto that base. A collision with a
-    # predecessor is not main's doing, and a sync built on main alone would leave it in place (review on #1577).
-    # An ADR-only conflict with main still syncs: the sync merge merges onto the base cleanly.
+    # Once an earlier release is merged into the base, the sync must also merge onto that base, under the sync rules:
+    # a collision with a predecessor is not main's doing, and a sync built on main alone would leave it in place. The
+    # check is sync_merge, not merge_commit: an ADR-only conflict with an earlier sync resolves by the ADR union there,
+    # and merge_commit would refuse it (review on #1577).
     def sync_result(version, head, base)
       built = @git.sync_merge(head, @main, message: "Merge main into release/#{version} (sync, nightly)")
       return nil if built[:commit].nil? || built[:conflicts].empty?
-      return nil unless base == @main || @git.merge_commit(base, built[:commit], message: "sync onto the chain")[:commit]
+      return nil unless base == @main || @git.sync_merge(base, built[:commit], message: "sync onto the chain")[:commit]
 
       Result.new(version, :sync, built[:conflicts], nil, built[:commit])
     end
@@ -163,8 +165,12 @@ module ReleaseMergeability
     # one of its earlier heads, the second is main or an earlier main. A merge whose parent is a commit made on top
     # of either is a person's edit, and replacing it would drop that edit. verify_sync recomputes the merge from the
     # parents it is given, so it cannot tell a foreign parent from a real one (review on #1577).
+    # An exception from verification is "not its own" (review on #1577): the sync is blocked for a person, and the
+    # run continues with the later versions.
     def own_sync?(sha, release_head)
       ReleaseMergeability.own_sync?(@git, sha, release_head: release_head, main: @main)
+    rescue StandardError
+      false
     end
 
     def sync_body(result)

@@ -100,11 +100,15 @@ class ForwardTriggerTest < Minitest::Test
   end
 
   # Runs one workflow step's script with the given environment, in dir; returns the outputs it wrote.
+  # The step's literal env (its `${{ }}` values are the caller's) is applied too, so an identity the workflow gives a
+  # step is the one the test has.
   def run_step(name, env, dir)
     out = File.join(dir, "github-output")
     summary = File.join(dir, "github-summary")
     File.write(out, "")
-    env = { "PATH" => ENV["PATH"], "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => summary }.merge(env)
+    literal = (workflow.dig("jobs", "forward", "steps").find { |s| s["name"] == name }["env"] || {})
+                 .reject { |_k, v| v.to_s.include?("${{") }
+    env = { "PATH" => ENV["PATH"], "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => summary }.merge(literal).merge(env)
     stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", run_of(name), chdir: dir)
     assert status.success?, "#{name} failed: #{stderr}#{stdout}"
     File.read(out).scan(/^(\w+)=(\w+)$/).to_h
@@ -122,7 +126,13 @@ class ForwardTriggerTest < Minitest::Test
       return own["skip"] unless own["sync"] == "true"
 
       fixture
+      # No identity in the repository or the global config: the judge must bring its own (review on #1577).
+      git("config", "--unset", "user.name")
+      git("config", "--unset", "user.email")
       nightly = run_step(NIGHTLY_STEP, {
+        "HOME" => @tmp, "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1",
+        # Refuse git's identity guess from the account and host, as a fresh runner does.
+        "GIT_CONFIG_COUNT" => "1", "GIT_CONFIG_KEY_0" => "user.useConfigOnly", "GIT_CONFIG_VALUE_0" => "true",
         "HEAD_SHA" => head_sha, "BASE_SHA" => base_sha, "HEAD_REF" => head, "SLUG" => "release-app"
       }, @repo_dir)
       nightly["skip"]

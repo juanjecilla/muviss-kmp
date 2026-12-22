@@ -303,6 +303,44 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_equal merged, git_remote_sha("sync/main-into-release-1.3.0")
   end
 
+  # Round 4 of #1577: an earlier version's sync is the chain the next version is judged on, so a code collision with
+  # that version's head is blocked, while an ADR-only conflict still syncs on the chain.
+  def test_a_code_collision_with_an_earlier_sync_head_stays_blocked
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", "F.txt" => "x\nA\n", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", "F.txt" => "x\nB\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    result = verdicts(issues: issues)
+    assert_equal :sync, result["1.3.0"]
+    assert_equal :blocked, result["1.4.0"]
+  end
+
+  def test_an_adr_only_version_after_an_earlier_sync_still_syncs
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch one\n")
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch two\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.3.0" => :sync, "1.4.0" => :sync }, verdicts(issues: issues))
+  end
+
+  # Round 4 of #1577: a failed verification of an existing sync branch is "not its own": that release is blocked
+  # for a person, and the later versions are still judged.
+  def test_a_failed_verification_blocks_that_release_and_the_run_continues
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", "app.txt" => "later\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    verdicts(issues: issues)
+    # main moves again, so the rebuilt sync differs from the stored one and the stored one must be verified.
+    main_moves("other.txt" => "later\n")
+    c = checker(issues: issues)
+    c.instance_variable_get(:@git).define_singleton_method(:verify_sync) { |*_a, **_k| raise "git exited 128" }
+    results = c.run
+    assert_equal :blocked, results.find { |r| r.version == "1.3.0" }.verdict
+    assert_match(/not the nightly's own merge/, issues.open_blocker("1.3.0")["body"])
+    assert_equal :clean, results.find { |r| r.version == "1.4.0" }.verdict
+  end
+
   # Round 1 of #1577: an absent branch is pushed with a lease that requires it to stay absent.
   def test_a_sync_push_to_an_absent_branch_refuses_a_branch_another_writer_made
     git("push", "-q", "origin", "#{@base}:refs/heads/sync/main-into-release-1.3.0")
