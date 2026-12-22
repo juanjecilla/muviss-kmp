@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -365,8 +366,13 @@ private fun ThemeRow(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(stringResource(Res.string.theme), style = MaterialTheme.typography.bodyLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xs)) {
+        Text(stringResource(Res.string.theme), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(end = MuvissSpacing.s))
+        // The chips wrap onto a second line at a large font scale instead of squeezing "System" a letter a line.
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xs, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs),
+        ) {
             AppTheme.entries.forEach { theme ->
                 FilterChip(
                     selected = theme == selected,
@@ -481,18 +487,25 @@ internal fun PickerRow(
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button) { open = true }.padding(vertical = MuvissSpacing.m),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xs)) {
-            Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(
-                MuvissIcons.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
+        // Label and value wrap together: beside each other while they fit, the value drops under the label at a large
+        // font scale. A fixed side-by-side row squeezed "System" to one letter a line at 200% (#1134).
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(end = MuvissSpacing.s))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xs)) {
+                Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    MuvissIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
     if (open) {
@@ -540,16 +553,21 @@ private fun ActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        // The label keeps its own width and the value takes the rest, right-aligned (#810). Weighting the label
-        // gave the long hint ("Genres, formats, services, languages") the larger share, so "Your taste" wrapped.
-        Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f),
-        )
+        // Label and hint wrap together (#810 kept the label on one line; #1134 stopped the hint being squeezed at 200%).
+        // Side by side the hint still sits at the end; when they do not fit, it drops under the label.
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, modifier = Modifier.padding(end = MuvissSpacing.s))
+            Text(
+                value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.End,
+            )
+        }
         Icon(
             MuvissIcons.ChevronRight,
             contentDescription = null,
