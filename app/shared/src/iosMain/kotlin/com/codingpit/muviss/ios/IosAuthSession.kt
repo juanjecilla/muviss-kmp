@@ -27,16 +27,29 @@ object IosAuthSession {
         this.launcher = launcher
     }
 
+    /**
+     * Every URL the system opens the app with, from Swift's `onOpenURL`: the widget's links, and the sign-in
+     * redirect when the page opened in the browser. A redirect with no code is reported as the sheet's is (#1771).
+     * Koin is already started: `AppDelegate` does it before any URL is delivered.
+     */
+    fun openUrl(url: String) = opened(url, ::reportToApp)
+
+    internal fun opened(url: String, report: (SignInFailure) -> Unit) {
+        if (!IosDeepLinks.handle(url) && IosDeepLinks.isAuthCallback(url)) report(IosDeepLinks.authFailure(url))
+    }
+
+    private fun reportToApp(failure: SignInFailure) = KoinPlatformTools.defaultContext().get().get<SignInFeedback>().report(failure)
+
     internal fun start(url: String, anchor: UIWindow?): Boolean {
         val launcher = launcher ?: return false
         if (anchor == null) return false
         return launcher.start(url, OAUTH_REDIRECT_URI.substringBefore("://"), anchor) { callbackUrl, cancelled ->
-            finished(callbackUrl, cancelled) { KoinPlatformTools.defaultContext().get().get<SignInFeedback>().report(it) }
+            finished(callbackUrl, cancelled, ::reportToApp)
         }
     }
 
     /**
-     * The redirect goes through [IosDeepLinks.handle], the same entry `onOpenURL` uses, so the code is
+     * The redirect goes through [IosDeepLinks.handle], as one from `onOpenURL` does, so the code is
      * redeemed in one place. Anything else is reported: a sign-in that failed must not look like one
      * that was never tried (see [SignInFeedback]).
      */

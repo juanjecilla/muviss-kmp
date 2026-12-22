@@ -121,6 +121,44 @@ class IosAuthSessionTest {
         assertEquals(listOf<SignInFailure>(SignInFailure.NoCode), reported)
     }
 
+    private fun openedByTheSystem(url: String) = IosAuthSession.opened(url) { reported += it }
+
+    @Test
+    fun a_declined_redirect_opened_by_the_system_reports_the_providers_reason() {
+        openedByTheSystem("muviss://auth-callback?error=access_denied&error_description=The+user+has%20denied+access")
+
+        assertEquals(listOf<SignInFailure>(SignInFailure.Declined("The user has denied access")), reported)
+    }
+
+    @Test
+    fun a_redirect_without_a_code_opened_by_the_system_reports_a_missing_code() {
+        openedByTheSystem("muviss://auth-callback")
+
+        assertEquals(listOf<SignInFailure>(SignInFailure.NoCode), reported)
+    }
+
+    @Test
+    fun a_redirect_with_a_code_opened_by_the_system_publishes_it_and_reports_nothing() {
+        openedByTheSystem("muviss://auth-callback?code=abc123")
+
+        assertEquals("abc123", IosDeepLinks.pendingOAuthCode.value)
+        assertEquals(emptyList(), reported)
+    }
+
+    @Test
+    fun a_link_that_is_not_the_sign_in_redirect_never_reports_a_failure() {
+        listOf(
+            "muviss://title/",
+            "muviss://title/7",
+            "muviss://settings?error=access_denied",
+            "https://auth-callback?error=access_denied",
+            "muviss://[::1",
+        ).forEach(::openedByTheSystem)
+        IosDeepLinks.clearPendingDeepLink()
+
+        assertEquals(emptyList(), reported)
+    }
+
     private companion object {
         const val AUTHORIZE_URL = "https://project.example.co/auth/v1/authorize?provider=github"
     }

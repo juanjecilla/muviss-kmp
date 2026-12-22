@@ -13,8 +13,8 @@ import platform.Foundation.NSURLQueryItem
 /**
  * The single place a `muviss://` URL enters the app.
  *
- * Swift's `iOSApp.onOpenURL` hands the raw string here and nothing else —
- * parsing lives on this side so the `Shared` framework's Swift-facing surface
+ * Swift's `iOSApp.onOpenURL` hands the raw string to [IosAuthSession.openUrl],
+ * which calls [handle], and nothing else — parsing lives on this side so the `Shared` framework's Swift-facing surface
  * stays the flat strings ADR 0016's `IosWidgetBridge` note describes, rather
  * than growing route types.
  *
@@ -68,8 +68,8 @@ object IosDeepLinks {
     }
 
     /**
-     * Routes one incoming URL. Returns whether it was recognised, which is what
-     * Swift's `onOpenURL` needs to decide whether to hand it on.
+     * Routes one incoming URL. Returns whether it was recognised; a sign-in redirect
+     * without a code is not, and [IosAuthSession] reports why.
      *
      * Unknown schemes and hosts are ignored rather than throwing: iOS delivers
      * whatever the system was asked to open, and a malformed link should not
@@ -108,6 +108,12 @@ object IosDeepLinks {
 
             else -> false
         }
+    }
+
+    /** Whether [url] is the OAuth redirect, with or without a code. */
+    internal fun isAuthCallback(url: String): Boolean {
+        val components = runCatching { NSURLComponents(uRL = NSURL(string = url), resolvingAgainstBaseURL = false) }.getOrNull()
+        return components?.scheme == SCHEME && components.host == HOST_AUTH_CALLBACK
     }
 
     /**

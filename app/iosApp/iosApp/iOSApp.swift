@@ -15,7 +15,7 @@ struct iOSApp: App {
                 // Every `muviss://` URL enters here: the widget's
                 // `.widgetURL` (muviss://title/<id>) and the OAuth redirect
                 // (muviss://auth-callback?code=…, ADR 0014). Parsing is
-                // Kotlin's — IosDeepLinks.handle — so this stays a single
+                // Kotlin's — IosAuthSession.openUrl — so this stays a single
                 // string hand-off and the routes live next to their
                 // consumers in MuvissApp. The scheme itself is registered in
                 // Info.plist's CFBundleURLTypes.
@@ -24,7 +24,7 @@ struct iOSApp: App {
                 // delivers a cold-launch URL here too, and the redirect
                 // routinely arrives on a cold start.
                 .onOpenURL { url in
-                    _ = IosDeepLinks.shared.handle(url: url.absoluteString)
+                    IosAuthSession.shared.openUrl(url: url.absoluteString)
                 }
         }
     }
