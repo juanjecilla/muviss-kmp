@@ -151,6 +151,41 @@
           "sort": "rating"
         }
       }
+    },
+    {
+      "id": "studio-ghibli",
+      "category": "editorial",
+      "title": {
+        "en": "Studio Ghibli"
+      },
+      "source": {
+        "kind": "discover",
+        "mediaType": "movie",
+        "filters": {
+          "companyIds": [
+            10342
+          ],
+          "sort": "popularity"
+        }
+      }
+    },
+    {
+      "id": "hbo",
+      "category": "editorial",
+      "title": {
+        "en": "HBO"
+      },
+      "source": {
+        "kind": "discover",
+        "mediaType": "tv",
+        "filters": {
+          "networkIds": [
+            49
+          ],
+          "minVoteCount": 200,
+          "sort": "popularity"
+        }
+      }
     }
   ]
 }

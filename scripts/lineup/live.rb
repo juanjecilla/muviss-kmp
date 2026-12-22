@@ -85,9 +85,10 @@ class LineupLiveCheck
 
   def discover(shelf, source)
     filters = source["filters"]
-    keywords = filters.fetch("keywordIds", []).flat_map { |id| missing("keyword/#{id}") }
+    named = { "keyword" => "keywordIds", "company" => "companyIds", "network" => "networkIds" }
+      .flat_map { |path, key| filters.fetch(key, []).flat_map { |id| missing("#{path}/#{id}") } }
     region = (shelf["regions"] || ["US"]).first
-    keywords + thin("discover/#{source['mediaType']}", "results", query(filters, source["mediaType"], region))
+    named + thin("discover/#{source['mediaType']}", "results", query(filters, source["mediaType"], region))
   end
 
   def query(filters, type, region)
@@ -96,6 +97,8 @@ class LineupLiveCheck
       "sort_by" => SORTS.fetch(filters["sort"] || "popularity", "#{date}.desc"),
       "with_genres" => filters["genreIds"]&.join("|"),
       "with_keywords" => filters["keywordIds"]&.join("|"),
+      "with_companies" => filters["companyIds"]&.join("|"),
+      "with_networks" => filters["networkIds"]&.join("|"),
       "with_original_language" => filters["originalLanguage"],
       "#{date}.gte" => filters["releasedOnOrAfter"],
       "#{date}.lte" => filters["releasedOnOrBefore"],
