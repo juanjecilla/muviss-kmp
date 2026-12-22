@@ -446,8 +446,7 @@ Notes:
 
 ## How a sync cycle works (EPIC 39, ADR 0020)
 
-`SyncEngine.syncNow()` runs, under one mutex: **owner check, push, pull, reconcile**
-(and, once per account, a merge between the first two: see Joining).
+`SyncEngine.syncNow()` runs, under one mutex: **owner check, push, pull, reconcile**.
 
 **Owner check.** `syncState.ownerAccountId` is the account this database's user
 data belongs to. No owner (a fresh install, or any install from before it
@@ -458,14 +457,6 @@ uploads rewatch history from before plays synced. A *different* account returns
 `resolveAccountChange(DiscardLocalData | MergeLocalDataIntoAccount)`. Plain
 sign-out keeps the owner. `resyncEverything()` is the repair path: forget the
 cursors, mark everything dirty, run a normal cycle.
-
-**Joining (#1677, ADR 0009).** The first cycle after an account becomes the owner,
-by a first sign-in or by `MergeLocalDataIntoAccount`, reads the account's
-`collection_entry` rows before it pushes. For a title both sides hold, a rating,
-note, favorite, revisit answer or pin that only one side set is kept; if both set
-it, the later row wins. The merged row keeps the later row's stamp. The join is
-pending (reserved `syncCursor` row `_joinPending`) until that merge commits, and
-nothing is pushed before then. A device with no titles skips the read.
 
 **Push.** Table by table, parents first, at most 500 rows per request. Bodies
 carry `null` explicitly (`"rating":null`) because PostgREST's merge-duplicates
@@ -506,6 +497,18 @@ Android worker) updates provider data only and never touches `isDirty` or
 library" and is a synced write. Before EPIC 39 both were one call that stamped
 `now` and dirtied the row, so a device that merely looked at the Library beat
 other devices' real edits.
+
+### Joining an account (#1677, ADR 0009)
+
+The one exception to "push, then pull". The first cycle after an account becomes
+the library's owner, by a first sign-in or by `MergeLocalDataIntoAccount`, reads
+the account's `collection_entry` rows before it pushes. For a title both sides
+hold, a rating, note, favorite, revisit answer or co-watch pin that only one side
+set is kept; if both set it, the later row wins. The merged row keeps the later
+row's stamp, because it is not an edit. The join stays pending (the reserved
+`syncCursor` row `_joinPending`) until that merge commits, and nothing is pushed
+before then. A device with no titles skips the read. After joining, clears win
+as usual, and `resyncEverything()` is not a join.
 
 ### Known limitations
 
