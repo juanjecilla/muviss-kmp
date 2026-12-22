@@ -85,8 +85,9 @@ Two backdrop figures per poster, both against the amber ink:
 Sampling on photographs uses a coarser rule than the synthetic tests. A backdrop
 is a sliding 8-level box in red, green and blue (the lightest box that holds 2%
 of the pill's band), because a photograph never repeats an exact colour. The
-ink's own box is excluded, and anti-aliased glyph edges stay out of the count
-(see "Sampling rule check" below). The analytic bound still holds: over a pure
+ink's own box is excluded. Anti-aliased glyph edges do not fill a box of their
+own (see "Sampling rule check" below), but a single edge pixel can anchor a box
+that the backdrop fills, and is then the tone that is read. The analytic bound still holds: over a pure
 white poster the scrim gives #4D4D4D, which is 5.6:1, so no artwork is
 lighter than that behind the 70% scrim. The sampler can still report a few levels above it
 (see "Measured" below).
