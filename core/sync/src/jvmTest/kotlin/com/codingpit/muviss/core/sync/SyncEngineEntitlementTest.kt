@@ -35,7 +35,8 @@ import kotlin.test.assertTrue
  */
 class SyncEngineEntitlementTest {
 
-    private val database = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { MuvissDatabase.Schema.synchronous().create(it) }.let { MuvissDatabase(it) }
+    private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { MuvissDatabase.Schema.synchronous().create(it) }
+    private val database = MuvissDatabase(driver)
     private val clock = FakeClock(1_000L)
     private val backend = FakeSyncBackend()
     private var erasures = 0
@@ -293,7 +294,9 @@ class SyncEngineEntitlementTest {
     @Test
     fun a_session_that_could_not_be_cleared_after_a_confirmed_deletion_still_erases_and_reports_it() = runTest {
         // #1254: the account is gone on the server, so the library is erased and the outcome says the
-        // device kept its session, instead of reporting a failure that skips the erasure.
+        // device kept its session, instead of reporting a failure that skips the erasure. The engine's
+        // own second try (#1510) fails here as well: there is no table to write to.
+        driver.execute(null, "DROP TABLE syncAccount", 0)
         seedDirtyEntry()
         assertIs<SyncOutcome.Success>(engine.syncNow())
         backend.deleteCleanupFailure = IllegalStateException("disk full")

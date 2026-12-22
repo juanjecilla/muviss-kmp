@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.time.ExperimentalTime
@@ -27,10 +28,26 @@ import kotlin.time.Instant
  * that is not an ISO-8601 instant) reads as no claim: fail closed.
  */
 internal fun syncUntilClaimEpochMs(accessToken: String): Long? {
-    val payload = accessToken.split('.').takeIf { it.size == JWT_SEGMENTS }?.get(1) ?: return null
-    val claims = runCatching { Json.parseToJsonElement(jwtSegment.decode(payload).decodeToString()) }.getOrNull() as? JsonObject ?: return null
-    val raw = (claims[SYNC_UNTIL_CLAIM] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return null
+    val raw = (claimsOf(accessToken)?.get(SYNC_UNTIL_CLAIM) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return null
     return parseInstantEpochMs(raw)
+}
+
+/** When the server minted and will expire an access token, both on the **server's** clock (the JWT's `iat` and `exp`). */
+internal class TokenLifetime(val issuedAtEpochMs: Long, val expiresAtEpochMs: Long)
+
+/** The token's [TokenLifetime], or null when either claim is missing or malformed. Read, not verified, like [syncUntilClaimEpochMs]. */
+internal fun tokenLifetime(accessToken: String): TokenLifetime? {
+    val claims = claimsOf(accessToken) ?: return null
+    val issuedAt = claims.epochSeconds("iat") ?: return null
+    val expiresAt = claims.epochSeconds("exp") ?: return null
+    return TokenLifetime(issuedAtEpochMs = issuedAt * MILLIS_PER_SECOND, expiresAtEpochMs = expiresAt * MILLIS_PER_SECOND)
+}
+
+private fun JsonObject.epochSeconds(claim: String): Long? = (this[claim] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+
+private fun claimsOf(accessToken: String): JsonObject? {
+    val payload = accessToken.split('.').takeIf { it.size == JWT_SEGMENTS }?.get(1) ?: return null
+    return runCatching { Json.parseToJsonElement(jwtSegment.decode(payload).decodeToString()) }.getOrNull() as? JsonObject
 }
 
 /** An ISO-8601 instant — `2026-11-09T00:16:15Z` from the hook, `2026-11-09T00:16:15.289+00:00` from PostgREST — as epoch milliseconds, or null. */
@@ -56,4 +73,5 @@ internal fun parseHttpDateEpochMs(raw: String): Long? {
 private val jwtSegment = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
 
 private const val JWT_SEGMENTS = 3
+private const val MILLIS_PER_SECOND = 1000L
 private const val SYNC_UNTIL_CLAIM = "sync_until"

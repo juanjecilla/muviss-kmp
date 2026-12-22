@@ -203,11 +203,11 @@ class LocalDataEraserTest {
     }
 
     @Test
-    fun `after a confirmed deletion whose session clear failed, the erase leaves that session row for the next sync to reject`() = runTest {
+    fun `after a confirmed deletion whose session clear failed, the erase leaves the session row to the engine`() = runTest {
         // #1254 / #1442: the server confirmed the deletion but the local clear threw, so the row still holds the deleted
-        // account. The erase cannot tell that row from a sign-in that replaced it, so it does not clear it; it empties the
-        // library and does not sign out. Pinned so a change here is deliberate (the account's tokens stay on disk until
-        // the next sync's refresh is rejected).
+        // account. The erase does not know which account was deleted, so it cannot tell that row from a sign-in that
+        // replaced it: it empties the library and does not sign out. SyncEngine clears the row, keyed on the deleted
+        // account, before it calls the erase (#1510, DeletedAccountSessionTest). Pinned so a change here is deliberate.
         val database = inMemoryDatabase()
         signedIn(database)
         database.mediaListQueries.upsertList("list-1", "Rainy day", 1L, 1L, false, false)

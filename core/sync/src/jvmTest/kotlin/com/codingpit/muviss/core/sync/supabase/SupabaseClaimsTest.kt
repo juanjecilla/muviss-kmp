@@ -47,6 +47,17 @@ class SupabaseClaimsTest {
     }
 
     @Test
+    fun a_tokens_lifetime_needs_both_of_its_claims_as_numbers() {
+        val lifetime = tokenLifetime(token("""{"iat":100,"exp":3700}"""))
+        assertEquals(100_000L, lifetime?.issuedAtEpochMs)
+        assertEquals(3_700_000L, lifetime?.expiresAtEpochMs)
+        assertNull(tokenLifetime(token("""{"exp":3700}""")))
+        assertNull(tokenLifetime(token("""{"iat":100}""")))
+        assertNull(tokenLifetime(token("""{"iat":"100","exp":"3700"}""")))
+        assertNull(tokenLifetime("not-a-jwt"))
+    }
+
+    @Test
     fun postgrests_timestamptz_rendering_parses() {
         assertEquals(1_794_183_375_289L, parseInstantEpochMs("2026-11-09T00:16:15.289+00:00"))
         assertEquals(1_794_183_375_289L, parseInstantEpochMs("2026-11-09T02:16:15.289+02:00"))

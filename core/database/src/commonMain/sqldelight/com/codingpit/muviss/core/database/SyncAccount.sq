@@ -41,3 +41,10 @@ clearSession:
 UPDATE syncAccount
 SET backendId = NULL, userId = NULL, email = NULL, accessToken = NULL, refreshToken = NULL, expiresAtEpochMs = NULL
 WHERE id = 0;
+
+-- Only while the row still belongs to :userId (#1510): a deleted account's
+-- session goes, one that has since replaced it stays.
+clearSessionOf:
+UPDATE syncAccount
+SET backendId = NULL, userId = NULL, email = NULL, accessToken = NULL, refreshToken = NULL, expiresAtEpochMs = NULL
+WHERE id = 0 AND userId = :userId;

@@ -662,7 +662,12 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   buys a patched client a 403 and nothing else.
 - **No grant, no cycle.** Before anything else — before adopting the account,
   before resolving an account change with Discard or Merge, before a push —
-  `SyncEngine` checks the claim against the device clock. A token that has
+  `SyncEngine` checks the claim against the clock, read as the server's: the
+  claim is shifted by the offset between the two (`ServerClockOffset`), learned
+  from the `Date` header of responses, or, before the first response and on web
+  (where the browser hides that header), from the stored token, whose `exp` is
+  on the server's clock and whose stored expiry is on the device's (#1236,
+  #1449). A token that has
   expired grants nothing whatever its claim says (the server refuses it). If
   the claim is missing or past, the engine renews the session **once** (the
   token may predate a purchase, made on this device or another) and checks
@@ -743,7 +748,11 @@ The client half lives in `:core:sync` and `:core:billing`, joined in
   session, and a rejected refresh token clears it, as any renewal does. If the
   server confirmed and the erase then throws, the account is gone regardless:
   the engine drops the cursors and the last failure, and reports
-  `DeletedLocalDataNotErased(reason)`, not `Failed`. The erase is one
+  `DeletedLocalDataNotErased(reason)`, not `Failed`. If the session clear is what
+  failed, the engine tries once more, clearing the stored session only while it
+  still belongs to the deleted account, so a restart does not restore it and a
+  sign-in made meanwhile survives (#1510); the same outcome is reported only if
+  that fails too. The erase is one
   transaction, so whether it throws, is cancelled or the process dies, the
   library keeps its owner: any other account that signs in next gets
   `AccountChanged` and chooses; it never adopts and uploads the leftover
@@ -761,7 +770,7 @@ with the override. Run against the local stack, or apply the migrations first
 (#282).
 
 `FakeSupabaseServer` models all of it: JWT-shaped tokens
-(`FakeSupabaseServer.accessToken(userId, syncUntil)`), the claim gate on every
+(`FakeSupabaseServer.accessToken(userId, syncUntil)`; `issuedAtEpochMs` adds `iat` and `exp`), the claim gate on every
 synced table, `entitlement` (own row readable, writes refused), tokens minted
 with the claim the hook would stamp at that moment (`grantEntitlement` /
 `revokeEntitlement` reach only tokens minted afterwards), and `delete-account`

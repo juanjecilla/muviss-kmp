@@ -772,6 +772,56 @@ class SupabaseSyncBackendTest {
         assertFalse(backend.syncGrantedUntil()!! > 5_000L, "the server's 12 s is past the claim's 10 s, whatever the device says")
     }
 
+    /** A session received at [receivedAt] on the device's clock and [issuedAt] on the server's, with a grant that ends at 10 s. */
+    private fun mintedSession(receivedAt: Long, issuedAt: Long) = sessionExpiringAt(receivedAt + FakeSupabaseServer.TOKEN_LIFETIME_SECONDS * 1_000L)
+        .copy(accessToken = FakeSupabaseServer.accessToken("user-1", syncUntil = "1970-01-01T00:00:10Z", issuedAtEpochMs = issuedAt))
+
+    @Test
+    fun a_cold_start_behind_the_server_reads_a_lapsed_grant_as_over_before_any_request() = runTest {
+        // #1449: the device runs 7 s behind. The token came at 2 s by its clock, 9 s by the server's. At 4 s here it is
+        // 11 s there, past the claim's 10 s, although no response of this process has said so.
+        val (backend, requests) = backend(InMemorySessionStore(mintedSession(receivedAt = 2_000L, issuedAt = 9_000L)), FakeClock(4_000L)) { jsonOk("[]") }
+
+        assertEquals(3_000L, backend.syncGrantedUntil(), "10 s on the server's clock is 3 s on this device's")
+        assertTrue(requests.isEmpty(), "read from the stored token, without a request")
+    }
+
+    @Test
+    fun without_a_date_header_the_tokens_offset_still_holds_after_a_response() = runTest {
+        // #1449: web. The browser hides the Date header, so a response teaches nothing and the token is what is left.
+        val (backend, requests) = backend(InMemorySessionStore(mintedSession(receivedAt = 2_000L, issuedAt = 9_000L)), FakeClock(4_000L)) { jsonOk("[]") }
+
+        backend.pull(emptyMap(), accountId = "user-1") {}.getOrThrow()
+
+        assertTrue(requests.isNotEmpty())
+        assertEquals(3_000L, backend.syncGrantedUntil())
+    }
+
+    @Test
+    fun a_date_header_wins_over_the_offset_the_token_was_minted_with() = runTest {
+        // The device's clock was corrected after the token came: now both read 4 s.
+        val (backend, _) = backend(InMemorySessionStore(mintedSession(receivedAt = 2_000L, issuedAt = 9_000L)), FakeClock(4_000L)) {
+            respond(
+                "[]",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Date to listOf("Thu, 01 Jan 1970 00:00:04 GMT")),
+            )
+        }
+
+        backend.pull(emptyMap(), accountId = "user-1") {}.getOrThrow()
+
+        assertEquals(10_000L, backend.syncGrantedUntil())
+    }
+
+    @Test
+    fun a_device_clock_set_back_since_the_token_came_is_not_corrected_by_it() = runTest {
+        // The token came at 100 s on a clock that ran ahead and has been put right since: that stamp is about another clock,
+        // and an offset taken from it would keep a lapsed grant alive for as long as the clock was ahead.
+        val (backend, _) = backend(InMemorySessionStore(mintedSession(receivedAt = 100_000L, issuedAt = 9_000L)), FakeClock(12_000L)) { jsonOk("[]") }
+
+        assertEquals(10_000L, backend.syncGrantedUntil())
+    }
+
     @Test
     fun a_retry_after_a_lost_response_finds_the_account_gone_and_erases_the_session() = runTest {
         // #1242: the first call deleted the account and its answer was lost. The retry's token is still live but its user
