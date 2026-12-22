@@ -8,6 +8,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.sql.SQLException
+import java.util.Properties
 
 private const val DATABASE_FILE_NAME = "muviss.db"
 
@@ -35,6 +36,24 @@ private const val DATABASE_FILE_NAME = "muviss.db"
 actual class DatabaseDriverFactory(private val directory: File = appDataDirectory()) {
     actual fun create(): SqlDriver = createFileDriver(directory)
 
+    /** Where the database file lives. Desktop keeps its process lock beside it (ADR 0042). */
+    val dataDirectory: File get() = directory
+
+    /**
+     * True when the database exists and is already at this build's schema. Reads only: it never
+     * creates or migrates, so a scheduled background run can stay out of an upgrade (ADR 0042).
+     */
+    fun isSchemaCurrent(): Boolean {
+        val databaseFile = File(directory, DATABASE_FILE_NAME)
+        if (!databaseFile.exists()) return false
+        val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${databaseFile.absolutePath}")
+        return try {
+            driver.userVersion() == MuvissDatabase.Schema.version
+        } finally {
+            driver.close()
+        }
+    }
+
     /** A file this app owns; there is nothing to warn anyone about. */
     actual val persistence: PersistenceStatus = AlwaysDurable
 }
@@ -53,31 +72,50 @@ internal fun createFileDriver(
 ): SqlDriver = synchronized(createLock) {
     val databaseFile = File(directory, DATABASE_FILE_NAME)
     databaseFile.parentFile?.mkdirs()
-    val isNewDatabase = !databaseFile.exists()
-
-    val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${databaseFile.absolutePath}")
-    val targetVersion = schema.version
-    if (isNewDatabase) {
-        inTransaction(driver) {
-            schema.create(driver)
-            driver.setUserVersion(targetVersion)
-        }
-    } else {
-        val currentVersion = driver.userVersion()
-        if (currentVersion < targetVersion) {
-            try {
-                inTransaction(driver) {
-                    schema.migrate(driver, currentVersion, targetVersion)
-                    driver.setUserVersion(targetVersion)
-                }
-            } catch (e: SQLException) {
-                driver.close()
-                throw IllegalStateException(unmigratable(databaseFile.name, currentVersion, targetVersion, e), e)
-            }
-        }
-    }
-    driver
+    openAndMigrate(databaseFile, schema)
 }
+
+/**
+ * [createFileDriver] without the in-process lock, so it has to be safe against another *process* on the same file:
+ * two instances opened right after an update, or one of them and the scheduled background check (ADR 0042).
+ * Separate so a test can run two opens at once, which [createLock] would otherwise serialize.
+ */
+internal fun openAndMigrate(databaseFile: File, schema: SqlSchema<QueryResult.Value<Unit>>): SqlDriver {
+    val url = "jdbc:sqlite:${databaseFile.absolutePath}"
+    val driver = ImmediateTransactionSqliteDriver(url)
+    val targetVersion = schema.version
+    if (driver.userVersion() >= targetVersion) return driver
+
+    // The version read above holds no lock, so another process may be creating or migrating this file right now.
+    // It is read again inside the immediate transaction, which only one process can hold: the second one waits
+    // there and then finds nothing left to do. The long timeout is for that wait.
+    val upgrade = ImmediateTransactionSqliteDriver(url, Properties().apply { setProperty("busy_timeout", UPGRADE_BUSY_TIMEOUT_MS) })
+    var from = 0L
+    try {
+        inTransaction(upgrade) {
+            from = upgrade.userVersion()
+            when {
+                from >= targetVersion -> return@inTransaction
+                from == 0L && !upgrade.hasTables() -> schema.create(upgrade)
+                else -> schema.migrate(upgrade, from, targetVersion)
+            }
+            upgrade.setUserVersion(targetVersion)
+        }
+    } catch (e: SQLException) {
+        throw IllegalStateException(unmigratable(databaseFile.name, from, targetVersion, e), e)
+    }
+    return driver
+}
+
+private const val UPGRADE_BUSY_TIMEOUT_MS = "60000"
+
+private fun SqlDriver.hasTables(): Boolean = executeQuery(
+    identifier = null,
+    sql = "SELECT count(*) FROM sqlite_master WHERE type = 'table';",
+    mapper = { cursor -> QueryResult.Value(cursor.next().value && (cursor.getLong(0) ?: 0L) > 0L) },
+    parameters = 0,
+    binders = null,
+).value
 
 /**
  * Runs [block] as one transaction, so a stop anywhere inside it leaves the file as it was.
