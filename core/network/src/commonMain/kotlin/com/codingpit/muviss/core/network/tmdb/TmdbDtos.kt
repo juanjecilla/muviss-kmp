@@ -284,6 +284,31 @@ internal data class TmdbImageDto(
     @SerialName("vote_average") val voteAverage: Double = 0.0,
 )
 
+/** `/search/person`. Its rows also carry `known_for`, which nothing here reads. */
+@Serializable
+internal data class TmdbPersonSearchDto(val results: List<TmdbFoundPersonDto> = emptyList())
+
+@Serializable
+internal data class TmdbFoundPersonDto(
+    val id: Long,
+    val name: String = "",
+    val adult: Boolean = false,
+    @SerialName("profile_path") val profilePath: String? = null,
+)
+
+/** `/search/keyword`, `/search/collection` and `/search/company`: each row has an id, a name and at most one more thing. */
+@Serializable
+internal data class TmdbNamedSearchDto(val results: List<TmdbNamedDto> = emptyList())
+
+@Serializable
+internal data class TmdbNamedDto(
+    val id: Long,
+    val name: String = "",
+    val adult: Boolean = false,
+    @SerialName("poster_path") val posterPath: String? = null,
+    @SerialName("origin_country") val originCountry: String? = null,
+)
+
 /** `/person/{id}` with `combined_credits` and `external_ids` appended. */
 @Serializable
 internal data class TmdbPersonDto(

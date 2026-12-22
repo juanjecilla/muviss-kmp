@@ -23,6 +23,15 @@ data class PagedResult<T>(
     val hasMore: Boolean get() = page < totalPages
 }
 
+/** A theme the source tags titles with, e.g. TMDB's "time travel" (4379). */
+data class Keyword(val id: Long, val name: String)
+
+/** A production company. [country] is ISO 3166-1 alpha-2: TMDB has several companies of the same name. */
+data class Company(val id: Long, val name: String, val country: String? = null)
+
+/** Films that belong together, e.g. TMDB's "Alien Collection". Not the library, which is the user's own. */
+data class FilmSeries(val id: Long, val name: String, val posterUrl: String? = null)
+
 /** A streaming/rent/buy storefront (e.g. Netflix), as surfaced by TMDB/JustWatch. */
 @Serializable
 data class WatchProvider(

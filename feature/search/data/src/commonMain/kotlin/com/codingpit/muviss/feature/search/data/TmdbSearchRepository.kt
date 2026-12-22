@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.core.network.TitleChart
+import com.codingpit.muviss.feature.search.domain.FoundEntities
 import com.codingpit.muviss.feature.search.domain.SearchRepository
 import com.codingpit.muviss.feature.search.domain.ShelfFilters
 import com.codingpit.muviss.feature.search.domain.ShelfSource
@@ -43,6 +44,23 @@ class TmdbSearchRepository(
 ) : SearchRepository {
 
     override suspend fun search(query: String, page: Int): Result<PagedResult<MediaSummary>> = runOnIo { registry.require(SourceId.TMDB).search(query, page) }
+
+    override suspend fun entities(query: String): FoundEntities = withContext(dispatchers.io) {
+        val provider = registry.require(SourceId.TMDB)
+        coroutineScope {
+            val people = async { foundOrNone { provider.searchPeople(query) } }
+            val keywords = async { foundOrNone { provider.searchKeywords(query) } }
+            val series = async { foundOrNone { provider.searchFilmSeries(query) } }
+            val studios = async { foundOrNone { provider.searchCompanies(query) } }
+            FoundEntities(people.await(), keywords.await(), series.await(), studios.await())
+        }
+    }
+
+    private suspend fun <T> foundOrNone(find: suspend () -> List<T>): List<T> = try {
+        find()
+    } catch (_: MetadataError) {
+        emptyList()
+    }
 
     override suspend fun trending(): Result<List<MediaSummary>> = runOnIo { registry.require(SourceId.TMDB).trending() }
 

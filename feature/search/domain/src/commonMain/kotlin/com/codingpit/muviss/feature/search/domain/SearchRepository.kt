@@ -1,8 +1,11 @@
 package com.codingpit.muviss.feature.search.domain
 
+import com.codingpit.muviss.models.Company
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.FilmSeries
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.Keyword
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -10,8 +13,19 @@ import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.TitleImages
 import com.codingpit.muviss.models.WatchProviders
+
+/** What typed text names besides titles, each list in the source's own order. */
+data class FoundEntities(
+    val people: List<PersonSummary> = emptyList(),
+    val keywords: List<Keyword> = emptyList(),
+    val series: List<FilmSeries> = emptyList(),
+    val studios: List<Company> = emptyList(),
+) {
+    val isEmpty: Boolean get() = people.isEmpty() && keywords.isEmpty() && series.isEmpty() && studios.isEmpty()
+}
 
 /**
  * Domain-owned contract for discovering media. The implementation lives in the
@@ -21,6 +35,12 @@ import com.codingpit.muviss.models.WatchProviders
  */
 interface SearchRepository {
     suspend fun search(query: String, page: Int = 1): Result<PagedResult<MediaSummary>>
+
+    /**
+     * The people, keywords, film series and studios [query] names (EPIC 55). They sit beside the titles [search] finds,
+     * so a lookup that fails only leaves its own part empty. Defaults to nothing, so the fakes that predate it compile.
+     */
+    suspend fun entities(query: String): FoundEntities = FoundEntities()
 
     suspend fun trending(): Result<List<MediaSummary>>
 

@@ -1,11 +1,14 @@
 package com.codingpit.muviss.core.network.tmdb
 
+import com.codingpit.muviss.models.Company
 import com.codingpit.muviss.models.Credit
 import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeCredit
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.FilmSeries
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.Keyword
 import com.codingpit.muviss.models.MediaAnchors
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
@@ -16,6 +19,7 @@ import com.codingpit.muviss.models.PersonAnchors
 import com.codingpit.muviss.models.PersonCredit
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.ProductionStatus
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.TitleImage
@@ -257,6 +261,19 @@ internal object TmdbMapper {
                 credits?.crew.orEmpty().mapNotNull { it.toPersonCredit(acting = false) },
         )
     }
+
+    fun foundPeople(dto: TmdbPersonSearchDto): List<PersonSummary> = dto.results
+        .filter { !it.adult && it.name.isNotBlank() }
+        .distinctBy { it.id }
+        .map { PersonSummary(PersonId.tmdb(it.id.toString()), it.name, imageUrl(it.profilePath)) }
+
+    fun foundKeywords(dto: TmdbNamedSearchDto): List<Keyword> = dto.named().map { Keyword(it.id, it.name) }
+
+    fun foundFilmSeries(dto: TmdbNamedSearchDto): List<FilmSeries> = dto.named().map { FilmSeries(it.id, it.name, imageUrl(it.posterPath)) }
+
+    fun foundCompanies(dto: TmdbNamedSearchDto): List<Company> = dto.named().map { Company(it.id, it.name, it.originCountry?.takeIf { code -> code.isNotBlank() }) }
+
+    private fun TmdbNamedSearchDto.named() = results.filter { !it.adult && it.name.isNotBlank() }.distinctBy { it.id }
 
     private fun TmdbPersonCreditDto.toPersonCredit(acting: Boolean): PersonCredit? {
         val type = when (mediaType) {

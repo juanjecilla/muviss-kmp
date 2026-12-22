@@ -9,9 +9,12 @@ import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MuvissBuildConfig
 import com.codingpit.muviss.core.network.TitleChart
 import com.codingpit.muviss.core.network.muvissJson
+import com.codingpit.muviss.models.Company
 import com.codingpit.muviss.models.EpisodeDetails
 import com.codingpit.muviss.models.EpisodeId
+import com.codingpit.muviss.models.FilmSeries
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.Keyword
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -20,6 +23,7 @@ import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.PagedResult
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import com.codingpit.muviss.models.PersonSummary
 import com.codingpit.muviss.models.Season
 import com.codingpit.muviss.models.SourceId
 import com.codingpit.muviss.models.TitleImages
@@ -111,6 +115,21 @@ class TmdbProvider internal constructor(
             parameter("include_adult", false)
         }
         return TmdbMapper.searchPageToPagedResult(dto)
+    }
+
+    override suspend fun searchPeople(query: String): List<PersonSummary> = TmdbMapper.foundPeople(searchFor("person", query))
+
+    override suspend fun searchKeywords(query: String): List<Keyword> = TmdbMapper.foundKeywords(searchFor("keyword", query))
+
+    override suspend fun searchFilmSeries(query: String): List<FilmSeries> = TmdbMapper.foundFilmSeries(searchFor("collection", query))
+
+    override suspend fun searchCompanies(query: String): List<Company> = TmdbMapper.foundCompanies(searchFor("company", query))
+
+    /** Cached like [search]: typing the same text again, or deleting a letter, costs no request while the answer is in memory. */
+    private suspend inline fun <reified T> searchFor(kind: String, query: String): T = get("search/$kind") {
+        parameter("language", locale.language)
+        parameter("query", query)
+        parameter("include_adult", false)
     }
 
     override suspend fun trending(): List<MediaSummary> {

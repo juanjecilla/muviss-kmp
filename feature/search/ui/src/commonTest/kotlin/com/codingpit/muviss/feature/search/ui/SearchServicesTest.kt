@@ -18,6 +18,7 @@ import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -176,6 +178,36 @@ class SearchServicesTest {
         val last = repo.requests.last()
         assertEquals(MediaType.MOVIE, last.first)
         assertEquals(setOf(action.id), last.third)
+    }
+
+    @Test
+    fun a_failed_next_page_keeps_the_titles_and_retries_that_page() = runTest {
+        var secondPageFails = true
+        val repo = object : SearchRepository by FakeRepo() {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = when {
+                page == 1 -> Result.success(PagedResult(listOf(movie), 1, 2))
+                secondPageFails -> Result.failure(MetadataError.Offline())
+                else -> Result.success(PagedResult(listOf(MediaSummary(MediaId.tmdbMovie("3"), "Second page")), 2, 2))
+            }
+        }
+        val vm = viewModel(repo, tasteItems = listOf(netflix))
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        vm.loadMore()
+        advanceUntilIdle()
+
+        assertEquals(listOf(movie), vm.state.value.genreResults)
+        assertNull(vm.state.value.error)
+        assertNotNull(vm.state.value.pageError)
+
+        secondPageFails = false
+        vm.retryNextPage()
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.value.genreResults.size)
+        assertNull(vm.state.value.pageError)
     }
 
     @Test

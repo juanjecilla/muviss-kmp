@@ -7,6 +7,7 @@ import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
+import com.codingpit.muviss.models.PersonId
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -44,6 +45,34 @@ class TmdbDiscoverFiltersTest {
         assertEquals("3|420", ask(MediaType.MOVIE, DiscoverFilters(companyIds = linkedSetOf(3L, 420L)))["with_companies"])
         assertEquals("49", ask(MediaType.TV, DiscoverFilters(networkIds = setOf(49)))["with_networks"])
         assertNull(ask(MediaType.MOVIE, DiscoverFilters(networkIds = setOf(49)))["with_networks"])
+    }
+
+    @Test
+    fun people_are_all_of_and_never_sent_for_shows() = runTest {
+        val filters = DiscoverFilters(
+            personIds = linkedSetOf(PersonId.tmdb("45400"), PersonId.tmdb("1190668")),
+            castIds = setOf(PersonId.tmdb("1")),
+            crewIds = setOf(PersonId.tmdb("2")),
+        )
+
+        val movie = ask(MediaType.MOVIE, filters)
+        assertEquals(listOf("45400,1190668", "1", "2"), listOf("with_people", "with_cast", "with_crew").map { movie[it] })
+
+        val tv = ask(MediaType.TV, filters)
+        assertEquals(listOf(null, null, null), listOf("with_people", "with_cast", "with_crew").map { tv[it] })
+    }
+
+    @Test
+    fun required_keywords_are_all_of_and_replace_the_any_of_list() = runTest {
+        assertEquals("4379,9951", ask(MediaType.TV, DiscoverFilters(allKeywordIds = linkedSetOf(4379L, 9951L)))["with_keywords"])
+        assertEquals("4379", ask(MediaType.TV, DiscoverFilters(keywordIds = setOf(1), allKeywordIds = setOf(4379)))["with_keywords"])
+    }
+
+    @Test
+    fun a_minimum_rating_goes_with_its_vote_floor() = runTest {
+        val params = ask(MediaType.MOVIE, DiscoverFilters(minRating = 7, minVoteCount = 200))
+
+        assertEquals("7" to "200", params["vote_average.gte"] to params["vote_count.gte"])
     }
 
     @Test

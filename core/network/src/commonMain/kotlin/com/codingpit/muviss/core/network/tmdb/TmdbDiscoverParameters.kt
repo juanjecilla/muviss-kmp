@@ -3,12 +3,13 @@ package com.codingpit.muviss.core.network.tmdb
 import com.codingpit.muviss.core.common.civilDateOf
 import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.PersonId
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.parameter
 
 /**
  * Writes [filters] onto a `/discover/{movie|tv}` request. `|` is "any of these" in TMDB's filter
- * syntax (verified live for `without_genres`, 2026-10-17). The release-date parameters differ by type
+ * syntax (verified live for `without_genres`, 2026-10-17) and `,` is "all of these" (people and keywords, 2026-12-22). The release-date parameters differ by type
  * (`primary_release_date` for films, `first_air_date` for shows), and certification is a film-only
  * filter. A watch provider without a region does nothing on TMDB, so neither is sent.
  *
@@ -19,7 +20,13 @@ internal fun HttpRequestBuilder.applyDiscoverFilters(type: MediaType, filters: D
     filters.genreIds.takeIf { it.isNotEmpty() }?.let { parameter("with_genres", it.joinToString("|")) }
     // An explicit pick is never also excluded.
     (filters.excludedGenreIds - filters.genreIds).takeIf { it.isNotEmpty() }?.let { parameter("without_genres", it.joinToString("|")) }
-    filters.keywordIds.takeIf { it.isNotEmpty() }?.let { parameter("with_keywords", it.joinToString("|")) }
+    val keywords = if (filters.allKeywordIds.isNotEmpty()) filters.allKeywordIds.joinToString(",") else filters.keywordIds.joinToString("|")
+    if (keywords.isNotEmpty()) parameter("with_keywords", keywords)
+    if (type == MediaType.MOVIE) {
+        allOf("with_people", filters.personIds)
+        allOf("with_cast", filters.castIds)
+        allOf("with_crew", filters.crewIds)
+    }
     filters.companyIds.takeIf { it.isNotEmpty() }?.let { parameter("with_companies", it.joinToString("|")) }
     filters.networkIds.takeIf { it.isNotEmpty() && type == MediaType.TV }?.let { parameter("with_networks", it.joinToString("|")) }
     filters.minRuntimeMinutes?.let { parameter("with_runtime.gte", it) }
@@ -39,7 +46,12 @@ internal fun HttpRequestBuilder.applyDiscoverFilters(type: MediaType, filters: D
         parameter("certification_country", filters.certificationCountry)
         parameter("certification", filters.certifications.joinToString("|"))
     }
+    filters.minRating?.let { parameter("vote_average.gte", it) }
     filters.minVoteCount?.let { parameter("vote_count.gte", it) }
+}
+
+private fun HttpRequestBuilder.allOf(name: String, people: Set<PersonId>) {
+    if (people.isNotEmpty()) parameter(name, people.joinToString(",") { it.external })
 }
 
 private fun isoDate(epochDay: Long): String {
