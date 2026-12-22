@@ -53,6 +53,9 @@ whether an Own TMDB Key is stored, and if one is, it checks nothing: reading the
 key means building the store, and ADR 0027 keeps other credentials out of that
 person's requests.
 
+A window's own launch does not build it either unless a secret is stored, or one is
+being saved or cleared (`LazySecretStore`, #1804).
+
 ## Consequences
 
 - Only a packaged app registers. An unpackaged run, or a macOS app opened from
