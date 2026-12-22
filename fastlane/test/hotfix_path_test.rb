@@ -398,15 +398,6 @@ class HotfixPathTest < Minitest::Test
     guard = script.index("SUPPLY_VALIDATE_ONLY:-")
     assert guard < script.index('record-production "$VERSION"'), "the guard comes before the record"
   end
-  # #1539: the per-track recording step in release-rc.yml is guarded the way release.yml's record-production steps are,
-  # so a validate-only run records no track for an upload that never happened.
-  def test_the_rc_record_track_step_does_not_record_under_validate_only
-    script = step_named(steps(workflow("release-rc.yml").dig("jobs", "record-track")), "Record the candidate's track on the release issue")["run"]
-    assert_includes script, "SUPPLY_VALIDATE_ONLY:-"
-    assert_includes script, "record-track"
-    assert script.index("SUPPLY_VALIDATE_ONLY:-") < script.index("record-track"), "the guard comes before the record"
-  end
-
   # ---- the release-rc steps, run as the runner runs them (CodeRabbit round 1, #1530) -------------
   # GitHub runs `run:` with bash -e. A fake `ruby` or `gh` on PATH stands in for the real tools, so these tests exercise
   # the script text itself: a failing track read must stop the step before it writes an output.

@@ -246,7 +246,7 @@ jobs:
         run: ruby fastlane/test/release_promote_test.rb && ruby fastlane/test/release_merge_test.rb && ruby fastlane/test/release_mergeability_test.rb
       # Neither file was run by any job before (#1543 review): the replaced-run rule and the forward's skip decision.
       - name: Replaced production runs and the forward trigger
-        run: ruby fastlane/test/replaced_runs_test.rb && ruby fastlane/test/forward_trigger_test.rb
+        run: ruby fastlane/test/replaced_runs_test.rb && ruby fastlane/test/forward_trigger_test.rb && ruby fastlane/test/record_track_guard_test.rb
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).
