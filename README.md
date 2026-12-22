@@ -13,7 +13,7 @@ Website: **[muvissapp.com](https://muvissapp.com)** (source in [`website/`](webs
 
 ## Architecture
 
-Vertical slice per feature, each split into `:api` / `:domain` / `:data` / `:ui` (clean architecture), wired with **Koin** and **Navigation Compose**. Offline-first with **SQLDelight** as the source of truth; optional cloud sync is deferred behind a `SyncEngine`. See **[CLAUDE.md](CLAUDE.md)** for the module map, **[CONTEXT.md](CONTEXT.md)** for the domain glossary, **[docs/adr/](docs/adr/)** for decisions, and **[AGENTS.md](AGENTS.md)** for the working agreement if you are an agent.
+Vertical slice per feature, each split into `:api` / `:domain` / `:data` / `:ui` (clean architecture), wired with **Koin** and **Navigation Compose**. Offline-first with **SQLDelight** as the source of truth; optional paid cloud sync is built behind a `SyncEngine` and off by default (gated by the build, a remote switch and an entitlement, see [docs/SYNC.md](docs/SYNC.md)). See **[CLAUDE.md](CLAUDE.md)** for the module map, **[CONTEXT.md](CONTEXT.md)** for the domain glossary, **[docs/adr/](docs/adr/)** for decisions, and **[AGENTS.md](AGENTS.md)** for the working agreement if you are an agent.
 
 ## Getting started
 
@@ -47,4 +47,4 @@ Vertical slice per feature, each split into `:api` / `:domain` / `:data` / `:ui`
 
 ## Tech
 
-Kotlin 2.4 · Compose Multiplatform 1.11 · AGP 9 / Gradle 9.1 · Koin · SQLDelight · Ktor client · Coil3 · Navigation Compose · Spotless (ktlint) + Detekt.
+Kotlin 2.4 · Compose Multiplatform 1.12 · AGP 9.2 / Gradle 9.9 · Koin · SQLDelight · Ktor client · Coil3 · Navigation Compose · Spotless (ktlint) + Detekt.
