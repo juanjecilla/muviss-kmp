@@ -140,6 +140,13 @@ end
 # The plumbing against a real repository: the merge commit is built from the
 # objects alone, so no ref moves until the caller pushes it.
 class ReleaseMergeRepoTest < Minitest::Test
+  # A missing file at a real revision is an empty side; an unresolvable revision raises (it is not the same answer).
+  def test_show_reads_a_missing_file_as_empty_and_an_unresolvable_revision_as_an_error
+    assert_equal "", repo.send(:show, @base, "no-such-file.txt")
+    assert_equal "base\n", repo.send(:show, @base, "app.txt")
+    assert_raises(RuntimeError) { repo.send(:show, "0" * 40, "app.txt") }
+  end
+
   def setup
     @dir = Dir.mktmpdir
     git("init", "-q", "-b", "main")
