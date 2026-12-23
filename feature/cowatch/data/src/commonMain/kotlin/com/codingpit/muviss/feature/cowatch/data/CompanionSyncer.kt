@@ -372,19 +372,24 @@ internal class CompanionSyncer(
         val companionUserId = change.userId
         val existing = links.selectById(companionUserId).awaitAsOneOrNull()
         val remoteState = if (change.deleted) SqlDelightCoWatchRepository.STATE_REVOKED else change.state
-        if (existing == null) {
+        // Unlinked here, and they have since used another code (#1886). The nonce keeps an edit of the
+        // unlinked link from bringing it back, and the stamp does the same for anything written before.
+        val asksAgain = existing != null && existing.deleted && !change.deleted &&
+            change.nonce != existing.nonce && change.updatedAtEpochMs > existing.updatedAtEpochMs
+        if (existing == null || asksAgain) {
             // They invited us, or answered a code we issued on another device.
             // Our own half starts un-accepted: both sides confirm (ADR 0022).
             links.upsert(
                 companionUserId = companionUserId,
-                localName = null,
+                localName = existing?.localName,
                 nonce = change.nonce,
                 state = SqlDelightCoWatchRepository.STATE_INVITED,
                 remoteState = remoteState,
                 createdAtEpochMs = change.createdAtEpochMs,
                 updatedAtEpochMs = change.updatedAtEpochMs,
-                // Not dirty: nothing here is ours to push until the user acts.
-                isDirty = false,
+                // Not dirty: nothing here is ours to push until the user acts. An unlink still
+                // waiting to be sent stays waiting.
+                isDirty = existing?.isDirty == true,
                 deleted = false,
             )
         } else {
