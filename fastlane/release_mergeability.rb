@@ -210,7 +210,19 @@ module ReleaseMergeability
           return held(result, "#{branch} is pushed but its PR could not be opened; held until the next run opens it")
         end
       end
-      clear_blocker(result.version) unless dependent
+      # The head may have moved since the check, after the push and the PR. The sync then stands on a stale parent, so
+      # nothing is cleared and the next run judges the new head (review on #1577).
+      unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first
+        return held(result, "#{release_branch} moved after the sync was published; held until the next run judges it")
+      end
+      # A dependent sync was built on a chain with an unlanded sync, so it records its own hold and clears nothing. The
+      # verdict stays :sync, so the chain still carries (review on #1577).
+      if dependent
+        raise_blocker(Result.new(result.version, :blocked, result.paths,
+                                 "depends on a sync not yet on main; held until that sync lands"))
+      else
+        clear_blocker(result.version)
+      end
       result
     end
 

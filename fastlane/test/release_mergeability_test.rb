@@ -238,6 +238,36 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_equal({ "1.3.0" => :clean, "1.4.0" => :sync }, verdicts(issues: issues))
   end
 
+  # Round 8 of #1577: a sync built on a chain with an unlanded sync records its own hold, though it is published.
+  def test_a_dependent_sync_records_its_own_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nother amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.3.0" => :sync, "1.4.0" => :sync }, verdicts(issues: issues))
+    assert_match(/depends on a sync not yet on main/, issues.open_blocker("1.4.0")["body"])
+    assert_nil issues.open_blocker("1.3.0"), "the first sync is on main's chain, so it clears nothing and holds nothing"
+  end
+
+  # Round 8 of #1577: the release head moves after the sync is pushed and its PR opened. The blocker is not cleared.
+  def test_a_release_head_that_moves_after_the_sync_is_published_keeps_its_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    issues.create_blocker("1.3.0", "an earlier hold")
+    dir = @dir
+    issues.define_singleton_method(:open_sync_pr) do |version, branch, body|
+      super(version, branch, body)
+      Open3.capture3("git", "switch", "-q", "--detach", "origin/release/1.3.0", chdir: dir)
+      File.write(File.join(dir, "moved.txt"), "moved\n")
+      Open3.capture3("git", "add", "-A", chdir: dir)
+      Open3.capture3("git", "commit", "-q", "-m", "release moves after publish", chdir: dir)
+      Open3.capture3("git", "push", "-q", "--force", "origin", "HEAD:refs/heads/release/1.3.0", chdir: dir)
+    end
+    assert_equal({ "1.3.0" => :blocked }, verdicts(issues: issues))
+    assert_match(/moved after the sync was published/, issues.open_blocker("1.3.0")["body"])
+  end
+
   # Round 1 of #1577: a predecessor's collision is not main's, so a sync does not clear it.
   def test_a_predecessor_code_collision_with_an_adr_conflict_stays_blocked
     issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
