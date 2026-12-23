@@ -19,21 +19,41 @@ on:
 # can replace the other while it waits. Nothing re-dispatches a replaced run: each production run records the
 # replaced ones as a comment on the open release issues (fastlane/replaced_runs.rb), and a person re-runs it if
 # it is still due. Limits: docs/RELEASING.md, "A production run replaced before it started".
-concurrency:
-  group: play-promote
-  cancel-in-progress: false
+# The group is on the `ramp` job, not on the workflow (#1562): a manual dispatch waiting for the production approval
+# must not hold play-promote, or a halt would queue behind it.
 
 permissions:
   contents: read
-  # Closing the release issue at 100% (release-promote.yml's `complete`), and recording a replaced run (#885).
-  issues: write
-  # Listing the production runs a replaced one is looked for among (#885).
-  actions: read
 
 jobs:
+  # A manual dispatch can raise the production fraction like `rollout` does, so it waits for the same `production`
+  # environment approval (#1562). The daily schedule is automatic: this job is skipped for it. It only reads.
+  approve-manual:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Production approved
+        run: echo "The production environment approved this manual ramp."
+
   ramp:
+    needs: approve-manual
+    # A skipped need skips its dependents, so the schedule is let through explicitly; a manual run needs its approval.
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.approve-manual.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: play-promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # Closing the release issue at 100% (release-promote.yml's `complete`), and recording a replaced run (#885).
+      issues: write
+      # Listing the production runs a replaced one is looked for among (#885).
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

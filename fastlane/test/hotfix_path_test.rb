@@ -565,6 +565,29 @@ class HotfixPathTest < Minitest::Test
                          "|| { sleep 40; bundle exec fastlane android ramp; }"
   end
 
+  # #1562: a manual dispatch of the ramp raises the production fraction like a manual rollout does, so it waits for the same
+  # `production` approval. The daily schedule stays automatic. The gate holds no concurrency group (a halt must not queue
+  # behind a run waiting for approval), and the ramp job takes the group only after the gate.
+  def test_a_manual_ramp_dispatch_waits_for_the_production_environment_and_the_schedule_does_not
+    jobs = workflow("play-rollout-ramp.yml")["jobs"]
+    gate = jobs.fetch("approve-manual")
+    assert_equal "production", gate["environment"]
+    assert_equal "github.event_name == 'workflow_dispatch'", gate["if"]
+    assert_equal({ "contents" => "read" }, gate["permissions"])
+    refute jobs.fetch("ramp").key?("environment"), "the ramp job itself takes no environment; the gate is its need"
+    assert_equal "approve-manual", jobs.fetch("ramp")["needs"]
+    assert_includes jobs.fetch("ramp")["if"], "github.event_name == 'schedule'"
+    assert_includes jobs.fetch("ramp")["if"], "needs.approve-manual.result == 'success'"
+    assert_includes jobs.fetch("ramp")["if"], "!cancelled()"
+  end
+
+  def test_the_ramp_takes_the_play_promote_group_on_the_job_not_the_workflow
+    wf = workflow("play-rollout-ramp.yml")
+    refute wf.key?("concurrency"), "a workflow-level group would hold play-promote while a manual run waits for approval"
+    refute wf["jobs"].fetch("approve-manual").key?("concurrency")
+    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, wf["jobs"].fetch("ramp")["concurrency"])
+  end
+
   # The promote-production rerun promise was false once the recheck refused a rerun after the upload moved production
   # (#1614). The comment says what the rerun does, and points at the open issue.
   def test_the_upload_comment_does_not_promise_a_rerun_always_finishes_the_supersede
