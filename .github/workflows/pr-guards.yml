@@ -249,6 +249,9 @@ jobs:
         run: ruby fastlane/test/release_stages_test.rb
       - name: Sunday promotion gates (ADR 0030)
         run: ruby fastlane/test/release_promote_test.rb && ruby fastlane/test/release_merge_test.rb && ruby fastlane/test/release_mergeability_test.rb
+      # Suites no workflow ran before (#1822): the retirement close, replaced production runs, the Play notes, the forward trigger and the production guard.
+      - name: Retirement, replaced runs, Play notes, forward trigger and production guard
+        run: for t in retire_release_workflow replaced_runs play_promote_notes forward_trigger production_guard; do ruby fastlane/test/${t}_test.rb || exit 1; done
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).
