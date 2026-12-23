@@ -8,11 +8,13 @@ import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncTable
+import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.testing.FakeClock
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -31,9 +33,11 @@ import java.net.URI
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -52,6 +56,12 @@ import kotlin.test.assertTrue
  * MUVISS_SUPABASE_SERVICE_ROLE_KEY=... \
  * ./gradlew :core:sync:jvmTest --tests '*SupabaseSyncBackendLiveTest*' --rerun
  * ```
+ *
+ * Every account is granted the entitlement (a service-role write) before it signs in, since the synced tables need a
+ * live `sync_until` claim; the unpaid case turns that off. `delete_account_removes_the_user_and_their_rows` also needs
+ * `MUVISS_SUPABASE_FUNCTIONS_URL` (a loopback address serving `supabase/functions/delete-account`, for instance
+ * `denoland/deno run -A` on the stack's Docker network with `SUPABASE_URL`, `SUPABASE_ANON_KEY` and
+ * `SUPABASE_SERVICE_ROLE_KEY` set); without it that one test is skipped.
  *
  * It refuses any URL that is not loopback, and it fails (rather than skips)
  * when the gate is on but the URL or a key is missing. Each test creates its
@@ -147,7 +157,65 @@ class SupabaseSyncBackendLiveTest {
             rig.close()
         }
     }
+
+    /**
+     * #287 steps 1-2, at the backend: the paid gate as the real GoTrue, PostgREST and token hook answer it. The
+     * webhook is stood in for by a service-role write of the `entitlement` row, which is all its handler does.
+     */
+    @Test
+    fun an_unpaid_account_is_refused_and_a_grant_reaches_it_through_one_refresh() = runBlocking {
+        val rig = Rig.create(liveConfig(), entitled = false)
+        try {
+            rig.serviceInsert("collection_entry", entryRowJson(rig.signedIn.userId, "tmdb:movie:7"))
+            assertNull(rig.backend.syncGrantedUntil(), "a token minted before any grant carries no claim")
+            assertNull(rig.backend.fetchEntitlement().getOrThrow(), "never paid: no row")
+            assertFailsWith<SyncWriteRefusedException> {
+                rig.backend.push(SyncChangeSet(collectionEntries = listOf(entry("tmdb:movie:8", rating = 1, updatedAt = 1_000)))).getOrThrow()
+            }
+            assertEquals(emptyList(), rig.pullCollection().map { it.mediaId }, "a row exists, and the pull still answers 200 []")
+
+            val endsAt = System.currentTimeMillis() + 3_600_000L
+            rig.serviceInsert("entitlement", """{"user_id":"${rig.signedIn.userId}","active":true,"expires_at":"${java.time.Instant.ofEpochMilli(endsAt)}"}""")
+            assertNull(rig.backend.syncGrantedUntil(), "a grant reaches only tokens minted after it")
+            val refreshesBefore = rig.requests.count { "/auth/v1/token" in it }
+            rig.backend.refreshSession().getOrThrow()
+
+            assertEquals(1, rig.requests.count { "/auth/v1/token" in it } - refreshesBefore)
+            val claim = assertNotNull(rig.backend.syncGrantedUntil())
+            assertTrue(kotlin.math.abs(claim - endsAt) < 1_000L, "the claim is the grant's end: $claim vs $endsAt")
+            val entitlement = assertNotNull(rig.backend.fetchEntitlement().getOrThrow())
+            assertTrue(entitlement.active && kotlin.math.abs((entitlement.expiresAtEpochMs ?: 0L) - endsAt) < 1_000L, "$entitlement")
+            rig.backend.push(SyncChangeSet(collectionEntries = listOf(entry("tmdb:movie:8", rating = 1, updatedAt = 1_000)))).getOrThrow()
+            assertEquals(setOf("tmdb:movie:7", "tmdb:movie:8"), rig.pullCollection().map { it.mediaId }.toSet())
+        } finally {
+            rig.close()
+        }
+    }
+
+    /**
+     * #287 step 3, at the backend. Needs `delete-account` served somewhere: `MUVISS_SUPABASE_FUNCTIONS_URL` (its
+     * requests under `/functions/v1` go there instead of to the stack's gateway). Skipped without it.
+     */
+    @Test
+    fun delete_account_removes_the_user_and_their_rows() = runBlocking {
+        val functionsUrl = System.getenv("MUVISS_SUPABASE_FUNCTIONS_URL")
+        assumeTrue("set MUVISS_SUPABASE_FUNCTIONS_URL to a served delete-account", functionsUrl != null)
+        val rig = Rig.create(liveConfig(), functionsUrl)
+        try {
+            rig.backend.push(SyncChangeSet(collectionEntries = listOf(entry("tmdb:movie:9", rating = 2, updatedAt = 1_000)))).getOrThrow()
+
+            rig.backend.deleteAccount(rig.signedIn.userId).getOrThrow()
+
+            assertEquals(404, rig.adminUserStatus(rig.signedIn.userId), "auth.users no longer has them")
+            assertEquals(emptyList(), rig.serviceRows("collection_entry", rig.signedIn.userId), "the rows went by cascade")
+            assertEquals(emptyList(), rig.serviceRows("entitlement", rig.signedIn.userId))
+        } finally {
+            rig.close()
+        }
+    }
 }
+
+private fun entryRowJson(userId: String, mediaId: String) = """{"user_id":"$userId","media_id":"$mediaId","media_type":"MOVIE","title":"Seeded","production_status":"RELEASED","added_at_epoch_ms":1,"updated_at_epoch_ms":1}"""
 
 private const val COLLECTION_REMOTE = "collection_entry"
 private val LOOPBACK = setOf("127.0.0.1", "localhost", "[::1]")
@@ -217,7 +285,37 @@ private class Rig private constructor(
     val requests: MutableList<String>,
     val signedIn: SyncSession,
     val backend: SupabaseSyncBackend,
+    private val live: Live,
 ) {
+    /** A write as the service role, which is how the webhook and an operator reach a table the client cannot write. */
+    suspend fun serviceInsert(table: String, rowJson: String) {
+        val response = client.post("${live.url}/rest/v1/$table") {
+            header("apikey", live.service)
+            header(HttpHeaders.Authorization, "Bearer ${live.service}")
+            header("Prefer", "resolution=merge-duplicates,return=minimal")
+            contentType(ContentType.Application.Json)
+            setBody("[$rowJson]")
+        }
+        check(response.status.isSuccess()) { "service insert into $table failed: ${response.status}" }
+    }
+
+    /** [table]'s rows for [userId] as the service role sees them, as raw JSON objects' text. */
+    suspend fun serviceRows(table: String, userId: String): List<String> {
+        val response = client.get("${live.url}/rest/v1/$table?user_id=eq.$userId&select=user_id") {
+            header("apikey", live.service)
+            header(HttpHeaders.Authorization, "Bearer ${live.service}")
+        }
+        check(response.status.isSuccess()) { "service read of $table failed: ${response.status}" }
+        val body = response.bodyAsText()
+        return if (body == "[]") emptyList() else Json.parseToJsonElement(body).let { (it as kotlinx.serialization.json.JsonArray).map { row -> row.toString() } }
+    }
+
+    /** The admin API's status for [userId]: 200 while the user exists, 404 once they are gone. */
+    suspend fun adminUserStatus(userId: String): Int = client.get("${live.url}/auth/v1/admin/users/$userId") {
+        header("apikey", live.service)
+        header(HttpHeaders.Authorization, "Bearer ${live.service}")
+    }.status.value
+
     suspend fun pullCollection(): List<CollectionEntryChange> {
         val rows = mutableListOf<CollectionEntryChange>()
         backend.pull(emptyMap()) { page -> rows += page.changes.collectionEntries }.getOrThrow()
@@ -229,13 +327,21 @@ private class Rig private constructor(
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
-        suspend fun create(live: Live): Rig {
+        suspend fun create(live: Live, functionsUrl: String? = null, entitled: Boolean = true): Rig {
             val requests = mutableListOf<String>()
             val client = HttpClient(OkHttp) {
                 install(ContentNegotiation) { json(json) }
                 install(
                     createClientPlugin("LiveRequestLog") {
-                        onRequest { request, _ -> requests += request.url.buildString() }
+                        onRequest { request, _ ->
+                            requests += request.url.buildString()
+                            // Edge functions served outside the stack's own gateway (see the delete-account test).
+                            if (functionsUrl != null && request.url.build().encodedPath.startsWith("/functions/v1/")) {
+                                val target = URI(functionsUrl)
+                                request.url.host = target.host
+                                request.url.port = target.port
+                            }
+                        }
                     },
                 )
             }
@@ -252,6 +358,17 @@ private class Rig private constructor(
                     setBody("""{"email":"$email","password":"$password","email_confirm":true}""")
                 }
                 check(created.status.isSuccess()) { "admin user creation failed: ${created.status}" }
+                // Every synced table needs a live `sync_until` claim since #283; the token hook stamps it at sign-in.
+                if (entitled) {
+                    val userId = json.decodeFromString(UserRef.serializer(), created.bodyAsText()).id
+                    val grant = client.post("${live.url}/rest/v1/entitlement") {
+                        header("apikey", live.service)
+                        header(HttpHeaders.Authorization, "Bearer ${live.service}")
+                        contentType(ContentType.Application.Json)
+                        setBody("""[{"user_id":"$userId","active":true}]""")
+                    }
+                    check(grant.status.isSuccess()) { "granting the entitlement failed: ${grant.status}" }
+                }
 
                 val token = client.post("${live.url}/auth/v1/token?grant_type=password") {
                     header("apikey", live.anon)
@@ -271,7 +388,7 @@ private class Rig private constructor(
                 )
                 val store = InMemorySessionStore().also { it.save(session) }
                 val backend = SupabaseSyncBackend(client, live.url, live.anon, store, FakeClock(System.currentTimeMillis()))
-                return Rig(client, store, requests, session, backend).also { handedOver = true }
+                return Rig(client, store, requests, session, backend, live).also { handedOver = true }
             } finally {
                 if (!handedOver) client.close()
             }

@@ -905,6 +905,33 @@ the co-watch addressee could hard-delete the author's rows (`using` governs
 DELETE, `with check` does not); `20261017000000_cowatch_addressee_reads_only.sql`
 splits the policy per command.
 
+Verified 2026-12-24 for #279's client half (#287), against the local Docker stack
+only, with `SupabaseSyncBackendLiveTest` (the entitlement cases are new; see its
+KDoc for how to run it):
+
+- **An unpaid account.** A token minted before any grant has no `sync_until`
+  claim (`syncGrantedUntil()` is null), `fetchEntitlement()` is null, a push is
+  refused as `SyncWriteRefusedException` (403 / `42501`), and a pull of a table
+  that holds the account's own rows answers `200 []`, as `FakeSupabaseServer`
+  models it.
+- **A grant reaches the client through one refresh.** After the `entitlement`
+  row is written, the old token still has no claim; one `refreshSession()` (one
+  request to `/auth/v1/token`) brings a claim equal to the grant's end, the
+  row reads back through `fetchEntitlement()` (PostgREST's `timestamptz`
+  rendering parses), and a push then a pull succeed.
+- **Delete account.** With `delete-account` served from this repo's code, the
+  client's `deleteAccount` removes the user from `auth.users` and, by cascade,
+  their rows and entitlement.
+
+Not covered by that run: the **webhook itself**. Its handler reads each user's
+Customer Info from RevenueCat's REST API, which a local stack cannot answer, so
+the grant above is a service-role write of the row the handler would produce.
+Also not run: the desktop UI path (the "Sync now" screen with no table request
+in the logs, "last synced" unchanged, the local library kept after deleting
+the account, and the new sign-in adopting that library). Those are
+`SyncEngine` and `MuvissApp` behaviours, covered by `SyncEntitlementIntegrationTest`
+and `DeleteAllDataSyncTest` against `FakeSupabaseServer`, not by a real stack.
+
 **Still not run**: the Android `9.sqm` upgrade and first-sync-after-upgrade
 reconcile against a real seeded device (#100 items 5-6) — needs a deliberate
 device pass, not attempted this round.
