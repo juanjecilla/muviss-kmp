@@ -3145,6 +3145,72 @@ class ApproverRetargetOrderTest < Minitest::Test
             .find { |run| run.include?("release_approval.rb check") } or flunk "no judge step"
   end
 
+  # Runs the approve step as the runner does (bash -e, `set -euo pipefail` inside) with fake `gh` and `ruby` on PATH, so the
+  # order of its calls is what is tested, not the order of its text (#1609). `ruby` answers by subcommand and logs the
+  # base commit that reaches `check` and `still`; `gh` logs a review POST. Extra fake behaviour comes through `still_codes`
+  # (the exit codes `still` returns, one per call, the last one repeating).
+  def run_approve_step(still_codes:, review_post_id: "901")
+    require "tmpdir"
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      calls = File.join(dir, "calls.log")
+      File.write(calls, "")
+      File.write(File.join(dir, "still_codes"), still_codes.join("\n") + "\n")
+      ruby = <<~SH
+        #!/bin/sh
+        sub="$2"
+        case "$sub" in
+          owned) echo "ruby owned" >> "$CALLS"; exit 1 ;;
+          dismiss) echo "ruby dismiss $3 $4 $5 $6" >> "$CALLS"; exit 0 ;;
+          check) echo "ruby check base=$6" >> "$CALLS"; exit 0 ;;
+          still)
+            code="$(head -n 1 "$STILL_FILE")"
+            [ "$(wc -l < "$STILL_FILE")" -gt 1 ] && sed -i.bak 1d "$STILL_FILE"
+            echo "ruby still base=$6 -> $code" >> "$CALLS"; exit "$code" ;;
+        esac
+        exit 0
+      SH
+      gh = <<~SH
+        #!/bin/sh
+        case "$*" in
+          *"-X POST"*) echo "gh POST $*" >> "$CALLS"; echo "$REVIEW_ID"; exit 0 ;;
+          *"-X PUT"*) echo "gh PUT $*" >> "$CALLS"; exit 0 ;;
+          *"commits/"*"/pulls"*) printf '7\tforward/pr-1-to-develop\tdevelop\tbase111\tfalse\n'; exit 0 ;;
+          *"pulls/7 --jq .head.sha"*) echo "$HEAD_SHA"; exit 0 ;;
+          *"pulls/7/reviews/"*) echo APPROVED; exit 0 ;;
+          *) exit 0 ;;
+        esac
+      SH
+      { "ruby" => ruby, "gh" => gh }.each do |tool, body|
+        path = File.join(bin, tool)
+        File.write(path, body)
+        File.chmod(0o755, path)
+      end
+      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "CALLS" => calls, "STILL_FILE" => File.join(dir, "still_codes"),
+              "GH_REPO" => "o/r", "HEAD_SHA" => "head222", "APPROVER_LOGIN" => "app[bot]", "RELEASE_APP_SLUG" => "rel",
+              "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"), "REVIEW_ID" => review_post_id, "GH_TOKEN" => "x" }
+      _out, err, status = Open3.capture3(env, "bash", "-e", "-c", step_run, chdir: REPO_ROOT_FOR_STEP)
+      [status, File.readlines(calls, chomp: true), err]
+    end
+  end
+  REPO_ROOT_FOR_STEP = File.expand_path("../..", __dir__)
+
+  def test_a_failing_still_gate_posts_no_approval_when_the_step_runs
+    status, calls, err = run_approve_step(still_codes: [3])
+    assert status.success?, err
+    assert_includes calls, "ruby still base=base111 -> 3", "the gate ran against the judged base commit"
+    assert_includes calls, "ruby check base=base111"
+    refute(calls.any? { |c| c.start_with?("gh POST") }, "a refused gate must not reach the review POST: #{calls}")
+  end
+
+  def test_a_passing_still_gate_posts_exactly_one_approval_when_the_step_runs
+    status, calls, err = run_approve_step(still_codes: [0])
+    assert status.success?, err
+    assert_equal 1, calls.count { |c| c.start_with?("gh POST") }, calls.to_s
+    assert calls.index("ruby still base=base111 -> 0") < calls.index { |c| c.start_with?("gh POST") }, "gate before POST"
+  end
+
   # Review on #1558, round 29 (#1636): open drafts are listed, and a release-shaped draft gets the clean dismissal only,
   # before any ownership read, judgement or approval. Closed PRs stay out of the listing.
   def test_a_release_shaped_draft_is_listed_and_only_cleaned_up
