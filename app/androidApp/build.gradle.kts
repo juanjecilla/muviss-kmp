@@ -210,6 +210,14 @@ val verifyOssLicenses = tasks.register("verifyOssLicenses") {
         inputs.file(it.generatedPackageJson)
         inputs.file(it.yarnLock)
     }
+    // The Yarn lock tasks write the files read above. Gradle rejects reading another task's output with no
+    // ordering between the two, which failed update-verification.sh in write mode (#1717); mustRunAfter
+    // orders them without pulling them into every `check`.
+    mustRunAfter(
+        rootProject.tasks.matching {
+            it.name in setOf("kotlinUpgradeYarnLock", "kotlinWasmUpgradeYarnLock", "kotlinStoreYarnLock", "kotlinWasmStoreYarnLock")
+        },
+    )
     inputs.file(sentryBrowserSdkSource)
     inputs.file(versionCatalog)
     inputs.dir(iosProjectDir)
