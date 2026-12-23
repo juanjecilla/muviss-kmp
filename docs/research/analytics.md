@@ -17,7 +17,7 @@ Each one must be answerable from a count, with no library content, no title, and
 | Question | Event (name, properties) | Already in code? |
 |---|---|---|
 | Does the triage deck get used, and does it finish? | `triage_deck_opened`; `triage_deck_exhausted` | Yes, `feature/triage/domain/.../TriageAnalytics.kt` (no-op tracker) |
-| Which control scheme (buttons vs gestures) mis-hits? | `triage_decision_recorded` (`verdict`, `input`, `scheme`); `triage_decision_undone` (`verdict`) | Yes, same file |
+| Which control scheme (buttons vs gestures) mis-hits? | `triage_decision_recorded` (`verdict`, `input`, `scheme`); `triage_decision_undone` (`verdict`) | Partly: decisions by scheme yes; undos by scheme no. `DecisionUndone` (`TriageAnalytics.kt`) carries no scheme, and `TriageViewModel.onUndo` emits it from the verdict only. A future event change must add the original decision's scheme, read from the stored undoable decision, not the current control scheme (which can change mid-deck). |
 | Do people finish onboarding or skip it? | `onboarding_completed` (`skipped` bool) | No |
 | Is Next Pick used, and in which result mode? | `next_pick_requested` (`mode`, `session_length`) | No |
 | Is import/export used at all, and which format? | `export_created` (`format`); `import_completed` (`source_kind`, no counts of titles) | No |
@@ -28,7 +28,7 @@ Events we explicitly **do not** want: anything carrying a title, TMDB id, overvi
 
 ## Consent and privacy frame
 
-- **Opt-in, default off.** A first-run question on onboarding (EPIC 47 has a page for it) with the same shape as the crash-reports toggle (`Settings > Privacy`). Off means no request at all, not a queued one.
+- **Opt-in, default off.** The question is new work, not an existing page: EPIC 47's `OnboardingPage` (`feature/onboarding/ui`) has no analytics or privacy page. Either add a page to it or place the same toggle elsewhere explicitly (for example `Settings > Privacy`, shown on first launch). The toggle has the same shape as the crash-reports toggle. Off means no request at all, not a queued one.
 - **No persistent identifier.** A per-session random id (the TelemetryDeck and Aptabase model) or none. A device or advertising id would make the data "linked" under Apple's definitions and would need a Data Safety entry for identifiers.
 - **Not "tracking" in Apple's sense.** Apple defines Tracking by linkage to third-party data for advertising or sharing with a data broker, not by intent. Event counts sent to a processor that only serves us are "Collected" but not "Tracking", provided no identifier is linked and the vendor does not reuse the data. `[UNVERIFIED]` for the exact label choice; the App Store answer must be checked against the vendor's data flow before submitting.
 - **GDPR / ePrivacy.** Whether an analytics SDK that reads or writes device storage needs consent under ePrivacy Art. 5(3) depends on the national DPA. CNIL's 4 July 2025 audience-measurement guidance (secondary summary, the CNIL sheet itself was not reachable) exempts tools configured to a list of criteria (no cross-site linking, no third-party cookies, anonymised data, limited collection). Vendors such as Matomo and Piwik PRO have published self-assessments against it. **We could not find the EDPB's own position on analytics SDKs or the strictly-necessary exemption** (Guidelines 2/2023 v2.0 PDF was not readable through the tool). `[UNVERIFIED]` for everything in this bullet beyond "opt-in makes the question moot".
@@ -75,7 +75,7 @@ Sources are primary vendor pages unless noted. "Licence" is the repository licen
 
 ### 5. Own endpoint (Supabase table or Cloudflare-style worker in an EU region)
 
-- A table of `(event_name, app_version, platform, day_bucket, count)`, incremented by a single RPC. No row per user, no identifier, no IP stored (the function would drop it). Sent only when opted in, batched daily.
+- A table of `(event_name, app_version, platform, day_bucket, dimensions, count)`, incremented by a single RPC. `dimensions` is a fixed set of permitted, low-cardinality keys per event, which keeps the questions above answerable without a row per user: `input` and `scheme` for `triage_decision_recorded`; `skipped` for `onboarding_completed`; `mode` and `session_length` for `next_pick_requested`; `format` and `source_kind` for the export and import events. Undo events have no scheme dimension until `DecisionUndone` carries one (see the questions table). No identifier, no IP stored (the function would drop it). Sent only when opted in, batched daily.
 - **Cost:** a new piece of server code, the project's first analytics infrastructure, and a privacy-policy statement that Muviss runs a server. ADR 0019 already says an entitlement webhook would be the first server-side code. `[UNVERIFIED]` free tiers, not checked.
 - **Licence / SDK:** none needed; plain Ktor, works on all six targets.
 - **Strength:** the data never leaves our control and the policy statement is short. **Weakness:** we do the aggregation, retention and dashboards ourselves, and the "no identifier" promise is only as good as our code, which is what the Play and App Store reviewers and users have to trust.
@@ -91,7 +91,7 @@ Sources are primary vendor pages unless noted. "Licence" is the repository licen
 - **Google Play Data safety** (support.google.com/googleplay/android-developer/answer/10787469, checked 2026-12-05): "collect" means transmitting data off the device kept longer than needed for the real-time request. Data processed only on device needs no declaration. Data sent to an analytics third party must be declared even if it is not sold. Encryption in transit can be declared only if it applies to all data sent. Deletion mechanism must be declared if we offer one; the 90-day auto-delete path is mentioned.
 - **Apple App Privacy** (developer.apple.com/app-store/app-privacy-details, checked 2026-12-05): "Collect" means transmitting off the device with retention beyond real-time servicing. "Linked to the user" unless de-identified before collection and not re-linked. Third-party SDK behaviour is the developer's responsibility to declare.
 - **Impact of option C as recommended** (an opt-in, no-identifier, event-count signal sent to an EU processor): likely "Analytics, not linked" on both stores and no Tracking label, **if** the vendor does not reuse the data and no identifier is linked. `[UNVERIFIED]` until a vendor's data flow is read against the form.
-- `docs/PRIVACY.md` lines 144–145 ("no analytics ... no telemetry") and the opening paragraph would need rewriting. The Sentry section (lines 56–74) is the precedent for describing an optional, off-by-default signal with what it sends and where it is hosted.
+- `docs/PRIVACY.md` lines 144–145 ("no analytics ... no telemetry") and the opening paragraph would need rewriting. The Sentry item (item 2) is the precedent for describing an optional signal with what it sends and where it is hosted. It is not a precedent for the default: Sentry is on by default in release builds and the user can turn it off, whereas an analytics option would be off by default.
 
 ## Shortlist (for the owner's decision)
 
