@@ -110,4 +110,42 @@ class TasteProfileScreenTest {
 
         assertTrue(retried)
     }
+
+    @Test
+    fun a_stored_english_genre_label_is_shown_in_the_app_language_offline() = runComposeUiTest {
+        Locale.setDefault(Locale.forLanguageTag("es-ES"))
+        val horror = TasteOption(TasteItem(TasteKind.GENRE, "movie:27", "Horror"), liked = true, muted = false, labelFromStore = true)
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                TasteProfileContent(TasteProfileUiState(loading = false, genresLoading = false, movieGenres = listOf(horror)), onToggle = {})
+            }
+        }
+
+        onNodeWithText("Terror").assertExists()
+    }
+
+    @Test
+    fun a_genre_label_that_came_from_tmdb_is_shown_as_it_was_given() = runComposeUiTest {
+        Locale.setDefault(Locale.forLanguageTag("es-ES"))
+        val horror = TasteOption(TasteItem(TasteKind.GENRE, "movie:27", "Pavor"), liked = true, muted = false)
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                TasteProfileContent(TasteProfileUiState(loading = false, genresLoading = false, movieGenres = listOf(horror)), onToggle = {})
+            }
+        }
+
+        onNodeWithText("Pavor").assertExists()
+    }
+
+    @Test
+    fun while_the_genre_lists_load_the_rest_of_the_page_is_already_shown() = runComposeUiTest {
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                TasteProfileContent(TasteProfileUiState(loading = false, genresLoading = true, services = listOf(netflix)), onToggle = {})
+            }
+        }
+
+        onNodeWithText("Netflix").assertExists()
+        onNodeWithTag(TASTE_GENRES_LOADING_TAG).assertExists()
+    }
 }

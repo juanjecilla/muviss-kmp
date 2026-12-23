@@ -23,10 +23,22 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 
 /** One chip in the editor: the [item], whether it is liked, and whether it is a Muted Genre, which cannot be liked. */
-data class TasteOption(val item: TasteItem, val liked: Boolean, val muted: Boolean)
+data class TasteOption(
+    val item: TasteItem,
+    val liked: Boolean,
+    val muted: Boolean,
+    /**
+     * A liked genre TMDB's list did not supply (offline), so [item]'s label is whatever was stored when it was
+     * liked, often English (#1900). The screen shows its own localized name for a known genre instead.
+     */
+    val labelFromStore: Boolean = false,
+)
 
 data class TasteProfileUiState(
+    /** What is stored on this device (liked items, muted genres) has not been read yet. It never waits on the network. */
     val loading: Boolean = true,
+    /** TMDB's genre lists are still being asked for; everything else is already usable (#1900). */
+    val genresLoading: Boolean = true,
     val movieGenres: List<TasteOption> = emptyList(),
     val tvGenres: List<TasteOption> = emptyList(),
     /** TMDB's genre lists could not be fetched (offline). The fixed options still work; genres appear once a connection does. */
@@ -57,21 +69,32 @@ class TasteProfileViewModel(
     private var movieCatalog: List<Genre> = emptyList()
     private var tvCatalog: List<Genre> = emptyList()
     private var genresFailed = false
-    private var loaded = false
+    private var catalogLoaded = false
+    private var likedRead = false
+    private var mutedRead = false
 
     init {
         api.observe()
             .onEach { items ->
                 liked = items.mapTo(linkedSetOf()) { it.id }
                 likedItems = items
+                likedRead = true
                 publish()
             }
-            .catch { publish() }
+            .catch {
+                likedRead = true
+                publish()
+            }
             .launchInReporting(viewModelScope)
         observeSettings()
             .map { settings -> settings.mutedGenres.mapTo(linkedSetOf()) { it.key } }
             .onEach { keys ->
                 muted = keys
+                mutedRead = true
+                publish()
+            }
+            .catch {
+                mutedRead = true
                 publish()
             }
             .launchInReporting(viewModelScope)
@@ -94,14 +117,15 @@ class TasteProfileViewModel(
         movieCatalog = movies.getOrDefault(emptyList())
         tvCatalog = tv.getOrDefault(emptyList())
         genresFailed = movies.isFailure || tv.isFailure
-        loaded = true
+        catalogLoaded = true
         publish()
     }
 
     private fun publish() {
         _state.update {
             TasteProfileUiState(
-                loading = !loaded,
+                loading = !(likedRead && mutedRead),
+                genresLoading = !catalogLoaded,
                 movieGenres = genreOptions(MediaType.MOVIE, movieCatalog),
                 tvGenres = genreOptions(MediaType.TV, tvCatalog),
                 genresFailed = genresFailed,
@@ -121,13 +145,13 @@ class TasteProfileViewModel(
         val offered = catalog.map { TasteRules.genreItem(type, it.id, it.name) }
         val offeredIds = offered.mapTo(hashSetOf()) { it.id }
         val savedOnly = likedItems.filter { TasteRules.genreKeyOf(it)?.type == type && it.id !in offeredIds }
-        return (offered + savedOnly).map { item -> option(item) }
+        return offered.map { option(it) } + savedOnly.map { option(it, labelFromStore = true) }
     }
 
     private fun fixedOptions(items: List<TasteItem>): List<TasteOption> = items.map { option(it) }
 
-    private fun option(item: TasteItem): TasteOption {
+    private fun option(item: TasteItem, labelFromStore: Boolean = false): TasteOption {
         val isMuted = item.kind == TasteKind.GENRE && TasteRules.genreKeyOf(item)?.let { it in muted } == true
-        return TasteOption(item = item, liked = item.id in liked, muted = isMuted)
+        return TasteOption(item = item, liked = item.id in liked, muted = isMuted, labelFromStore = labelFromStore)
     }
 }
