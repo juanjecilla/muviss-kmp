@@ -106,22 +106,23 @@ data, and it can only ever reach the caller. Play also wants a deletion path
 outside the app; that is a page on the website that explains the in-app
 path and offers an email request, not a second implementation.
 
-**Deleting the account erases the device's library.** Signing out keeps it
-(below); deleting does not. The erase takes the whole local library, whoever
-owns it: usually that is the deleted account, whose data the person asked to
-remove, and keeping a copy would make the deletion a sign-out with extra steps.
-It can also be another account's, when the person signed in over it and has
-not chosen yet what to do with it (see "When the account changes"); that
-account can still sync, so what it had uploaded stays on the server for it,
-and only what it never uploaded goes with the device's copy.
+**Deleting the account erases the device's library, when the library is the
+deleted account's.** Signing out keeps it (below); deleting does not. The erase
+takes the whole local library when its owner is the account being deleted: the
+person asked to remove that data, and keeping a copy would make the deletion a
+sign-out with extra steps. When the library belongs to another account (the
+person signed in over it and has not chosen yet what to do with it, see "When
+the account changes"), it is kept untouched, owner included, and only the
+deleted account's server data goes (#1372, which amends the earlier rule that
+erased whoever owned it: that erased another account's unsent edits).
 The erase is Settings' "Delete all data", reached through the same use case,
 so the two cannot diverge, and it runs only after the server confirms: a
 failed call leaves the library's data alone (it can still sign the device out,
 if renewing the session finds the refresh token rejected). A library that never
 synced is adopted by the account before the call, as its first sync would be,
 so a process killed after the server confirms cannot leave a library with no
-owner for the next sign-in to take. The confirmation says so before the
-call. If the server confirmed and the erase then fails, the account is still
+owner for the next sign-in to take. The confirmation says which library the
+call erases, before it is made. If the server confirmed and the erase then fails, the account is still
 gone, so the outcome says that (`DeletedLocalDataNotErased`) rather than
 reporting a failure the person would retry against an account that no longer
 exists. Cancelling the caller once the server has confirmed does not stop the
