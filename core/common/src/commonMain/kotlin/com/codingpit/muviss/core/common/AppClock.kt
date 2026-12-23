@@ -1,6 +1,6 @@
 package com.codingpit.muviss.core.common
 
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.offsetAt
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -28,7 +28,7 @@ interface AppClock {
 class SystemClock : AppClock {
     override fun nowEpochMs(): Long = Clock.System.now().toEpochMilliseconds()
 
-    override fun utcOffsetMsAt(epochMs: Long): Long = TimeZone.currentSystemDefault().offsetAt(Instant.fromEpochMilliseconds(epochMs)).totalSeconds * 1_000L
+    override fun utcOffsetMsAt(epochMs: Long): Long = TimeZoneContext.System.currentTimeZone().offsetAt(Instant.fromEpochMilliseconds(epochMs)).totalSeconds * 1_000L
 }
 
 private const val MILLIS_PER_DAY = 86_400_000L
