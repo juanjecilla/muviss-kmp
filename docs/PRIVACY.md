@@ -1,18 +1,18 @@
 # Privacy Policy — Muviss
 
-_Last updated: 2026-12-22._
+_Last updated: 2026-12-23._
 
-Muviss is a personal, offline-first tracker for movies and TV shows. There are
-no user accounts, no social features, and no analytics/advertising SDKs. This
-document explains the only ways Muviss talks to the network, and exactly
-what leaves your device.
+Muviss is a personal, offline-first tracker for movies and TV shows. You do not
+need an account, and there are no analytics/advertising SDKs. An account exists
+only if you choose to use sync. This document explains the only ways Muviss
+talks to the network, and exactly what leaves your device.
 
 ## What Muviss stores
 
 Everything you track — your collection, favorites, and per-episode watch
-progress — is stored **only on your device**, in a local SQLite database (see
-ADR 0002, "offline-first, local source of truth"). Muviss has no backend of
-its own and no account system; nobody but you (and whoever has your device,
+progress — is stored on your device, in a local SQLite database (see
+ADR 0002, "offline-first, local source of truth"). Unless you sign in to sync
+(below), it stays **only** there: nobody but you (and whoever has your device,
 or, if you turn on Device Backup below, access to that backup) can see this
 data. The one exception is on Android: any app that Android lets call Muviss's
 AppFunctions, meaning any app holding the `EXECUTE_APP_FUNCTIONS` permission,
@@ -160,6 +160,40 @@ of a feature request or bug report may be copied into the project's public
 issue tracker so it can be planned or triaged, **never with your email
 address**; leave anything private out of it.
 
+## Sync and co-watch (optional)
+
+Where the app offers it, you can sign in with **GitHub** or **Google** to keep
+your library in step across devices. If you do not sign in, nothing in this
+section happens.
+
+**Who holds the data.** Muviss's sync service runs on
+[Supabase](https://supabase.com/privacy), in the EU (Ireland). Data is sent over
+HTTPS. It is not end-to-end encrypted: whoever operates the service can read it,
+and database rules stop other users from reading it.
+
+**What the account holds.** What GitHub or Google hand over when you sign in:
+your email address, your name or username and your profile picture address.
+Muviss never sees your password. It also holds whether your account is entitled
+to sync.
+
+**What sync uploads.** Your library (titles, favorites, ratings and your private
+notes), your watch history (episodes seen and when), your lists, your triage
+decisions and snoozed titles, and Your taste. Settings, an Own TMDB Key and
+cached TMDB data are not uploaded.
+
+**Co-watch.** You can link with one person or a few, by exchanging an invite
+code. The code contains your account identifier, so send it only to the person
+you mean. Once you both agree, each of you publishes to the other a pool of
+titles you would watch together: title, poster, genres, running time, whether
+you have started or seen it, whether you pinned it and which streaming services
+have it. Your episode history, ratings and notes are not shared. Unlinking stops
+what you publish to that person.
+
+**Stopping and deleting.** Signing out stops sync and leaves the server copy in
+place. **Profile → Delete account** deletes the account and everything it holds
+on the server, including what you published to companions; your companions'
+own data stays theirs. You can also write to support@muvissapp.com.
+
 Muviss makes no other network calls: no analytics, no advertising, no
 telemetry, no third-party trackers.
 
@@ -191,8 +225,10 @@ database with your library (`~/Library/Application Support/Muviss` on macOS,
 `%APPDATA%\Muviss` on Windows, `$XDG_DATA_HOME/Muviss` or
 `~/.local/share/Muviss` on Linux), nor a saved Own TMDB Key. So use Delete all
 data before you uninstall on iPhone or desktop, and on desktop delete that folder
-too to remove the database file itself. Either way nothing is left on a Muviss server,
-because Muviss never sends what you enter to one. A copy your phone's own
+too to remove the database file itself. If you never signed in to sync, nothing is
+left on a Muviss server. If you did, **Delete all data** signs you out and erases
+the device only; to remove the server copy, use **Profile → Delete account**
+before that. A copy your phone's own
 backup already holds is outside Muviss and is not touched by either; delete it
 where that backup lives (the phone's backup settings for iCloud or Google, or
 the computer that holds an iPhone backup).
