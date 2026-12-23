@@ -70,6 +70,11 @@ CREATE INDEX companionPoolIn_companion ON companionPoolIn(companionUserId);
 
 -- Outbound ---------------------------------------------------------------
 
+selectOutRow:
+SELECT *
+FROM companionPoolOut
+WHERE companionUserId = :companionUserId AND mediaId = :mediaId;
+
 selectOutForCompanion:
 SELECT *
 FROM companionPoolOut
