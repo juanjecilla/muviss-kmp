@@ -73,7 +73,10 @@ jobs:
             exit 0
           fi
           rm -f "$RAMP_RESULT_FILE"
-          bundle exec fastlane android ramp
+          # A production snapshot or a halt that overlaps this run invalidates the edit this one has open, and Play refuses its
+          # commit (#1635). The ramp is safe to run again (it computes the step from the release's age and its current
+          # fraction, and a held or finished one changes nothing), so a failure is retried twice after a pause, as the halt is.
+          bundle exec fastlane android ramp || { sleep 20; bundle exec fastlane android ramp; } || { sleep 40; bundle exec fastlane android ramp; }
 
       # ADR 0030: a version whose rollout reached 100% is finished, so its
       # "Release X.Y.Z" issue closes. The ramp writes which version that was,
