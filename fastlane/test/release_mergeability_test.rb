@@ -244,9 +244,32 @@ class ReleaseMergeabilityTest < Minitest::Test
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
     release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nother amendment\n")
     main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
-    assert_equal({ "1.3.0" => :sync, "1.4.0" => :sync }, verdicts(issues: issues))
+    c = checker(issues: issues)
+    results = c.run
+    assert_equal({ "1.3.0" => :sync, "1.4.0" => :sync }, results.to_h { |r| [r.version, r.verdict] })
+    assert results.last.held, "the dependent sync is held in the result, not only on its issue"
+    assert c.failed?(results), "a held dependent sync fails the run, as a blocked version does"
     assert_match(/depends on a sync not yet on main/, issues.open_blocker("1.4.0")["body"])
     assert_nil issues.open_blocker("1.3.0"), "the first sync is on main's chain, so it clears nothing and holds nothing"
+  end
+
+  # Round 9 of #1577: a writer pushes to the sync branch after the push and the PR. The blocker is not cleared.
+  def test_a_sync_branch_tip_that_moves_after_publish_keeps_its_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    issues.create_blocker("1.3.0", "an earlier hold")
+    dir = @dir
+    issues.define_singleton_method(:open_sync_pr) do |version, branch, body|
+      super(version, branch, body)
+      Open3.capture3("git", "switch", "-q", "--detach", "origin/release/1.3.0", chdir: dir)
+      File.write(File.join(dir, "foreign.txt"), "foreign\n")
+      Open3.capture3("git", "add", "-A", chdir: dir)
+      Open3.capture3("git", "commit", "-q", "-m", "a writer on the sync branch", chdir: dir)
+      Open3.capture3("git", "push", "-q", "--force", "origin", "HEAD:refs/heads/#{branch}", chdir: dir)
+    end
+    assert_equal({ "1.3.0" => :blocked }, verdicts(issues: issues))
+    assert_match(%r{sync/main-into-release-1\.3\.0 moved after the sync was published}, issues.open_blocker("1.3.0")["body"])
   end
 
   # Round 8 of #1577: the release head moves after the sync is pushed and its PR opened. The blocker is not cleared.

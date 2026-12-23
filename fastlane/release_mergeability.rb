@@ -32,7 +32,9 @@ module ReleaseMergeability
   # commit is set only for :sync, the nightly's merge of main into release/X, pushed to its sync branch. chain is the
   # merge the next version is judged onto: the same sync carried over the chain base it was checked against (review on
   # #1577). The published commit stays on its own release and main.
-  Result = Struct.new(:version, :verdict, :paths, :reason, :commit, :chain)
+  # held: a :sync that is published but holds its release (a dependent sync). The verdict stays :sync so the chain
+  # still carries; failed? and the summary read held.
+  Result = Struct.new(:version, :verdict, :paths, :reason, :commit, :chain, :held)
 
   def self.blocker_title(version)
     "Release #{version} does not merge into main"
@@ -102,7 +104,7 @@ module ReleaseMergeability
     end
 
     def failed?(results)
-      results.any? { |r| %i[blocked unknown].include?(r.verdict) }
+      results.any? { |r| %i[blocked unknown].include?(r.verdict) || r.held }
     end
 
     private
@@ -212,17 +214,19 @@ module ReleaseMergeability
       end
       # The head may have moved since the check, after the push and the PR. The sync then stands on a stale parent, so
       # nothing is cleared and the next run judges the new head (review on #1577).
-      unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first
-        return held(result, "#{release_branch} moved after the sync was published; held until the next run judges it")
+      # The sync branch tip is checked too: a writer may have pushed to it after the push or the reuse (review on #1577).
+      tip = @git.fetched_branch_sha(branch)
+      unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first && tip && same_merge?(tip, result.commit)
+        return held(result, "#{release_branch} or #{branch} moved after the sync was published; held until the next run judges it")
       end
       # A dependent sync was built on a chain with an unlanded sync, so it records its own hold and clears nothing. The
       # verdict stays :sync, so the chain still carries (review on #1577).
       if dependent
-        raise_blocker(Result.new(result.version, :blocked, result.paths,
-                                 "depends on a sync not yet on main; held until that sync lands"))
-      else
-        clear_blocker(result.version)
+        reason = "depends on a sync not yet on main; held until that sync lands"
+        raise_blocker(Result.new(result.version, :blocked, result.paths, reason))
+        return result.dup.tap { |r| r.reason = reason; r.held = true }
       end
+      clear_blocker(result.version)
       result
     end
 
@@ -298,7 +302,10 @@ module ReleaseMergeability
       case result.verdict
       when :clean then "release #{result.version}: merges into main"
       when :allowed then "release #{result.version}: merges, resolving #{result.paths.join(', ')}"
-      when :sync then "release #{result.version}: needs main merged in; sync PR opened (#{result.paths.join(', ')})"
+      when :sync
+        return "release #{result.version}: held, #{result.reason}; sync PR opened" if result.held
+
+        "release #{result.version}: needs main merged in; sync PR opened (#{result.paths.join(', ')})"
       when :blocked then "release #{result.version}: does NOT merge: #{result.reason}"
       when :unknown then "release #{result.version}: #{result.reason}"
       end
