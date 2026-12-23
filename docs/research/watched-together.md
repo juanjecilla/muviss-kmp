@@ -25,7 +25,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 **Recipient.** A pull stores the inbound row in a cache table, which has no dirty flag and is never pushed (the same shape as `companionPoolIn`). The inbound row becomes a **Joint Viewing Prompt** when all of these hold:
 
-1. The companion link is accepted on both sides, with a matching nonce (existing rule, ADR 0022).
+1. The companion link is accepted on both sides, and the inbound row's nonce matches a code this account issued (ADR 0022). That match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard.
 2. The element is saved in the recipient's library (Question 4).
 3. The element has aired on the recipient's device, using the local catalog and `EpisodeOrdering.airedBy`.
 4. The recipient has not already seen the element. If they have, the prompt is hidden. A seen element that is watched again is Question 8.
@@ -58,15 +58,15 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 - An accept on an element the recipient has already seen is **not a prompt** in the default design. Showing it would hide a Rewatch behind a tick the user did not make (Question 8).
 - If Question 8 is answered "yes", the accept writes a Play with the sender's time, which is a Rewatch for the recipient (ADR 0012). The Rewatch is derived, never stored.
-- Two different joint viewings of one element have different timestamps and therefore two ids. That is correct: two viewings, two Plays.
-- A same-millisecond collision is the existing ADR 0013 behaviour and needs no new rule.
+- Two joint viewings of one element have different timestamps and therefore different ids, but they survive as two Plays only when their timestamps are more than 5 minutes apart. Sync's `RemoteApplier.mergeDuplicatePlays` (`MERGE_WINDOW_MS`) groups the live plays of one element and tombstones any play within 5 minutes of the previous kept one, whatever its source. So two joint viewings 4 minutes apart, or a joint viewing within 5 minutes of the recipient's own Play, collapse into one Play after sync.
+- This is accepted, not exempted. It is the ADR 0013 rule applied unchanged: a viewing that close counts as one. A joint viewing gets no special case, and the streak test in Preconditions must use spaced timestamps.
 
 ## Unaired episodes
 
 - A prompt needs the element to have aired on the **recipient's** device. The sender's announce is also refused for an unaired element, but the recipient's catalog is the one that counts for ticks.
 - If the recipient has no catalog rows (the upgrade case, ADR 0015), the prompt waits. It is not an error.
 - Only single elements are offered. A bulk "caught up together" would have to pass `EpisodeOrdering.airedBy` for every element, and it would widen the disclosure. Question 2 asks whether to defer it.
-- For movies, the check is whatever the existing movie-tick path does. That path has not been verified for this document.
+- For movies, the existing movie-tick path checks no date. `SetMovieWatchedUseCase` passes the movie as its own aired set, so the movie is always "aired". A joint-viewing prompt for a movie therefore needs its own rule: the recipient's device holds a release date for the movie, and that date is on or before today. The SQLDelight schema has no movie release-date field today, so this is a precondition (see Preconditions) and Question 12. If the date is missing, the prompt waits, as it does for an empty episode catalog.
 
 ## Offline, ordering, staleness
 
@@ -74,7 +74,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - The sender offline: the outbound row stays dirty and goes out on the next cycle.
 - A signal that arrives after the recipient has watched the element alone is hidden, because the element is already seen.
 - A signal older than the retention window is hidden. The sender's device or a later pull never resurrects it.
-- An accept needs no network. It syncs as a normal tick.
+- An accept needs no network. It syncs as a normal tick. The accept write transaction re-checks every prompt condition against what the device holds now (nonce match, link accepted on both sides and not revoked, signal inside the retention window, element saved, aired, not seen), not only the conditions that showed the prompt. A successful write is ordinary recipient progress and survives a later unlink. The one gap is an unlink the device has not pulled yet. Accept then rests on last-synced link state, which is Question 12.
 - Pull ordering uses the server-assigned `server_seq` (ADR 0020). No client clock decides what is new.
 
 ## Duplicates
@@ -86,8 +86,8 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 ## Unpairing
 
 - Unlinking is the existing soft unlink (ADR 0022, `companionLink`).
-- The sender's outbound joint-viewing rows are soft-deleted, and the tombstones are pushed so the server copy goes.
-- The recipient deletes that companion's cached joint-viewing rows at once, and pending prompts disappear.
+- The sender's outbound joint-viewing rows are soft-deleted, and the tombstones are pushed. A soft delete alone does not remove the server copy: the row keeps its payload with `deleted = true`, and the addressee's SELECT policy still returns it. So the tombstone is **redacting**. In the same push it nulls `element_id`, `media_id` and `watched_at_epoch_ms`. The server keeps only `signal_id`, the owner ids, `deleted` and `server_seq`, which the pull needs to propagate the deletion. Those payload columns must therefore be nullable. The sync client sends explicit nulls (CLAUDE.md), so the nulls land.
+- The recipient deletes that companion's cached joint-viewing rows when the unlink is pulled, and pending prompts disappear then. Until that pull the device cannot know of the unlink, so a cached prompt can stay available and can be accepted offline. Question 12 decides whether that is acceptable (see Offline).
 - **Confirmed ticks and Plays stay.** They are the recipient's own data, and an unlink cannot claw them back. That is the same reason ADR 0022 rejected full library replication. The privacy text must say so.
 - A pulled row from an unlinked companion is refused by the link rule, not stored.
 
@@ -103,7 +103,8 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - New table, proposed `cowatch_joint_viewing`. Use the **split** policies from migration `20261017000000` from day one: one `select` for author or addressee, and `insert`, `update` and `delete` for the author only. Do not repeat the `for all` shape that #129 had to fix.
 - Columns: `user_id`, `recipient_id`, `signal_id`, `media_id`, `element_id` (the episode id, or the movie's synthetic id), `watched_at_epoch_ms`, `created_at_epoch_ms`, `updated_at_epoch_ms`, `deleted`, `server_seq`. **No title, poster, genre or provider.** The recipient looks up the title in their own library, which is why Question 4 matters for the wire format too.
 - pgTAP cases in `supabase/tests/database/`: the addressee reads; the addressee cannot insert, update or delete the author's row; a third account reads nothing. Then `scripts/sync/verify-rls.sh` against the hosted project with three accounts, as #129 did.
-- **Retention.** Proposed: 30 days, applied on read (the recipient ignores older signals), and by the sender's device, which soft-deletes its own old joint-viewing rows on sync. Residual risk: a sender who never syncs again leaves their rows in place. Whether the hosted project can run a scheduled expiry was **not verified**. The repo contains only the `discard_stale_write()` trigger and no scheduled jobs (ADR 0022 records that there are no edge functions).
+- **The SELECT policy must enforce the cutoff.** The split policies above check neither the link's state nor the row's age, and the addressee's read covers soft-deleted rows. Hiding a prompt or syncing a soft delete therefore does not end database read access. Before activation, the server must either check the mutual active `cowatch_link` and a `watched_at_epoch_ms` bound in the addressee's read, or redact the payload on tombstone and bound it by age. Question 13 chooses between them. This extends an existing Watch Pool limitation to viewing history, which the base contract does not publish.
+- **Retention.** Proposed: 30 days, applied on read (the recipient ignores older signals), and by the sender's device, which soft-deletes and redacts its own old joint-viewing rows on sync. Residual risk: a sender who never syncs again leaves their rows in place, and their device cannot run that cleanup. The server-side cutoff above is what closes that gap. Whether the hosted project can run a scheduled expiry was **not verified**. The repo contains only the `discard_stale_write()` trigger and no scheduled jobs (ADR 0022 records that there are no edge functions).
 
 ## Privacy text
 
@@ -140,6 +141,8 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 9. Does the sender keep any local "with whom" record? Recommended no: the Play itself is unchanged.
 10. ADR: a new ADR (proposed number to be claimed when the branch opens, per AGENTS.md) plus an ADR 0022 amendment line, or an in-place amendment of ADR 0022?
 11. Dismissal per device (recommended) or synced?
+12. Offline accept of a cached prompt after a remote unlink the device has not pulled yet: is last-synced link state enough authority, or must accept refuse until a pull has run? Which stored movie date does the recipient check (Unaired episodes)?
+13. Server-side cutoff: does the addressee's read check the mutual active link and an age bound, or does the tombstone redact the payload and the read stay as the split policy has it? The choice decides what a removed link leaves readable.
 
 ## Preconditions
 
@@ -147,6 +150,10 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - **Entitlement gate on the companion path.** `EntitlementGate` must apply to companion sync. The `sync_until` gate for the companion syncer is in flight in #1112.
 - **The #129 RLS pattern** for the new table: split policies, a pgTAP suite and a live `verify-rls.sh` run.
 - **Cache reconciliation by absence** for `companionPoolIn` and the new cache table (see Account deletion).
+- **Nonce match enforced** in `recordIssuedInvite` and `applyLink` (#1887). Until then no inbound row can be a prompt.
+- **Movie release date** held on the recipient's device, or a decided alternative (Unaired episodes, Question 12).
+- **Server-side access cutoff** on the addressee's read, or payload redaction on tombstone, in the table's first migration (Question 13).
+- **Streak test with spaced timestamps.** A joint viewing within 5 minutes of another Play of the same element collapses under `mergeDuplicatePlays` (see Duplicates).
 - **A progress write that takes an explicit element and an explicit Play time**, sharing ADR 0037's snackbar undo. Verify whether the existing tick API already takes a timestamp before assuming it does.
 - **Migrations.** A local `.sqm` for the cache and outbound tables. The highest `.sqm` on `develop` is 33; re-check the next free number when the branch opens. CLAUDE.md's "next free is 30.sqm" is stale (#1342). A Supabase migration after `20261126000200`.
 - **Privacy documents amended** in the same change.
