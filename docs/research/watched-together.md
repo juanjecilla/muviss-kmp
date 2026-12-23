@@ -25,7 +25,11 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 **Recipient.** A pull stores the inbound row in a cache table, which has no dirty flag and is never pushed (the same shape as `companionPoolIn`). The inbound row becomes a **Joint Viewing Prompt** when all of these hold:
 
-1. The companion link is accepted on both sides, and the inbound row's nonce matches a code this account issued (ADR 0022). That match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard.
+1. The companion link is accepted on both sides, and it is the link keyed by the signal's `user_id` in this account's `companionLink` (the other party, in either role). The joint-viewing row has no nonce, so the check runs against the stored link, and the role decides what the nonce must match:
+   - **Inviter role** (this account issued the code): the stored link's nonce matches a code this account issued (ADR 0022).
+   - **Invitee role** (this account accepted the sender's code): the stored link's nonce is the code this account accepted. It is not a code this account issued, so the inviter-side rule does not apply.
+
+   The nonce match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard. No schema change is needed for the binding, because `companionLink` is already keyed by the other party's `user_id`.
 2. The element is saved in the recipient's library (Question 4).
 3. The element has aired on the recipient's device, using the local catalog and `EpisodeOrdering.airedBy`.
 4. The recipient has not already seen the element. If they have, the prompt is hidden. A seen element that is watched again is Question 8.
@@ -103,7 +107,11 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - New table, proposed `cowatch_joint_viewing`. Use the **split** policies from migration `20261017000000` from day one: one `select` for author or addressee, and `insert`, `update` and `delete` for the author only. Do not repeat the `for all` shape that #129 had to fix.
 - Columns: `user_id`, `recipient_id`, `signal_id`, `media_id`, `element_id` (the episode id, or the movie's synthetic id), `watched_at_epoch_ms`, `created_at_epoch_ms`, `updated_at_epoch_ms`, `deleted`, `server_seq`. **No title, poster, genre or provider.** The recipient looks up the title in their own library, which is why Question 4 matters for the wire format too.
 - pgTAP cases in `supabase/tests/database/`: the addressee reads; the addressee cannot insert, update or delete the author's row; a third account reads nothing. Then `scripts/sync/verify-rls.sh` against the hosted project with three accounts, as #129 did.
-- **The SELECT policy must enforce the cutoff.** The split policies above check neither the link's state nor the row's age, and the addressee's read covers soft-deleted rows. Hiding a prompt or syncing a soft delete therefore does not end database read access. Before activation, the server must either check the mutual active `cowatch_link` and a `watched_at_epoch_ms` bound in the addressee's read, or redact the payload on tombstone and bound it by age. Question 13 chooses between them. This extends an existing Watch Pool limitation to viewing history, which the base contract does not publish.
+- **The SELECT policy must enforce the cutoff.** The split policies above check neither the link's state nor the row's age, and the addressee's read covers soft-deleted rows. Hiding a prompt or syncing a soft delete therefore does not end database read access. Before activation, one of two options must ship, and both need an age bound:
+  - **(a) Age bound plus redaction.** The addressee's read also bounds `watched_at_epoch_ms` by age, as a flat clause with no subquery. Redaction on tombstone (see Unlinking) applies once the sender's device syncs it. Redaction alone leaves reads open until then, so the age bound is what caps exposure.
+  - **(b) Mutual-link check.** The addressee's read also requires the mutual active `cowatch_link`, plus the age bound. This is a cross-table policy, which ADR 0022 invariant 4 forbids. It is only an option after the owner amends invariant 4 and states the access-control tradeoff.
+
+  Neither option revokes reads at unlink without the sender's write reaching the server. Only the age bound is sender-independent. Question 13 chooses. This extends an existing Watch Pool limitation to viewing history, which the base contract does not publish.
 - **Retention.** Proposed: 30 days, applied on read (the recipient ignores older signals), and by the sender's device, which soft-deletes and redacts its own old joint-viewing rows on sync. Residual risk: a sender who never syncs again leaves their rows in place, and their device cannot run that cleanup. The server-side cutoff above is what closes that gap. Whether the hosted project can run a scheduled expiry was **not verified**. The repo contains only the `discard_stale_write()` trigger and no scheduled jobs (ADR 0022 records that there are no edge functions).
 
 ## Privacy text
@@ -142,7 +150,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 10. ADR: a new ADR (proposed number to be claimed when the branch opens, per AGENTS.md) plus an ADR 0022 amendment line, or an in-place amendment of ADR 0022?
 11. Dismissal per device (recommended) or synced?
 12. Offline accept of a cached prompt after a remote unlink the device has not pulled yet: is last-synced link state enough authority, or must accept refuse until a pull has run? Which stored movie date does the recipient check (Unaired episodes)?
-13. Server-side cutoff: does the addressee's read check the mutual active link and an age bound, or does the tombstone redact the payload and the read stay as the split policy has it? The choice decides what a removed link leaves readable.
+13. Server-side cutoff: approve option (a), the age bound plus redaction, which keeps the flat-policy contract of invariant 4? Or approve option (b), the mutual-link check, which needs an invariant 4 amendment and a recorded tradeoff? Neither revokes at unlink until the sender's write arrives. Recommended: (a).
 
 ## Preconditions
 
@@ -152,7 +160,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - **Cache reconciliation by absence** for `companionPoolIn` and the new cache table (see Account deletion).
 - **Nonce match enforced** in `recordIssuedInvite` and `applyLink` (#1887). Until then no inbound row can be a prompt.
 - **Movie release date** held on the recipient's device, or a decided alternative (Unaired episodes, Question 12).
-- **Server-side access cutoff** on the addressee's read, or payload redaction on tombstone, in the table's first migration (Question 13).
+- **Server-side access cutoff** in the addressee's read, with an age bound in both options and redaction on tombstone, in the table's first migration. The mutual-link check also needs an invariant 4 amendment (Question 13).
 - **Streak test with spaced timestamps.** A joint viewing within 5 minutes of another Play of the same element collapses under `mergeDuplicatePlays` (see Duplicates).
 - **A progress write that takes an explicit element and an explicit Play time**, sharing ADR 0037's snackbar undo. Verify whether the existing tick API already takes a timestamp before assuming it does.
 - **Migrations.** A local `.sqm` for the cache and outbound tables. The highest `.sqm` on `develop` is 33; re-check the next free number when the branch opens. CLAUDE.md's "next free is 30.sqm" is stale (#1342). A Supabase migration after `20261126000200`.
