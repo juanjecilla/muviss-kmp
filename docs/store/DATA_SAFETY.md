@@ -86,5 +86,5 @@ in all three places. Both processes are stated in `docs/PRIVACY.md`.
 ## Target audience / content rating
 
 Not determined by this document — set from the Play Console's content rating
-questionnaire based on the app's actual content (movie/TV metadata, no
-user-generated content, no social features).
+questionnaire based on the app's actual content (movie/TV metadata; private
+notes and ratings that sync; co-watch lets linked users share title pools).
