@@ -2,6 +2,7 @@
 
 package com.codingpit.muviss.feature.settings.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.turbine.test
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
@@ -196,5 +197,27 @@ class AppSettingsFeatureFlagsTest {
         assertEquals(1, refreshes)
         woken.setSpecialsLeftInAssistant(true)
         assertEquals(1, refreshes)
+    }
+
+    @Test
+    fun setCountSpecialsTowardProgress_wakes_the_widgets_after_the_write() = runTest {
+        val dispatcher = UnconfinedTestDispatcher()
+        val queries = inMemoryDatabase().appSettingsQueries
+        val seenAtRefresh = mutableListOf<Boolean>()
+        val woken = AppSettingsFeatureFlags(
+            queries,
+            object : AppDispatchers {
+                override val default: CoroutineDispatcher = dispatcher
+                override val io: CoroutineDispatcher = dispatcher
+            },
+            DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
+            FakeClock(epochMs = 1_000L),
+            widgets = { seenAtRefresh += queries.selectSettings().awaitAsOne().countSpecialsTowardProgress },
+        )
+
+        woken.setCountSpecialsTowardProgress(true)
+        woken.setCountSpecialsTowardProgress(false)
+
+        assertEquals(listOf(true, false), seenAtRefresh)
     }
 }

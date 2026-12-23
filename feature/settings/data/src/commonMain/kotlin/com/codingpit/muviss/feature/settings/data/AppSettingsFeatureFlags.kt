@@ -38,7 +38,7 @@ class AppSettingsFeatureFlags(
     private val dispatchers: AppDispatchers,
     remoteConfig: RemoteConfig,
     private val clock: AppClock,
-    /** Woken after a switch that changes what the home-screen widgets show (#842). */
+    /** Woken after a switch that changes what the home-screen widgets show (#842, #1486). */
     private val widgets: WidgetRefresher = NoOpWidgetRefresher,
 ) : FeatureFlags {
 
@@ -130,13 +130,15 @@ class AppSettingsFeatureFlags(
         Unit
     }
 
-    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = withContext(dispatchers.io) {
-        ensureRow()
-        queries.updateCountSpecialsTowardProgress(enabled)
-        Unit
+    // The app and both widgets render these two, so a switch wakes the widgets, the same as a progress write does.
+    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) {
+        withContext(dispatchers.io) {
+            ensureRow()
+            queries.updateCountSpecialsTowardProgress(enabled)
+        }
+        widgets.refresh()
     }
 
-    // The app and both widgets render this, so a switch wakes the widgets, the same as a progress write does.
     override suspend fun setShowSpecialsLeft(enabled: Boolean) {
         withContext(dispatchers.io) {
             ensureRow()
