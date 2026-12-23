@@ -73,8 +73,19 @@ module ReleaseMergeability
         next unless head
 
         judged, next_base = judge(version, base, head)
+        # Clean only on a chain that carries a sync not yet on main: the clean result depends on a repair that may never
+        # land, so it is a hold. A release that is clean against main too is independent and clears (review on #1577).
+        if carried_sync && %i[clean allowed].include?(judged.verdict)
+          on_main = judge(version, @main, head).first
+          unless %i[clean allowed].include?(on_main.verdict)
+            detail = on_main.reason || "conflicts in #{on_main.paths.join(', ')}"
+            judged = Result.new(version, :blocked, on_main.paths,
+                                "clean only on a chain that carries a sync not yet on main; against main: #{detail}")
+            next_base = base
+          end
+        end
         result = begin
-          apply(judged, dependent: carried_sync)
+          apply(judged, dependent: carried_sync && judged.verdict == :sync)
         rescue StandardError
           # Contained per release: the run goes on with the later versions and fails visibly. Nothing is cleared (review on #1577).
           Result.new(version, :unknown, judged.paths, "could not be published this run; the next run judges it again")
@@ -135,15 +146,15 @@ module ReleaseMergeability
     end
 
     # The result that was acted on: a sync that cannot be pushed becomes a blocker, and is reported as one.
-    # dependent: the verdict was judged on a chain that carries a sync not yet on main. Such a verdict never clears a hold,
-    # because the predecessor's repair may never land (review on #1577).
+    # dependent: the sync was built on a chain that carries a sync not yet on main, so it never clears a hold here; the
+    # hold stays until that predecessor lands (review on #1577).
     def apply(result, dependent: false)
       case result.verdict
       when :blocked
         raise_blocker(result)
         result
       when :clean, :allowed
-        clear_blocker(result.version) unless dependent
+        clear_blocker(result.version)
         result
       when :sync then publish_sync(result, dependent: dependent)
       # Unknown is reported and the run fails, but it clears nothing and raises no blocker: the check could not judge it.

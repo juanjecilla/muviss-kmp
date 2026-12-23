@@ -349,7 +349,9 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_nil issues.open_blocker("1.4.0"), "no sync is in the chain, so the hold clears"
   end
 
-  def test_a_clean_verdict_on_an_unlanded_chain_keeps_its_hold
+  # Round 7 of #1577 (body, minor): a release that is clean against main too is independent of the unlanded repair, so
+  # its hold clears even while an unrelated predecessor sync is pending.
+  def test_an_independent_repair_on_an_unlanded_chain_clears_its_hold
     issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
     release("1.4.0", "app.txt" => "later\n")
@@ -357,7 +359,45 @@ class ReleaseMergeabilityTest < Minitest::Test
     issues.create_blocker("1.4.0", "an earlier hold")
     result = verdicts(issues: issues)
     assert_equal :clean, result["1.4.0"]
-    refute_nil issues.open_blocker("1.4.0"), "judged on the chain, not on main: the hold stays"
+    assert_nil issues.open_blocker("1.4.0"), "clean against main as well: independent, the hold clears"
+  end
+
+  # Round 7 of #1577: a CHANGELOG-only conflict with main is :allowed on the chain and on main, so it is clean for the gate
+  # and the hold clears while the predecessor's sync is pending.
+  def test_an_allowed_release_behind_a_pending_sync_clears_its_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.4.0 — 2026-10-26\n\nbranch\n\n## 1.1.0 — 2026-10-05\n\nold\n")
+    main_moves(
+      ADR => "# ADR\n\nThe decision.\n\nmain amendment\n",
+      "CHANGELOG.md" => "# Changelog\n\nHeader.\n\n## 1.2.0 — 2026-10-19\n\nmain\n\n## 1.1.0 — 2026-10-05\n\nold\n"
+    )
+    issues.create_blocker("1.4.0", "an earlier hold")
+    result = verdicts(issues: issues)
+    assert_equal :sync, result["1.3.0"]
+    assert_equal :allowed, result["1.4.0"]
+    assert_nil issues.open_blocker("1.4.0"), "allowed against main as well: independent, the hold clears"
+  end
+
+  # Round 7 of #1577 (body, major): both releases made the same release-note edit that conflicts with main. The
+  # predecessor's published sync keeps that text, so the later release is clean on the chain but not on main. It depends
+  # on the unlanded repair, so it is held, and it has no issue yet, so the hold is created.
+  NOTES = "fastlane/release-notes/v1.3.0/en-US.txt".freeze
+
+  def test_a_clean_chain_merge_that_conflicts_on_main_is_held_even_with_no_issue_yet
+    write(NOTES, "base notes\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base notes")
+    @base = git("rev-parse", "HEAD")
+    point("origin/main", @base)
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", NOTES => "release notes\n")
+    release("1.4.0", NOTES => "release notes\n")
+    main_moves(NOTES => "main notes\n")
+    result = verdicts(issues: issues)
+    assert_equal :sync, result["1.3.0"]
+    assert_equal :blocked, result["1.4.0"]
+    assert_match(/clean only on a chain that carries a sync not yet on main/, issues.open_blocker("1.4.0")["body"])
   end
 
   # Round 1 of #1577: a person's merge whose first parent is a commit made on top of the release is not replaced.
