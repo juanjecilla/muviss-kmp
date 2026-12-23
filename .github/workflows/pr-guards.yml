@@ -17,9 +17,14 @@ on:
     branches: [ main, develop, 'release/**', 'hotfix/**' ]
     types: [ opened, synchronize, reopened, edited, labeled, unlabeled ]
 
+# One group per PR, head commit and event, and nothing is cancelled (#1912): a PR
+# opened and labelled in one call starts two runs on one commit, and cancelling
+# the first left its CANCELLED jobs on the rollup beside the passing twins, which
+# a reader keyed by check name reports as a failure. These checks take seconds, so
+# a run for a superseded commit finishing is cheaper than a stale rollup.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.event.action }}-${{ github.event.label.name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
