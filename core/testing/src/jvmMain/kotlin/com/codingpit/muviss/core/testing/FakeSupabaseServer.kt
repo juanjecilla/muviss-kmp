@@ -81,6 +81,14 @@ import java.util.Base64
  *   ([grantEntitlement]) reaches only tokens minted after it. The
  *   `entitlement` table is readable by its owner (`[]` when there is no row)
  *   and refuses client writes (`403` / `42501`).
+ * - **Addressed rows** (EPIC 41, ADR 0022; `cowatch_link` and `cowatch_pool_entry`,
+ *   `20260921000000_cowatch.sql` and `20261017000000_cowatch_addressee_reads_only.sql`, gated by
+ *   `20261126000100_sync_requires_entitlement.sql`): a row names its author (`user_id`) and the one
+ *   account it is for (`recipient_id`). A read returns the rows the caller authored *and* those
+ *   addressed to them, behind the same `sync_until` claim as every synced table; a write may only
+ *   carry the caller's own `user_id` (anything else is `403` / `42501`, which is how a forged row
+ *   looks), a recipient must be an existing account (`23503`), and a link may not address its own
+ *   author (`23514`). Nobody can write, soft-delete or hard-delete the other side's row.
  * - **`functions/v1/delete-account`**: deletes the bearer's user and, by
  *   cascade, every row and the entitlement; their refresh tokens die with
  *   them. A push with the still-valid access token is then `409` / `23503`.
@@ -370,6 +378,8 @@ class FakeSupabaseServer(
         deletedUsers += userId
         entitlements.remove(userId)
         stores.values.forEach { table -> table.keys.removeAll { it.startsWith("$userId|") } }
+        // `recipient_id references auth.users on delete cascade`: rows others addressed to them go too.
+        stores.values.forEach { table -> table.values.removeAll { it.text(RECIPIENT_ID) == userId } }
         refreshTokens.values.removeAll { it == userId }
         oauthCodes.values.removeAll { it == userId }
         return json("""{"deleted":"$userId"}""")
@@ -430,6 +440,10 @@ class FakeSupabaseServer(
             "POST" -> {
                 val merge = request.headers.entries.any { it.key.equals("Prefer", ignoreCase = true) && "resolution=merge-duplicates" in it.value }
                 val rows = runCatching { request.rows }.getOrElse { return json(pgError("PGRST102", "Empty or invalid json"), HttpStatusCode.BadRequest) }
+                // `with check (auth.uid() = user_id)`: a row claiming another author is refused whole.
+                if (schema.addressed && rows.any { row -> (row[USER_ID] as? JsonPrimitive)?.contentOrNull?.let { it != userId } == true }) {
+                    return json(pgError("42501", "new row violates row-level security policy for table \"$table\""), HttpStatusCode.Forbidden)
+                }
                 val failure = upsert(schema, userId, rows, merge)
                 if (failure == null) respond("", HttpStatusCode.NoContent) else json(failure, HttpStatusCode.BadRequest)
             }
@@ -461,6 +475,15 @@ class FakeSupabaseServer(
             val keyParts = schema.key.map { (payload[it] as? JsonPrimitive)?.contentOrNull }
             if (keyParts.any { it == null }) return pgError("23502", "null value in a primary key column of \"${schema.name}\"")
             val storeKey = "$userId|${keyParts.joinToString("|")}"
+            if (schema.addressed) {
+                val recipient = (payload[RECIPIENT_ID] as? JsonPrimitive)?.contentOrNull ?: return pgError("23502", "null value in column \"$RECIPIENT_ID\" of relation \"${schema.name}\" violates not-null constraint")
+                if (schema.rejectsSelfAddress && recipient == userId) {
+                    return pgError("23514", "new row for relation \"${schema.name}\" violates check constraint \"${schema.name}_not_self\"")
+                }
+                if (!userExists(recipient)) {
+                    return pgError("23503", "insert or update on table \"${schema.name}\" violates foreign key constraint \"${schema.name}_recipient_id_fkey\"")
+                }
+            }
 
             // BEFORE INSERT trigger: fires for every proposed row, conflict or not, and draws from the sequence.
             val proposed = LinkedHashMap<String, JsonElement>()
@@ -503,10 +526,20 @@ class FakeSupabaseServer(
         if (row.updatedAt() > ceiling) row[UPDATED_AT] = JsonPrimitive(ceiling)
     }
 
+    private fun Map<String, JsonElement>.text(column: String): String? = (this[column] as? JsonPrimitive)?.contentOrNull
+
+    /** Whether [id] is an account that exists: it has signed in or up, and has not been deleted. */
+    private fun userExists(id: String): Boolean = id !in deletedUsers && (id in accessTokens.values || id in refreshTokens.values || id in entitlements)
+
     private fun Map<String, JsonElement>.updatedAt(): Long = (getValue(UPDATED_AT) as JsonPrimitive).longOrNull ?: error("$UPDATED_AT is not a number")
 
     private fun select(schema: TableSchema, userId: String, query: Map<String, String>): JsonArray {
-        var rows: List<Map<String, JsonElement>> = store(schema.name).filterKeys { it.startsWith("$userId|") }.toSortedMap().values.toList()
+        // `using (auth.uid() = user_id or auth.uid() = recipient_id)`: an addressed table is read by both ends.
+        var rows: List<Map<String, JsonElement>> = if (schema.addressed) {
+            store(schema.name).toSortedMap().values.filter { row -> row.text(USER_ID) == userId || row.text(RECIPIENT_ID) == userId }
+        } else {
+            store(schema.name).filterKeys { it.startsWith("$userId|") }.toSortedMap().values.toList()
+        }
         for ((name, expression) in query) {
             if (name in RESERVED_PARAMETERS) continue
             rows = rows.filter { row -> matches(row[name] ?: JsonNull, expression) }
@@ -570,7 +603,15 @@ class FakeSupabaseServer(
         }
     }
 
-    private class TableSchema(val name: String, val key: List<String>, val columns: Map<String, Column>) {
+    private class TableSchema(
+        val name: String,
+        val key: List<String>,
+        val columns: Map<String, Column>,
+        /** Rows carry `user_id` (author) and `recipient_id`, and are readable by both (ADR 0022). */
+        val addressed: Boolean = false,
+        /** `check (user_id <> recipient_id)`. */
+        val rejectsSelfAddress: Boolean = false,
+    ) {
         /** Every NOT NULL column must hold a value, and `user_id` and `server_seq` always do. */
         fun notNullViolation(row: Map<String, JsonElement>): String? = columns.entries
             .firstOrNull { (column, spec) -> !spec.nullable && (row[column] ?: JsonNull) is JsonNull }
@@ -603,6 +644,8 @@ class FakeSupabaseServer(
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
         private const val SERVER_SEQ = "server_seq"
+        private const val USER_ID = "user_id"
+        private const val RECIPIENT_ID = "recipient_id"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
 
         private val text = Column(Type.TEXT)
@@ -731,6 +774,44 @@ class FakeSupabaseServer(
                     UPDATED_AT to integer,
                     "deleted" to booleanDefault(false),
                 ),
+            ),
+            // EPIC 41 (ADR 0022). Addressed rows: the primary key starts with the author, so
+            // `user_id` is a column the client sends and the policy checks against the caller.
+            TableSchema(
+                "cowatch_link",
+                listOf("recipient_id"),
+                linkedMapOf(
+                    USER_ID to nullableText,
+                    RECIPIENT_ID to text,
+                    "state" to text,
+                    "nonce" to text,
+                    "created_at_epoch_ms" to integer,
+                    UPDATED_AT to integer,
+                    "deleted" to booleanDefault(false),
+                ),
+                addressed = true,
+                rejectsSelfAddress = true,
+            ),
+            TableSchema(
+                "cowatch_pool_entry",
+                listOf("recipient_id", "media_id"),
+                linkedMapOf(
+                    USER_ID to nullableText,
+                    RECIPIENT_ID to text,
+                    "media_id" to text,
+                    "media_type" to text,
+                    "title" to text,
+                    "poster_url" to nullableText,
+                    "genres" to textDefault(""),
+                    "runtime_minutes" to nullableInteger,
+                    "started" to booleanDefault(false),
+                    "seen" to booleanDefault(false),
+                    "pinned" to booleanDefault(false),
+                    UPDATED_AT to integer,
+                    "deleted" to booleanDefault(false),
+                    "flatrate_provider_ids" to textDefault(""),
+                ),
+                addressed = true,
             ),
             TableSchema(
                 "episode_play",

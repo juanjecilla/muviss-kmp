@@ -406,4 +406,137 @@ class FakeSupabaseServerTest {
         assertEquals(HttpStatusCode.Unauthorized, response.status)
         assertTrue(!server.isDeleted("alice"))
     }
+
+    // --- Addressed rows: the co-watch tables (ADR 0022, #285) ----------------
+
+    private fun link(author: String?, recipient: String, updatedAt: Long = 10, state: String = "INVITED"): JsonObject = JsonObject(
+        buildMap {
+            if (author != null) put("user_id", JsonPrimitive(author))
+            put("recipient_id", JsonPrimitive(recipient))
+            put("state", JsonPrimitive(state))
+            put("nonce", JsonPrimitive("n1"))
+            put("created_at_epoch_ms", JsonPrimitive(1L))
+            put("updated_at_epoch_ms", JsonPrimitive(updatedAt))
+        },
+    )
+
+    private fun poolEntry(author: String?, recipient: String, mediaId: String, updatedAt: Long = 10): JsonObject = JsonObject(
+        buildMap {
+            if (author != null) put("user_id", JsonPrimitive(author))
+            put("recipient_id", JsonPrimitive(recipient))
+            put("media_id", JsonPrimitive(mediaId))
+            put("media_type", JsonPrimitive("MOVIE"))
+            put("title", JsonPrimitive("Title $mediaId"))
+            put("poster_url", JsonNull)
+            put("runtime_minutes", JsonNull)
+            put("updated_at_epoch_ms", JsonPrimitive(updatedAt))
+        },
+    )
+
+    private fun JsonObject.text(column: String): String? = (this[column] as? JsonPrimitive)?.contentOrNull
+
+    @Test
+    fun an_addressed_row_is_read_by_its_author_and_its_addressee_and_nobody_else() = runTest {
+        val bob = server.signUp("bob")
+        val carol = server.signUp("carol")
+        upsert("cowatch_link", listOf(link("alice", "bob")))
+        upsert("cowatch_pool_entry", listOf(poolEntry("alice", "bob", "m1")))
+
+        for (table in listOf("cowatch_link", "cowatch_pool_entry")) {
+            assertEquals(listOf("alice"), select(table).map { it.text("user_id") }, "the author reads her own copy ($table)")
+            assertEquals(listOf("alice"), select(table, bearer = bob).map { it.text("user_id") }, "the addressee reads it ($table)")
+            assertEquals(emptyList(), select(table, bearer = carol), "a third account reads nothing ($table)")
+        }
+    }
+
+    @Test
+    fun an_addressed_row_carries_a_server_seq_that_pages_like_any_other_table() = runTest {
+        server.signUp("bob")
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        upsert("cowatch_pool_entry", listOf(poolEntry("alice", "bob", "m1"), poolEntry("alice", "bob", "m2")))
+
+        val rows = select("cowatch_pool_entry", "&server_seq=gt.0&order=server_seq.asc&limit=1")
+
+        assertEquals(1, rows.size)
+        assertTrue(rows.single().seq() > server.rows("collection_entry", "alice").single().seq(), "one sequence is shared with every table")
+    }
+
+    @Test
+    fun a_row_for_an_account_that_does_not_exist_is_a_foreign_key_violation() = runTest {
+        val response = upsert("cowatch_pool_entry", listOf(poolEntry("alice", "nobody", "m1")))
+
+        assertEquals(HttpStatusCode.BadRequest, upsert("cowatch_link", listOf(link("alice", "nobody"))).status)
+        assertTrue(response.bodyAsText().contains("\"code\":\"23503\""), response.bodyAsText())
+        assertTrue(server.rows("cowatch_pool_entry", "alice").isEmpty())
+    }
+
+    @Test
+    fun a_link_to_oneself_violates_the_check_constraint() = runTest {
+        val response = upsert("cowatch_link", listOf(link("alice", "alice")))
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertTrue(response.bodyAsText().contains("\"code\":\"23514\""), response.bodyAsText())
+    }
+
+    @Test
+    fun a_row_claiming_another_author_is_an_rls_refusal_even_under_a_live_claim() = runTest {
+        val bob = server.signUp("bob")
+
+        val forged = upsert("cowatch_pool_entry", listOf(poolEntry("alice", "bob", "m1")), bearer = bob)
+
+        assertEquals(HttpStatusCode.Forbidden, forged.status)
+        assertTrue(forged.bodyAsText().contains("\"code\":\"42501\""), forged.bodyAsText())
+        assertTrue(server.rows("cowatch_pool_entry", "alice").isEmpty())
+        assertTrue(server.rows("cowatch_pool_entry", "bob").isEmpty())
+    }
+
+    @Test
+    fun an_omitted_user_id_defaults_to_the_caller() = runTest {
+        server.signUp("bob")
+
+        assertEquals(HttpStatusCode.NoContent, upsert("cowatch_link", listOf(link(null, "bob"))).status)
+
+        assertEquals("alice", server.rows("cowatch_link", "alice").single().text("user_id"))
+    }
+
+    @Test
+    fun the_addressee_cannot_overwrite_the_authors_row() = runTest {
+        val bob = server.signUp("bob")
+        upsert("cowatch_link", listOf(link("alice", "bob", state = "INVITED")))
+
+        // Bob's honest write of his own half of the relation lands as a row of his, beside hers.
+        upsert("cowatch_link", listOf(link("bob", "alice", updatedAt = 20, state = "LINKED")), bearer = bob)
+
+        assertEquals("INVITED", server.row("cowatch_link", "alice", "bob")!!.text("state"))
+        assertEquals("LINKED", server.row("cowatch_link", "bob", "alice")!!.text("state"))
+    }
+
+    @Test
+    fun an_addressed_table_without_a_sync_until_claim_is_a_refused_push_and_a_silent_empty_pull() = runTest {
+        val unpaid = server.signUp("bob", entitled = false)
+        server.signUp("carol")
+        server.seed("cowatch_pool_entry", "carol", poolEntry("carol", "bob", "m1"))
+
+        val push = upsert("cowatch_link", listOf(link("bob", "carol")), bearer = unpaid)
+
+        assertEquals(HttpStatusCode.Forbidden, push.status)
+        assertTrue(push.bodyAsText().contains("\"code\":\"42501\""), push.bodyAsText())
+        assertEquals(HttpStatusCode.OK to "[]", selectStatus("cowatch_pool_entry", unpaid), "a row addressed to him is hidden without the claim")
+    }
+
+    @Test
+    fun deleting_the_author_removes_her_rows_and_deleting_the_addressee_removes_rows_addressed_to_him() = runTest {
+        val bob = server.signUp("bob")
+        upsert("cowatch_link", listOf(link("alice", "bob")))
+        upsert("cowatch_pool_entry", listOf(poolEntry("alice", "bob", "m1")))
+        upsert("cowatch_pool_entry", listOf(poolEntry("bob", "alice", "m2")), bearer = bob)
+
+        client.post("http://fake/functions/v1/delete-account") {
+            header("apikey", "anon")
+            header("Authorization", "Bearer $bob")
+        }
+
+        assertEquals(emptyList(), select("cowatch_link"), "the link addressed to him went with him")
+        assertEquals(emptyList(), select("cowatch_pool_entry"), "so did what she sent him and what he sent her")
+    }
 }
