@@ -348,7 +348,7 @@ the schedule, the gates and where a fix goes.
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand); `upload` puts a candidate on a track (`tag`, optional `run_id`, `track`, `fraction`, `branch`), a no-op when the track already holds it (#1520) |
 
-A sync PR (`sync/main-into-release-X`, #c) is judged by recomputing the merge from its two parents: the first must be the `release/X` head the PR is based on, the second a commit on `main`, and the merge must be exactly the one the parents give. The approver also needs a non-draft PR with green checks, and approves nothing it cannot recompute. A sync PR that is not approved is a person's to merge or close. `release-forward.yml` skips the App's sync PRs, since a sync carries main and is not a fix. A sync branch holding a commit that is not the nightly's own merge is never overwritten: the blocker says so, and a person judges it.
+A sync PR (`sync/main-into-release-X`, #c) is judged by recomputing the merge from its two parents: the first must be the `release/X` head the PR is based on, the second a commit on `main`, and the merge must be exactly the one the parents give. The approver also needs a non-draft PR with green checks, and approves nothing it cannot recompute. A sync PR that is not approved is left for a person to merge or close; the nightly closes its App-owned sync PR only when the release merges into main again. `release-forward.yml` skips a sync PR only when it is the nightly's own merge, which the same judge the nightly uses confirms (`verify_sync`); a sync-branch PR that is not is forwarded as a fix, for a person to review. A sync branch holding a commit that is not the nightly's own merge is never overwritten: the blocker says so, and a person judges it.
 
 A manual dispatch that changes production (`promote`, `rollout`, and `upload` with `track=production`) waits for the `production` environment's approval; `halt`, `resume`, and uploads to internal or beta do not (#1545). The routine release paths are not gated.
 
@@ -463,7 +463,7 @@ an approval and a snapshot from different attempts ever reach it.
   as the Monday, production would fall due a day after the Sunday cron and cost
   the whole train a week (1.2.0 → 1.4.0, November 2026). Later in the week the
   step counts as the day it ran. `release_promote.rb` also writes `production_on`.
-- **Changelog conflicts resolve themselves; anything else holds.** `CHANGELOG.md`
+- **Changelog conflicts resolve themselves unless both sides wrote different text for one version; anything else holds.** `CHANGELOG.md`
   is frozen history: each cut writes `docs/changelog/X.Y.Z.md` (#711), so the
   release branches of versions in flight no longer edit the same lines. A
   branch cut before that still does, and GitHub refuses its merge into `main` as
@@ -475,7 +475,7 @@ an approval and a snapshot from different attempts ever reach it.
   conflict holds before a PR is opened, and the hold names the paths
   (`fastlane/release_merge.rb`, #712), with the pointer to **A release branch
   conflicts with main** (a person merges main into the branch by hand, #882).
-  A dry run says `would self-resolve`; the union is verified (#854) when it is built.
+  A dry run says `would self-resolve`; the union is verified (#854) when it is built. If both sides wrote different text for the same version's section, the union refuses it (`Unresolvable`) and the run fails for a person to resolve: merge main into the release branch, resolve that section by hand, and the next run judges it again.
 - **The nightly check finds a conflict before the Sunday.** The `mergeability` job
   of `release-train.yml` merges every live release branch onto main, in version
   order, each one on top of the merges before it, in memory. A conflict only in
@@ -714,7 +714,7 @@ still requires the checks before any merge. The release App never approves its o
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. The file list is the head's change since the merge base, so a rename made on `develop` after it is not seen (#1625) |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; it is not closed automatically |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; the approver does not close it |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -919,7 +919,7 @@ then this workflow), the ruleset's dismissal is what removes the old approval.
 hand edit, once the head is approved, the PR's review decision is `APPROVED` (a
 request for changes holds it), every context the rules require is green on
 that head, and the newest RC is built from it. The run builds the union of both sides (the same
-`ChangelogUnion` rule as the Sunday step), reads it back with `verify_union`
+`ChangelogUnion` rule as the Sunday step) and the run stops, for a person to resolve, when a version's section differs on the two sides; the union that is built is then read back with `verify_union`
 (parents `[main, head]`, every other path the clean three-way result, the
 changelog recomputed), and pushes it to **main** as the release App with a plain
 push that holds if main moved, or if the release branch is no longer at the
@@ -1042,7 +1042,7 @@ checks the beta track before it waits, so the missed promotion fails early.
   the pick with its conflict markers in place, so the change is visible and a person
   resolves it there. A binary file has no markers: git keeps the target's bytes, the PR
   says so under "Binary conflicts", and before merging a person compares each such path
-  with the original fix and applies its change by hand; it is never an empty commit, and nothing closes it as empty
+  with the original fix and applies its change by hand; it is never an empty commit; an open forward whose target gets the fix another way is closed with a comment, and its branch is deleted when it is this repository's own, only when the forward bot runs for that forward's original PR
   (owner decision 2026-12-15, after the 2026-12-13 close left a line without its fix).
   Only a docs/ADR conflict that both sides changed is resolved by the bot, keeping
   both sides' lines (a union). The PR carries `needs-owner`, and a person must judge the
@@ -1172,6 +1172,32 @@ checks the beta track before it waits, so the missed promotion fails early.
   is a direct push to `main` rather than a merge, so that bypass has to cover
   pushes as well. Not verified against the live ruleset yet (#716).
 
+### A stuck train: how to recover
+
+The train is stuck when a release cannot move on its own: the nightly check raised a `release-blocker` issue ("Release X.Y.Z does not merge into main"), the release issue shows a hold, or the Sunday step refuses. Find the cause first; each kind has one way out.
+
+1. **A conflict only in CHANGELOG.md, docs/adr amendments, release notes or `docs/changelog/`.** The nightly does this itself (#c). A conflict only in `CHANGELOG.md` is resolved by the union of both sides, the one the Sunday step builds, and the blocker clears with no PR. Any other conflict in these paths builds the merge of main into the release branch, pushes it to `sync/main-into-release-X` and opens the PR into `release/X`, unless a version's section in `CHANGELOG.md` differs on the two sides: then the nightly holds with the blocker and no PR, whatever else conflicts. Merge main into `release/X` by hand, resolve that section and any other conflict, and the next nightly judges the head again. The approver approves that PR only after recomputing the merge from its two parents, and no workflow merges a sync PR, so a person merges it. If that PR is not there, the blocker says why: a sync branch holding something a person pushed is left alone, and a sync that depends on an earlier version's sync not yet on main is held with no push and no PR until that sync lands. A release that merges into main again closes its own App-owned stale sync PR before its blocker clears.
+2. **Any other conflict (code).** The nightly never resolves code. A person merges main into `release/X` (or lets the forward of a fix land there), resolves the conflict, and pushes. The next nightly run clears the blocker when the branch merges again. A conflict between two release lines is different: the nightly judges a later line against main plus the earlier line, so merging main into the later line does not clear it. Resolve the conflict between the two lines by hand (for example, bring the earlier line's change into the later one), and the next run judges it again. Do not dispatch `release-train.yml` to check sooner: a dispatch runs regardless of the day gate, so the cut runs too.
+3. **A version in internal.** It holds the next cut, since the new RC would replace it on the one internal track; a version in beta does not hold the cut. The Sunday step moves it to open beta when every gate passes, which releases the hold; a version whose gate fails is held with the reason on its release issue. A version that should never ship is retired instead (`release_promote.rb retire VERSION BY`, run by `retire-release.yml`, #1571 and #1572). `BY` must be a newer live release with its own release issue, and the command does not check that `BY` carries `VERSION`'s changes, so the operator confirms that before dispatching it (#1879). A retired version is `done` and holds nothing (the stagger plan tests). If the version must not go to open beta and no newer live release exists, neither recovery clears the hold; that is a decision for the owner, not a workflow.
+4. **A fix missing from a live release line.** A fix merged into a `release/*` or `hotfix/*` branch is forwarded by `release-forward.yml` as a PR into each newer open `release/*` branch and into `develop`. A PR into `main` from this repository is skipped, since the release or hotfix merge it came from already forwarded the fix; a fork's PR into `main` is forwarded. A forward with a text conflict is opened with its markers in place and waits for a person. A binary or modify/delete path has no markers: the commit message names it, and a person compares each binary path with the original fix. A conflicting submodule pointer, or a conflict that leaves nothing to commit, opens no PR; a `needs-owner` issue asks for a decision instead. A docs/ADR conflict that both sides changed is resolved as a union of both sides' lines, and its PR carries `needs-owner`. `release-pr-approve.yml` can approve that union, since its judge does not refuse unions yet (#1656), but `forward-auto.yml` holds it for a person, so a person merges it even when that approval is present. A target that already has the fix gets no PR. An open forward for such a target is closed with a comment, and its branch is deleted when it is this repository's own, only when the forward bot runs for that forward's original PR and every path the fix changes matches the target; a later merge of the fix into the target does not run it for the original. A rerun closes it only when every path the fix changes matches the target; otherwise close it by hand after confirming the fix is on the target. An empty forward is never approved, and the approver only comments on it. A release that merges cleanly with main but lacks a non-colliding hotfix is not blocked at all.
+
+Whatever the kind, a rerun reads the current heads again; the nightly and the approver judge the head they read.
+
+### Who approves what
+
+Approval is by rule for release App PRs and by a person for everything else. The approver App approves only the head it judged, and only when the rule for that PR holds (`fastlane/release_approval.rb`, `release-pr-approve.yml`).
+
+| PR | Approved by | When |
+|---|---|---|
+| `forward/pr-N-to-X` into `release/*` or `develop` | the approver App, by `forward-auto.yml` (`forward-approve.sh`, which compares trees, so it can approve a clean binary forward) or by `release-pr-approve.yml` (`release_approval.rb`, which refuses a binary change) | the cherry-pick is the same change as the merged PR N, not empty, and its checks are green; the original PR N has a standing approval from the owner or CodeRabbit and no other standing approval, a condition both judges check |
+| `back-merge/vX.Y.Z` into `develop` | the approver App: `back-merge-auto.yml` approves an untouched back-merge whose head is the commit the release tag is on, with its required checks green; `release-pr-approve.yml` judges any other back-merge notes-only (it touches only the release notes of its own version, merges cleanly, and its checks are green) | an untouched tagged back-merge is approved by `back-merge-auto.yml` on its tag commit, not by the notes-only rule; any other back-merge by `release-pr-approve.yml`'s notes-only rule |
+| `release/*` or `hotfix/*` into `main` | the approver App (`release-pr-approve.yml`) | every commit is an approved fix or a bot notes commit, and the checks are green |
+| `sync/main-into-release-X` into `release/X` | the approver App (`release-pr-approve.yml`) | it is not a draft, its checks are green, and the merge recomputes exactly from its two parents (the first must be the PR's base) |
+| any other PR | a person | no rule here judges it: the approver does not approve it, and `release-pr-approve.yml`'s job summary says it was not judged |
+| the production change | a person, at the `production` environment | a manual dispatch of `promote`, `rollout`, or an upload to `production` waits for it; the Sunday step and the daily ramp do not (see the production environment paragraph above) |
+
+Two rulesets matter here. `develop` and `main` each require one approval, which the approver App or CodeRabbit provides. The `release/*` and `hotfix/*` ruleset requires only the status checks, so a sync PR or forward into a release line needs its checks and the approver's judgement, not a second reviewer. `forward-auto.yml` merges a forward as the release App once the approver has approved it, which happens only when its cherry-pick is judged the same change as the merged fix and it is not a docs/ADR union. A forward that is not (a manual resolution, an extra commit, a union) stays open for a person to review and merge, even when `release-pr-approve.yml` has approved it. A sync PR has no automatic merge, so a person merges it. The approver App never merges; the release App does.
+
 ### main carries what the release candidate lacks (#1332)
 
 The Sunday step and `ship-release.yml` hold a merge into main that would ship a
@@ -1228,7 +1254,7 @@ Its table, rules, lanes and the owner runbook are in section 9 ("9.4 The staged 
 
 ### Retiring a version (#1572)
 
-`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`.
+`release_promote.rb retire VERSION BY` ends a version that never reached production, its changes shipping in `BY`. The command checks that `BY` is a newer live release with a release issue; it does not check that `BY` carries `VERSION`'s changes, which the operator confirms before dispatching it (#1879).
 It refuses while the TestFlight lists a build for one of the version's release candidates and the iOS track has no record
 of it, and a version cut before the iOS track is checked the same way (a build with no marker is an upload, not an empty
 track). It refuses a version whose production has begun, and it closes the release issue only with the replacement the
