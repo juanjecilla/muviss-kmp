@@ -38,7 +38,7 @@ naming:
     excludes: [
       '**/test/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**',
       '**/androidUnitTest/**', '**/androidInstrumentedTest/**',
-      '**/jsTest/**', '**/iosTest/**', '**/webTest/**', '**/nativeTest/**',
+      '**/jsTest/**', '**/iosTest/**', '**/webTest/**', '**/nativeTest/**', '**/sentryTest/**', '**/sentryIosTest/**',
       '**/appleTest/**', '**/jsBrowserTest/**', '**/wasmJsTest/**',
       '**/wasmJsBrowserTest/**',
     ]
