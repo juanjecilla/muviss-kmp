@@ -67,14 +67,14 @@ module ReleaseMergeability
     def run
       base = @git.main_sha
       @main = base
+      carried_sync = false
       live_versions.each_with_object([]) do |version, results|
         head = @git.rev_parse("origin/release/#{version}")
         next unless head
 
-        judged_on = base
         judged, next_base = judge(version, base, head)
         result = begin
-          apply(judged, dependent: judged_on != @main)
+          apply(judged, dependent: carried_sync)
         rescue StandardError
           # Contained per release: the run goes on with the later versions and fails visibly. Nothing is cleared (review on #1577).
           Result.new(version, :unknown, judged.paths, "could not be published this run; the next run judges it again")
@@ -82,6 +82,9 @@ module ReleaseMergeability
         # The chain moves only for a verdict that was acted on: a sync refused at publication leaves the base where it was
         # (review on #1577).
         base = next_base if %i[clean allowed sync].include?(result.verdict)
+        # Only a sync that is in the chain makes a later verdict dependent on an unlanded repair. An ordinary clean
+        # predecessor does not (review on #1577, round 6).
+        carried_sync ||= result.verdict == :sync
         @out.puts line(result)
         results << result
       end
@@ -347,7 +350,8 @@ module ReleaseMergeability
     def sync_pr(version)
       found = JSON.parse(gh("pr", "list", "--repo", @repo, "--head", "sync/main-into-release-#{version}",
                             "--base", "release/#{version}", "--state", "open", "--json", "number,headRefOid,author,isCrossRepository"))
-      login = ENV["RELEASE_APP_SLUG"].to_s.empty? ? nil : "#{ENV['RELEASE_APP_SLUG']}[bot]"
+      # gh prints a bot author as app/<slug> (as back-merge.sh and dependabot-approve.yml read it), not <slug>[bot].
+      login = ENV["RELEASE_APP_SLUG"].to_s.empty? ? nil : "app/#{ENV['RELEASE_APP_SLUG']}"
       found.find { |pr| login && !pr["isCrossRepository"] && pr.dig("author", "login") == login }
     end
 

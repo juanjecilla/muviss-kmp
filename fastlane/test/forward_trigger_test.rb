@@ -156,8 +156,11 @@ class ForwardTriggerTest < Minitest::Test
   end
 
   def test_the_commit_and_forward_steps_wait_for_the_nightly_judge
-    workflow.dig("jobs", "forward", "steps").select { |s| ["Commit as the release App", "Forward the fix to the newer lines and develop"].include?(s["name"]) }.each do |s|
-      assert_includes s["if"], "steps.nightly.outputs.skip != 'true'", s["name"]
+    steps = workflow.dig("jobs", "forward", "steps")
+    ["Commit as the release App", "Forward the fix to the newer lines and develop"].each do |name|
+      step = steps.find { |s| s["name"] == name }
+      assert step, "#{name} is missing from release-forward.yml"
+      assert_includes step["if"], "steps.nightly.outputs.skip != 'true'", name
     end
   end
 

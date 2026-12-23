@@ -338,6 +338,17 @@ class ReleaseMergeabilityTest < Minitest::Test
   end
 
   # Round 6 of #1577 (body): a verdict judged on a chain that carries an unlanded sync never clears an existing hold.
+  # Round 6 of #1577 (body): an ordinary clean predecessor is not an unlanded sync, so it does not hold a later clean
+  # verdict's hold: the later release clears as it would on main.
+  def test_an_ordinary_clean_predecessor_does_not_keep_a_later_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", "app.txt" => "one\n")
+    release("1.4.0", "F.txt" => "x\ny\n")
+    issues.create_blocker("1.4.0", "an earlier hold")
+    assert_equal :clean, verdicts(issues: issues)["1.4.0"]
+    assert_nil issues.open_blocker("1.4.0"), "no sync is in the chain, so the hold clears"
+  end
+
   def test_a_clean_verdict_on_an_unlanded_chain_keeps_its_hold
     issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
@@ -505,8 +516,8 @@ class ReleaseMergeabilityTest < Minitest::Test
   def test_the_sync_pr_lookup_counts_only_the_apps_own_same_repository_pr
     prs = [
       { "number" => 1, "author" => { "login" => "someone" }, "isCrossRepository" => false },
-      { "number" => 2, "author" => { "login" => "muviss-release[bot]" }, "isCrossRepository" => true },
-      { "number" => 3, "author" => { "login" => "muviss-release[bot]" }, "isCrossRepository" => false }
+      { "number" => 2, "author" => { "login" => "app/muviss-release" }, "isCrossRepository" => true },
+      { "number" => 3, "author" => { "login" => "app/muviss-release" }, "isCrossRepository" => false }
     ]
     issues = ReleaseMergeability::GitHubIssues.allocate
     issues.instance_variable_set(:@repo, "owner/repo")
