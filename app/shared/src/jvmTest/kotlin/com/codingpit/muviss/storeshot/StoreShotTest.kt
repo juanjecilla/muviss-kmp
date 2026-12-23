@@ -31,6 +31,9 @@ import coil3.asImage
 import coil3.compose.AsyncImagePreviewHandler
 import coil3.compose.LocalAsyncImagePreviewHandler
 import com.codingpit.muviss.MuvissApp
+import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
@@ -59,6 +62,8 @@ import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * StoreShot (EPIC 33, #76, #168): the Play screenshots and the landing's
@@ -83,6 +88,19 @@ import kotlin.test.Test
 class StoreShotTest {
 
     private val enabled = System.getProperty("muviss.storeshot") == "true"
+
+    /** #1863: a key in `local.properties` must not let a served flag change the store images. */
+    @Test
+    fun the_graph_serves_fixed_defaults_never_live_remote_config() {
+        val koin = startGraph(StoreShotCatalog(System.currentTimeMillis() / DAY_MS))
+        try {
+            val remote = koin.get<RemoteConfig>()
+            assertTrue(remote is DefaultsRemoteConfig, "RemoteConfig was ${remote::class.simpleName}")
+            assertEquals(RemoteValues(byokEnabled = false), remote.values.value)
+        } finally {
+            stopKoin()
+        }
+    }
 
     @Test
     fun render_the_store_and_landing_screenshots() {
@@ -132,6 +150,9 @@ class StoreShotTest {
                     // never show their UI — even when this machine's
                     // local.properties turns sync on for development.
                     single<SyncAvailability> { SyncAvailability { false } }
+                    // Fixed defaults, not whatever local.properties' ConfigCat key serves
+                    // or compiles in: a remote flag must not change the store images (#1863).
+                    single<RemoteConfig> { DefaultsRemoteConfig(RemoteValues(byokEnabled = false)) }
                 },
             )
         }.koin
