@@ -84,6 +84,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          # The sync PR is the App's own only: the lookup needs the App's login to tell it from a person's PR (#1577).
+          RELEASE_APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
           scripts/release/release-issue.sh labels

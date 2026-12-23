@@ -71,8 +71,14 @@ module ReleaseMergeability
         head = @git.rev_parse("origin/release/#{version}")
         next unless head
 
+        judged_on = base
         judged, next_base = judge(version, base, head)
-        result = apply(judged)
+        result = begin
+          apply(judged, dependent: judged_on != @main)
+        rescue StandardError
+          # Contained per release: the run goes on with the later versions and fails visibly. Nothing is cleared (review on #1577).
+          Result.new(version, :unknown, judged.paths, "could not be published this run; the next run judges it again")
+        end
         # The chain moves only for a verdict that was acted on: a sync refused at publication leaves the base where it was
         # (review on #1577).
         base = next_base if %i[clean allowed sync].include?(result.verdict)
@@ -104,7 +110,8 @@ module ReleaseMergeability
     rescue ReleaseMerge::Unresolvable => e
       [Result.new(version, :blocked, ["CHANGELOG.md"], e.message), base]
     rescue StandardError
-      [Result.new(version, :unknown, [], "the merge could not be checked"), base]
+      # A check that failed is not a clean one: the release is held until a run checks it (review on #1577).
+      [Result.new(version, :blocked, [], "could not be checked this run; held until the next run checks it"), base]
     end
 
     # The sync (#c): when the conflicts resolve by the sync rules against the real main, the release branch takes
@@ -125,51 +132,71 @@ module ReleaseMergeability
     end
 
     # The result that was acted on: a sync that cannot be pushed becomes a blocker, and is reported as one.
-    def apply(result)
+    # dependent: the verdict was judged on a chain that carries a sync not yet on main. Such a verdict never clears a hold,
+    # because the predecessor's repair may never land (review on #1577).
+    def apply(result, dependent: false)
       case result.verdict
       when :blocked
         raise_blocker(result)
         result
       when :clean, :allowed
-        clear_blocker(result.version)
+        clear_blocker(result.version) unless dependent
         result
-      when :sync then apply_sync(result)
+      when :sync then publish_sync(result, dependent: dependent)
       # Unknown is reported and the run fails, but it clears nothing and raises no blocker: the check could not judge it.
       when :unknown then result
       end
     end
 
+    # Any failure to publish a sync holds its release: the conflict with main is still there, so the release keeps its
+    # blocker and the next run tries again (review on #1577).
+    def publish_sync(result, dependent: false)
+      apply_sync(result, dependent: dependent)
+    rescue StandardError
+      held(result, "could not be published this run; held until the next run publishes it")
+    end
+
+    def held(result, reason)
+      blocked = Result.new(result.version, :blocked, result.paths, reason)
+      raise_blocker(blocked)
+      blocked
+    end
+
     # Pushes the nightly's sync merge to its own branch and opens the PR into release/X. The branch is only moved
     # when it holds nothing but an earlier nightly merge of the same release head (verify_sync); anything a person
     # pushed there is left alone and the blocker says so. The PR, once open, follows the branch.
-    def apply_sync(result)
+    def apply_sync(result, dependent: false)
       branch = "sync/main-into-release-#{result.version}"
       release_branch = "release/#{result.version}"
       # The merge's first parent is the release head the check read. A head that moved since is not published on it:
-      # the next run judges it again. Nothing is pushed and no blocker is raised, so the run fails visibly (review on #1577).
-      if @git.fetched_branch_sha(release_branch) != @git.parents_of(result.commit).first
-        return Result.new(result.version, :unknown, result.paths, "#{release_branch} moved during the check; the next run judges it again")
+      # held, and the next run judges the new head (review on #1577).
+      unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first
+        return held(result, "#{release_branch} moved during the check; held until the next run judges it")
       end
 
       current = @git.fetched_branch_sha(branch)
       if current.nil? || !same_merge?(current, result.commit)
         unless current.nil? || own_sync?(current, @git.rev_parse("origin/#{release_branch}"))
-          blocked = Result.new(result.version, :blocked, result.paths,
-                               "#{branch} holds a commit that is not the nightly's own merge; a person judges it")
-          raise_blocker(blocked)
-          return blocked
+          return held(result, "#{branch} holds a commit that is not the nightly's own merge; a person judges it")
         end
 
         begin
           @git.push_sync(result.commit, branch, expected: current)
-        rescue RuntimeError
-          # The lease refused: another writer moved the sync branch since it was read. Nothing was changed; the next run
-          # judges it again. The loop goes on with the later versions (review on #1577).
-          return Result.new(result.version, :unknown, result.paths, "#{branch} moved during the check; the next run judges it again")
+        rescue StandardError
+          # The lease refused: another writer moved the sync branch since it was read. Nothing was changed.
+          return held(result, "#{branch} moved during the check; held until the next run judges it")
         end
       end
-      @issues.open_sync_pr(result.version, branch, sync_body(result)) unless @issues.sync_pr(result.version)
-      clear_blocker(result.version)
+
+      unless @issues.sync_pr(result.version)
+        begin
+          @issues.open_sync_pr(result.version, branch, sync_body(result))
+        rescue StandardError
+          # The branch is pushed and stays; the next run finds it as its own and opens the PR (review on #1577).
+          return held(result, "#{branch} is pushed but its PR could not be opened; held until the next run opens it")
+        end
+      end
+      clear_blocker(result.version) unless dependent
       result
     end
 
@@ -315,10 +342,13 @@ module ReleaseMergeability
     # The bodies of an issue's comments, as one string: enough to search for a marker.
     # The open sync PR of a release line, or nil. Head and base are both pinned, so a PR some other branch opened
     # into the same release is never mistaken for this one.
+    # Only the release App's own PR from this repository counts. A person's or a fork's PR with the same head and base is
+    # not this sync; opening a second one then fails, and the caller holds the release (review on #1577).
     def sync_pr(version)
       found = JSON.parse(gh("pr", "list", "--repo", @repo, "--head", "sync/main-into-release-#{version}",
-                            "--base", "release/#{version}", "--state", "open", "--json", "number,headRefOid"))
-      found.first
+                            "--base", "release/#{version}", "--state", "open", "--json", "number,headRefOid,author,isCrossRepository"))
+      login = ENV["RELEASE_APP_SLUG"].to_s.empty? ? nil : "#{ENV['RELEASE_APP_SLUG']}[bot]"
+      found.find { |pr| login && !pr["isCrossRepository"] && pr.dig("author", "login") == login }
     end
 
     def open_sync_pr(version, branch, body)
