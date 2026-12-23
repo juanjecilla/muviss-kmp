@@ -1,13 +1,20 @@
 package com.codingpit.muviss.core.designsystem.layout
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.MutableWindowInsets
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
@@ -27,11 +34,17 @@ fun immersiveTopInsets(): WindowInsets = WindowInsets.safeDrawing.only(WindowIns
 /**
  * The horizontal safe area that [extendIntoSideInsets] lets an immersive screen run under: a landscape display cutout,
  * and, where the system puts it on a side, the navigation bar too. That is `safeDrawing` on the sides, the same set the
- * Image Viewer uses, so the two screens agree. Read raw, for the same reason as [immersiveTopPadding]: [ScreenInsets]
- * has already consumed it for every descendant. It is a parameter's default, so tests can pass a synthetic cutout.
+ * Image Viewer uses, so the two screens agree.
+ *
+ * Under [ScreenInsets] it is only the part that [ScreenInsets] padded. A navigation rail has already consumed its own
+ * side, and artwork extended by the raw inset there was drawn over the rail. It is a parameter's default, so tests can
+ * pass a synthetic cutout.
  */
 @Composable
-fun immersiveSideInsets(): WindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+fun immersiveSideInsets(): WindowInsets = (LocalScreenInsets.current ?: WindowInsets.safeDrawing).only(WindowInsetsSides.Horizontal)
+
+/** What [ScreenInsets] actually padded: its insets less what an ancestor had consumed. Null outside it. */
+private val LocalScreenInsets = compositionLocalOf<WindowInsets?> { null }
 
 /**
  * The raw height of [immersiveTopInsets], read as a number.
@@ -75,13 +88,16 @@ fun immersiveTopPadding(): Dp = immersiveTopInsets().asPaddingValues().calculate
  * untestable off-device otherwise. Tests pass a synthetic value; production
  * uses the default.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScreenInsets(
     insets: WindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
     content: @Composable () -> Unit,
 ) {
-    Box(Modifier.windowInsetsPadding(insets)) {
-        content()
+    val consumed = remember { MutableWindowInsets() }
+    val padded = remember(insets, consumed) { insets.exclude(consumed) }
+    Box(Modifier.onConsumedWindowInsetsChanged { consumed.insets = it }.windowInsetsPadding(insets)) {
+        CompositionLocalProvider(LocalScreenInsets provides padded, content = content)
     }
 }
 

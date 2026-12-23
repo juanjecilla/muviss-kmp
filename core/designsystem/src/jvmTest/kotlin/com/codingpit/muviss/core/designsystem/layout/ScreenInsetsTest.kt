@@ -5,10 +5,13 @@ package com.codingpit.muviss.core.designsystem.layout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertTopPositionInRootIsEqualTo
@@ -137,6 +140,25 @@ class ScreenInsetsTest {
         val content = onNodeWithTag(CONTENT).fetchSemanticsNode().boundsInRoot
         assertEquals(window.left, content.left)
         assertEquals(window.right, content.right)
+    }
+
+    @Test
+    fun a_side_an_ancestor_consumed_is_not_extended_into() = runComposeUiTest {
+        val cutout = WindowInsets(left = 20.dp, top = 0.dp, right = 20.dp, bottom = 0.dp)
+        var sides: Pair<Int, Int>? = null
+        setContent {
+            Box(Modifier.consumeWindowInsets(WindowInsets(left = 20.dp))) {
+                ScreenInsets(insets = cutout) {
+                    val density = LocalDensity.current
+                    val direction = LocalLayoutDirection.current
+                    val insets = immersiveSideInsets()
+                    sides = insets.getLeft(density, direction) to insets.getRight(density, direction)
+                }
+            }
+        }
+
+        waitForIdle()
+        assertEquals(0 to 20, sides)
     }
 
     private companion object {
