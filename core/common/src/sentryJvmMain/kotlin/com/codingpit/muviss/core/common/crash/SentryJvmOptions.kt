@@ -70,8 +70,12 @@ private fun JvmBreadcrumb.toKmp(): KmpBreadcrumb = KmpBreadcrumb(type = type, me
 
 private fun JvmBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): JvmBreadcrumb {
     message = scrubbed.message
-    scrubbed.getData()?.forEach { (key, value) -> setData(key, value) }
+    // A scrubbed key is a new entry; the one it came from has to go.
+    val clean = scrubbed.getData().orEmpty()
+    data.keys.filter { it !in clean }.forEach(::removeData)
+    clean.forEach { (key, value) -> setData(key, value) }
     return this
 }
 
-private fun scrubMap(map: Map<String, Any?>): Map<String, Any?> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }
+@Suppress("UNCHECKED_CAST") // Keys that are Strings stay Strings.
+private fun scrubMap(map: Map<String, Any?>): Map<String, Any?> = CrashScrubber.scrubValue(map) as Map<String, Any?>

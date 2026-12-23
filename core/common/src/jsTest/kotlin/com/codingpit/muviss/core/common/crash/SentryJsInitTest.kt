@@ -91,6 +91,14 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun an_exception_type_and_its_frame_urls_are_scrubbed() {
+        assertEquals(
+            """{"exception":{"values":[{"type":"token=[redacted]","value":"v","stacktrace":{"frames":[{"filename":"https://h/a.js?api_key=[redacted]","abs_path":"https://h/a.js?token=[redacted]","lineno":3},{"lineno":4}]}}]}}""",
+            eventSentFor("""{"exception":{"values":[{"type":"token=x","value":"v","stacktrace":{"frames":[{"filename":"https://h/a.js?api_key=k","abs_path":"https://h/a.js?token=t","lineno":3},{"lineno":4}]}}]}}"""),
+        )
+    }
+
+    @Test
     fun a_retained_breadcrumb_is_scrubbed_again_when_the_event_leaves() {
         assertEquals(
             """{"breadcrumbs":[{"message":"token=[redacted]"}]}""",

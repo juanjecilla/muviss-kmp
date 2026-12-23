@@ -48,18 +48,91 @@ object CrashScrubber {
     /** For the SDK's nullable fields. */
     fun scrubOrNull(text: String?): String? = text?.let(::scrub)
 
+    /** Stands where a map or list contains itself. */
+    const val CIRCULAR: String = "[Circular]"
+
+    /** Stands where a structure is nested past [MAX_DEPTH]. */
+    const val TRUNCATED: String = "[Truncated]"
+
+    private const val MAX_DEPTH = 50
+
     /**
-     * [scrub] for a field that holds any value: text at any depth of maps and lists is scrubbed, the rest is kept as is.
+     * [scrub] for a field that holds any value: text at any depth of maps and lists is scrubbed, keys included
+     * (a key is chosen by the app, but nothing stops one being built from user data), the rest is kept as is.
      *
      * A map or list with nothing to scrub is returned itself, not a copy: on Apple platforms a copy turns the
-     * dictionary's booleans into numbers.
+     * dictionary's booleans into numbers. A platform whose own collections must stay its own passes [containers]
+     * to say how a changed one is rebuilt from the original.
      */
-    fun scrubValue(value: Any?): Any? = when (value) {
+    fun scrubValue(value: Any?, containers: ContainerRebuilder = KotlinContainers): Any? = scrubNode(value, containers, ArrayList())
+
+    /** How [scrubValue] rebuilds a map or list in which something changed. */
+    interface ContainerRebuilder {
+        /** [original] with each key in [changes] replaced by its pair's key and value; the other entries as they were. */
+        fun map(original: Map<*, *>, changes: Map<Any?, Pair<Any?, Any?>>): Any
+
+        /** [original] with the elements at the indexes in [changes] replaced; the others as they were. */
+        fun list(original: List<*>, changes: Map<Int, Any?>): Any
+    }
+
+    private object KotlinContainers : ContainerRebuilder {
+        override fun map(original: Map<*, *>, changes: Map<Any?, Pair<Any?, Any?>>): Any {
+            val rebuilt = LinkedHashMap<Any?, Any?>()
+            original.forEach { (key, value) ->
+                val change = changes[key]
+                if (change != null) rebuilt[change.first] = change.second else rebuilt[key] = value
+            }
+            return rebuilt
+        }
+
+        override fun list(original: List<*>, changes: Map<Int, Any?>): Any = original.mapIndexed { i, element -> if (i in changes) changes[i] else element }
+    }
+
+    // [ancestors] holds the containers on the way down, compared by identity: `==` on a structure recurses, so it
+    // would overflow on the very cycle this guards against.
+    private fun scrubNode(value: Any?, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any? = when (value) {
         is String -> scrub(value)
-        is Map<*, *> -> value.mapValues { (_, nested) -> scrubValue(nested) }.takeIf { it != value } ?: value
-        is List<*> -> value.map(::scrubValue).takeIf { it != value } ?: value
+        is Map<*, *> -> scrubContainer(value, ancestors) { scrubMapEntries(value, containers, ancestors) }
+        is List<*> -> scrubContainer(value, ancestors) { scrubListElements(value, containers, ancestors) }
         else -> value
     }
+
+    private inline fun scrubContainer(container: Any, ancestors: MutableList<Any>, scrubbed: () -> Any): Any = when {
+        ancestors.any { it === container } -> CIRCULAR
+
+        ancestors.size >= MAX_DEPTH -> TRUNCATED
+
+        else -> {
+            ancestors.add(container)
+            try {
+                scrubbed()
+            } finally {
+                ancestors.removeAt(ancestors.lastIndex)
+            }
+        }
+    }
+
+    private fun scrubMapEntries(map: Map<*, *>, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any {
+        val changes = LinkedHashMap<Any?, Pair<Any?, Any?>>()
+        map.forEach { (key, nested) ->
+            val newKey = if (key is String) scrub(key) else key
+            val newValue = scrubNode(nested, containers, ancestors)
+            if (differs(key, newKey) || differs(nested, newValue)) changes[key] = newKey to newValue
+        }
+        return if (changes.isEmpty()) map else containers.map(map, changes)
+    }
+
+    private fun scrubListElements(list: List<*>, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any {
+        val changes = LinkedHashMap<Int, Any?>()
+        list.forEachIndexed { i, element ->
+            val scrubbed = scrubNode(element, containers, ancestors)
+            if (differs(element, scrubbed)) changes[i] = scrubbed
+        }
+        return if (changes.isEmpty()) list else containers.list(list, changes)
+    }
+
+    // Text by content, anything else by identity: a changed container is a new object, an unchanged one is itself.
+    private fun differs(before: Any?, after: Any?): Boolean = if (before is String) before != after else before !== after
 
     /**
      * [scrubValue] over an event's contexts, except [TRACE_CONTEXT]: the SDK fills that one itself, and its

@@ -10,8 +10,12 @@ import io.sentry.kotlin.multiplatform.SentryEvent
 import io.sentry.kotlin.multiplatform.SentryOptions
 import io.sentry.kotlin.multiplatform.SentryPlatformOptions
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSMutableArray
 import platform.Foundation.NSMutableDictionary
+import platform.Foundation.NSNull
 import platform.Foundation.addEntriesFromDictionary
+import platform.Foundation.addObjectsFromArray
+import platform.Foundation.setValue
 import cocoapods.Sentry.SentryBreadcrumb as CocoaBreadcrumb
 import cocoapods.Sentry.SentryEvent as CocoaSentryEvent
 import io.sentry.kotlin.multiplatform.protocol.Breadcrumb as KmpBreadcrumb
@@ -107,12 +111,36 @@ private fun CocoaBreadcrumb.toKmp(): KmpBreadcrumb {
     return KmpBreadcrumb(type = type, message = message, category = category, data = copied)
 }
 
+// The data is scrubbed here, in Foundation, not taken back from the Kotlin breadcrumb: that one holds a Kotlin copy,
+// whose booleans serialize as numbers.
+@Suppress("UNCHECKED_CAST") // A dictionary stays one.
 @OptIn(ExperimentalForeignApi::class)
 private fun CocoaBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): CocoaBreadcrumb {
     setMessage(scrubbed.message)
-    val clean = scrubbed.getData()?.toMap<Any?, Any?>()
-    if (data != null && data != clean) setData(clean)
+    data?.let { original ->
+        val clean = CrashScrubber.scrubValue(original, FoundationContainers)
+        if (clean !== original) setData(clean as Map<Any?, *>)
+    }
     return this
 }
 
-private fun scrubMap(map: Map<Any?, *>): Map<Any?, *> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }.takeIf { it != map } ?: map
+/** Rebuilds a changed map or list as a Foundation collection holding the original objects, so a boolean stays one. */
+private object FoundationContainers : CrashScrubber.ContainerRebuilder {
+    @Suppress("UNCHECKED_CAST") // Passed to Foundation as it is.
+    override fun map(original: Map<*, *>, changes: Map<Any?, Pair<Any?, Any?>>): Any = NSMutableDictionary().also { rebuilt ->
+        rebuilt.addEntriesFromDictionary(original as Map<Any?, *>)
+        changes.forEach { (oldKey, change) ->
+            rebuilt.removeObjectForKey(oldKey)
+            // Only a String key changes, and a value that was there is not null.
+            rebuilt.setValue(change.second, forKey = change.first as String)
+        }
+    }
+
+    override fun list(original: List<*>, changes: Map<Int, Any?>): Any = NSMutableArray().also { rebuilt ->
+        rebuilt.addObjectsFromArray(original)
+        changes.forEach { (index, element) -> rebuilt.replaceObjectAtIndex(index.toULong(), withObject = element ?: NSNull()) }
+    }
+}
+
+@Suppress("UNCHECKED_CAST") // A dictionary stays one.
+private fun scrubMap(map: Map<Any?, *>): Map<Any?, *> = CrashScrubber.scrubValue(map, FoundationContainers) as Map<Any?, *>
