@@ -1531,6 +1531,28 @@ class ReleasePromotionTest < Minitest::Test
     refute issue_for("1.8.0")["closed"]
   end
 
+  # #1611: the retirement was saved and the close failed. The rerun does not ask App Store Connect again, so an
+  # unavailable lookup cannot keep the issue open on a release the marker already excludes.
+  def recorded_retirement_with_a_remote_rc
+    @github.issues.clear
+    add_version("1.8.0", "done", "retired_in" => "1.8.1", "ios" => nil)
+    add_version("1.8.1", "internal")
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+  end
+
+  def test_a_recorded_retirement_closes_when_the_lookup_is_unavailable
+    recorded_retirement_with_a_remote_rc
+    retire_against_asc(status: 503, body: "", ios_never_built: true)
+    assert issue_for("1.8.0")["closed"], "the close finishes without the Apple lookup"
+  end
+
+  def test_a_new_retirement_still_fails_closed_when_the_lookup_is_unavailable
+    stale_track_with_a_remote_rc
+    assert_raises(StandardError) { retire_against_asc(status: 503, body: "", ios_never_built: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
   def test_a_successful_empty_build_list_with_the_acknowledgement_retires
     stale_track_with_a_remote_rc
     retire_against_asc(status: 200, body: JSON.generate("data" => []), ios_never_built: true)
