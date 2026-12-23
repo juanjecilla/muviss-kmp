@@ -7,11 +7,9 @@ every answer should trace back to a line here so it stays consistent with
 
 ## Does your app collect or share any of the required user data types?
 
-**No.**
-
-Muviss has no accounts, no backend, and no analytics/advertising SDKs. The
-only data that ever leaves the device is what's described below, and none of
-it identifies a user.
+**Yes**, once sync is offered. An account is optional: without signing in, only
+what is described under "Third parties" leaves the device, and none of it
+identifies a user. There are no analytics/advertising SDKs.
 
 ## Data types
 
@@ -19,7 +17,7 @@ Walking the Play Console's standard categories:
 
 | Category | Collected? | Shared? | Notes |
 |---|---|---|---|
-| Personal info (name, email, address, etc.) | No | No | No accounts exist. |
+| Personal info (name, email address, user IDs) | Yes, optionally | No | Only if the user signs in to sync with GitHub or Google. Purpose: account management and app functionality. |
 | Financial info | No | No | — |
 | Health and fitness | No | No | — |
 | Messages | No | No | — |
@@ -28,6 +26,7 @@ Walking the Play Console's standard categories:
 | Files and docs | No | No | — |
 | Calendar | No | No | — |
 | Contacts | No | No | — |
+| App activity (other user-generated content and actions) | Yes, optionally | No | Only with sync: library, ratings, private notes, watch history, lists and triage decisions, stored with the account. Co-watch shares a pool of titles with a person the user links to (a user-initiated share). |
 | App activity (in-app search history, installed apps) | No* | No | Search queries are sent to TMDB to perform the search (see below) but are not logged, stored server-side, or associated with a user identifier by Muviss. |
 | Web browsing | No | No | — |
 | App info and performance (crash logs, diagnostics) | Yes, optionally | Yes, to Sentry | Only when a crash/error occurs in a release build with a Sentry DSN configured. Contains a stack trace + app version + device model/OS version. No collection/progress data, no TMDB query content. Users can opt out in Settings → Privacy → "Send crash reports" (default on), effective immediately. Stored in Sentry's EU region. Web is not a launched platform (deferred). |
@@ -40,12 +39,15 @@ collects, stores, or shares for its own purposes.
 
 ## Is all user data encrypted in transit?
 
-**Yes.** All network calls (TMDB, Sentry, ConfigCat) use HTTPS.
+**Yes.** All network calls (TMDB, Sentry, ConfigCat, Supabase) use HTTPS.
 
 ## Does your app provide a way for users to request data deletion?
 
-There is no account. Locally, Settings → Data → Delete all data removes
-everything the app keeps, and so does uninstalling. The one thing kept outside
+An account exists only for users who sign in to sync: Profile → Delete account
+removes it and its server data, and a user can also write to the contact in
+`docs/PRIVACY.md`. Play asks for a web address for that request as well; use the
+privacy policy page. Locally, Settings → Data → Delete all data removes
+everything the app keeps on the device, and so does uninstalling. The one thing kept outside
 the app is a feature request or bug report the user chose to submit: it stays with the form
 provider, in our notification email and, if copied, in a public issue (text
 only). The user asks through the contact in `docs/PRIVACY.md` and we delete it
@@ -53,6 +55,8 @@ in all three places. Both processes are stated in `docs/PRIVACY.md`.
 
 ## Third parties data is shared with
 
+- **Supabase** (EU, Ireland) — service provider that stores sync accounts and
+  data on Muviss's behalf; not "sharing" in Play's sense.
 - **TMDB** (themoviedb.org) — search queries / media IDs, to fetch metadata.
   If the user supplies their own TMDB key (EPIC 46), it is sent to TMDB the
   same way Muviss's own is; it is stored encrypted on the device and never
