@@ -93,7 +93,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - The sender's outbound joint-viewing rows are soft-deleted, and the tombstones are pushed. A soft delete alone does not remove the server copy: the row keeps its payload with `deleted = true`, and the addressee's SELECT policy still returns it. So the tombstone is **redacting**. In the same push it nulls `element_id`, `media_id` and `watched_at_epoch_ms`. The server keeps only `signal_id`, the owner ids, `deleted` and `server_seq`, which the pull needs to propagate the deletion. Those payload columns must therefore be nullable. The sync client sends explicit nulls (CLAUDE.md), so the nulls land.
 - The recipient deletes that companion's cached joint-viewing rows when the unlink is pulled, and pending prompts disappear then. Until that pull the device cannot know of the unlink, so a cached prompt can stay available and can be accepted offline. Question 12 decides whether that is acceptable (see Offline).
 - **Confirmed ticks and Plays stay.** They are the recipient's own data, and an unlink cannot claw them back. That is the same reason ADR 0022 rejected full library replication. The privacy text must say so.
-- A pulled row from an unlinked companion is refused by the link rule, not stored.
+- The pull refuses a joint-viewing row only when its link is revoked (soft-deleted or `REVOKED`). Rows from a pending link stay cached and are gated at prompt time (condition 1), so a signal pulled before the link is accepted shows once it is.
 
 ## Account deletion
 
@@ -105,10 +105,10 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 ## RLS and retention
 
 - New table, proposed `cowatch_joint_viewing`. Use the **split** policies from migration `20261017000000` from day one: one `select` for author or addressee, and `insert`, `update` and `delete` for the author only. Do not repeat the `for all` shape that #129 had to fix.
-- Columns: `user_id`, `recipient_id`, `signal_id`, `media_id`, `element_id` (the episode id, or the movie's synthetic id), `watched_at_epoch_ms`, `created_at_epoch_ms`, `updated_at_epoch_ms`, `deleted`, `server_seq`. **No title, poster, genre or provider.** The recipient looks up the title in their own library, which is why Question 4 matters for the wire format too.
+- Columns: `user_id`, `recipient_id`, `signal_id`, `media_id`, `element_id` (the episode id, or the movie's synthetic id), `watched_at_epoch_ms`, `published_at_epoch_ms` (set once on insert by a server trigger from the server clock, so a sender's clock cannot extend the window), `created_at_epoch_ms`, `updated_at_epoch_ms`, `deleted`, `server_seq`. **No title, poster, genre or provider.** The recipient looks up the title in their own library, which is why Question 4 matters for the wire format too.
 - pgTAP cases in `supabase/tests/database/`: the addressee reads; the addressee cannot insert, update or delete the author's row; a third account reads nothing. Then `scripts/sync/verify-rls.sh` against the hosted project with three accounts, as #129 did.
 - **The SELECT policy must enforce the cutoff.** The split policies above check neither the link's state nor the row's age, and the addressee's read covers soft-deleted rows. Hiding a prompt or syncing a soft delete therefore does not end database read access. Before activation, one of two options must ship, and both need an age bound:
-  - **(a) Age bound plus redaction.** The addressee's read also bounds `watched_at_epoch_ms` by age, as a flat clause with no subquery. Redaction on tombstone (see Unlinking) applies once the sender's device syncs it. Redaction alone leaves reads open until then, so the age bound is what caps exposure.
+  - **(a) Age bound plus redaction.** The addressee's read also bounds `published_at_epoch_ms` by 30 days, as a flat clause with no subquery. A sender's clock cannot move that window. Redaction on tombstone (see Unlinking) applies once the sender's device syncs it, and redaction alone leaves reads open until then, so the age bound is what caps exposure. Fully redacted tombstones (element and watched time null) pass the bound, so deletion still reaches the addressee. They carry no viewing data.
   - **(b) Mutual-link check.** The addressee's read also requires the mutual active `cowatch_link`, plus the age bound. This is a cross-table policy, which ADR 0022 invariant 4 forbids. It is only an option after the owner amends invariant 4 and states the access-control tradeoff.
 
   Neither option revokes reads at unlink without the sender's write reaching the server. Only the age bound is sender-independent. Question 13 chooses. This extends an existing Watch Pool limitation to viewing history, which the base contract does not publish.
@@ -165,7 +165,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - **A progress write that takes an explicit element and an explicit Play time**, sharing ADR 0037's snackbar undo. Verify whether the existing tick API already takes a timestamp before assuming it does.
 - **Migrations.** A local `.sqm` for the cache and outbound tables. The highest `.sqm` on `develop` is 33; re-check the next free number when the branch opens. CLAUDE.md's "next free is 30.sqm" is stale (#1342). A Supabase migration after `20261126000200`.
 - **Privacy documents amended** in the same change.
-- **Tests.** The #123 "done" criterion: a dismissed prompt leaves the Play and streak counts unchanged. Add the `AtomicTickTest`-style rollback test for accept, and a `FakeSupabaseServer` case for the addressed rows.
+- **Tests.** The #123 "done" criterion: a dismissed prompt leaves the Play and streak counts unchanged. Add the `AtomicTickTest`-style rollback test for accept, and a `FakeSupabaseServer` case for the addressed rows. Add a case where a signal is pulled before its link is accepted and shows once the link is accepted.
 
 ## Done criteria, from #123
 
