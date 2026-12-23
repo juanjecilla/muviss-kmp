@@ -157,7 +157,7 @@ internal fun PersonBody(
                 }
             }
             items(tab, key = { (if (onActingTab) "a-" else "c-") + it.title.id }, contentType = { "credit" }) { entry ->
-                CreditEntryRow(entry, inLibrary = entry.title.id in libraryIds, onClick = { onOpenDetail(entry.title.id) }, modifier = inset)
+                CreditEntryRow(entry, inLibrary = entry.title.id in libraryIds, rolesAreJobs = !onActingTab, onClick = { onOpenDetail(entry.title.id) }, modifier = inset)
             }
         }
         ScrolledTopBar(artwork, topInset)
@@ -226,8 +226,12 @@ private fun KnownFor(entries: List<FilmographyEntry>, libraryIds: Set<MediaId>, 
     }
 }
 
+/**
+ * [rolesAreJobs] is the crew tab: its roles are TMDB job names, which the source sends in English only (#1899), so
+ * they go through [jobLabel] like the credits on Detail. On the acting tab a role is a character and stays as written.
+ */
 @Composable
-internal fun CreditEntryRow(entry: FilmographyEntry, inLibrary: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun CreditEntryRow(entry: FilmographyEntry, inLibrary: Boolean, rolesAreJobs: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = MuvissSpacing.xs),
         horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.m),
@@ -238,7 +242,8 @@ internal fun CreditEntryRow(entry: FilmographyEntry, inLibrary: Boolean, onClick
         }
         Column(Modifier.weight(1f)) {
             Text(entry.title.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val meta = listOfNotNull(entry.title.year?.toString(), entry.roles.joinToString(", ").ifEmpty { null }).joinToString(" · ")
+            val roles = entry.roles.map { if (rolesAreJobs) jobLabel(it) else it }
+            val meta = listOfNotNull(entry.title.year?.toString(), roles.joinToString(", ").ifEmpty { null }).joinToString(" · ")
             if (meta.isNotEmpty()) {
                 Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
