@@ -3204,6 +3204,21 @@ class ApproverRetargetOrderTest < Minitest::Test
     refute(calls.any? { |c| c.start_with?("gh POST") }, "a refused gate must not reach the review POST: #{calls}")
   end
 
+  # #1613: a PR closed or made a draft after the final read still gets the POST, so the step reads it again after and
+  # dismisses the review it just posted by its id.
+  def test_a_pr_closed_after_the_final_read_has_its_new_approval_dismissed
+    status, calls, err = run_approve_step(still_codes: [0, 4], review_post_id: "901")
+    assert status.success?, err
+    assert_equal 1, calls.count { |c| c.start_with?("gh POST") }
+    assert(calls.any? { |c| c.start_with?("gh PUT") && c.include?("reviews/901/dismissals") }, calls.to_s)
+  end
+
+  def test_a_pr_still_open_after_the_post_keeps_its_approval
+    status, calls, err = run_approve_step(still_codes: [0, 0])
+    assert status.success?, err
+    refute(calls.any? { |c| c.start_with?("gh PUT") }, calls.to_s)
+  end
+
   def test_a_passing_still_gate_posts_exactly_one_approval_when_the_step_runs
     status, calls, err = run_approve_step(still_codes: [0])
     assert status.success?, err
