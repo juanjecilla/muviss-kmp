@@ -1006,7 +1006,8 @@ checks the beta track before it waits, so the missed promotion fails early.
   and its link. **Nothing re-dispatches it:** a person decides whether the step is still
   due, and re-runs it: `gh workflow run release-promote.yml -f dry_run=false` for the
   Sunday step (`dry_run` defaults to true, so a bare dispatch only evaluates; run that
-  first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp.
+  first to see what it would do), `gh workflow run play-rollout-ramp.yml` for the ramp (a manual ramp waits
+  for the `production` environment's approval, as `rollout` does; the daily schedule does not, #1562).
   A dry run records nothing, and is never reported as missed: the API lists no dispatch
   inputs, so `release-promote.yml`'s `run-name` puts the mode in the run's title (`Release
   promote` for the schedule, `: dispatch`, `: dry run`, `: rehearsal`), and only a
