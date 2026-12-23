@@ -1141,6 +1141,10 @@ checks the beta track before it waits, so the missed promotion fails early.
     Check the line's candidate for the fix, as under "Present": when the candidate's
     commit contains the fix, that RC is the carrier. When it lacks the fix, push a new
     commit with no skip marker, using the release App's token, as described there.
+  - Not present, the pick conflicts, and an open PR into that line already makes the same change (a backport of the same
+    fix): the forward opens no PR and logs `open PR #N already carries the same change, skipped`. The check compares the
+    changed lines on the fix's paths, not their position, so the sibling's neighbouring lines may differ (#1491). If #N is
+    closed without merging, forward the fix again.
   - A fix whose only changes are another version's release notes or changelog: the
     forward opens no PR, pushes nothing and starts no RC, and it logs `nothing left once
     the other version's release notes are skipped`, not `already there, skipped`. The
