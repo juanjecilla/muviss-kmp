@@ -100,7 +100,7 @@ val settingsDataModule: Module = module {
     factory { LoadGenresUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
@@ -123,7 +123,7 @@ val settingsDataModule: Module = module {
     factory { SetCrashReportsEnabledUseCase(get()) }
     factory { SetDeviceBackupEnabledUseCase(get()) }
     factory { MutedGenresActions(get()) }
-    factory { ExportDataUseCase(get()) }
+    factory { ExportDataUseCase(get(), get()) }
     factory { ObserveTmdbDataSourceUseCase(get()) }
     factory { SaveTmdbKeyUseCase(get()) }
     factory { ClearTmdbKeyUseCase(get()) }

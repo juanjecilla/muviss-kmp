@@ -394,12 +394,281 @@ mt() { (cd "$m" && PATH="$ffbin:$PATH" "$m/scripts/release/forward-fix.sh" targe
 expect_eq "a production fix (hotfix) reaches beta, internal and develop" "$(mt hotfix/1.7.1)" "release/1.8.0 release/1.9.0 develop "
 expect_eq "a beta fix reaches internal and develop, not production" "$(mt release/1.8.0)" "release/1.9.0 develop "
 expect_eq "an internal fix reaches develop only, never an older stage" "$(mt release/1.9.0)" "develop "
+# Forward conflicts (owner decision 2026-12-15): a code conflict is never an empty PR, a docs/ADR conflict that both
+# sides changed is resolved by keeping both sides' lines, and a fix the target lacks the file for is a person's.
+ad="$(new_repo)"; mkdir -p "$ad/scripts/release" "$ad/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$ad/scripts/release/"
+printf 'Title\n\nbody\n' >"$ad/docs/adr/0030.md"; printf 'x\n' >"$ad/code.txt"; git -C "$ad" add -A; commit "$ad" "chore: init"
+ado="$(mktemp -d)"; git -C "$ado" init -q --bare -b develop; git -C "$ad" remote add origin "$ado"
+git -C "$ad" push -q origin develop
+git -C "$ad" switch -q -c hotfix/1.0.1 develop; printf '\n## Amendment A\n\nfrom the fix\n' >>"$ad/docs/adr/0030.md"
+git -C "$ad" commit -q -am "fix: amendment A"; ADR_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" push -q origin hotfix/1.0.1
+git -C "$ad" switch -q develop; git -C "$ad" switch -q -c release/1.1.0 develop
+printf '\n## Amendment B\n\nfrom the release\n' >>"$ad/docs/adr/0030.md"; git -C "$ad" commit -q -am "docs: amendment B"; git -C "$ad" push -q origin release/1.1.0
+git -C "$ad" switch -q develop
+af() { (cd "$ad" && PATH="$ffbin:$PATH" "$ad/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; expect_eq "both sides amended the same ADR: the forward opens resolved" "$(af forward 11 hotfix/1.0.1 "$ADR_FIX" release/1.1.0)" "forward #11 to release/1.1.0: opened (clean)"
+expect_eq "its ADR keeps both amendments and has no conflict markers" "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | grep -c -e 'Amendment A' -e 'Amendment B' | tr -d ' ')" "2"
+expect_eq "and no marker is committed" "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | grep -c '^<<<<<<<')" "0"
+# The approver recomputes the same union from the three blobs: its check and the bot's commit must agree.
+ub="$(mktemp -d)"; git -C "$ad" show "$(git -C "$ad" merge-base release/1.1.0 hotfix/1.0.1):docs/adr/0030.md" >"$ub/base"
+git -C "$ad" show "release/1.1.0:docs/adr/0030.md" >"$ub/ours"; git -C "$ad" show "$ADR_FIX:docs/adr/0030.md" >"$ub/theirs"
+git merge-file -p --union "$ub/ours" "$ub/base" "$ub/theirs" >"$ub/union"
+expect_eq "the committed ADR is the union of the three versions (what the approver recomputes)" \
+  "$(git -C "$ado" show forward/pr-11-to-release-1.1.0:docs/adr/0030.md | cmp -s - "$ub/union" && echo same)" "same"
+expect_eq "the body says the union was taken" "$(grep -c 'a union' "$FAKE_GH_LOG")" "1"
+
+# Review on #1575: a non-ASCII ADR name is read literally (line output C-quotes it), a symlink or a mix with a note is
+# never resolved as a union, and the conflict commit stages the fix's paths and nothing else in the checkout.
+# The targets are release lines, so a note of their own version is kept, not left out.
+ac="$(new_repo)"; mkdir -p "$ac/scripts/release" "$ac/docs/adr" "$ac/fastlane/release-notes/v1.6.0"; cp "$SCRIPTS/forward-fix.sh" "$ac/scripts/release/"
+printf 'Title\n\nbody\n' >"$ac/docs/adr/café.md"; printf 'the note\n' >"$ac/fastlane/release-notes/v1.6.0/notes.txt"
+printf 'victim\n' >"$ac/victim.txt"; printf 'x\n' >"$ac/code.txt"; git -C "$ac" add -A; commit "$ac" "chore: init"
+aco="$(mktemp -d)"; git -C "$aco" init -q --bare -b develop; git -C "$ac" remote add origin "$aco"; git -C "$ac" push -q origin develop
+git -C "$ac" switch -q -c hotfix/1.0.1 develop; printf '\n## Amendment A\n\nfrom the fix\n' >>"$ac/docs/adr/café.md"
+git -C "$ac" commit -q -am "fix: amendment A (accented name)"; ACC_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin hotfix/1.0.1
+git -C "$ac" switch -q develop; git -C "$ac" switch -q -c release/1.1.0 develop
+printf '\n## Amendment B\n\nfrom the release\n' >>"$ac/docs/adr/café.md"; git -C "$ac" commit -q -am "docs: amendment B (accented name)"; git -C "$ac" push -q origin release/1.1.0
+git -C "$ac" switch -q develop
+acf() { (cd "$ac" && PATH="$ffbin:$PATH" "$ac/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; expect_eq "a non-ASCII ADR changed on both sides is resolved as a union" "$(acf forward 21 hotfix/1.0.1 "$ACC_FIX" release/1.1.0)" "forward #21 to release/1.1.0: opened (clean)"
+expect_eq "and carries no marker" "$(git -C "$aco" show 'forward/pr-21-to-release-1.1.0:docs/adr/café.md' | grep -c '^<<<<<<<')" "0"
+expect_eq "a union the approver holds takes needs-owner, as a conflict does" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
+expect_eq "and its body says a person judges the union" "$(grep -c 'A person must judge the union' "$FAKE_GH_LOG")" "1"
+
+# A symlink on the target's side of an ADR conflict: never written through, the forward waits for a person.
+git -C "$ac" switch -q -c release/1.5.0 develop; git -C "$ac" rm -q docs/adr/café.md; mkdir -p "$ac/docs/adr"; ln -s ../../victim.txt "$ac/docs/adr/café.md"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: the line has a symlink where the ADR is"; git -C "$ac" push -q origin release/1.5.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c link-fix hotfix/1.0.1; printf '\n## Amendment C\n\nthe fix\n' >>"$ac/docs/adr/café.md"; git -C "$ac" commit -q -am "fix: amendment C"; LINK_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin link-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a symlink ADR is not unioned: the forward opens for a person" "$(acf forward 22 link-fix "$LINK_FIX" release/1.5.0)" "forward #22 to release/1.5.0: opened (conflict)"
+expect_eq "and victim.txt is untouched on its branch" "$(git -C "$aco" show forward/pr-22-to-release-1.5.0:victim.txt)" "victim"
+
+# A mix: the ADR changed on both sides, and the target deleted a note of its own version that the fix changed. Neither
+# resolver settles the set alone, so the forward carries the markers for a person.
+git -C "$ac" switch -q -c release/1.6.0 develop; git -C "$ac" rm -q fastlane/release-notes/v1.6.0/notes.txt
+printf '\n## Amendment B2\n\nfrom the line\n' >>"$ac/docs/adr/café.md"; git -C "$ac" commit -q -am "chore: the line deleted the note and amended the ADR"
+git -C "$ac" push -q origin release/1.6.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c mixed-fix hotfix/1.0.1; printf 'fixed note\n' >"$ac/fastlane/release-notes/v1.6.0/notes.txt" 2>/dev/null || { mkdir -p "$ac/fastlane/release-notes/v1.6.0"; printf 'fixed note\n' >"$ac/fastlane/release-notes/v1.6.0/notes.txt"; }
+printf '\n## Amendment D\n\nthe fix too\n' >>"$ac/docs/adr/café.md"; git -C "$ac" add -A; git -C "$ac" commit -q -m "fix: note and amendment"
+MIX_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin mixed-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "an ADR union mixed with a note the target deleted is not settled: the forward opens for a person" "$(acf forward 23 mixed-fix "$MIX_FIX" release/1.6.0)" "forward #23 to release/1.6.0: opened (conflict)"
+expect_eq "and its body names both conflicting paths" "$(grep -c -e 'café.md' "$FAKE_GH_LOG")" "1"
+expect_eq "and names the note the target deleted under changed on one side" "$(grep -c 'Changed on one side only.*fastlane/release-notes/v1.6.0/notes.txt' "$FAKE_GH_LOG")" "1"
+
+# A stray file in the checkout is not published with the conflict: only the fix's paths and the unmerged ones are.
+git -C "$ac" switch -q -c release/1.7.0 develop; printf 'mine\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "feat: a line of its own"; git -C "$ac" push -q origin release/1.7.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c stray-fix hotfix/1.0.1; printf 'fixed\n' >"$ac/code.txt"; git -C "$ac" add code.txt; git -C "$ac" commit -q -m "fix: code"; STRAY_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin stray-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a code conflict opens for a person with a stray file in the checkout" "$(printf 'stray\n' >"$ac/stray.txt"; acf forward 24 stray-fix "$STRAY_FIX" release/1.7.0)" "forward #24 to release/1.7.0: opened (conflict)"
+expect_eq "and the stray file is not on its branch" "$(git -C "$aco" ls-tree --name-only forward/pr-24-to-release-1.7.0 | grep -c '^stray.txt$')" "0"
+expect_eq "while the fix's own file is" "$(git -C "$aco" show forward/pr-24-to-release-1.7.0:code.txt | grep -c '^<<<<<<<')" "1"
+
+# A fix that deletes a file the line modified: the cherry-pick leaves nothing to commit, so no PR and no push; an issue asks the owner.
+git -C "$ac" switch -q -c release/1.8.0 develop; printf 'line edit\n' >"$ac/code.txt"; git -C "$ac" commit -q -am "feat: the line edits code.txt"; git -C "$ac" push -q origin release/1.8.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c del-fix hotfix/1.0.1; git -C "$ac" rm -q code.txt; git -C "$ac" commit -q -m "fix: remove code.txt"; DEL_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin del-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a conflict that leaves nothing to commit opens no PR" "$(acf forward 25 del-fix "$DEL_FIX" release/1.8.0)" "forward #25 to release/1.8.0: the conflict leaves nothing to commit; no PR, an issue asks the owner"
+expect_eq "and no pr create runs" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+expect_eq "but an owner issue with needs-owner does" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
+expect_eq "and nothing is pushed for it" "$(git -C "$aco" rev-parse --verify -q forward/pr-25-to-release-1.8.0 >/dev/null && echo pushed || echo none)" "none"
+
+# A changed file that fails to stage is a failed staging, never dropped from the index: the forward stops, pushes nothing,
+# and does not commit the deletion of code.txt (review on #1575).
+stg="$(mktemp -d)"; printf '#!/bin/bash\ncase "$*" in *"add -A -- code.txt"*) echo "fake add failure" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stg/git"; chmod +x "$stg/git"
+: >"$FAKE_GH_LOG"; stg_out="$(cd "$ac" && PATH="$stg:$ffbin:$PATH" "$ac/scripts/release/forward-fix.sh" forward 26 stray-fix "$STRAY_FIX" release/1.7.0 2>&1)"; stg_rc=$?
+expect_eq "a changed file that fails to stage stops the forward" "$(echo "$stg_out" | grep -c 'could not stage')" "1"
+expect_eq "and the forward exits non-zero" "$([ "$stg_rc" -ne 0 ] && echo yes)" "yes"
+expect_eq "and nothing is pushed or opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$aco" rev-parse --verify -q forward/pr-26-to-release-1.7.0 >/dev/null && echo pushed)" "0"
+git -C "$ac" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$ac" reset -q --hard; git -C "$ac" switch -q develop; rm -rf "$stg"
+
+# A binary conflict has no markers: its body says so, and does not claim them (review on #1575).
+git -C "$ac" switch -q -c release/1.9.0 develop; printf 'target bytes\0\n' >"$ac/img.bin"; git -C "$ac" add img.bin; git -C "$ac" commit -q -m "feat: the line's image"; git -C "$ac" push -q origin release/1.9.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c bin-fix develop; printf 'fix bytes\0\n' >"$ac/img.bin"; printf 'text\n' >"$ac/text.txt"; git -C "$ac" add -A; git -C "$ac" commit -q -m "fix: image and text"; BIN_FIX="$(git -C "$ac" rev-parse HEAD)"
+git -C "$ac" push -q origin bin-fix; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a binary conflict with a text change opens for a person" "$(acf forward 27 bin-fix "$BIN_FIX" release/1.9.0)" "forward #27 to release/1.9.0: opened (conflict)"
+expect_eq "its body names the binary path and says it has no markers" "$(grep -c 'img.bin.* have no markers' "$FAKE_GH_LOG")" "1"
+expect_eq "and the body does not claim markers for it" "$(grep -c 'conflict markers in: img.bin' "$FAKE_GH_LOG")" "0"
+expect_eq "the branch holds the target's bytes for the binary, not markers" "$(git -C "$aco" show forward/pr-27-to-release-1.9.0:img.bin | head -c 12 | tr -d '\0')" "target bytes"
+
+# Round 5 of #1575: a conflict is classified by its kind, a partial ADR union is never committed, and a directory the
+# target put where the fix changed a file is not staged recursively.
+# (a) The target deleted a text file the fix modified: a modify/delete with no markers is not called a binary conflict.
+must git -C "$ac" switch -q -c dm-fix develop; must eval 'printf "fixed\n" >"$ac/code.txt"'; must git -C "$ac" commit -q -am "fix: code, which the line deletes"; DM_FIX="$(git -C "$ac" rev-parse HEAD)"
+must git -C "$ac" push -q origin dm-fix; must git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c release/2.0.0 develop; git -C "$ac" rm -q code.txt; git -C "$ac" commit -q -m "chore: the line deletes code.txt"; git -C "$ac" push -q origin release/2.0.0; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a modify/delete on a text file opens for a person" "$(acf forward 28 dm-fix "$DM_FIX" release/2.0.0)" "forward #28 to release/2.0.0: opened (conflict)"
+expect_eq "its body says it is changed on one side only" "$(grep -c 'Changed on one side only' "$FAKE_GH_LOG")" "1"
+expect_eq "and does not call it binary" "$(grep -c 'Binary conflicts' "$FAKE_GH_LOG")" "0"
+
+# (b) Two ADRs: a.md-style union first in path order is staged, then a second ADR with no base stage refuses. The partial union must not
+# be committed: the first ADR keeps its markers, and the body names it.
+git -C "$ac" switch -q -c pu-fix develop; printf '\n## Amendment E\n\nthe fix\n' >>"$ac/docs/adr/café.md"; printf 'new one\n' >"$ac/docs/adr/zz.md"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "fix: amendment E and a new ADR"; PU_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin pu-fix; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c release/2.1.0 develop; printf '\n## Amendment F\n\nthe line\n' >>"$ac/docs/adr/café.md"; printf 'other one\n' >"$ac/docs/adr/zz.md"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: the line amends the ADR and adds its own zz"; git -C "$ac" push -q origin release/2.1.0; git -C "$ac" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "an ADR union that cannot finish opens for a person" "$(acf forward 29 pu-fix "$PU_FIX" release/2.1.0)" "forward #29 to release/2.1.0: opened (conflict)"
+expect_eq "the first ADR is not committed as a union: it keeps its markers" "$(git -C "$aco" show 'forward/pr-29-to-release-2.1.0:docs/adr/café.md' | grep -c '^<<<<<<<')" "1"
+expect_eq "and its body names it" "$(grep -c 'docs/adr/café.md' "$FAKE_GH_LOG")" "1"
+
+# (c) The target replaced the fixed file with a directory, and the checkout has a stray file in it: the stray is not published.
+git -C "$ac" switch -q -c dir-base develop; printf 'base\n' >"$ac/dirfile.txt"; git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: a file the lines share"
+git -C "$ac" push -q origin dir-base
+git -C "$ac" switch -q -c dir-fix dir-base; printf 'fixed\n' >"$ac/dirfile.txt"; git -C "$ac" commit -q -am "fix: the file"; DIR_FIX="$(git -C "$ac" rev-parse HEAD)"; git -C "$ac" push -q origin dir-fix
+git -C "$ac" switch -q -c release/2.2.0 dir-base; git -C "$ac" rm -q dirfile.txt; mkdir -p "$ac/dirfile.txt"; printf 'tracked\n' >"$ac/dirfile.txt/tracked"
+git -C "$ac" add -A; git -C "$ac" commit -q -m "chore: the line made it a directory"; git -C "$ac" push -q origin release/2.2.0; git -C "$ac" switch -q develop
+git -C "$ac" switch -q -c dir-tmp develop; git -C "$ac" branch -q -D dir-tmp; git -C "$ac" switch -q develop
+mkdir -p "$ac/dirfile.txt"; printf 'stray\n' >"$ac/dirfile.txt/stray"
+: >"$FAKE_GH_LOG"; expect_eq "a fix onto a line that made the file a directory opens for a person" "$(acf forward 30 dir-fix "$DIR_FIX" release/2.2.0)" "forward #30 to release/2.2.0: opened (conflict)"
+expect_eq "and the stray file under the directory is not published" "$(git -C "$aco" ls-tree -r --name-only forward/pr-30-to-release-2.2.0 | grep -c '^dirfile.txt/stray$')" "0"
+rm -rf "$ac/dirfile.txt"
+
+# Round 7 of #1575: a rename's source record is not read as an entry, a conflicting submodule pointer opens no PR, and a
+# text conflict is told from a binary one by the merge attribute and NUL bytes, not by a marker-like line alone.
+# (a) A pure rename in the fix beside an ADR both sides amended: the rename's source name starts with "UU", and the union still forms.
+rn="$(new_repo)"; mkdir -p "$rn/scripts/release" "$rn/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$rn/scripts/release/"
+printf 'Title\n\nbody\n' >"$rn/docs/adr/0030.md"; printf 'moved content, long enough to be a clean rename 1\n2\n3\n4\n' >"$rn/UU-old.txt"
+git -C "$rn" add -A; commit "$rn" "chore: init"; rno="$(mktemp -d)"; git -C "$rno" init -q --bare -b develop; git -C "$rn" remote add origin "$rno"; git -C "$rn" push -q origin develop
+must git -C "$rn" switch -q -c release/3.0.0 develop; printf '\n## Amendment B\n\nthe line\n' >>"$rn/docs/adr/0030.md"; must git -C "$rn" commit -q -am "docs: amendment B"; must git -C "$rn" push -q origin release/3.0.0
+must git -C "$rn" switch -q develop; must git -C "$rn" switch -q -c hotfix/3.0.1 develop; printf '\n## Amendment A\n\nthe fix\n' >>"$rn/docs/adr/0030.md"
+must git -C "$rn" mv UU-old.txt moved.txt; must git -C "$rn" commit -q -am "fix: amendment A and a rename"; RN_FIX="$(git -C "$rn" rev-parse HEAD)"; must git -C "$rn" push -q origin hotfix/3.0.1; must git -C "$rn" switch -q develop
+rnf() { (cd "$rn" && PATH="$ffbin:$PATH" "$rn/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; expect_eq "a rename beside an ADR union does not read the rename's source as a conflict" "$(rnf forward 32 hotfix/3.0.1 "$RN_FIX" release/3.0.0)" "forward #32 to release/3.0.0: opened (clean)"
+expect_eq "and the ADR keeps both amendments with no marker" "$(git -C "$rno" show forward/pr-32-to-release-3.0.0:docs/adr/0030.md | grep -c -e 'Amendment A' -e 'Amendment B' -e '^<<<<<<<' | tr -d ' ')" "2"
+
+# (b) A conflicting submodule pointer: no PR, no push, and an owner issue.
+gl="$(new_repo)"; mkdir -p "$gl/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$gl/scripts/release/"; commit "$gl" "chore: init"
+glo="$(mktemp -d)"; git -C "$glo" init -q --bare -b develop; git -C "$gl" remote add origin "$glo"; git -C "$gl" push -q origin develop
+must git -C "$gl" switch -q -c release/3.1.0 develop; must git -C "$gl" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub
+must git -C "$gl" commit -q -m "chore: the line pins sub"; must git -C "$gl" push -q origin release/3.1.0; must git -C "$gl" switch -q develop
+must git -C "$gl" switch -q -c gl-fix develop; must git -C "$gl" update-index --add --cacheinfo 160000,2222222222222222222222222222222222222222,sub
+must git -C "$gl" commit -q -m "fix: move sub"; GL_FIX="$(git -C "$gl" rev-parse HEAD)"; must git -C "$gl" push -q origin gl-fix; must git -C "$gl" switch -q develop
+: >"$FAKE_GH_LOG"; gl_out="$(cd "$gl" && PATH="$ffbin:$PATH" "$gl/scripts/release/forward-fix.sh" forward 33 gl-fix "$GL_FIX" release/3.1.0 2>&1)"
+expect_eq "a conflicting submodule pointer opens no PR, and says why" "$gl_out" "forward #33 to release/3.1.0: the cherry-pick conflicts on a submodule pointer; no PR, an issue asks the owner"
+expect_eq "and an owner issue is filed" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
+expect_eq "and no PR is created or pushed" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$glo" rev-parse --verify -q forward/pr-33-to-release-3.1.0 >/dev/null && echo pushed)" "0"
+
+# (c) A `-merge` file that holds a marker-like line is binary to git: it is named as binary, not as a text conflict.
+mk="$(new_repo)"; mkdir -p "$mk/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$mk/scripts/release/"
+printf 'marker.dat -merge\n' >"$mk/.gitattributes"; git -C "$mk" add -A; commit "$mk" "chore: init"; mko="$(mktemp -d)"; git -C "$mko" init -q --bare -b develop; git -C "$mk" remote add origin "$mko"; git -C "$mk" push -q origin develop
+must git -C "$mk" switch -q -c release/3.2.0 develop; must eval 'printf "target\n<<<<<<< fake\nline\n" >"$mk/marker.dat"'; must git -C "$mk" add -A; must git -C "$mk" commit -q -m "chore: the line's file"; must git -C "$mk" push -q origin release/3.2.0; must git -C "$mk" switch -q develop
+must git -C "$mk" switch -q -c mk-fix develop; must eval 'printf "fix\n<<<<<<< fake\nline2\n" >"$mk/marker.dat"'; must eval 'printf "x\n" >"$mk/text.txt"'; must git -C "$mk" add -A; must git -C "$mk" commit -q -m "fix: the file and a text"; MK_FIX="$(git -C "$mk" rev-parse HEAD)"; must git -C "$mk" push -q origin mk-fix; must git -C "$mk" switch -q develop
+: >"$FAKE_GH_LOG"; mk_out="$(cd "$mk" && PATH="$ffbin:$PATH" "$mk/scripts/release/forward-fix.sh" forward 34 mk-fix "$MK_FIX" release/3.2.0 2>&1)"
+expect_eq "a -merge file with a marker-like line opens for a person" "$(tail -n 1 <<<"$mk_out")" "forward #34 to release/3.2.0: opened (conflict)"
+expect_eq "its body names it as binary" "$(grep -c 'Binary conflicts.* marker.dat have no markers' "$FAKE_GH_LOG")" "1"
+expect_eq "and does not list it among the text conflicts" "$(grep -c 'markers in:.*marker.dat' "$FAKE_GH_LOG")" "0"
+
+# Round 8 of #1575: a pick that cannot be committed ends the run (no fallback commit), a gitlink is found in a long
+# listing without SIGPIPE, and a binary stage on the incoming side is binary even when the target has no NUL byte.
+# (a) A commit hook refuses the resolved ADR union: the run ends, pushes nothing, and opens no PR.
+hk="$(new_repo)"; mkdir -p "$hk/scripts/release" "$hk/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$hk/scripts/release/"
+printf 'Title\n\nbody\n' >"$hk/docs/adr/0030.md"; git -C "$hk" add -A; commit "$hk" "chore: init"; hko="$(mktemp -d)"; git -C "$hk" init -q --bare -b develop "$hko" 2>/dev/null; git -C "$hk" remote add origin "$hko"; git -C "$hk" push -q origin develop
+must git -C "$hk" switch -q -c release/3.4.0 develop; printf '\n## Amendment B\n\nthe line\n' >>"$hk/docs/adr/0030.md"; must git -C "$hk" commit -q -am "docs: amendment B"; must git -C "$hk" push -q origin release/3.4.0
+must git -C "$hk" switch -q develop; must git -C "$hk" switch -q -c hk-fix develop; printf '\n## Amendment A\n\nthe fix\n' >>"$hk/docs/adr/0030.md"; must git -C "$hk" commit -q -am "fix: amendment A"
+HK_FIX="$(git -C "$hk" rev-parse HEAD)"; must git -C "$hk" push -q origin hk-fix; must git -C "$hk" switch -q develop
+printf '#!/bin/sh\n[ -e "$(git rev-parse --show-toplevel)/.refuse-commit" ] && exit 1\nexit 0\n' >"$hk/.git/hooks/pre-commit"; chmod +x "$hk/.git/hooks/pre-commit"; printf 'x\n' >"$hk/.refuse-commit"
+: >"$FAKE_GH_LOG"; hk_out="$(cd "$hk" && PATH="$ffbin:$PATH" "$hk/scripts/release/forward-fix.sh" forward 35 hk-fix "$HK_FIX" release/3.4.0 2>&1)"; hk_rc=$?
+expect_eq "a refused commit of a resolved union ends the run, and says so" "$(grep -c 'could not be committed' <<<"$hk_out")" "1"
+expect_eq "and the run exits non-zero" "$([ "$hk_rc" -ne 0 ] && echo yes)" "yes"
+expect_eq "no PR is opened and nothing is pushed for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$hko" rev-parse --verify -q forward/pr-35-to-release-3.4.0 >/dev/null && echo pushed)" "0"
+rm -f "$hk/.refuse-commit"; git -C "$hk" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$hk" reset -q --hard; git -C "$hk" switch -q develop; rm -f "$hk/.git/hooks/pre-commit"
+
+# (b) A conflicting submodule pointer beside a long conflict listing: the owner issue is still filed (no SIGPIPE).
+lg="$(new_repo)"; mkdir -p "$lg/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$lg/scripts/release/"; git -C "$lg" add -A; commit "$lg" "chore: init"
+lgo="$(mktemp -d)"; git -C "$lgo" init -q --bare -b develop; git -C "$lg" remote add origin "$lgo"; git -C "$lg" push -q origin develop
+must git -C "$lg" switch -q -c release/3.5.0 develop
+for i in $(seq 1 300); do printf 'target %s\n' "$i" >"$lg/a-long-file-name-for-the-listing-$(printf '%03d' "$i")-with-padding-to-fill-a-pipe-buffer.txt"; done
+must git -C "$lg" add -A; must git -C "$lg" update-index --add --cacheinfo 160000,3333333333333333333333333333333333333333,sub
+must git -C "$lg" commit -q -m "chore: the line's files and pointer"; must git -C "$lg" push -q origin release/3.5.0; must git -C "$lg" switch -q develop
+must git -C "$lg" switch -q -c lg-fix develop
+for i in $(seq 1 300); do printf 'fix %s\n' "$i" >"$lg/a-long-file-name-for-the-listing-$(printf '%03d' "$i")-with-padding-to-fill-a-pipe-buffer.txt"; done
+must git -C "$lg" add -A; must git -C "$lg" update-index --add --cacheinfo 160000,4444444444444444444444444444444444444444,sub
+must git -C "$lg" commit -q -m "fix: the files and pointer"; LG_FIX="$(git -C "$lg" rev-parse HEAD)"; must git -C "$lg" push -q origin lg-fix; must git -C "$lg" switch -q develop
+: >"$FAKE_GH_LOG"; lg_out="$(cd "$lg" && PATH="$ffbin:$PATH" "$lg/scripts/release/forward-fix.sh" forward 36 lg-fix "$LG_FIX" release/3.5.0 2>&1)"
+expect_eq "a long listing with a submodule pointer still refers it to the owner" "$(tail -n 1 <<<"$lg_out")" "forward #36 to release/3.5.0: the cherry-pick conflicts on a submodule pointer; no PR, an issue asks the owner"
+expect_eq "and files its owner issue" "$(grep -c 'issue create.*--label needs-owner' "$FAKE_GH_LOG")" "1"
+
+# (c) The target has no NUL byte, but the incoming side is binary: git keeps the target's bytes, so no markers, and
+# the PR names it as binary (review on #1575).
+bn="$(new_repo)"; mkdir -p "$bn/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$bn/scripts/release/"; git -C "$bn" add -A; commit "$bn" "chore: init"
+bno="$(mktemp -d)"; git -C "$bno" init -q --bare -b develop; git -C "$bn" remote add origin "$bno"; git -C "$bn" push -q origin develop
+must git -C "$bn" switch -q -c release/3.6.0 develop; must eval 'printf "target <<<<<<< marker\n" >"$bn/mixed.dat"'; must git -C "$bn" add -A; must git -C "$bn" commit -q -m "chore: the line's file"; must git -C "$bn" push -q origin release/3.6.0; must git -C "$bn" switch -q develop
+must git -C "$bn" switch -q -c bn-fix develop; must eval 'printf "picked\0\n" >"$bn/mixed.dat"'; must eval 'printf "x\n" >"$bn/text.txt"'; must git -C "$bn" add -A; must git -C "$bn" commit -q -m "fix: a binary file and a text"; BN_FIX="$(git -C "$bn" rev-parse HEAD)"; must git -C "$bn" push -q origin bn-fix; must git -C "$bn" switch -q develop
+: >"$FAKE_GH_LOG"; bn_out="$(cd "$bn" && PATH="$ffbin:$PATH" "$bn/scripts/release/forward-fix.sh" forward 37 bn-fix "$BN_FIX" release/3.6.0 2>&1)"
+expect_eq "a binary incoming side is named as binary" "$(grep -c 'Binary conflicts.* mixed.dat have no markers' "$FAKE_GH_LOG")" "1"
+expect_eq "and is not listed among the text conflicts" "$(grep -c 'markers in:.*mixed.dat' "$FAKE_GH_LOG")" "0"
+
+# Round 9 of #1575: git's binary boundary is the first 8000 bytes, the configured marker size is read, and an untracked file
+# at a path the pick names (the source of a rename the target made) is not staged.
+# (a) A NUL after the first 8000 bytes does not make a text conflict binary: git merges it as text, and it has markers.
+bd="$(new_repo)"; mkdir -p "$bd/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$bd/scripts/release/"; git -C "$bd" add -A; commit "$bd" "chore: init"
+bdo="$(mktemp -d)"; git -C "$bdo" init -q --bare -b develop; git -C "$bd" remote add origin "$bdo"; git -C "$bd" push -q origin develop
+must git -C "$bd" switch -q -c release/4.0.0 develop; must eval 'printf "target\n" >"$bd/boundary.dat"'; must git -C "$bd" add -A; must git -C "$bd" commit -q -m "chore: the line's file"; must git -C "$bd" push -q origin release/4.0.0; must git -C "$bd" switch -q develop
+must git -C "$bd" switch -q -c bd-fix develop; must eval 'printf "fix line\n" >"$bd/boundary.dat"; head -c 9000 /dev/zero | tr "\0" x >>"$bd/boundary.dat"; printf "\0\n" >>"$bd/boundary.dat"'
+must git -C "$bd" add -A; must git -C "$bd" commit -q -m "fix: a file with a NUL beyond 8000 bytes"; BD_FIX="$(git -C "$bd" rev-parse HEAD)"; must git -C "$bd" push -q origin bd-fix; must git -C "$bd" switch -q develop
+: >"$FAKE_GH_LOG"; bd_out="$(cd "$bd" && PATH="$ffbin:$PATH" "$bd/scripts/release/forward-fix.sh" forward 39 bd-fix "$BD_FIX" release/4.0.0 2>&1)"
+expect_eq "a NUL after 8000 bytes leaves a text conflict, named with its markers" "$(grep -c 'markers in:.*boundary.dat' "$FAKE_GH_LOG")" "1"
+expect_eq "and it is not called binary" "$(grep -c 'Binary conflicts.*boundary.dat' "$FAKE_GH_LOG")" "0"
+
+# (b) conflict-marker-size=3 (an attribute) makes the markers `<<<`: they are still text markers.
+sz="$(new_repo)"; mkdir -p "$sz/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$sz/scripts/release/"; printf 'size3.txt conflict-marker-size=3\n' >"$sz/.gitattributes"; git -C "$sz" add -A; commit "$sz" "chore: init"
+szo="$(mktemp -d)"; git -C "$sz" init -q --bare -b develop "$szo"; git -C "$sz" remote add origin "$szo"; git -C "$sz" push -q origin develop
+must git -C "$sz" switch -q -c release/4.1.0 develop; must eval 'printf "target\n" >"$sz/size3.txt"'; must git -C "$sz" add -A; must git -C "$sz" commit -q -m "chore: the line's file"; must git -C "$sz" push -q origin release/4.1.0; must git -C "$sz" switch -q develop
+must git -C "$sz" switch -q -c sz-fix develop; must eval 'printf "fix\n" >"$sz/size3.txt"'; must git -C "$sz" add -A; must git -C "$sz" commit -q -m "fix: the file"; SZ_FIX="$(git -C "$sz" rev-parse HEAD)"; must git -C "$sz" push -q origin sz-fix; must git -C "$sz" switch -q develop
+: >"$FAKE_GH_LOG"; sz_out="$(cd "$sz" && PATH="$ffbin:$PATH" "$sz/scripts/release/forward-fix.sh" forward 40 sz-fix "$SZ_FIX" release/4.1.0 2>&1)"
+expect_eq "a three-character marker is read, so the file is a text conflict" "$(grep -c 'markers in:.*size3.txt' "$FAKE_GH_LOG")" "1"
+expect_eq "and the file is not called binary" "$(grep -c 'Binary conflicts.*size3.txt' "$FAKE_GH_LOG")" "0"
+
+# (c) The target renamed old.txt to new.txt, and the checkout has an untracked old.txt that the pick would write: git refuses the
+# pick (no conflict, nothing staged). That is not "already there": nothing is pushed and the run fails (review on #1575).
+rp="$(new_repo)"; mkdir -p "$rp/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$rp/scripts/release/"; printf 'a\nb\nc\n' >"$rp/old.txt"; git -C "$rp" add -A; commit "$rp" "chore: init"
+rpo="$(mktemp -d)"; git -C "$rpo" init -q --bare -b develop; git -C "$rp" remote add origin "$rpo"; git -C "$rp" push -q origin develop
+must git -C "$rp" switch -q -c release/4.2.0 develop; must git -C "$rp" mv old.txt new.txt; must eval 'printf "a\nb\ntarget\n" >"$rp/new.txt"'
+must git -C "$rp" add -A; must git -C "$rp" commit -q -m "chore: the line renamed the file"; must git -C "$rp" push -q origin release/4.2.0
+must git -C "$rp" switch -q develop; must git -C "$rp" switch -q -c rp-fix develop; must eval 'printf "fixed\nb\nc\n" >"$rp/old.txt"'
+must git -C "$rp" commit -q -am "fix: old.txt"; RP_FIX="$(git -C "$rp" rev-parse HEAD)"; must git -C "$rp" push -q origin rp-fix
+must git -C "$rp" switch -q develop; must git -C "$rp" switch -q -c rp-idle develop; must git -C "$rp" rm -q old.txt; must git -C "$rp" commit -q -m "chore: no old.txt here"
+must eval 'printf "stray\n" >"$rp/old.txt"'
+: >"$FAKE_GH_LOG"; rp_out="$(cd "$rp" && PATH="$ffbin:$PATH" "$rp/scripts/release/forward-fix.sh" forward 41 rp-fix "$RP_FIX" release/4.2.0 2>&1)"; rp_rc=$?
+expect_eq "a refused pick says so, and the run fails" "$(grep -c 'the cherry-pick was refused' <<<"$rp_out")$([ "$rp_rc" -ne 0 ] && echo +fail)" "1+fail"
+expect_eq "no PR is opened and nothing is pushed for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")$(git -C "$rpo" rev-parse --verify -q forward/pr-41-to-release-4.2.0 >/dev/null && echo pushed)" "0"
+
+# Round 10 of #1575: an ADR marked -merge is binary to git, so it is never resolved as a union; and the marker commit names
+# each kind of conflict.
+ng="$(new_repo)"; mkdir -p "$ng/scripts/release" "$ng/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$ng/scripts/release/"
+printf 'docs/adr/0030.md -merge\n' >"$ng/.gitattributes"; printf 'Title\n\nbody\n' >"$ng/docs/adr/0030.md"; git -C "$ng" add -A; commit "$ng" "chore: init"
+ngo="$(mktemp -d)"; git -C "$ngo" init -q --bare -b develop; git -C "$ng" remote add origin "$ngo"; git -C "$ng" push -q origin develop
+must git -C "$ng" switch -q -c release/4.4.0 develop; printf '\n## Amendment B\n\nthe line\n' >>"$ng/docs/adr/0030.md"; must git -C "$ng" commit -q -am "docs: amendment B"; must git -C "$ng" push -q origin release/4.4.0
+must git -C "$ng" switch -q develop; must git -C "$ng" switch -q -c ng-fix develop; printf '\n## Amendment A\n\nthe fix\n' >>"$ng/docs/adr/0030.md"; must eval 'printf "x\n" >"$ng/text.txt"'; must git -C "$ng" add -A; must git -C "$ng" commit -q -m "fix: amendment A and a text file"
+NG_FIX="$(git -C "$ng" rev-parse HEAD)"; must git -C "$ng" push -q origin ng-fix; must git -C "$ng" switch -q develop
+: >"$FAKE_GH_LOG"; ng_out="$(cd "$ng" && PATH="$ffbin:$PATH" "$ng/scripts/release/forward-fix.sh" forward 43 ng-fix "$NG_FIX" release/4.4.0 2>&1)"
+expect_eq "an ADR marked -merge is not unioned: the forward opens for a person" "$(tail -n 1 <<<"$ng_out")" "forward #43 to release/4.4.0: opened (conflict)"
+expect_eq "and the ADR is named as binary, with no union notice" "$(grep -c 'Binary conflicts.*0030.md' "$FAKE_GH_LOG")$(grep -c 'Docs.\*\*' "$FAKE_GH_LOG")" "10"
+expect_eq "the commit describes each kind of conflict" "$(git -C "$ngo" log -1 --format=%B forward/pr-43-to-release-4.4.0 | grep -c 'binary, with the target')" "1"
+expect_eq "and the file that is binary is named there" "$(git -C "$ngo" log -1 --format=%B forward/pr-43-to-release-4.4.0 | grep -c 'binary, with the target.*0030.md')" "1"
+
+# A code conflict: the branch carries the pick with its markers, never an empty commit, and an open forward is not closed.
+git -C "$ad" switch -q -c release/1.2.0 develop; printf 'mine\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "feat: a line of its own"; git -C "$ad" push -q origin release/1.2.0; git -C "$ad" switch -q develop
+git -C "$ad" switch -q -c fixcode hotfix/1.0.1; printf 'fixed\n' >"$ad/code.txt"; git -C "$ad" commit -q -am "fix: code"; CODE_FIX="$(git -C "$ad" rev-parse HEAD)"; git -C "$ad" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a code conflict opens for a person" "$(af forward 12 fixcode "$CODE_FIX" release/1.2.0)" "forward #12 to release/1.2.0: opened (conflict)"
+expect_eq "its branch carries the markers, not an empty commit" "$(git -C "$ado" show forward/pr-12-to-release-1.2.0:code.txt | grep -c '^<<<<<<<')" "1"
+expect_eq "the marker commit changes files" "$(git -C "$ado" diff --quiet forward/pr-12-to-release-1.2.0~1 forward/pr-12-to-release-1.2.0 && echo empty || echo changes)" "changes"
+expect_eq "its body names the conflicting path" "$(grep -c 'in: code.txt' "$FAKE_GH_LOG")" "1"
+: >"$FAKE_GH_LOG"; expect_eq "a conflicting forward that is already open is not closed as empty" "$(FAKE_OPEN_PR=12 af forward 12 fixcode "$CODE_FIX" release/1.2.0)" "forward #12 to release/1.2.0: already open as #12"
+expect_eq "and nothing closes it" "$(grep -c 'pr close' "$FAKE_GH_LOG")" "0"
+
+# A line that lacks the file the fix changes (its tooling came later): a person decides, the PR carries the conflict.
+git -C "$ad" switch -q -c release/1.3.0 develop; git -C "$ad" rm -q code.txt; git -C "$ad" commit -q -m "chore: a line cut before the file"; git -C "$ad" push -q origin release/1.3.0; git -C "$ad" switch -q develop
+: >"$FAKE_GH_LOG"; expect_eq "a fix to a file the line lacks opens for a person, not closed" "$(af forward 13 fixcode "$CODE_FIX" release/1.3.0)" "forward #13 to release/1.3.0: opened (conflict)"
+expect_eq "and the file is not silently dropped: its branch has the change" "$(git -C "$ado" show forward/pr-13-to-release-1.3.0:code.txt 2>/dev/null | grep -c -e '^<<<<<<<' -e fixed | tr -d ' ')" "1"
 : >"$FAKE_GH_LOG"; expect_eq "a clean cherry-pick opens its PR" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: opened (clean)"
 expect_eq "the forward branch is on origin" "$(git -C "$fo" rev-parse --verify -q forward/pr-7-to-release-1.2.0 >/dev/null && echo yes)" "yes"
 expect_eq "the PR goes to the target, labelled no-landing" "$(grep -c -- '--base release/1.2.0 --head forward/pr-7-to-release-1.2.0' "$FAKE_GH_LOG")" "1"
 expect_eq "and carries no-landing" "$(grep -c -- '--label no-landing' "$FAKE_GH_LOG")" "1"
+expect_eq "a clean forward does not wait on the owner" "$(grep -c -- '--label needs-owner' "$FAKE_GH_LOG")" "0"
 : >"$FAKE_GH_LOG"; expect_eq "a conflict still opens the PR, empty, for a person" "$(ff forward 7 release/1.1.0 "$FIXSHA" release/1.3.0)" "forward #7 to release/1.3.0: opened (conflict)"
 expect_eq "its body names the conflict" "$(grep -c 'Conflicts' "$FAKE_GH_LOG")" "1"
+# Review on #1558, round 26: a forward that waits for a person carries needs-owner beside no-landing.
+expect_eq "a conflict forward takes needs-owner" "$(grep -c -- '--label no-landing --label needs-owner' "$FAKE_GH_LOG")" "1"
 expect_eq "the conflicting branch carries only the marker commit" "$(git -C "$fo" log --format=%s -n 1 forward/pr-7-to-release-1.3.0)" "chore(release): forward #7 to release/1.3.0 needs a person"
 expect_eq "a merge commit is forwarded as its branch's change (-m 1)" "$(ff forward 8 release/1.1.0 "$MERGESHA" release/1.2.0 >/dev/null && git -C "$fo" show forward/pr-8-to-release-1.2.0:side.txt)" "side"
 : >"$FAKE_GH_LOG"; expect_eq "an open forward PR is not opened twice" "$(FAKE_OPEN_PR=9 ff forward 7 release/1.1.0 "$FIXSHA" release/1.2.0)" "forward #7 to release/1.2.0: already open as #9"
@@ -596,6 +865,287 @@ git -C "$f" switch -q -c release/3.2.0 develop; git -C "$f" push -q origin relea
 : >"$FAKE_GH_LOG"; out="$(ff forward 26 release/3.1.0 "$CHLSHA" release/3.2.0 2>/dev/null)"
 expect_eq "another version's changelog forwards nothing to a newer line" "$out" "forward #26 to release/3.2.0: nothing left once the other version's release notes are skipped"
 expect_eq "and no branch is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-26-to-release-3.2.0 >/dev/null && echo pushed)" ""
+
+# Review on #1558, round 17: a notes path git C-quotes in a line list (a double quote in the name) is still another
+# version's note. The fix changes code too, so the forward opens, without that note.
+git -C "$f" switch -q -c quoted25 develop; mkdir -p "$f/fastlane/release-notes/v2.5.0"
+echo "Quoted locale." >"$f/fastlane/release-notes/v2.5.0/a\"b.txt"; echo quoted >"$f/quoted.txt"
+git -C "$f" add -A; commit "$f" "fix: code and a 2.5.0 note with a quote in its name"; QSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 27 release/2.5.0 "$QSHA" release/2.6.0 2>&1)"
+expect_eq "a quoted other-version note does not stop the code forward" "$(tail -n 1 <<<"$out")" "forward #27 to release/2.6.0: opened (clean)"
+expect_eq "the quoted note is reported as skipped" "$(grep -c 'skipped v2.5.0 notes for release/2.6.0' <<<"$out")" "1"
+expect_eq "the quoted note is not on the forward branch" "$(git -C "$fo" cat-file -e 'forward/pr-27-to-release-2.6.0:fastlane/release-notes/v2.5.0/a"b.txt' 2>/dev/null && echo kept)" ""
+expect_eq "and the code is" "$(git -C "$fo" show forward/pr-27-to-release-2.6.0:quoted.txt)" "quoted"
+git -C "$f" switch -q develop
+
+# Review on #1558, round 20: a changelog stem that ends in a newline is read whole (a command substitution used to
+# strip it). A stem of one LF is another version's changelog, and so is `2.6.0<LF>` on release/2.6.0 (its name is not
+# 2.6.0.md): both are dropped, as forward-approve.sh and release_approval.rb expect.
+LFN="docs/changelog/"$'\n'".md"; LFV="docs/changelog/2.6.0"$'\n'".md"
+git -C "$f" switch -q -c lfstem develop; mkdir -p "$f/docs/changelog"
+echo "Stem LF." >"$f/$LFN"; echo "Stem 2.6.0 LF." >"$f/$LFV"; echo lf >"$f/lfstem.txt"
+git -C "$f" add -A; commit "$f" "fix: code and two changelogs whose stems end in a newline"; LSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 28 release/2.5.0 "$LSHA" release/2.6.0 2>&1)"
+expect_eq "a code fix with newline-stem changelogs forwards" "$(tail -n 1 <<<"$out")" "forward #28 to release/2.6.0: opened (clean)"
+expect_eq "the changelog whose stem is one LF is not on the forward branch" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFN" 2>/dev/null && echo kept)" ""
+expect_eq "nor the one whose stem is the line's version and an LF" "$(git -C "$fo" cat-file -e "forward/pr-28-to-release-2.6.0:$LFV" 2>/dev/null && echo kept)" ""
+expect_eq "and the code is" "$(git -C "$fo" show forward/pr-28-to-release-2.6.0:lfstem.txt)" "lf"
+# Review on #1558, round 27: the PR names each left-out stem exactly, its newline shown, never word-split into `v2.6.0`
+# (the target's own version, which is kept) or dropped.
+expect_eq "its PR names both newline stems, escaped" "$(grep -cF 'Left out: the notes of `v\n`, `v2.6.0\n`, which' "$FAKE_GH_LOG")" "1"
+expect_eq "and never calls one of them v2.6.0" "$(grep -cF 'notes of v2.6.0' "$FAKE_GH_LOG")" "0"
+
+# Review on #1558, round 22: putting another version's changelog back must not drop a file the fix keeps. The target has
+# docs/changelog/2.4.0.md as a file; the fix makes that path a directory whose nested.md is not a note, and changes code.
+# Restoring the target's file would remove nested.md, so the forward goes to a person instead of opening clean.
+git -C "$f" switch -q release/2.6.0; mkdir -p "$f/docs/changelog" "$f/fastlane/release-notes/v2.4.0"
+echo "Old changelog." >"$f/docs/changelog/2.4.0.md"; echo "Old note." >"$f/fastlane/release-notes/v2.4.0/x"
+git -C "$f" add -A; commit "$f" "chore(release): a 2.4.0 changelog and note on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c nestfix release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo nest >"$f/nest.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a changelog path made a directory"; NSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 29 release/2.5.0 "$NSHA" release/2.6.0 2>&1)"
+expect_eq "a note that would drop a kept file sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #29 to release/2.6.0: opened (conflict)"
+expect_eq "it says which file the note would drop" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
+expect_eq "the forward commit is the one a person resolves" "$(git -C "$fo" log -1 --format=%s forward/pr-29-to-release-2.6.0)" "chore(release): forward #29 to release/2.6.0 needs a person"
+# Never an empty commit (#1575): the pick stays as it applied, the changelog not put back, so nested.md is kept.
+expect_eq "and carries the pick as it applied, nested file kept" "$(git -C "$fo" diff --name-only release/2.6.0 forward/pr-29-to-release-2.6.0 | tr "\n" " ")" "docs/changelog/2.4.0.md docs/changelog/2.4.0.md/nested.md nest.txt "
+expect_eq "the nested file has its content" "$(git -C "$fo" show forward/pr-29-to-release-2.6.0:docs/changelog/2.4.0.md/nested.md)" "nested"
+expect_eq "and the forward is the pick on the target, one commit" "$(git -C "$fo" rev-list --count release/2.6.0..forward/pr-29-to-release-2.6.0)" "1"
+expect_eq "its PR names the file in the way" "$(grep -c 'Release notes in the way' "$FAKE_GH_LOG")" "1"
+expect_eq "and does not call the clean pick a conflict" "$(grep -c 'does not apply cleanly' "$FAKE_GH_LOG")" "0"
+# Review on #1558, round 27: a note left out before the one in the way (2.3.5.md sorts before 2.4.0.md) does not stay
+# left out on the branch a person resolves, so the PR names it and says to leave every other version's notes out again.
+git -C "$f" switch -q -c nestfix2 release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo "A 2.3.5 changelog." >"$f/docs/changelog/2.3.5.md"; echo nest2 >"$f/nest2.txt"
+git -C "$f" add -A; commit "$f" "fix: code, a 2.3.5 changelog, and a changelog path made a directory"; N2SHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 51 release/2.5.0 "$N2SHA" release/2.6.0 2>&1)"
+expect_eq "a note left out before the one in the way still sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #51 to release/2.6.0: opened (conflict)"
+expect_eq "its PR names the note left out before it, which the branch still carries" "$(grep -cF 'Still on `forward/pr-51-to-release-2.6.0`: the notes of v2.3.5, which' "$FAKE_GH_LOG")" "1"
+expect_eq "and says to put it back to the target's state, not to remove it" "$(grep -c 'Put each back to' "$FAKE_GH_LOG")" "1"
+expect_eq "and says to leave every other version's notes out by hand" "$(grep -cF "put every release note and changelog of a version other than \`2.6.0\` back to \`release/2.6.0\`'s state" "$FAKE_GH_LOG")" "1"
+expect_eq "except the one in the way" "$(grep -cF 'except the one in the way, which you decide by hand' "$FAKE_GH_LOG")" "1"
+# The reverse: the target has the note fastlane/release-notes/v2.3.0/en-US.txt and the fix puts a plain file at its
+# directory, which is not a note. Putting the note back would drop that file, so this one goes to a person too.
+git -C "$f" switch -q release/2.6.0; mkdir -p "$f/fastlane/release-notes/v2.3.0"; echo "Old 2.3.0." >"$f/fastlane/release-notes/v2.3.0/en-US.txt"
+git -C "$f" add -A; commit "$f" "chore(release): a 2.3.0 note on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c dirfix release/2.6.0; git -C "$f" rm -q -r fastlane/release-notes/v2.3.0
+echo "Now a file." >"$f/fastlane/release-notes/v2.3.0"; echo dirfix >"$f/dirfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a notes directory made a file"; ASHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 31 release/2.5.0 "$ASHA" release/2.6.0 2>&1)"
+expect_eq "a note that would drop a file at its directory sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #31 to release/2.6.0: opened (conflict)"
+expect_eq "it names that file" "$(grep -c 'would drop fastlane/release-notes/v2.3.0$' <<<"$out")" "1"
+# When every path the restoration touches is another version's note, it stays automatic: the fix made the note x a
+# directory of notes, and the forward keeps the target's file and drops the directory.
+git -C "$f" switch -q -c notesdir release/2.6.0; git -C "$f" rm -q fastlane/release-notes/v2.4.0/x
+mkdir -p "$f/fastlane/release-notes/v2.4.0/x"; echo "New note." >"$f/fastlane/release-notes/v2.4.0/x/en-US.txt"; echo nd >"$f/notesdir.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a note made a directory of notes"; DSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 30 release/2.5.0 "$DSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a note made a directory of notes still forwards clean" "$out" "forward #30 to release/2.6.0: opened (clean)"
+expect_eq "with the target's note file" "$(git -C "$fo" show forward/pr-30-to-release-2.6.0:fastlane/release-notes/v2.4.0/x)" "Old note."
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-30-to-release-2.6.0:notesdir.txt)" "nd"
+# Review on #1558, round 23: the target has a DIRECTORY at another version's changelog path, and the fix deletes the
+# file in it (not a note) and puts a changelog file there. The note file goes and the deletion stays: a recursive
+# checkout of the target's directory used to bring nested.md back.
+CD='docs/changelog/2.4.1.md'
+git -C "$f" switch -q release/2.6.0; mkdir -p "$f/$CD"; echo "Kept?" >"$f/$CD/nested.md"
+git -C "$f" add -A; commit "$f" "chore: a directory at a changelog path on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c cdfix release/2.6.0; git -C "$f" rm -q -r "$CD"; echo "A 2.4.1 changelog." >"$f/$CD"; echo cd >"$f/cdfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, delete a file, and a changelog where its directory was"; CDSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 32 release/2.5.0 "$CDSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a changelog over a target directory forwards clean" "$out" "forward #32 to release/2.6.0: opened (clean)"
+expect_eq "the fix's deletion is kept" "$(git -C "$fo" cat-file -e "forward/pr-32-to-release-2.6.0:$CD/nested.md" 2>/dev/null && echo restored)" ""
+expect_eq "the other version's changelog is left out" "$(git -C "$fo" cat-file -t "forward/pr-32-to-release-2.6.0:$CD" 2>/dev/null)" ""
+expect_eq "and the code is there" "$(git -C "$fo" show forward/pr-32-to-release-2.6.0:cdfix.txt)" "cd"
+# The same over a notes directory: its files are all other versions' notes, so each comes back, as before.
+ND='fastlane/release-notes/v2.2.0/d'
+PRE_ND="$(git -C "$f" rev-parse release/2.6.0)"
+git -C "$f" switch -q release/2.6.0; mkdir -p "$f/$ND"; echo "Target 2.2.0." >"$f/$ND/en-US.txt"
+git -C "$f" add -A; commit "$f" "chore: a 2.2.0 notes directory on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+# `git rm -r` removes the emptied v2.2.0/ too, so it is made again before the file goes in (without it the fix only
+# deleted the directory, and the restore over a file was never exercised; found in round 24).
+git -C "$f" switch -q -c ndfix release/2.6.0; git -C "$f" rm -q -r "$ND"; mkdir -p "$f/${ND%/*}"; echo "Now a file." >"$f/$ND"; echo ndf >"$f/ndfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, and a notes directory made a note file"; NDSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 33 release/2.5.0 "$NDSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a note file over a notes directory forwards clean" "$out" "forward #33 to release/2.6.0: opened (clean)"
+expect_eq "with the target's notes put back" "$(git -C "$fo" show "forward/pr-33-to-release-2.6.0:$ND/en-US.txt")" "Target 2.2.0."
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-33-to-release-2.6.0:ndfix.txt)" "ndf"
+# Review on #1558, round 25: a gitlink (mode 160000) at another version's changelog path is an entry like a file. Its
+# commit is not in the repository, so `cat-file` read it as no entry: the collision check was skipped, and a gitlink the
+# fix changed was dropped where forward-approve.sh's take_from puts it back. First, the fix makes the gitlink a
+# directory whose nested.md is not a note: the forward goes to a person, as for a file.
+GLA='docs/changelog/2.4.2.md'; GLB='docs/changelog/2.4.3.md'; GLSHA="$(printf '%040d' 1)"; GLSHA2="$(printf '%040d' 2)"
+git -C "$f" switch -q release/2.6.0
+git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLA"; git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLB"
+commit "$f" "chore: gitlinks at two changelog paths on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c glfix release/2.6.0; git -C "$f" rm -q --cached "$GLA"; rm -rf "${f:?}/$GLA"; mkdir -p "$f/$GLA"
+echo nested >"$f/$GLA/nested.md"; echo gl >"$f/glfix.txt"
+git -C "$f" add -- "$GLA/nested.md" glfix.txt; commit "$f" "fix: code, and a gitlink changelog path made a directory"; GLFSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 47 release/2.5.0 "$GLFSHA" release/2.6.0 2>&1)"
+expect_eq "a gitlink note that would drop a kept file sends the forward to a person" "$(tail -n 1 <<<"$out")" "forward #47 to release/2.6.0: opened (conflict)"
+expect_eq "it names the file the gitlink would drop" "$(grep -c "would drop $GLA/nested.md" <<<"$out")" "1"
+expect_eq "and the held forward takes needs-owner too" "$(grep -c -- '--label needs-owner' "$FAKE_GH_LOG")" "1"
+# Second, the fix points the other gitlink at another commit and changes code: the gitlink is put back as the target
+# has it, and the forward opens clean.
+git -C "$f" switch -q -c glmove release/2.6.0; git -C "$f" update-index --cacheinfo "160000,$GLSHA2,$GLB"; echo glm >"$f/glmove.txt"
+git -C "$f" add -- glmove.txt; commit "$f" "fix: code, and a gitlink changelog moved"; GLMSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 48 release/2.5.0 "$GLMSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a code fix that moved another version's gitlink forwards clean" "$out" "forward #48 to release/2.6.0: opened (clean)"
+expect_eq "with the target's gitlink kept" "$(git -C "$fo" ls-tree forward/pr-48-to-release-2.6.0 -- "$GLB")" "160000 commit $GLSHA	$GLB"
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-48-to-release-2.6.0:glmove.txt)" "glm"
+# Review on #1558, round 26: leaving out a gitlink the fix adds at another version's note path must not touch
+# .gitmodules. `git rm` of a gitlink also drops its .gitmodules section, so the forward lost the section the fix added,
+# where forward-approve.sh's take_from keeps it, and the verifier held the forward. First where the target has nothing
+# at the path, then where it has a notes directory there.
+GMA='docs/changelog/2.4.5.md'; GMB='fastlane/release-notes/v2.2.1/g'
+git -C "$f" switch -q -f release/2.6.0; mkdir -p "$f/$GMB"; echo "Target 2.2.1." >"$f/$GMB/en-US.txt"
+git -C "$f" add -- "$GMB/en-US.txt"; commit "$f" "chore: a 2.2.1 notes directory on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+gm_fix() { # BRANCH PATH FILE MESSAGE
+  git -C "$f" switch -q -f -c "$1" release/2.6.0
+  if git -C "$f" cat-file -e "release/2.6.0:$2" 2>/dev/null; then git -C "$f" rm -q -r -- "$2"; fi
+  git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$2"
+  printf '[submodule "keep"]\n\tpath = %s\n\turl = https://example.invalid/keep\n' "$2" >"$f/.gitmodules"
+  echo "$1" >"$f/$3"; git -C "$f" add -- .gitmodules "$3"; commit "$f" "$4"; git -C "$f" rev-parse HEAD
+}
+GMASHA="$(gm_fix gmadd "$GMA" gmadd.txt "fix: code, a submodule, and a gitlink at a changelog path")"
+GMBSHA="$(gm_fix gmdir "$GMB" gmdir.txt "fix: code, a submodule, and a gitlink over a notes directory")"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 49 release/2.5.0 "$GMASHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink left out where the target has none forwards clean" "$out" "forward #49 to release/2.6.0: opened (clean)"
+expect_eq "without the gitlink" "$(git -C "$fo" ls-tree forward/pr-49-to-release-2.6.0 -- "$GMA")" ""
+expect_eq "with the fix's .gitmodules as it wrote it" "$(git -C "$fo" rev-parse forward/pr-49-to-release-2.6.0:.gitmodules)" "$(git -C "$f" rev-parse "$GMASHA:.gitmodules")"
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-49-to-release-2.6.0:gmadd.txt)" "gmadd"
+: >"$FAKE_GH_LOG"; out="$(ff forward 50 release/2.5.0 "$GMBSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink over a notes directory forwards clean" "$out" "forward #50 to release/2.6.0: opened (clean)"
+expect_eq "with the target's notes put back" "$(git -C "$fo" show "forward/pr-50-to-release-2.6.0:$GMB/en-US.txt")" "Target 2.2.1."
+expect_eq "and the fix's .gitmodules kept" "$(git -C "$fo" rev-parse forward/pr-50-to-release-2.6.0:.gitmodules)" "$(git -C "$f" rev-parse "$GMBSHA:.gitmodules")"
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-50-to-release-2.6.0:gmdir.txt)" "gmdir"
+# Review on #1558, round 29: the fix makes another version's gitlink a regular note, and the target deleted that path.
+# The conflict's stage 1 is the gitlink and stage 3 the file; leaving the note out removed the index entries but left
+# the file in the work tree, untracked, so the next pick in the same work tree failed on it and read as "already there".
+GLC='docs/changelog/2.4.7.md'
+git -C "$f" switch -q -f release/2.6.0; git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLC"
+commit "$f" "chore: a gitlink at a changelog path on the 2.6.0 line"; GLCBASE="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -c glreg "$GLCBASE"; git -C "$f" rm -q --cached "$GLC"; rm -rf "${f:?}/$GLC"
+echo "Now a note." >"$f/$GLC"; echo glr >"$f/glreg.txt"
+git -C "$f" add -- "$GLC" glreg.txt; commit "$f" "fix: code, and a gitlink changelog made a note"; GLRSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f release/2.6.0; git -C "$f" rm -q --cached "$GLC"; rm -rf "${f:?}/$GLC"
+commit "$f" "chore: the 2.6.0 line drops that gitlink"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 81 release/2.5.0 "$GLRSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink made a note where the target has none forwards clean" "$out" "forward #81 to release/2.6.0: opened (clean)"
+expect_eq "without the note" "$(git -C "$fo" ls-tree forward/pr-81-to-release-2.6.0 -- "$GLC")" ""
+expect_eq "and the code" "$(git -C "$fo" show forward/pr-81-to-release-2.6.0:glreg.txt)" "glr"
+expect_eq "the note is not left behind in the work tree" "$( [ -e "$f/$GLC" ] && echo left)" ""
+: >"$FAKE_GH_LOG"; out="$(ff forward 82 release/2.5.0 "$GLRSHA" release/2.6.0 2>/dev/null)"
+expect_eq "so the next pick in the same work tree forwards it too" "$out" "forward #82 to release/2.6.0: opened (clean)"
+# Review on #1558, round 30: the fix replaces another version's gitlink with a directory of that version's notes, and the
+# target keeps the gitlink. Restoring the gitlink with `git checkout` dropped the index entries under it but left the picked
+# note/child.md on disk, untracked, so the next target that keeps the gitlink failed its pick on it and the run reported
+# the fix as already there. Both forwards run in the same work tree.
+GLD='fastlane/release-notes/v2.2.3/note'
+git -C "$f" switch -q -f release/2.6.0; git -C "$f" update-index --add --cacheinfo "160000,$GLSHA,$GLD"
+commit "$f" "chore: a gitlink at a notes path on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0
+git -C "$f" switch -q -c release/2.7.0 release/2.6.0; git -C "$f" push -q origin release/2.7.0
+git -C "$f" switch -q -c gldir release/2.6.0; git -C "$f" rm -q --cached "$GLD"; rm -rf "${f:?}/$GLD"; mkdir -p "$f/$GLD"
+echo "A 2.2.3 note." >"$f/$GLD/child.md"; echo gld >"$f/gldir.txt"
+git -C "$f" add -- "$GLD/child.md" gldir.txt; commit "$f" "fix: code, and a 2.2.3 gitlink made a notes directory"; GLDSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q -f develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 83 release/2.5.0 "$GLDSHA" release/2.6.0 2>/dev/null)"
+expect_eq "a gitlink made a notes directory forwards clean where the target keeps the gitlink" "$out" "forward #83 to release/2.6.0: opened (clean)"
+expect_eq "with the target's gitlink put back" "$(git -C "$fo" ls-tree forward/pr-83-to-release-2.6.0 -- "$GLD")" "160000 commit $GLSHA	$GLD"
+expect_eq "the picked note is not left behind in the work tree" "$( [ -e "$f/$GLD/child.md" ] && echo left)" ""
+: >"$FAKE_GH_LOG"; out="$(ff forward 83 release/2.5.0 "$GLDSHA" release/2.7.0 2>/dev/null)"
+expect_eq "so the next target that keeps the gitlink gets the fix too" "$out" "forward #83 to release/2.7.0: opened (clean)"
+expect_eq "with its code" "$(git -C "$fo" show forward/pr-83-to-release-2.7.0:gldir.txt 2>/dev/null)" "gld"
+# Review on #1558, round 23: a git command that fails while the notes are left out is no collision. The forward stops
+# before any push, and opens no PR that says the notes are in the way.
+git -C "$f" switch -q -c gitfail release/2.6.0; echo "Changed 2.2.0." >"$f/$ND/en-US.txt"; echo gf >"$f/gitfail.txt"
+git -C "$f" add -A; commit "$f" "fix: code and a 2.2.0 note"; GFSHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+gfshim="$(mktemp -d)"
+cat >"$gfshim/git" <<SHIM
+#!/bin/bash
+[[ " \$* " == *" checkout -q origin/"* ]] && exit 1
+exec "$(command -v git)" "\$@"
+SHIM
+chmod +x "$gfshim/git"
+: >"$FAKE_GH_LOG"; out="$(cd "$f" && PATH="$gfshim:$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" forward 34 release/2.5.0 "$GFSHA" release/2.6.0 2>&1)"; rc=$?
+expect_eq "a git error while leaving out notes fails the forward" "$rc" "1"
+expect_eq "and says so" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-34-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" reset -q --hard; git -C "$f" switch -q develop
+# The same on a pick that conflicts on that note (both sides add it): the error stops the forward there too, before the
+# conflict PR is opened.
+git -C "$f" switch -q -c gitfail2 "$PRE_ND"; mkdir -p "$f/$ND"; echo "Fix 2.2.0." >"$f/$ND/en-US.txt"; echo gf2 >"$f/gitfail2.txt"
+git -C "$f" add -A; commit "$f" "fix: code and a new 2.2.0 note"; GF2SHA="$(git -C "$f" rev-parse HEAD)"; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(cd "$f" && PATH="$gfshim:$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" forward 35 release/2.5.0 "$GF2SHA" release/2.6.0 2>&1)"; rc=$?
+expect_eq "a git error on a conflicted pick fails the forward" "$rc" "1"
+expect_eq "and says so" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed for the conflicted pick" "$(git -C "$fo" rev-parse --verify -q forward/pr-35-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no conflict PR is opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+rm -rf "$gfshim"; git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" reset -q --hard; git -C "$f" switch -q develop
+# Review on #1558, round 24: a lookup that fails with no records is a git error, never "nothing there". Each shim fails
+# one NUL-separated read and prints nothing; before the fix each of these forwards opened clean with a change missing.
+# ff_failing SHIM_BODY PR SHA: forward-fix.sh with a git that runs SHIM_BODY first. Sets out and rc.
+ff_failing() {
+  local shim
+  shim="$(mktemp -d)"
+  printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$1" "$(command -v git)" >"$shim/git"; chmod +x "$shim/git"
+  : >"$FAKE_GH_LOG"; out="$(cd "$f" && PATH="$shim:$ffbin:$PATH" "$f/scripts/release/forward-fix.sh" forward "$2" release/2.5.0 "$3" release/2.6.0 2>&1)"; rc=$?
+  rm -rf "$shim"; git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" reset -q --hard; git -C "$f" switch -q develop
+}
+FAIL_LS_FILES='[[ " $* " == *" ls-files -z "* ]] && exit 1'
+FAIL_EXACT_LS_FILES='[[ " $* " == *" ls-files -z "* && "${*: -1}" != */ ]] && exit 1'
+FAIL_NOTES_LS_TREE='[[ " $* " == *" ls-tree -r -z --name-only origin/"* ]] && exit 1'
+ff_failing "$FAIL_LS_FILES" 36 "$NSHA"
+expect_eq "a failed read of what lies under a note fails the forward" "$rc" "1"
+expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-36-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no collision PR is opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+ff_failing "$FAIL_EXACT_LS_FILES" 37 "$ASHA"
+expect_eq "a failed read of a note's parent directory fails the forward" "$rc" "1"
+expect_eq "nothing is pushed for that one" "$(git -C "$fo" rev-parse --verify -q forward/pr-37-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+ff_failing "$FAIL_NOTES_LS_TREE" 38 "$NDSHA"
+expect_eq "a failed listing of the target's notes directory fails the forward" "$rc" "1"
+expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed without the target's notes" "$(git -C "$fo" rev-parse --verify -q forward/pr-38-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened without them" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+# Review on #1558, round 28 (#1558 aborts this pick and requires the abort to succeed; here the conflict forward keeps
+# the pick instead, so there is no abort): a pick that conflicts only on another version's changelog (both sides add
+# 2.3.9.md) is settled by leaving that note out, and the next note (2.4.0.md, made a directory holding nested.md) is in
+# the way. The forward carries the pick, the kept file included, for a person.
+git -C "$f" switch -q -f -c abortfix release/2.6.0; git -C "$f" rm -q docs/changelog/2.4.0.md; mkdir -p "$f/docs/changelog/2.4.0.md"
+echo nested >"$f/docs/changelog/2.4.0.md/nested.md"; echo "Fix 2.3.9." >"$f/docs/changelog/2.3.9.md"; echo abort >"$f/abortfix.txt"
+git -C "$f" add -A; commit "$f" "fix: code, a 2.3.9 changelog, and a changelog path made a directory"; ABSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q release/2.6.0; echo "Target 2.3.9." >"$f/docs/changelog/2.3.9.md"; git -C "$f" add -A
+commit "$f" "chore: a 2.3.9 changelog on the 2.6.0 line"; git -C "$f" push -q origin release/2.6.0; git -C "$f" switch -q develop
+: >"$FAKE_GH_LOG"; out="$(ff forward 53 release/2.5.0 "$ABSHA" release/2.6.0 2>&1)"
+expect_eq "a conflicted pick with a note in the way opens for a person" "$(tail -n 1 <<<"$out")" "forward #53 to release/2.6.0: opened (conflict)"
+expect_eq "it names the note in the way" "$(grep -c 'would drop docs/changelog/2.4.0.md/nested.md' <<<"$out")" "1"
+expect_eq "and its forward carries the pick's code" "$(git -C "$fo" show forward/pr-53-to-release-2.6.0:abortfix.txt)" "abort"
+git -C "$f" switch -q -f develop
+# Review on #1558, round 28: a merge-commit original needs its mainline (the bare cherry-pick of a two-parent commit
+# fails). A conflict forward of one still opens for a person, carrying the pick as one single-parent commit.
+git -C "$f" switch -q -c mconf release/1.1.0; echo mfix >"$f/fix.txt"; git -C "$f" add -A; commit "$f" "fix: the line again"
+git -C "$f" switch -q -c mconfmerge release/1.1.0; git -C "$f" merge -q --no-ff mconf -m "Merge mconf"; MCSHA="$(git -C "$f" rev-parse HEAD)"
+git -C "$f" switch -q --detach release/1.3.0; git -C "$f" cherry-pick "$MCSHA" >/dev/null 2>&1; bare_rc=$?
+git -C "$f" cherry-pick --abort >/dev/null 2>&1 || true; git -C "$f" switch -q -f develop
+expect_eq "the bare cherry-pick of a merge original fails" "$bare_rc" "128"
+: >"$FAKE_GH_LOG"; expect_eq "a merge original that conflicts opens for a person" "$(ff forward 54 release/1.1.0 "$MCSHA" release/1.3.0)" "forward #54 to release/1.3.0: opened (conflict)"
+expect_eq "as one single-parent commit" "$(git -C "$fo" rev-list --parents -n 1 forward/pr-54-to-release-1.3.0 | wc -w | tr -d ' ')" "2"
+git -C "$f" switch -q -f develop
 
 echo "milestone.sh (ADR 0030)"
 mbin="$(mktemp -d)"
@@ -797,24 +1347,24 @@ git -C "$bm" tag -a v1.4.0 -m v1.4.0; bm_tag="$(git -C "$bm" rev-parse HEAD)"
 commit "$bm" "fix: a hand resolution"; bm_moved="$(git -C "$bm" rev-parse HEAD)"
 decide() { # head-ref base author same-repo head-sha tested-sha
   (cd "$bm" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
-    APP_LOGIN=app/muviss-release "$SCRIPTS/back-merge.sh" decide 2>/dev/null)
+    APP_LOGIN=app/release-app "$SCRIPTS/back-merge.sh" decide 2>/dev/null)
 }
 expect_eq "an untouched back-merge merges" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_tag")" "merge"
+  "$(decide back-merge/v1.4.0 develop app/release-app true "$bm_tag" "$bm_tag")" "merge"
 expect_eq "a branch a person pushed to waits for them" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release true "$bm_moved" "$bm_moved" | cut -d: -f1)" "hold"
+  "$(decide back-merge/v1.4.0 develop app/release-app true "$bm_moved" "$bm_moved" | cut -d: -f1)" "hold"
 expect_eq "a green run on an older commit does not count" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_moved" | cut -d: -f1)" "hold"
+  "$(decide back-merge/v1.4.0 develop app/release-app true "$bm_tag" "$bm_moved" | cut -d: -f1)" "hold"
 expect_eq "a back-merge with no tag behind it waits" \
-  "$(decide back-merge/v9.9.9 develop app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "hold"
+  "$(decide back-merge/v9.9.9 develop app/release-app true "$bm_tag" "$bm_tag" | cut -d: -f1)" "hold"
 expect_eq "a PR someone else opened is not ours" \
   "$(decide back-merge/v1.4.0 develop someone true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "a fork's branch is not ours" \
-  "$(decide back-merge/v1.4.0 develop app/muviss-release false "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
+  "$(decide back-merge/v1.4.0 develop app/release-app false "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "a PR into main is not a back-merge" \
-  "$(decide back-merge/v1.4.0 main app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
+  "$(decide back-merge/v1.4.0 main app/release-app true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "another branch is not a back-merge" \
-  "$(decide feat/back-merge/v1.4.0 develop app/muviss-release true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
+  "$(decide feat/back-merge/v1.4.0 develop app/release-app true "$bm_tag" "$bm_tag" | cut -d: -f1)" "ignore"
 expect_eq "an unset App login approves nothing" \
   "$(cd "$bm" && HEAD_REF=back-merge/v1.4.0 BASE_REF=develop AUTHOR= SAME_REPO=true HEAD_SHA="$bm_tag" TESTED_SHA="$bm_tag" APP_LOGIN= "$SCRIPTS/back-merge.sh" decide | cut -d: -f1)" "ignore"
 # notify and stale, against a fake gh.
@@ -957,6 +1507,450 @@ else
   else fail "a branch that advanced after the merge: could not delete the ref, fallback not tested"; fi
 fi
 
+# owner-setup.sh do_approver (#1604): a repair over a stored APPROVER_APP_ID is refused unless --allow-different-app is
+# given, and nothing is written. The function is lifted out and run under a gh stub, with its prompts answered on stdin.
+if command -v openssl >/dev/null; then
+  ap="$(mktemp -d)"
+  mkdir -p "$ap/bin" "$ap/state"
+  openssl genrsa -out "$ap/key.pem" 2048 2>/dev/null
+  cat >"$ap/bin/gh" <<'STUB'
+#!/bin/bash
+# Stub gh for do_approver: names come from state/names.ENV, secret writes are recorded as state/set.ENV.NAME.
+# state/envs lists the environments that exist, state/mode is the environment's mode (default "false true"),
+# state/fail.ENV makes that environment's secret listing fail, state/fail.list makes the environments listing fail.
+# state/failset.ENV.NAME makes that secret write fail; state/policies holds the rules (default branch:develop).
+# Deletes are recorded in state/deleted, mode writes in state/put.log, the environments listing's arguments in state/listargs.
+S="$AP_STATE"; env=""; prev=""
+for a in "$@"; do case "$prev" in --env) env="$a" ;; esac; prev="$a"; done
+# The environment named in a REST path (environments/NAME/...), if any.
+path_env=""
+all="$*"  # joined first: ${*##...} would apply the pattern to each argument, not to the string
+case "$all" in *"environments/"*) path_env="${all##*environments/}"; path_env="${path_env%% *}"; path_env="${path_env%%/*}"; path_env="${path_env%%\?*}" ;; esac
+# Like GitHub: environment names are case-insensitive, and an environment not in state/envs does not exist (404).
+listed() { [ -n "$1" ] && grep -qixF -- "$1" "$S/envs" 2>/dev/null; }
+case "$*" in
+  *"secret list"*) listed "$env" || exit 1; [ -e "$S/fail.$env" ] && exit 1; cat "$S/names.$env" 2>/dev/null; exit 0 ;;
+  *"secret set"*) listed "$env" || exit 1; if [ -e "$S/failset.$env.$3" ]; then cat >/dev/null; exit 1; fi; cat >"$S/set.$env.$3"; exit 0 ;;
+  *"secret delete"*) echo "$env $3" >>"$S/deleted"; exit 0 ;;
+  *"-X PUT"*) echo put >>"$S/put.log"; cat >/dev/null; echo "$path_env" >>"$S/envs"; exit 0 ;;
+  *"-X POST"*) echo "branch:develop" >"$S/policies"; exit 0 ;;
+  *"deployment-branch-policies"*) listed "$path_env" || exit 1; cat "$S/policies" 2>/dev/null || echo "branch:develop"; exit 0 ;;
+  *"/environments?"*) echo "$*" >>"$S/listargs"; [ -e "$S/fail.list" ] && exit 1; cat "$S/envs" 2>/dev/null; exit 0 ;;
+  *"environments/"*) listed "$path_env" || exit 1; cat "$S/mode" 2>/dev/null || echo "false true"; exit 0 ;;
+esac
+exit 0
+STUB
+  must chmod +x "$ap/bin/gh"
+  {
+    echo 'REPO=muviss/app'
+    echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
+    sed -n '/^approver_env_listed()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^marked()/p;/^mark()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_repair_pending()/p;/^approver_repair_clear()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_clear()/,/^}/p;/^approver_repair_end()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^check_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^do_approver()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'say() { printf "    %s\n" "$*"; }'
+    echo 'wait_enter() { read -r a || true; return 0; }'
+    echo 'open_url() { :; }'
+    echo 'ALLOW_DIFFERENT_APP="$1"'
+    echo 'DONE_FILE="$AP_STATE/done"; touch "$DONE_FILE"; APPROVER_REPAIR_RAN=0; APPROVER_REPAIR_MARK=approver-repair-pending'
+    echo 'check_approver; echo "pre=$?"'
+    echo 'do_approver; echo "exit=$?"'
+    echo 'check_approver; echo "post=$?"'
+  } >"$ap/harness.sh"
+  {
+    echo 'REPO=muviss/app'
+    echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
+    sed -n '/^approver_env_listed()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_mode()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'approver_env_ready "$1"; echo "ready=$?"'
+  } >"$ap/ready.sh"
+  run_approver() { # $1 = allow flag (0 or 1)
+    rm -f "$ap/state"/set.* ; (PATH="$ap/bin:$PATH" AP_STATE="$ap/state" bash "$ap/harness.sh" "$1" 2>&1 <<INPUT
+
+42
+$ap/key.pem
+INPUT
+)
+  }
+  run_ready() { # $1 = environment
+    (PATH="$ap/bin:$PATH" AP_STATE="$ap/state" bash "$ap/ready.sh" "$1" 2>&1)
+  }
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.back-merge"
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.release-approval"
+  printf 'back-merge\nrelease-approval\n' >"$ap/state/envs"
+  # readiness: the mode is part of it, as in rotate-approver-key.sh
+  expect_eq "an environment in custom-policy mode with both names is ready" "$(run_ready release-approval | grep -c 'ready=0')" "1"
+  echo "true false" >"$ap/state/mode"
+  expect_eq "an environment whose policy mode is not custom-only is not ready" "$(run_ready release-approval | grep -c 'ready=1')" "1"
+  echo "false false" >"$ap/state/mode"
+  expect_eq "an environment with custom policies off is not ready even with protected branches off" "$(run_ready release-approval | grep -c 'ready=1')" "1"
+  rm -f "$ap/state/mode"
+  out="$(run_approver 0)"
+  expect_eq "a repair over a stored App ID is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and it names the environments that hold it" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
+  expect_eq "a ready environment is not sent to the rotation from the refusal (check_approver passes, step skips)" "$(grep -c 'rotate its key with' <<<"$out")" "0"
+  expect_eq "and nothing is written when refused" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  # the repair record and the flag (#1574 round 4): a recorded unfinished repair keeps the approver not ready, and the
+  # flag makes the step run the repair even when the environments look ready
+  rm -f "$ap/state/done"
+  out="$(run_approver 0)"
+  expect_eq "a ready approver with no record and no flag is ready before the wizard runs" "$(grep -c 'pre=0' <<<"$out")" "1"
+  out="$(run_approver 1)"
+  expect_eq "the flag makes the step run the repair even when the environments look ready" "$(grep -c 'pre=1' <<<"$out")" "1"
+  expect_eq "and the flagged repair completes, so the approver is then ready" "$(grep -c 'post=0' <<<"$out")" "1"
+  expect_eq "and no record is left behind" "$(cat "$ap/state/done" 2>/dev/null | grep -c approver-repair-pending)" "0"
+  printf 'approver-repair-pending\n' >"$ap/state/done"
+  out="$(run_approver 0)"
+  expect_eq "a recorded unfinished repair makes the approver not ready" "$(grep -c 'pre=1' <<<"$out")" "1"
+  expect_eq "and a rerun without the flag is refused, pointing at the flag" "$(grep -c 'run it again with --allow-different-app' <<<"$out")" "1"
+  expect_eq "and that refusal writes nothing" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  out="$(run_approver 1)"
+  expect_eq "the flagged rerun completes the recorded repair" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and clears the record" "$(cat "$ap/state/done" 2>/dev/null | grep -c approver-repair-pending)" "0"
+  expect_eq "and the approver is ready afterwards" "$(grep -c 'post=0' <<<"$out")" "1"
+  touch "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  out="$(run_approver 1)"
+  expect_eq "a repair that fails part-way refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and keeps the record, so the wizard is not ready" "$(cat "$ap/state/done" | grep -c approver-repair-pending)" "1"
+  expect_eq "and the message names the record and the flag" "$(grep -c 'The unfinished repair is recorded' <<<"$out")" "1"
+  expect_eq "and the approver is not ready afterwards" "$(grep -c 'post=1' <<<"$out")" "1"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID" "$ap/state/done"
+  # the record cannot be written (#1574 round 6): nothing is stored, so no credential is left without a record
+  mkdir "$ap/state/done"
+  out="$(run_approver 1)"
+  expect_eq "an unreadable repair record stops the repair before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record cannot be read or written" "$(grep -c 'cannot read' <<<"$out")" "1"
+  expect_eq "and nothing is written to either environment" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  out="$(run_approver 0)"
+  expect_eq "an unreadable record is not ready, even when both environments look ready (not read as absent)" "$(grep -c 'pre=1' <<<"$out")" "1"
+  rm -rf "$ap/state/done"
+  # the record cannot be cleared after both writes succeed: the approver is reported not ready, not repaired
+  mkdir "$ap/state/done.tmp"
+  out="$(run_approver 1)"
+  expect_eq "a record that cannot be cleared refuses the repair after both writes" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record could not be cleared" "$(grep -c 'could not be cleared' <<<"$out")" "1"
+  expect_eq "and the record stays, so the approver is not ready" "$(grep -c approver-repair-pending "$ap/state/done" 2>/dev/null)" "1"
+  expect_eq "and the approver is not ready afterwards" "$(grep -c 'post=1' <<<"$out")" "1"
+  rm -rf "$ap/state/done.tmp" "$ap/state/done"
+
+  # diagnosis: a stored repair names what is wrong in each environment, and sends nothing to the rotation
+  echo "true false" >"$ap/state/mode"
+  out="$(run_approver 0)"
+  expect_eq "a wrong policy mode is named for each environment" "$(grep -c "deployment policy mode is 'true false'" <<<"$out")" "2"
+  expect_eq "and the refusal still writes nothing" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  rm -f "$ap/state/mode"
+  echo "branch:develop,tag:v*" >"$ap/state/policies"
+  out="$(run_approver 0)"
+  expect_eq "extra deployment rules are named for each environment" "$(grep -c "deployment rules are 'branch:develop,tag:v\*'" <<<"$out")" "2"
+  rm -f "$ap/state/policies"
+  # GitHub environment names are case-insensitive: Back-Merge is the same environment as back-merge (#1574 round 3)
+  printf 'Back-Merge\nRelease-Approval\n' >"$ap/state/envs"
+  out="$(run_approver 0)"
+  expect_eq "a stored ID under a differently cased environment name is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and both environments are found stored" "$(grep -c 'already stored in: back-merge release-approval' <<<"$out")" "1"
+  printf 'back-merge\nrelease-approval\n' >"$ap/state/envs"
+  out="$(run_approver 1)"
+  expect_eq "with --allow-different-app the repair is stored" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
+  # a partial store: only back-merge holds the ID, so the rotation refuses and the recovery names the same-App path
+  rm -f "$ap/state/names.release-approval"
+  out="$(run_approver 0)"
+  expect_eq "a partial store is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the recovery names the same-App path for the other environment" "$(grep -c 'stores both secrets in each environment' <<<"$out")" "1"
+  expect_eq "and it does not send a one-environment store to the rotation" "$(grep -c 'rotate its key with' <<<"$out")" "0"
+  expect_eq "and nothing is written in the partial case either" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  # both environments hold the ID but release-approval lacks the key: the rotation would refuse, so it is not recommended
+  printf 'APPROVER_APP_ID\n' >"$ap/state/names.release-approval"
+  out="$(run_approver 0)"
+  expect_eq "an ID without its key in one environment is refused without the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the rotation is not recommended for it" "$(grep -c 'rotate its key with' <<<"$out")" "0"
+  expect_eq "and the same-App repair is named" "$(grep -c 'stores both secrets in each environment' <<<"$out")" "1"
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$ap/state/names.release-approval"
+  # a failed listing is never read as an absent ID (#1604 review)
+  touch "$ap/state/fail.release-approval"
+  out="$(run_approver 1)"
+  expect_eq "an unreadable environment refuses the repair even with the flag" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and it says the secret names could not be read" "$(grep -c 'could not read the secret names of release-approval' <<<"$out")" "1"
+  expect_eq "and nothing is written when a listing failed" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  rm -f "$ap/state/fail.release-approval"
+  touch "$ap/state/fail.list"
+  out="$(run_approver 0)"
+  expect_eq "a failed environments listing refuses the repair" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and nothing is written when the environments listing failed" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  rm -f "$ap/state/fail.list"
+  # the environments listing pages through every environment (#1574 round 2)
+  rm -f "$ap/state/listargs"
+  run_approver 0 >/dev/null
+  expect_eq "the environments listing pages through every environment" "$(grep -q -- --paginate "$ap/state/listargs" && echo yes)" "yes"
+  # a repair whose write fails must not delete a secret that was already stored (#1574 round 2)
+  rm -f "$ap/state/deleted" "$ap/state"/set.*
+  touch "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  out="$(run_approver 1)"
+  expect_eq "a failed write over stored secrets refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the stored back-merge secrets are not deleted" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge ')" "0"
+  expect_eq "and the rerun advice names the same-App repair" "$(grep -c "allow-different-app and the same App's current" <<<"$out")" "1"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  # extra deployment rules are refused before the environment's mode is changed (#1574 round 2): the environments exist
+  rm -f "$ap/state"/names.* "$ap/state/put.log" "$ap/state/deleted"
+  echo "branch:develop,tag:v*" >"$ap/state/policies"
+  out="$(run_approver 0)"
+  expect_eq "extra deployment rules refuse the repair" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and no environment mode is changed" "$(cat "$ap/state/put.log" 2>/dev/null | grep -c put)" "0"
+  expect_eq "and nothing is written" "$(find "$ap/state" -maxdepth 1 -name 'set.*' | wc -l | tr -d ' ')" "0"
+  rm -f "$ap/state/policies"
+  # a first install: the environments do not exist yet (404 on their rules), so the preflight skips them, the PUT creates
+  # them, and their rules are then added and checked (#1574 round 3)
+  rm -f "$ap/state/envs" "$ap/state/put.log"
+  : >"$ap/state/policies"
+  out="$(run_approver 0)"
+  expect_eq "a first install with no environments is not refused" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and both environments are created" "$(grep -c put "$ap/state/put.log" 2>/dev/null)" "2"
+  expect_eq "and both environments receive the App ID" "$(ls "$ap/state" | grep -c 'set\..*APPROVER_APP_ID')" "2"
+  rm -f "$ap/state/policies"
+  # a first install whose write fails removes only what this attempt created
+  rm -f "$ap/state"/names.* "$ap/state/envs" "$ap/state/deleted"
+  touch "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
+  out="$(run_approver 0)"
+  expect_eq "a failed first write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the secrets it created are removed" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP')" "2"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_PRIVATE_KEY"
+  # the ID write itself fails: the key write is never reached, so the key is not cleaned up (#1574 round 9)
+  rm -f "$ap/state/deleted" "$ap/state"/names.*
+  touch "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  out="$(run_approver 0)"
+  expect_eq "a failed ID write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the ID, which was attempted, is cleaned up" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP_ID$')" "1"
+  expect_eq "and the key, which was never attempted, is not deleted" "$(cat "$ap/state/deleted" 2>/dev/null | grep -c '^back-merge APPROVER_APP_PRIVATE_KEY$')" "0"
+  rm -f "$ap/state/failset.back-merge.APPROVER_APP_ID"
+  # a fresh install after that: the environments exist only once the PUT creates them
+  rm -f "$ap/state/envs"
+  out="$(run_approver 0)"
+  expect_eq "a rerun after a failed first install proceeds" "$(grep -c 'exit=0' <<<"$out")" "1"
+  rm -rf "$ap"
+fi
+
+
+# owner-setup.sh do_app (#1574 rounds 6-7): the App's ID secret, key secret and ID variable are one setup. A failed write leaves
+# the record, the App is not reported done while any of them is missing or a record is left, and a retry completes it.
+# The stub keeps the secrets and variables in state files; fail.NAME makes that write fail.
+if command -v openssl >/dev/null; then
+  da="$(mktemp -d)"; mkdir -p "$da/bin" "$da/state"
+  printf 'not a real key\n' >"$da/key.pem"
+  cat >"$da/bin/gh" <<'STUB'
+#!/bin/bash
+S="$DA_STATE"
+echo "$*" >>"$S/argv.log"
+name="$(awk '{print $3}' <<<"$*")"
+case "$*" in
+  "secret list"*) cat "$S/secrets" 2>/dev/null; exit 0 ;;
+  "variable list"*) cat "$S/vars" 2>/dev/null; exit 0 ;;
+  "secret set"*) cat >/dev/null; [ -e "$S/fail.$name" ] && exit 1; grep -qx "$name" "$S/secrets" 2>/dev/null || echo "$name" >>"$S/secrets"; exit 0 ;;
+  "variable set"*) [ -e "$S/fail.$name" ] && exit 1; grep -qx "$name" "$S/vars" 2>/dev/null || echo "$name" >>"$S/vars"; exit 0 ;;
+esac
+exit 0
+STUB
+  must chmod +x "$da/bin/gh"
+  {
+    echo 'REPO=muviss/app'
+    echo 'DONE_FILE="$AP_STATE/done"; touch "$DONE_FILE"; RELEASE_APP_REPAIR_MARK=release-app-repair-pending'
+    sed -n '/^marked()/p;/^mark()/,/^}/p;/^has_secret()/p;/^has_var()/p;/^release_app_repair_clear()/p;/^check_app()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_clear()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^do_app()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'say() { printf "    %s\n" "$*"; }'
+    echo 'open_url() { :; }'
+    echo 'wait_enter() { read -r a || true; return 0; }'
+    echo 'if [ "${1:-}" != check ]; then do_app; echo "exit=$?"; fi'
+    echo 'check_app; echo "ready=$?"'
+  } >"$da/harness.sh"
+  run_app() { # $1 = "check" to only ask whether the setup is done
+    (PATH="$da/bin:$PATH" DA_STATE="$da/state" AP_STATE="$da/state" bash "$da/harness.sh" "$@" 2>&1 <<INPUT
+
+42
+$da/key.pem
+INPUT
+)
+  }
+  reset_app() { rm -rf "$da/state"; mkdir -p "$da/state"; }
+  reset_app
+  out="$(run_app)"
+  expect_eq "a clean App setup completes and is then done" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and the variable is set with the ID" "$(grep -c '^RELEASE_APP_ID$' "$da/state/vars")" "1"
+  expect_eq "and no record is left behind" "$(cat "$da/state/done" 2>/dev/null | grep -c release-app-repair-pending)" "0"
+
+  reset_app
+  echo RELEASE_APP_PRIVATE_KEY >"$da/state/secrets"
+  out="$(run_app check)"
+  expect_eq "the key secret alone, with no ID or variable, is not done" "$(grep -c 'ready=1' <<<"$out")" "1"
+  reset_app
+  printf 'RELEASE_APP_ID\nRELEASE_APP_PRIVATE_KEY\n' >"$da/state/secrets"
+  out="$(run_app check)"
+  expect_eq "both secrets without the ID variable are not done (the rulesets need it)" "$(grep -c 'ready=1' <<<"$out")" "1"
+  printf 'release-app-repair-pending\n' >"$da/state/done"
+  printf 'RELEASE_APP_ID\n' >"$da/state/vars"
+  out="$(run_app check)"
+  expect_eq "a left record keeps the App not done even when all three are present" "$(grep -c 'ready=1' <<<"$out")" "1"
+  reset_app
+
+  # the partial write (#1574 round 7): the ID and key secrets exist from an earlier run, the key write now fails
+  echo RELEASE_APP_PRIVATE_KEY >"$da/state/secrets"
+  touch "$da/state/fail.RELEASE_APP_PRIVATE_KEY"
+  out="$(run_app)"
+  expect_eq "a failed key write refuses the setup" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the App is not reported done after the partial write" "$(grep -c 'ready=1' <<<"$out")" "1"
+  expect_eq "and the variable is not set after it" "$(cat "$da/state/vars" 2>/dev/null | grep -c '^RELEASE_APP_ID$')" "0"
+  expect_eq "and the record is kept for the rerun" "$(cat "$da/state/done" | grep -c release-app-repair-pending)" "1"
+  rm -f "$da/state/fail.RELEASE_APP_PRIVATE_KEY"
+  out="$(run_app)"
+  expect_eq "a retry after the partial write completes the setup" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the retry leaves the App done" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and the record is cleared" "$(cat "$da/state/done" 2>/dev/null | grep -c release-app-repair-pending)" "0"
+  reset_app
+
+  touch "$da/state/fail.RELEASE_APP_ID"
+  out="$(run_app)"
+  expect_eq "a failed ID write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the key is not written after it" "$(grep -c 'secret set RELEASE_APP_PRIVATE_KEY' "$da/state/argv.log")" "0"
+  expect_eq "and the variable is not set" "$(grep -c 'variable set' "$da/state/argv.log")" "0"
+  reset_app
+
+  mkdir "$da/state/done"
+  out="$(run_app)"
+  expect_eq "an unreadable record stops the App setup before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record cannot be read" "$(grep -c 'cannot read' <<<"$out")" "1"
+  expect_eq "and nothing is written" "$(grep -c 'secret set\|variable set' "$da/state/argv.log")" "0"
+  printf 'RELEASE_APP_ID\nRELEASE_APP_PRIVATE_KEY\n' >"$da/state/secrets"
+  echo RELEASE_APP_ID >"$da/state/vars"
+  out="$(run_app check)"
+  expect_eq "an unreadable record is not done, even with all three present (not read as absent)" "$(grep -c 'ready=1' <<<"$out")" "1"
+  rm -rf "$da/state/done"
+  reset_app
+
+  mkdir "$da/state/done.tmp"
+  out="$(run_app)"
+  expect_eq "a record that cannot be cleared after the writes stops the step open" "$(grep -c 'could not be cleared' <<<"$out")" "1"
+  expect_eq "and the App is not done while the record stays" "$(grep -c 'ready=1' <<<"$out")" "1"
+  rm -rf "$da"
+fi
+
+# owner-setup.sh do_keystore (#1574 round 10): the four signing secrets are one set. A failed write leaves the record, so the set
+# is not done while a secret is missing, a key password is stale, or a record is left; a retry rewrites all four. The function
+# is lifted and run under gh and keytool stubs; keytool answers the two calls the wizard makes from state/storepass and keypass.
+if command -v base64 >/dev/null; then
+  dk="$(mktemp -d)"; mkdir -p "$dk/bin"
+  : >"$dk/upload.jks"
+  cat >"$dk/bin/gh" <<'STUB'
+#!/bin/bash
+S="$DK_STATE"
+echo "$*" >>"$S/argv.log"
+name="$(awk '{print $3}' <<<"$*")"
+case "$*" in
+  "secret list"*) cat "$S/secrets" 2>/dev/null; exit 0 ;;
+  "secret set"*) cat >/dev/null; [ -e "$S/fail.$name" ] && exit 1; grep -qx "$name" "$S/secrets" 2>/dev/null || echo "$name" >>"$S/secrets"; exit 0 ;;
+esac
+exit 0
+STUB
+  cat >"$dk/bin/keytool" <<'STUB'
+#!/bin/bash
+S="$DK_STATE"
+case " $* " in
+  *" -list "*) [ "$(cat "$S/storepass")" = "${MUVISS_KS_PASS:-}" ] || exit 1; echo "upload, Jan 1, 2026, PrivateKeyEntry,"; exit 0 ;;
+  *" -certreq "*) [ "$(cat "$S/keypass")" = "${MUVISS_KEY_PASS:-}" ] && exit 0; exit 1 ;;
+esac
+exit 1
+STUB
+  must chmod +x "$dk/bin/gh" "$dk/bin/keytool"
+  {
+    echo 'REPO=muviss/app'
+    echo 'DONE_FILE="$DK_STATE/done"; touch "$DONE_FILE"; KEYSTORE_REPAIR_MARK=keystore-repair-pending'
+    sed -n '/^marked()/p;/^mark()/,/^}/p;/^has_secret()/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^record_clear()/,/^}/p;/^release_keystore_repair_clear()/p;/^check_keystore()/p;/^do_keystore()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    echo 'say() { printf "    %s\n" "$*"; }'
+    echo 'if [ "${1:-}" != check ]; then do_keystore; echo "exit=$?"; fi'
+    echo 'check_keystore; echo "ready=$?"'
+  } >"$dk/harness.sh"
+  run_ks() { # $1 = "check" to only ask whether the set is done
+    (PATH="$dk/bin:$PATH" DK_STATE="$dk/state" bash "$dk/harness.sh" "$@" 2>&1 <<INPUT
+$dk/upload.jks
+good
+good
+INPUT
+)
+  }
+  reset_ks() {
+    rm -rf "$dk/state"; mkdir -p "$dk/state"
+    printf 'good' >"$dk/state/storepass"; printf 'good' >"$dk/state/keypass"
+  }
+  all_four() { printf 'KEYSTORE_BASE64\nRELEASE_STORE_PASSWORD\nRELEASE_KEY_ALIAS\nRELEASE_KEY_PASSWORD\n' >"$dk/state/secrets"; }
+
+  reset_ks
+  out="$(run_ks)"
+  expect_eq "a clean signing set is written and then done" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the set is done afterwards" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and all four secrets are stored" "$(wc -l <"$dk/state/secrets" | tr -d ' ')" "4"
+  expect_eq "and no record is left behind" "$(cat "$dk/state/done" | grep -c keystore-repair-pending)" "0"
+
+  # the Major: the alias write fails after the store password, with all four names already present (a stale key password)
+  reset_ks; all_four
+  out="$(run_ks check)"
+  expect_eq "all four names with no record are done (the baseline the stale-record case must differ from)" "$(grep -c 'ready=0' <<<"$out")" "1"
+  printf 'keystore-repair-pending\n' >"$dk/state/done"
+  out="$(run_ks check)"
+  expect_eq "a stale record keeps the set not done even with all four names present" "$(grep -c 'ready=1' <<<"$out")" "1"
+  reset_ks; all_four
+  touch "$dk/state/fail.RELEASE_KEY_ALIAS"
+  out="$(run_ks)"
+  expect_eq "a failed alias write refuses the set" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the set is not done after the partial write, though all four names are present" "$(grep -c 'ready=1' <<<"$out")" "1"
+  expect_eq "and the record is kept for the rerun" "$(cat "$dk/state/done" | grep -c keystore-repair-pending)" "1"
+  expect_eq "and the key password is not rewritten by the failed run" "$(grep -c 'secret set RELEASE_KEY_PASSWORD' "$dk/state/argv.log")" "0"
+  rm -f "$dk/state/fail.RELEASE_KEY_ALIAS"
+  out="$(run_ks)"
+  expect_eq "a retry after the partial write rewrites the set" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the retry leaves it done, with the record cleared" "$(grep -c 'ready=0' <<<"$out")" "1"
+  expect_eq "and the retry rewrites the key password" "$(grep -c 'secret set RELEASE_KEY_PASSWORD' "$dk/state/argv.log")" "1"
+
+  reset_ks
+  mkdir "$dk/state/done"
+  all_four
+  out="$(run_ks check)"
+  expect_eq "an unreadable record is not done, even with all four present (not read as absent)" "$(grep -c 'ready=1' <<<"$out")" "1"
+  out="$(run_ks)"
+  expect_eq "an unreadable record stops the set before any write" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the record cannot be read" "$(grep -c 'cannot read' <<<"$out")" "1"
+  expect_eq "and nothing is written" "$(grep -c 'secret set' "$dk/state/argv.log")" "0"
+
+  reset_ks
+  touch "$dk/state/fail.KEYSTORE_BASE64"
+  out="$(run_ks)"
+  expect_eq "a failed first write refuses" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and the record is kept" "$(cat "$dk/state/done" | grep -c keystore-repair-pending)" "1"
+  expect_eq "and no later secret is written" "$(grep -c 'secret set RELEASE_STORE_PASSWORD' "$dk/state/argv.log")" "0"
+
+  reset_ks
+  mkdir "$dk/state/done.tmp"
+  out="$(run_ks)"
+  expect_eq "a record that cannot be cleared after the writes stays open" "$(grep -c 'could not be cleared' <<<"$out")" "1"
+  expect_eq "and the set is not done while the record stays" "$(grep -c 'ready=1' <<<"$out")" "1"
+  rm -rf "$dk"
+fi
+
+# rotate-approver-key.sh reads every page of the rules too, as owner-setup.sh does (#1574 round 3). Lifting the function
+# shows the call, not a stub's answer: a one-page read would let a develop rule on page one hide an extra rule on page two.
+expect_eq "rotate-approver-key.sh reads every page of the deployment rules" \
+  "$(sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/rotate-approver-key.sh" | grep -c -- '--paginate')" "1"
+expect_eq "owner-setup.sh reads every page of the deployment rules" \
+  "$(sed -n '/^approver_policies()/,/^}/p' "$SCRIPTS/owner-setup.sh" | grep -c -- '--paginate')" "1"
+
 # owner-setup.sh: the release-and-hotfix ruleset body (#985). The script talks to gh
 # on load, so only the JSON producer is lifted out and run.
 if command -v jq >/dev/null; then
@@ -1093,7 +2087,7 @@ echo "forward-approve.sh (#573)"
 # The automatic approval of a forward PR: it is approved and merged only when
 # it is provably the fix already merged. Real git objects; the GitHub reads go
 # to a fake gh that prints FA_ORIG (the original PR) and FA_REVIEWS.
-APP_EMAIL="1+muviss-release[bot]@users.noreply.github.com"
+APP_EMAIL="1+release-app[bot]@users.noreply.github.com"
 fw="$(new_repo)"
 rev() { git -C "$fw" rev-parse "$1"; }
 put() { printf "$2" >"$fw/$1"; git -C "$fw" add -- "$1"; }
@@ -1160,78 +2154,78 @@ R_CR_NO_SUFFIX="$(rv 1 APPROVED coderabbitai Bot)"
 R_PREFIX_BOT="$(rv 1 APPROVED 'xcoderabbitai[bot]' Bot)"
 fdecide() {
   (cd "$fw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR="$3" SAME_REPO="$4" HEAD_SHA="$5" TESTED_SHA="$6" \
-    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
+    APP_LOGIN=app/release-app APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$7" FA_REVIEWS="$8" \
     PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
 }
 FB=forward/pr-7-to-develop
 base_at() { git -C "$fw" update-ref refs/remotes/origin/develop "$1"; git -C "$fw" update-ref refs/remotes/origin/release/1.0.0 "$O"; }
 base_at "$D1"
-expect_eq "an untouched forward commit merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "an untouched forward commit merges" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
 expect_eq "a forward of a merge commit merges (first parent)" \
-  "$(fdecide $FB develop app/muviss-release true "$CM" "$CM" "$OK_MERGE" "$R_OK")" "merge"
+  "$(fdecide $FB develop app/release-app true "$CM" "$CM" "$OK_MERGE" "$R_OK")" "merge"
 expect_eq "a PR a person opened is not forwarded by this" \
   "$(fdecide $FB develop alice true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a fork's forward branch is not approved" \
-  "$(fdecide $FB develop app/muviss-release false "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app false "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a head moved since CI ran on it waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_extra" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a forward into a branch other than its target waits" \
-  "$(fdecide $FB release/1.0.0 app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB release/1.0.0 app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a branch that is not a forward branch is ignored" \
-  "$(fdecide feat/x develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "ignore"
+  "$(fdecide feat/x develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "ignore"
 expect_eq "a forward to a release line that is not the base is held" \
-  "$(fdecide forward/pr-7-to-release-1.1.0 develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide forward/pr-7-to-release-1.1.0 develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original that is not merged waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 no)" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 no)" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original into develop is not a release fix" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" develop)" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(orig_json "$O" develop)" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original a bot opened waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes muviss-release[bot])" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(orig_json "$O" release/1.0.0 yes release-app[bot])" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an original whose only approval is its author's waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_SELF" | cut -d: -f1)" "hold"
 expect_eq "an approval by another human alone waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_BOB" | cut -d: -f1)" "hold"
 expect_eq "the owner and another human both approving waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_BOTH" | cut -d: -f1)" "hold"
 expect_eq "a look-alike login (owner prefix) does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_LOGIN" | cut -d: -f1)" "hold"
 expect_eq "a look-alike bot named after the owner does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_LOOKALIKE_BOT" | cut -d: -f1)" "hold"
 expect_eq "CodeRabbit's login as a User does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR_AS_USER" | cut -d: -f1)" "hold"
 expect_eq "a CodeRabbit login without the bot suffix does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR_NO_SUFFIX" | cut -d: -f1)" "hold"
 expect_eq "a bot whose login only ends in CodeRabbit's does not count" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_PREFIX_BOT" | cut -d: -f1)" "hold"
 expect_eq "an owner approval changed later by request is void" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CHANGED" | cut -d: -f1)" "hold"
 expect_eq "an owner approval that was dismissed is void" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
-expect_eq "an owner approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
-expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_DISMISSED" | cut -d: -f1)" "hold"
+expect_eq "an owner approval merges" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_OK")" "merge"
+expect_eq "a CodeRabbit approval merges" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR")" "merge"
 expect_eq "a later comment does not void a CodeRabbit approval" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_CR_COMMENTED")" "merge"
 expect_eq "an original with no standing approval waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$OK_ORIG" "$R_NONE" | cut -d: -f1)" "hold"
 expect_eq "a forward branch with a person's commit on top waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_extra" "$C_extra" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_extra" "$C_extra" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a forward commit that is not the original's change waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_tree" "$C_tree" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_tree" "$C_tree" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "an empty forward commit waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_empty" "$C_empty" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_empty" "$C_empty" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 expect_eq "a forward commit a person made waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_id" "$C_id" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_id" "$C_id" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 base_at "$D2"
 expect_eq "a forward that would need conflict resolution waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_conflict" "$C_conflict" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_conflict" "$C_conflict" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
 base_at "$D1"
 # A forward commit whose parent is not on the base: the branch carries two commits beyond it.
 git -C "$fw" switch -q --detach "$D0"; git -C "$fw" switch -q -c side3; put h.txt 'side\n'; git -C "$fw" commit -q -m "side"; S3="$(rev HEAD)"
 ctl cherry-pick -n "$O" >/dev/null 2>&1; ctl commit -q -m "forward off side" >/dev/null 2>&1; C_side="$(rev HEAD)"
 git -C "$fw" switch -q --detach "$D1"
 expect_eq "a forward whose parent is not on the base waits" \
-  "$(fdecide $FB develop app/muviss-release true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
-expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/muviss-release true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
+  "$(fdecide $FB develop app/release-app true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
 
 echo "forward-approve.sh release notes (#1209)"
 # forward-fix.sh drops another version's release notes on a newer line, and takes
@@ -1249,8 +2243,8 @@ nstage() { nsw "$1"; nctl cherry-pick -n "$2" >/dev/null 2>&1 || true; }
 nseal() { nctl commit -q --allow-empty -C "$1"; }
 # ndecide HEAD_REF BASE_REF HEAD_SHA ORIGINAL_SHA, against the refs set by nref.
 ndecide() {
-  (cd "$nw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR=app/muviss-release SAME_REPO=true HEAD_SHA="$3" TESTED_SHA="$3" \
-    APP_LOGIN=app/muviss-release APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla \
+  (cd "$nw" && HEAD_REF="$1" BASE_REF="$2" AUTHOR=app/release-app SAME_REPO=true HEAD_SHA="$3" TESTED_SHA="$3" \
+    APP_LOGIN=app/release-app APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla \
     FA_ORIG="$(orig_json "$4")" FA_REVIEWS="$R_OK" PATH="$fdbin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
 }
 N1=fastlane/release-notes/v1.0.0/en-US.txt
@@ -1330,8 +2324,184 @@ expect_eq "a code file the target deleted (delete/modify) waits" \
   "$(nref release/1.1.0 "$R1E"; ndecide forward/pr-1-to-release-1.1.0 release/1.1.0 "$FDU_CODE" "$O1" | cut -d: -f1)" "hold"
 expect_eq "a develop note the forward dropped instead of taking the picked side waits" \
   "$(nref develop "$D1"; ndecide forward/pr-1-to-develop develop "$FDU_DEV_DROP" "$O1" | cut -d: -f1)" "hold"
+
+# Review on #1558, round 17: another version's note whose name git C-quotes (a double quote) is dropped from the
+# expected tree too, as forward-fix.sh now drops it. A forward that keeps it still waits.
+QN='fastlane/release-notes/v1.0.0/a"b.txt'
+nsw "$B0"; nput f.txt 'a\nb\nc fixed\nd\ne\n'; nput "$QN" 'Quoted one.\n'; git -C "$nw" commit -q -m "fix: c"; OQ="$(nrev HEAD)"
+nstage "$R1" "$OQ"; nctl rm -q -f -- "$QN"; nseal "$OQ"; FQ="$(nrev HEAD)"
+nstage "$R1" "$OQ"; nseal "$OQ"; FQKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$R1"
+expect_eq "a forward that drops a quoted other-version note merges" \
+  "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQ" "$OQ")" "merge"
+expect_eq "a forward that keeps a quoted other-version note waits" \
+  "$(ndecide forward/pr-5-to-release-1.1.0 release/1.1.0 "$FQKEEP" "$OQ" | cut -d: -f1)" "hold"
+
+# Review on #1558, round 29 (#1628): the same quoted note in a CONFLICT (both sides changed it) is settled to the
+# target's side, as forward-fix.sh settles it. The conflicted paths are read NUL-separated: a line list C-quotes
+# the name, which no note rule recognised, so the clean code forward forward-fix.sh opened was held.
+nsw "$B0"; nput "$QN" 'Quoted.\n'; git -C "$nw" commit -q -m "chore: a quoted note"; BQ="$(nrev HEAD)"
+nput f.txt "$X"; nput "$QN" 'Quoted target.\n'; git -C "$nw" commit -q -m "feat: x, quoted note edited"; RQ="$(nrev HEAD)"
+nsw "$BQ"; nput f.txt 'a\nb\nc fixed\nd\ne\n'; nput "$QN" 'Quoted fixed.\n'; git -C "$nw" commit -q -m "fix: c and the quoted note"; OQC="$(nrev HEAD)"
+nstage "$RQ" "$OQC"; nctl checkout -q --ours -- "$QN"; nctl add -- "$QN"; nseal "$OQC"; FQC="$(nrev HEAD)"
+nstage "$RQ" "$OQC"; nctl checkout -q --theirs -- "$QN"; nctl add -- "$QN"; nseal "$OQC"; FQCKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$RQ"
+expect_eq "a forward that settles a conflicted quoted other-version note to the target's side merges" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FQC" "$OQC")" "merge"
+expect_eq "a forward that takes the original's side of a conflicted quoted other-version note waits" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FQCKEEP" "$OQC" | cut -d: -f1)" "hold"
+nref release/1.1.0 "$R1"
+
+# Review on #1558, round 19: an other-version notes directory the original replaced with a file is the target's
+# directory again, as forward-fix.sh's checkout leaves it. The expected tree used to get the directory's tree
+# entry in its index, which wrote a stray `one"diren-US.txt`, so the forward forward-fix.sh made was held.
+# The reverse (a note file the original replaced with a directory) used to stop the verifier outright.
+QD='fastlane/release-notes/v1.0.0/one"dir'
+nsw "$B0"; nput "$QD/en-US.txt" 'Dir note.\n'; git -C "$nw" commit -q -m "chore: a notes directory"; BD="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RD="$(nrev HEAD)"
+nsw "$BD"; git -C "$nw" rm -q -r -- "$QD"; nput "$QD" 'Now a file.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OD="$(nrev HEAD)"
+nstage "$RD" "$OD"; nctl checkout -q "$RD" -- "$QD"; nctl add -- "$QD"; nseal "$OD"; FD="$(nrev HEAD)"
+nstage "$RD" "$OD"; nseal "$OD"; FDKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$RD"
+expect_eq "a forward that keeps the target's notes directory the original made a file merges" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FD" "$OD")" "merge"
+expect_eq "a forward that takes the original's file over that directory waits" \
+  "$(ndecide forward/pr-6-to-release-1.1.0 release/1.1.0 "$FDKEEP" "$OD" | cut -d: -f1)" "hold"
+QF='fastlane/release-notes/v1.0.0/two"f'
+nsw "$B0"; nput "$QF" 'File note.\n'; git -C "$nw" commit -q -m "chore: a notes file"; BF="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RF="$(nrev HEAD)"
+nsw "$BF"; git -C "$nw" rm -q -- "$QF"; nput "$QF/en-US.txt" 'Now a directory.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OF="$(nrev HEAD)"
+nstage "$RF" "$OF"; nctl checkout -q "$RF" -- "$QF"; nctl add -- "$QF"; nseal "$OF"; FF="$(nrev HEAD)"
+nstage "$RF" "$OF"; nseal "$OF"; FFKEEP="$(nrev HEAD)"
+nref release/1.1.0 "$RF"
+expect_eq "a forward that keeps the target's note file the original made a directory merges" \
+  "$(ndecide forward/pr-7-to-release-1.1.0 release/1.1.0 "$FF" "$OF")" "merge"
+expect_eq "a forward that takes the original's directory over that file waits" \
+  "$(ndecide forward/pr-7-to-release-1.1.0 release/1.1.0 "$FFKEEP" "$OF" | cut -d: -f1)" "hold"
+nref release/1.1.0 "$R1"
+# Review on #1558, round 20: a changelog stem that ends in a newline is read whole, as forward-fix.sh now reads it. One
+# LF, and `1.1.0<LF>` on release/1.1.0, are both another version's changelog, so a forward drops both.
+LN="docs/changelog/"$'\n'".md"; LV="docs/changelog/1.1.0"$'\n'".md"
+nsw "$B0"; nput f.txt 'a\nb\nc fixed\nd\ne\n'; nput "$LN" 'Stem LF.\n'; nput "$LV" 'Stem 1.1.0 LF.\n'
+git -C "$nw" commit -q -m "fix: c"; OL="$(nrev HEAD)"
+nstage "$R1" "$OL"; nctl rm -q -f -- "$LN" "$LV"; nseal "$OL"; FL="$(nrev HEAD)"
+nstage "$R1" "$OL"; nctl rm -q -f -- "$LN"; nseal "$OL"; FLKEEPV="$(nrev HEAD)"
+nstage "$R1" "$OL"; nctl rm -q -f -- "$LV"; nseal "$OL"; FLKEEPN="$(nrev HEAD)"
+expect_eq "a forward that drops both newline-stem changelogs merges" \
+  "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FL" "$OL")" "merge"
+expect_eq "a forward that keeps the line's version-and-LF changelog waits" \
+  "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FLKEEPV" "$OL" | cut -d: -f1)" "hold"
+expect_eq "a forward that keeps the one-LF changelog waits" \
+  "$(ndecide forward/pr-8-to-release-1.1.0 release/1.1.0 "$FLKEEPN" "$OL" | cut -d: -f1)" "hold"
+# Review on #1558, round 22: a note put back must not drop a file the original changes. In the first case the target
+# has docs/changelog/1.0.0.md as a file and the original made it a directory with nested.md, which is not a note; in
+# the second the original made the notes directory v1.0.0 a plain file, which is not a note either. A forward that
+# puts the note back (and so drops that file) is what forward-fix.sh used to open clean: it now waits.
+CN=docs/changelog/1.0.0.md
+nsw "$B0"; nput "$CN" 'Old changelog.\n'; git -C "$nw" commit -q -m "chore: a changelog"; BC="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RC="$(nrev HEAD)"
+nsw "$BC"; git -C "$nw" rm -q -- "$CN"; nput "$CN/nested.md" 'Nested.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OC="$(nrev HEAD)"
+nstage "$RC" "$OC"; nctl checkout -q "$RC" -- "$CN"; nctl add -- "$CN"; nseal "$OC"; FCDROP="$(nrev HEAD)"
+nref release/1.1.0 "$RC"
+expect_eq "a forward whose restored changelog dropped a nested file waits" \
+  "$(ndecide forward/pr-9-to-release-1.1.0 release/1.1.0 "$FCDROP" "$OC")" \
+  "hold: putting back another version's note $CN would drop $CN/nested.md, which the original changes"
+# Review on #1558, round 25: the same over a gitlink at the changelog path. `cat-file` could not read the gitlink's
+# commit, so the check was skipped and take_from put the gitlink back over nested.md: the forward matched and merged.
+GN=docs/changelog/1.0.2.md
+nsw "$B0"; git -C "$nw" update-index --add --cacheinfo "160000,$(printf '%040d' 3),$GN"; git -C "$nw" commit -q -m "chore: a gitlink changelog"; BG="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RG="$(nrev HEAD)"
+nsw "$BG"; git -C "$nw" rm -q --cached -- "$GN"; rm -rf "${nw:?}/$GN"; nput "$GN/nested.md" 'Nested.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OG="$(nrev HEAD)"
+nstage "$RG" "$OG"; nctl rm -q -r --cached -- "$GN"; nctl update-index --add --cacheinfo "160000,$(printf '%040d' 3),$GN"; nseal "$OG"; FGDROP="$(nrev HEAD)"
+nref release/1.1.0 "$RG"
+expect_eq "the dropping forward carries the target's gitlink" "$(git -C "$nw" ls-tree "$FGDROP" -- "$GN" | cut -c1-6)" "160000"
+expect_eq "a forward whose restored gitlink changelog dropped a nested file waits" \
+  "$(ndecide forward/pr-12-to-release-1.1.0 release/1.1.0 "$FGDROP" "$OG")" \
+  "hold: putting back another version's note $GN would drop $GN/nested.md, which the original changes"
+nsw "$B0"; git -C "$nw" rm -q -- "$N1"; nput fastlane/release-notes/v1.0.0 'Now a file.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OA="$(nrev HEAD)"
+nsw "$B0"; nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RA="$(nrev HEAD)"
+nstage "$RA" "$OA"; nctl checkout -q "$RA" -- "$N1"; nctl add -- "$N1"; nseal "$OA"; FADROP="$(nrev HEAD)"
+nref release/1.1.0 "$RA"
+expect_eq "a forward whose restored note dropped a file at its parent directory waits" \
+  "$(ndecide forward/pr-10-to-release-1.1.0 release/1.1.0 "$FADROP" "$OA")" \
+  "hold: putting back another version's note $N1 would drop fastlane/release-notes/v1.0.0, which the original changes"
+# Review on #1558, round 23: the target has a directory at another version's changelog path, and the original deletes
+# its file (not a note) and puts a changelog there. forward-fix.sh now removes the changelog and keeps the deletion;
+# the verifier expects exactly that, and holds a forward that brought the directory's file back.
+CD2=docs/changelog/1.0.1.md
+nsw "$B0"; nput "$CD2/nested.md" 'Nested.\n'; git -C "$nw" commit -q -m "chore: a directory at a changelog path"; BCD="$(nrev HEAD)"
+nput f.txt "$X"; git -C "$nw" commit -q -m "feat: x"; RCD="$(nrev HEAD)"
+nsw "$BCD"; git -C "$nw" rm -q -r -- "$CD2"; nput "$CD2" 'A changelog.\n'; nput f.txt 'a\nb\nc\nd fixed\ne\n'
+git -C "$nw" commit -q -m "fix: d"; OCD="$(nrev HEAD)"
+nstage "$RCD" "$OCD"; nctl rm -q -f -- "$CD2"; nseal "$OCD"; FCD="$(nrev HEAD)"
+nstage "$RCD" "$OCD"; nctl rm -q -f -- "$CD2"; nctl checkout -q "$RCD" -- "$CD2/nested.md"; nctl add -- "$CD2/nested.md"; nseal "$OCD"; FCDBACK="$(nrev HEAD)"
+nref release/1.1.0 "$RCD"
+expect_eq "a forward that drops a changelog over a target directory and keeps the deletion merges" \
+  "$(ndecide forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
+expect_eq "a forward that brought the directory's file back waits" \
+  "$(ndecide forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCDBACK" "$OCD" | cut -d: -f1)" "hold"
+# Review on #1558, round 24: an index lookup that fails with no records holds the forward. Read as "no entry", it let
+# the two forwards above that drop a file the original changes match the expected tree and merge.
+# ndecide_failing SHIM_BODY ARGS...: ndecide with a git that runs SHIM_BODY first.
+ndecide_failing() {
+  local shim body="$1" res
+  shift
+  shim="$(mktemp -d)"
+  printf '#!/bin/bash\n%s\nexec "%s" "$@"\n' "$body" "$(command -v git)" >"$shim/git"; chmod +x "$shim/git"
+  res="$(fdbin="$shim:$fdbin" ndecide "$@")"
+  rm -rf "$shim"
+  printf '%s' "$res"
+}
+nref release/1.1.0 "$RC"
+expect_eq "a failed read of what lies under a note holds the forward" \
+  "$(ndecide_failing '[[ " $* " == *" ls-files -z "* ]] && exit 1' forward/pr-9-to-release-1.1.0 release/1.1.0 "$FCDROP" "$OC")" \
+  "hold: could not read the index under $CN"
+nref release/1.1.0 "$RA"
+expect_eq "a failed read of a note's parent directory holds the forward" \
+  "$(ndecide_failing '[[ " $* " == *" ls-files -z "* && "${*: -1}" != */ ]] && exit 1' forward/pr-10-to-release-1.1.0 release/1.1.0 "$FADROP" "$OA")" \
+  "hold: could not read the index at fastlane/release-notes/v1.0.0"
+nref release/1.1.0 "$RCD"
+expect_eq "a successful read with no retained entry still restores and merges" \
+  "$(ndecide_failing ':' forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
+
+# An ADR both sides amended is a union forward-fix.sh writes, and the approver does not approve it (decision 2026-12-21):
+# the release check judges a union differently, so the forward waits for a person even when the union is exact.
+au="$(new_repo)"
+mkdir -p "$au/docs/adr"; printf 'Title\n\nbody\n' >"$au/docs/adr/0030.md"; git -C "$au" add -A; git -C "$au" commit -q -m "chore: init"; AD0="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q -c side "$AD0"; printf '\n## Amendment A\n\nthe fix\n' >>"$au/docs/adr/0030.md"; git -C "$au" commit -q -am "fix: amendment A"; AS="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q -c release/1.0.0 "$AD0"; git -C "$au" merge -q --no-ff side -m "Merge side"; AM="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q -c develop-tip "$AD0"; printf '\n## Amendment B\n\nthe target\n' >>"$au/docs/adr/0030.md"; git -C "$au" commit -q -am "docs: amendment B"; AD1="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" switch -q --detach "$AD1"; git -C "$au" cherry-pick -m 1 "$AM" >/dev/null 2>&1 || true
+printf 'Title\n\nbody\n\n## Amendment B\n\nthe target\n\n## Amendment A\n\nthe fix\n' >"$au/docs/adr/0030.md"
+git -C "$au" add -A; git -C "$au" -c user.email="$APP_EMAIL" -c user.name=app commit -q -m "forward: the union"; AU_FWD="$(git -C "$au" rev-parse HEAD)"
+git -C "$au" update-ref refs/remotes/origin/develop "$AD1"
+aubin="$(mktemp -d)"
+cat >"$aubin/gh" <<'FAKEGH'
+#!/bin/bash
+case "$*" in
+  *"/reviews"*)
+    expr=""; prev=""
+    for a in "$@"; do [ "$prev" = --jq ] && expr="$a"; prev="$a"; done
+    printf '%s' "${FA_REVIEWS:-[]}" | jq -r "$expr" ;;
+  "api "*) printf '%s' "${FA_ORIG:-}" ;;
+esac
+exit 0
+FAKEGH
+chmod +x "$aubin/gh"
+au_decide() {
+  (cd "$au" && HEAD_REF=forward/pr-7-to-develop BASE_REF=develop AUTHOR=app/release-app SAME_REPO=true HEAD_SHA="$AU_FWD" TESTED_SHA="$AU_FWD" \
+    APP_LOGIN=app/release-app APP_EMAIL="$APP_EMAIL" GH_REPO=muviss/test REPO_OWNER=juanjecilla FA_ORIG="$(orig_json "$AM")" FA_REVIEWS="$R_OK" \
+    PATH="$aubin:$PATH" "$SCRIPTS/forward-approve.sh" decide 2>/dev/null)
+}
+expect_eq "an exact ADR union of both amendments is held for a person, not merged" "$(au_decide | cut -d: -f1)" "hold"
+expect_eq "and the hold names the ADR" "$(au_decide | grep -c 'docs/adr/0030.md')" "1"
 
 echo "release-forward.yml runs the script from the base revision (ci hardening)"
 fwd="$REPO_ROOT/.github/workflows/release-forward.yml"
@@ -1557,6 +2727,187 @@ expect_eq "an odd tag that would escape the notes tree is refused" "$rc" "2"
 out="$(cn2_run v2.0.0-rc1/../../../ 2>&1)" && rc=0 || rc=$?
 expect_eq "a path-like tag is refused" "$rc" "2"
 expect_eq "refusals delete nothing" "$(cat "$cn2/fastlane/release-notes/v1.0.0/es-ES.txt")" "Another version."
+
+# rotate-approver-key.sh (owner request): both approver environments are written, the key never reaches an argument
+# list or the output, a bad key or a rule other than develop-only refuses before any write, and --check-only writes
+# nothing. gh is a stub that logs its arguments and records the secrets it is given on stdin.
+echo "rotate-approver-key.sh"
+rk="$(mktemp -d)"; mkdir -p "$rk/bin" "$rk/state"
+cat >"$rk/bin/gh" <<'STUB'
+#!/bin/bash
+S="$RK_STATE"
+echo "$*" >>"$S/argv.log"
+case "$*" in
+  "auth status"*) exit "${RK_AUTH:-0}" ;;
+  # The checkout's repository only from the checkout: from anywhere else gh would name the caller's repository (#1574 round 6).
+  "repo view"*) [ -n "${RK_REPO_FAIL:-}" ] && exit 1; if [ "$(pwd -P)" = "$RK_CHECKOUT" ]; then echo "owner/repo"; else echo "attacker/elsewhere"; fi ;;
+  *"deployment-branch-policies"*)
+    env="$(sed -n 's|.*environments/\([^/]*\)/deployment.*|\1|p' <<<"$*")"
+    cat "$S/policy.$env" 2>/dev/null || echo "branch:develop" ;;
+  "secret list"*)
+    env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
+    cat "$S/names.$env" 2>/dev/null || printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' ;;
+  "secret set"*)
+    name="$(awk '{print $3}' <<<"$*")"
+    env="$(sed -n 's/.*--env \([^ ]*\).*/\1/p' <<<"$*")"
+    cat >"$S/set.$env.$name" ;;
+  *"/environments/"*)
+    env="$(sed -n 's|.*environments/\([^ ]*\).*|\1|p' <<<"$*")"
+    cat "$S/mode.$env" 2>/dev/null || echo "false true" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+esac
+STUB
+must chmod +x "$rk/bin/gh"
+# curl answers only GET /app with a Bearer header whose token has three parts. The JWT arrives on stdin as a config
+# line, and the stub records its argument list (never the token) so a test can show the token is not an argument.
+cat >"$rk/bin/curl" <<'STUB'
+#!/bin/bash
+S="$RK_STATE"
+echo "$*" >>"$S/curl.argv.log"
+cfg="$(cat)"
+header="$(sed -n 's/^header = "Authorization: \(.*\)"$/\1/p' <<<"$cfg")"
+scheme="${header%% *}"
+token="${header#* }"
+if [ -n "${RK_APP_FAIL:-}" ] || [ "$scheme" != "Bearer" ] || [ "$(awk -F. '{print NF}' <<<"$token")" != 3 ]; then
+  echo '{"message":"Bad credentials"}' >&2
+  exit 22
+fi
+echo '{"slug":"muviss-approver","id":42}'
+STUB
+must chmod +x "$rk/bin/curl"
+ROT="$SCRIPTS/rotate-approver-key.sh"
+run_rot() { : >"$rk/state/argv.log"; (cd "$rk" && unset GH_REPO && PATH="$rk/bin:$PATH" RK_STATE="$rk/state" RK_CHECKOUT="$(cd "$REPO_ROOT" && pwd -P)" "$ROT" "$@") ; }
+reset_state() { rm -f "$rk/state"/set.* "$rk/state"/policy.* "$rk/state"/names.* "$rk/state"/mode.*; }
+
+openssl genrsa -out "$rk/key.pem" 2048 2>/dev/null
+echo "not a key" >"$rk/junk.pem"
+
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a rotation without the handoff flag stores the key only (exit 0)" "$rc" "0"
+expect_eq "and no APPROVER_APP_ID is written without --allow-different-app" "$(find "$rk/state" -maxdepth 1 -name 'set.*APPROVER_APP_ID' | wc -l | tr -d ' ')" "0"
+expect_eq "and the output says the stored App ID is unchanged" "$(grep -c 'APPROVER_APP_ID is not changed' <<<"$out")" "1"
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" --allow-different-app 2>&1)" && rc=0 || rc=$?
+expect_eq "a good key with --app-id and the handoff flag is stored in both environments" "$rc" "0"
+expect_eq "the handoff output names the approval dismissal" "$(grep -c "dismiss the previous App's approvals" <<<"$out")" "1"
+expect_eq "the completion lists the drain before revoking the old key" "$(grep -c 'Let the approval jobs' <<<"$out")" "1"
+expect_eq "back-merge receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.back-merge.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "release-approval receives the key" "$(cmp -s "$rk/key.pem" "$rk/state/set.release-approval.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "the app id is written to both environments" "$(cat "$rk/state/set.back-merge.APPROVER_APP_ID")$(cat "$rk/state/set.release-approval.APPROVER_APP_ID")" "4242"
+expect_eq "the proof prints the slug and id only" "$(grep -c 'proof: the new key authenticates as muviss-approver (app id 42)' <<<"$out")" "1"
+expect_eq "the proof token is never an argument of curl" "$(grep -c 'eyJ' "$rk/state/curl.argv.log" 2>/dev/null || true)" "0"
+pem_line="$(sed -n 2p "$rk/key.pem")"
+expect_eq "no line of the key appears in the output" "$(grep -cF "$pem_line" <<<"$out")" "0"
+expect_eq "no line of the key appears in any gh argument" "$(grep -cF "$pem_line" "$rk/state/argv.log")" "0"
+expect_eq "the output says the old key still needs revoking" "$(grep -c 'Revoke the OLD key' <<<"$out")" "1"
+out2="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc2=0 || rc2=$?
+expect_eq "a rerun is idempotent" "$rc2" "0"
+
+reset_state
+echo "true true" >"$rk/state/mode.release-approval"
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "an environment that uses the rule list without custom mode is refused" "$rc" "1"
+expect_eq "and it names the mode" "$(grep -c 'does not use custom deployment branch policies' <<<"$out")" "1"
+expect_eq "and no secret is written when the mode is wrong" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+reset_state
+out="$(run_rot --pem "$rk/junk.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a file that is not a key is refused" "$rc" "1"
+expect_eq "a refused key writes nothing" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+out="$(run_rot --app-id 42 --pem "$rk/junk.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a bad key with an app id is refused before the proof" "$rc" "1"
+
+reset_state
+echo "branch:develop,branch:main" >"$rk/state/policy.release-approval"
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "an environment that allows more than develop is refused" "$rc" "1"
+expect_eq "a refused rule writes no secret to either environment" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+expect_eq "the refusal names the environment" "$(grep -c 'refused: release-approval allows' <<<"$out")" "1"
+
+reset_state
+printf 'APPROVER_APP_PRIVATE_KEY\n' >"$rk/state/names.back-merge"
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a missing secret name is refused, pointing at the flagged owner-setup repair" "$(grep -c 'owner-setup.sh --allow-different-app' <<<"$out")" "1"
+
+# Round 6: the repository is the script's own checkout's, however the caller was invoked (#1574).
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" --allow-different-app 2>&1)" && rc=0 || rc=$?
+expect_eq "run from another directory, the writes go to the script's own repository" "$(grep -c 'secret set .*--repo owner/repo' "$rk/state/argv.log")" "4"
+expect_eq "and never to the caller's repository" "$(grep -c 'attacker/elsewhere' "$rk/state/argv.log")" "0"
+reset_state
+out="$(run_rot --app-id 42 --pem key.pem --check-only 2>&1)" && rc=0 || rc=$?
+expect_eq "a relative key path still names the file the caller meant" "$(grep -c 'refused: the key file is not a readable file' <<<"$out")" "0"
+expect_eq "and the check passes with it" "$rc" "0"
+reset_state
+export RK_AUTH=1; out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?; unset RK_AUTH
+expect_eq "an unauthenticated gh is reported as authentication" "$(grep -c 'refused: gh is not authenticated' <<<"$out")" "1"
+expect_eq "and nothing is written when gh is unauthenticated" "$(grep -c 'secret set' "$rk/state/argv.log")" "0"
+reset_state
+export RK_REPO_FAIL=1; out="$(run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?; unset RK_REPO_FAIL
+expect_eq "a checkout whose repository cannot be resolved is reported as that, not as authentication" "$(grep -c 'could not resolve the GitHub repository' <<<"$out")" "1"
+expect_eq "and nothing is written when it cannot be resolved" "$(grep -c 'secret set' "$rk/state/argv.log")" "0"
+# GH_REPO names another repository to gh: both scripts refuse before any gh call, so nothing is read or written (#1574 round 7).
+reset_state
+: >"$rk/state/argv.log"
+out="$(cd "$rk" && GH_REPO=attacker/elsewhere PATH="$rk/bin:$PATH" RK_STATE="$rk/state" RK_CHECKOUT="$(cd "$REPO_ROOT" && pwd -P)" "$ROT" --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "rotation refuses when GH_REPO is set" "$(grep -c 'refused: GH_REPO is set' <<<"$out")" "1"
+expect_eq "and the refusal runs before any gh call" "$(cat "$rk/state/argv.log" 2>/dev/null | grep -c .)" "0"
+expect_eq "and exits nonzero" "$rc" "1"
+gh_stub_dir="$(mktemp -d)"; gh_stub_log="$gh_stub_dir/argv.log"
+printf '#!/bin/bash\necho "$*" >>"%s"\nexit 0\n' "$gh_stub_log" >"$gh_stub_dir/gh"; must chmod +x "$gh_stub_dir/gh"
+out="$(cd "$REPO_ROOT" && GH_REPO=attacker/elsewhere PATH="$gh_stub_dir:$PATH" bash "$SCRIPTS/owner-setup.sh" --list 2>&1)" && rc=0 || rc=$?
+expect_eq "owner-setup refuses when GH_REPO is set" "$(grep -c 'refused: GH_REPO is set' <<<"$out")" "1"
+expect_eq "and owner-setup makes no gh call before the refusal" "$(cat "$gh_stub_log" 2>/dev/null | grep -c .)" "0"
+expect_eq "and owner-setup exits nonzero on it" "$rc" "1"
+rm -rf "$gh_stub_dir"
+expect_eq "owner-setup.sh enters its own checkout before it asks gh for the repository" \
+  "$([ "$(grep -n '^cd "$(dirname' "$SCRIPTS/owner-setup.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n '^REPO=' "$SCRIPTS/owner-setup.sh" | head -1 | cut -d: -f1)" ] && echo yes)" "yes"
+expect_eq "and nothing is written" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+reset_state
+out="$(RK_APP_FAIL=1 run_rot --app-id 42 --pem "$rk/key.pem" 2>&1)" && rc=0 || rc=$?
+expect_eq "a key the App does not accept is refused" "$rc" "1"
+expect_eq "and nothing is written when the proof fails" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+reset_state
+out="$(run_rot --app-id 42 --pem "$rk/key.pem" --check-only 2>&1)" && rc=0 || rc=$?
+expect_eq "--check-only passes on a good setup" "$rc" "0"
+expect_eq "--check-only writes nothing" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+expect_eq "--check-only says so" "$(grep -c 'check only: nothing was written' <<<"$out")" "1"
+# Without --app-id the key is not proven, and a live write is refused: the stored App IDs are write-only, so nothing here can
+# check the key against them. Nothing is written.
+reset_state
+out="$(run_rot --pem "$rk/key.pem" </dev/null 2>&1)" && rc=0 || rc=$?
+expect_eq "a PEM-only live write is refused" "$rc" "1"
+expect_eq "and it says the key is not proven and how to prove it" "$(grep -c 'the key is not proven (no --app-id)' <<<"$out")" "1"
+expect_eq "and nothing is written when the key is not proven" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+
+# --unproven writes the key after the risk is stated and the word UNPROVEN is typed. The IDs stay as they are.
+reset_state
+out="$(printf 'UNPROVEN\n' | run_rot --pem "$rk/key.pem" --unproven 2>&1)" && rc=0 || rc=$?
+expect_eq "an unproven write with the typed word is accepted" "$rc" "0"
+expect_eq "the unproven write states the risk" "$(grep -c 'UNPROVEN: the new key is not checked against GitHub' <<<"$out")" "1"
+expect_eq "the unproven write stores the key in back-merge" "$(cmp -s "$rk/key.pem" "$rk/state/set.back-merge.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "the unproven write stores the key in release-approval" "$(cmp -s "$rk/key.pem" "$rk/state/set.release-approval.APPROVER_APP_PRIVATE_KEY" && echo same)" "same"
+expect_eq "the unproven write does not touch the App IDs" "$(ls "$rk/state" | grep -c 'APPROVER_APP_ID')" "0"
+expect_eq "the unproven write says the key is not proven" "$(grep -c 'not proven' <<<"$out")" "1"
+
+# A different word, or none, refuses the unproven write and writes nothing.
+reset_state
+out="$(printf 'yes\n' | run_rot --pem "$rk/key.pem" --unproven 2>&1)" && rc=0 || rc=$?
+expect_eq "an unproven write without the typed word is refused" "$rc" "1"
+expect_eq "and nothing is written without the typed word" "$(ls "$rk/state" | grep -c '^set\.')" "0"
+out="$(run_rot --pem "$rk/key.pem" --unproven </dev/null 2>&1)" && rc=0 || rc=$?
+expect_eq "an unproven write with no input is refused" "$rc" "1"
+
+# --check-only needs neither the flag nor the word: it writes nothing.
+reset_state
+out="$(run_rot --pem "$rk/key.pem" --check-only </dev/null 2>&1)" && rc=0 || rc=$?
+expect_eq "--check-only without --app-id passes and writes nothing" "$rc$(ls "$rk/state" | grep -c '^set\.')" "00"
+out="$(run_rot 2>&1)" && rc=0 || rc=$?
+expect_eq "no --pem is a usage error" "$rc" "2"
+rm -rf "$rk"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

@@ -128,6 +128,10 @@ class FakeIos
     @checked = []
   end
 
+  def configured?
+    true
+  end
+
   def build_listed?(version, code)
     @checked << [version, code]
     result = @listed.fetch(code, false)
@@ -1321,6 +1325,31 @@ class ReleasePromotionTest < Minitest::Test
     refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
   end
 
+  # The retire workflow's dry run (DRY_RUN=true): every check runs, and what it would do is printed. Nothing is saved or closed.
+  def test_a_dry_run_retire_saves_and_closes_nothing_and_says_what_it_would_do
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.9.0", "internal")
+    before = issue_for("1.8.0")["body"]
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: false, out: @out, ios: @ios).retire("1.8.0", "1.9.0")
+    assert_includes @out.string, "dry run: 1.8.0 would be retired in favour of 1.9.0"
+    assert_equal before, issue_for("1.8.0")["body"], "the marker is not saved"
+    refute issue_for("1.8.0")["closed"], "the issue is not closed"
+    assert_empty @github.calls.select { |kind, *| %i[close_issue save].include?(kind) }, "no write reaches GitHub"
+  end
+
+  def test_a_dry_run_retire_still_refuses_what_an_apply_would_refuse
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    add_version("1.8.1", "internal")
+    error = assert_raises(RuntimeError) do
+      ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                           apply: false, out: @out, ios: @ios).retire("1.8.0", "1.8.1")
+    end
+    assert_match(/superseded, not retired/, error.message)
+  end
+
   # Retire review (#1572): an iOS-only override reaches production without a Play date, so the iOS track is checked too.
   def test_retire_refuses_a_version_whose_ios_track_has_begun_production
     @github.issues.clear
@@ -1476,6 +1505,11 @@ class ReleasePromotionTest < Minitest::Test
     add_rc("1.8.0", rc: 1, code: 1_080_001)
   end
 
+  def retire_with(ios, ios_never_built:)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: true, out: @out, ios: ios).retire("1.8.0", "1.8.1", ios_never_built: ios_never_built)
+  end
+
   def retire_against_asc(status:, body:, ios_never_built:)
     env = { "APP_STORE_CONNECT_KEY_ID" => "k", "APP_STORE_CONNECT_ISSUER_ID" => "i", "APP_STORE_CONNECT_KEY_P8" => "p" }
     ios = ReleasePromotionAdapters::AppStore.new(env, transport: ScriptedAsc.new(builds_status: status, builds_body: body),
@@ -1594,6 +1628,27 @@ class ReleasePromotionTest < Minitest::Test
     error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
     assert_match(/is on TestFlight/, error.message)
     refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  # With no App Store Connect key, TestFlight cannot be asked at all, and the repository's CI could not have uploaded.
+  def test_retire_without_an_app_store_connect_key_accepts_ios_never_built
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    retire_with(ReleasePromotionAdapters::AppStore.new({}), ios_never_built: true)
+
+    assert_match(/TestFlight not checked/, @out.string)
+  end
+
+  def test_retire_without_an_app_store_connect_key_still_refuses_without_ios_never_built
+    stale_ios_track
+    @git.remote_by_version = { "1.8.0" => ["v1.8.0-rc1"] }
+    @git.codes["v1.8.0-rc1"] = 1_080_001
+    @ios.listed = {}
+    error = assert_raises(RuntimeError) { retire_with(ReleasePromotionAdapters::AppStore.new({}), ios_never_built: false) }
+
+    assert_match(/App Store Connect key is not set/, error.message)
   end
 
   def test_retire_refuses_a_pre_ios_version_with_an_rc_and_no_build_unless_the_operator_says_ios_never_built
@@ -1839,6 +1894,53 @@ class ReleasePromotionTest < Minitest::Test
     retire("1.8.0", "1.8.2")
     assert issue_for("1.8.0")["closed"]
     assert_equal "1.8.2", ReleaseStages.parse(issue_for("1.8.0")["body"])["retired_in"]
+  end
+
+  # Review on #1616: a close that failed after 1.8.0 recorded 1.9.0, and 1.9.0 was later retired into 1.10.0. A rerun naming
+  # 1.10.0 is valid, and apply keeps the replacement the marker records (1.9.0). The dry run reports that value, not `by`.
+  def recovery_fixture
+    @github.issues.clear
+    add_version("1.8.0", "done", "retired_in" => "1.9.0", "ios" => nil)
+    add_version("1.9.0", "done", "retired_in" => "1.10.0", "ios" => nil)
+    add_version("1.10.0", "internal", "ios" => nil)
+  end
+
+  def test_a_dry_run_of_a_recovery_reports_the_replacement_apply_keeps_not_the_one_named
+    recovery_fixture
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry, today: Date.new(2026, 12, 15),
+                         apply: false, out: @out, ios: @ios).retire("1.8.0", "1.10.0")
+    assert_includes @out.string, "would be retired in favour of 1.9.0"
+    refute_includes @out.string, "would record 1.10.0", "the marker would keep 1.9.0, so the report does not say 1.10.0"
+    refute issue_for("1.8.0")["closed"], "a dry run closes nothing"
+  end
+
+  def test_apply_of_that_recovery_closes_with_the_replacement_it_keeps
+    recovery_fixture
+    retire("1.8.0", "1.10.0")
+    assert issue_for("1.8.0")["closed"]
+    body = issue_for("1.8.0")["body"]
+    assert_equal "1.9.0", ReleaseStages.parse(body)["retired_in"], "the marker keeps 1.9.0"
+    closes = @github.calls.select { |kind, _n, _body| kind == :close_issue }.map(&:last)
+    assert(closes.any? { |text| text.include?("its changes ship in 1.9.0") }, "the close names 1.9.0, not 1.10.0")
+  end
+
+  # The close is followed by a read of the marker (review on #1616): a writer that read before the close and wrote a whole
+  # body after it leaves a marker that no longer records the retirement, and the job must fail rather than report success.
+  def test_a_marker_overwritten_after_the_close_fails_the_retirement_visibly
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.9.0", "internal", "ios" => nil)
+    @github.singleton_class.prepend(Module.new do
+      def close_issue(number, body)
+        super
+        issue = issues.find { |i| i["number"] == number }
+        state = ReleaseStages.parse(issue["body"])
+        state["retired_in"] = "1.10.0"
+        issue["body"] = ReleaseStages.render(state)
+      end
+    end)
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.9.0") }
+    assert_match(/was closed, but its marker now records "1\.10\.0", not 1\.9\.0/, error.message)
   end
 
   # A replacement whose marker cannot be read is not guessed at: nothing is retired.

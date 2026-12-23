@@ -333,6 +333,17 @@ class ReleasePromotion
     if fresh_ios && fresh_ios["stage"] != ReleaseStages::DONE && (fresh_ios["rc_tag"] || fresh_ios["testflight_rc"] || ios_still_ramping?(fresh))
       raise "#{version}'s iOS track took an upload while it was being retired; nothing was retired"
     end
+    # The replacement this retirement keeps: the one the marker records once the write below lands. A recovery keeps the
+    # replacement it recorded (a rerun naming a later live release does not move it), so the report and the close both say
+    # this value, never the `by` the caller named (review on #1616).
+    retained = state["retired_in"]
+    # A dry run (DRY_RUN=true in retire-release.yml) runs every check above and stops here: nothing is saved or closed.
+    unless @apply
+      named = retained == by ? "" : " (named #{by}; the marker keeps the replacement it already records)"
+      @out.puts("dry run: #{version} would be retired in favour of #{retained}#{named}: its marker would record #{retained}, " \
+                "and its issue would close with that replacement. Nothing was saved or closed.")
+      return
+    end
     ReleaseStages.save(@github, issue, state) unless issue["body"] == ReleaseStages.render(state)
     # Another session may have written its own replacement after ours: the write has no precondition (#1589). The issue
     # is closed only with the replacement the marker records now, and not at all when that is not ours.
@@ -341,6 +352,15 @@ class ReleasePromotion
     raise "#{version}'s marker records #{recorded_by.inspect} as its replacement, not #{by}: another session retired it; " \
           "nothing was closed" unless recorded_by == by || recovery_of?(recorded, by)
     @github.close_issue(issue["number"], "#{version} was retired without reaching production: its changes ship in #{recorded_by}. Closed.")
+    # The close is the last write this command makes, and a writer that read the marker before it can still write a whole
+    # body over it (the lost update, #1596). Read it once more: a marker that no longer records the retirement fails the
+    # job, visibly, rather than reporting a retirement that the production guard cannot see. The window after this read is
+    # the remaining race, filed on its own (see docs/RELEASING.md, "Retiring a version").
+    _issue, durable = find(version)
+    kept = durable && durable["retired_in"]
+    raise "#{version} was closed, but its marker now records #{kept.inspect}, not #{recorded_by}: the retirement is not " \
+          "durable and the production guard cannot see it. Run retire again to finish it, and check the release issue." \
+      unless kept == recorded_by
   end
 
   # Whether the marker already records a retirement that this command finishes: the version is DONE with a replacement,
@@ -410,6 +430,11 @@ class ReleasePromotion
 
     tags.each do |tag|
       code = @git.version_code(tag)
+      # With no key there is nothing to ask and nothing here could have uploaded, so the operator's word is all there is.
+      if ios_never_built && !@ios.configured?
+        @out.puts "TestFlight not checked for #{tag}: the App Store Connect key is not set, and ios_never_built was given"
+        next
+      end
       if @ios.build_listed?(version, code)
         raise "#{version}'s build #{code} (#{tag}) is on TestFlight but the iOS track has no record of it: nothing was " \
               "retired (record it, then the track is in flight)"
@@ -1132,8 +1157,16 @@ module ReleasePromotionAdapters
 
     # Whether TestFlight lists a build of this version and code, in any processing state. The lookups are strict: a
     # failed answer (a 404 included) raises, and only a successful empty list is "no build".
+    def configured?
+      missing_keys.empty?
+    end
+
+    def missing_keys
+      KEYS.values.select { |name| @env[name].to_s.empty? }
+    end
+
     def build_listed?(version, code)
-      missing = KEYS.values.select { |name| @env[name].to_s.empty? }
+      missing = missing_keys
       raise "the App Store Connect key is not set (#{missing.join(', ')}): TestFlight cannot be checked" unless missing.empty?
 
       client = AppStoreConnect::Client.new(**connection)
@@ -1190,7 +1223,9 @@ if __FILE__ == $PROGRAM_NAME
     # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
     promotion = ReleasePromotion.new(github: github, git: ReleasePromotionAdapters::Git.new,
                                      play: ReleasePromotionAdapters::Play.new(ENV.to_h.select { |k, _| %w[PLAY_SERVICE_ACCOUNT_JSON PLAY_RELEASE_STATUS].include?(k) }),
-                                     sentry: nil, today: Date.today, apply: true,
+                                     sentry: nil, today: Date.today,
+                                     # Only retire has a dry run (DRY_RUN=true); the other commands always act.
+                                     apply: command != "retire" || ENV["DRY_RUN"] != "true",
                                      out: ReleasePromotion::CAPTURED_ANSWERS.include?(command) ? $stderr : $stdout,
                                      ios: ReleasePromotionAdapters::AppStore.new(ENV.to_h))
     case command
