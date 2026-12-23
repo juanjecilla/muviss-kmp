@@ -154,10 +154,10 @@ fun SettingsScreen(
     val uriHandler = LocalUriHandler.current
     val systemDefault = stringResource(Res.string.system_default)
 
-    LaunchedEffect(state.exportJson) {
-        val json = state.exportJson ?: return@LaunchedEffect
-        exporter.export(json, state.exportFileName)
-        viewModel.exportHandled()
+    LaunchedEffect(state.export) {
+        val export = state.export ?: return@LaunchedEffect
+        // The export stays in the state until the hand-off ends: it is this effect's key, so clearing it cancels the export.
+        viewModel.exportHandled(runCatching { exporter.export(export, state.exportFileName) })
     }
 
     if (state.loading) {

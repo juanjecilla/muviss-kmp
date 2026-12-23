@@ -3,6 +3,8 @@ package com.codingpit.muviss.feature.search.ui
 import androidx.compose.ui.geometry.Size
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * The first page of a viewer whose tapped image is being replaced, as a table of states. Each row is one state the two
@@ -60,5 +62,18 @@ class GalleryPageStateTest {
     @Test
     fun the_tapped_image_is_never_drawn_for_a_page_that_replaces_nothing() {
         assertEquals(ShownImage.Nothing, shownImage(replacesSeed = false, replacementLoaded = false, tappedLoaded = true))
+    }
+
+    @Test
+    fun a_page_fails_only_when_nothing_is_drawn_and_every_load_it_depends_on_has_failed() {
+        // A page that replaces the tapped image depends on both loads: with the tapped image still loading it is pending,
+        // not failed. A page that replaces nothing depends on its own picture alone.
+        assertTrue(pageFailed(ShownImage.Nothing, replacesSeed = true, replacementFailed = true, tappedFailed = true))
+        assertFalse(pageFailed(ShownImage.Nothing, replacesSeed = true, replacementFailed = true, tappedFailed = false))
+        assertFalse(pageFailed(ShownImage.Nothing, replacesSeed = true, replacementFailed = false, tappedFailed = true))
+        assertTrue(pageFailed(ShownImage.Nothing, replacesSeed = false, replacementFailed = true, tappedFailed = false))
+        assertFalse(pageFailed(ShownImage.Nothing, replacesSeed = false, replacementFailed = false, tappedFailed = false))
+        assertFalse(pageFailed(ShownImage.Tapped, replacesSeed = true, replacementFailed = true, tappedFailed = false))
+        assertFalse(pageFailed(ShownImage.Replacement, replacesSeed = false, replacementFailed = true, tappedFailed = false))
     }
 }

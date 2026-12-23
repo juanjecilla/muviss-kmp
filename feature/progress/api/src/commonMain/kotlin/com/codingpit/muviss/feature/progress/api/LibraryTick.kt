@@ -22,6 +22,12 @@ sealed interface LibraryTick {
 
     /** [ProgressApi.recordPlay]. */
     data class Rewatch(val episodeId: EpisodeId) : LibraryTick
+
+    /**
+     * No tick: only puts the title in the library, or back in it (the Add button, ADR 0037). It is the same add-or-restore
+     * a tick makes, so Add never rebuilds a removed title's row from the details on screen (#1181).
+     */
+    data object Add : LibraryTick
 }
 
 /**

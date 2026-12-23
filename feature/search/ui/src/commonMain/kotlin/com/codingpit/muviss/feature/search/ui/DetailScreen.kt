@@ -59,7 +59,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
@@ -74,6 +73,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -119,6 +119,7 @@ import com.codingpit.muviss.core.designsystem.component.WhatsNextButton
 import com.codingpit.muviss.core.designsystem.component.measureSnackbarHeight
 import com.codingpit.muviss.core.designsystem.component.rememberSnackbarClearance
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
+import com.codingpit.muviss.core.designsystem.layout.MuvissModalBottomSheet
 import com.codingpit.muviss.core.designsystem.layout.extendIntoSideInsets
 import com.codingpit.muviss.core.designsystem.layout.extendIntoTopInset
 import com.codingpit.muviss.core.designsystem.layout.immersiveSideInsets
@@ -230,6 +231,9 @@ fun DetailScreen(
     onOpenNextPick: ((MediaId) -> Unit)? = null,
     /** The app's content language (`MetadataLocale`), which the Wikipedia link opens in. Tests leave the default. */
     linkLanguage: String = DEFAULT_LINK_LANGUAGE,
+    // Raw, because ScreenInsets already consumed the inset for this subtree; see immersiveTopPadding. A parameter because
+    // Skiko reports zero insets: tests pass a synthetic band.
+    topInset: Dp = immersiveTopPadding(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showAddToList by remember { mutableStateOf(false) }
@@ -248,8 +252,13 @@ fun DetailScreen(
         if (result == SnackbarResult.ActionPerformed) viewModel.undoBulkMark(undo) else viewModel.dismissUndo(undo)
     }
 
-    // Raw, because ScreenInsets already consumed the inset for this subtree; see immersiveTopPadding.
-    val topInset = immersiveTopPadding()
+    // A write that did nothing says why (#1183). Shown without an action: there is nothing to undo.
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(notice.resolveAsync(), duration = SnackbarDuration.Short)
+        viewModel.consumeNotice()
+    }
+
     // The screen extends up into the band ScreenInsets padded, in every state, so its placement never changes
     // during a navigation transition. Only the details branch has artwork under the status bar, and its artwork
     // reports itself (trackImmersiveArtwork); loading and error report nothing, so they keep the theme's icons.
@@ -280,9 +289,9 @@ fun DetailScreen(
                     // snackbar appears; more when a long title or a large font wraps it.
                     val bottomPadding = snackbarClearance.bottomPadding
                     if (maxWidth >= EXPANDED_BREAKPOINT) {
-                        DetailExpanded(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage)
+                        DetailExpanded(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage, topInset)
                     } else {
-                        DetailCompact(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage)
+                        DetailCompact(state, viewModel, callbacks, bottomPadding, onOpenNextPick, linkLanguage, topInset)
                     }
                 }
             }
@@ -357,7 +366,7 @@ fun DetailScreen(
     val detailsMediaId = state.details?.summary?.id
     if (showAddToList && detailsMediaId != null) {
         val addToListViewModel = koinViewModel<AddToListViewModel> { parametersOf(detailsMediaId) }
-        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false })
+        AddToListDialog(addToListViewModel, onDismiss = { showAddToList = false }, runWrite = viewModel::editLists)
     }
 }
 
@@ -427,6 +436,7 @@ private fun DetailCompact(
     bottomPadding: Dp,
     onOpenNextPick: ((MediaId) -> Unit)?,
     linkLanguage: String,
+    topInset: Dp,
 ) {
     val details = state.details!!
     val seasons = rememberSeasonsController(details, state, viewModel.todayEpochDay)
@@ -435,9 +445,9 @@ private fun DetailCompact(
     val anchors = remember { DetailScrollAnchors() }
     val scrollToSpecials = rememberScrollToSpecials(listState, anchors, seasons)
     val sideInsets = immersiveSideInsets()
-    DetailList(listState, bottomPadding, sideInsets) {
+    DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
-            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets) }
+            item(key = "hero", contentType = "hero") { DetailHero(details, callbacks.navigation.onOpenImage, sideInsets, topInset) }
             item(key = "actions", contentType = "actions") {
                 Column(inset.padding(top = MuvissSpacing.m), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
                     ActionRow(state, viewModel, callbacks, scrollToSpecials)
@@ -460,6 +470,7 @@ private fun DetailExpanded(
     bottomPadding: Dp,
     onOpenNextPick: ((MediaId) -> Unit)?,
     linkLanguage: String,
+    topInset: Dp,
 ) {
     val details = state.details!!
     val seasons = rememberSeasonsController(details, state, viewModel.todayEpochDay)
@@ -472,11 +483,11 @@ private fun DetailExpanded(
     val anchors = remember { DetailScrollAnchors() }
     val scrollToSpecials = rememberScrollToSpecials(listState, anchors, seasons)
     val sideInsets = immersiveSideInsets()
-    DetailList(listState, bottomPadding, sideInsets) {
+    DetailList(listState, bottomPadding, sideInsets, topInset) {
         indexed(anchors) {
             item(key = "hero", contentType = "hero") {
                 Column {
-                    DetailBackdrop(details, height = 200.dp, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
+                    DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = sideInsets, onOpenImage = callbacks.navigation.onOpenImage)
                     Row(
                         Modifier.padding(horizontal = MuvissSpacing.xxl).offset(y = (-56).dp),
                         horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.xl),
@@ -529,15 +540,27 @@ internal fun DetailList(
     listState: LazyListState,
     bottomPadding: Dp,
     horizontalInsets: WindowInsets,
+    // The status-bar band the back control and the band sit in; a parameter because Skiko reports zero insets.
+    topInset: Dp = immersiveTopPadding(),
     content: LazyListScope.() -> Unit,
 ) {
     val sides = sideBandsOf(horizontalInsets)
-    LazyColumn(
-        Modifier.fillMaxSize().extendIntoSideInsets(left = sides.left, right = sides.right).testTag(DETAIL_LIST_TAG),
-        state = listState,
-        contentPadding = PaddingValues(start = sides.start, end = sides.end, bottom = bottomPadding),
-        content = content,
-    )
+    // Past the first item is the hero gone: content from here on runs under the status bar and the back control (#1221).
+    val artwork = LocalImmersiveArtwork.current ?: remember { ImmersiveArtwork() }
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
+    val isScrolled = scrolled
+    SideEffect { artwork.reportScrolled(isScrolled) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().extendIntoSideInsets(left = sides.left, right = sides.right).testTag(DETAIL_LIST_TAG),
+            state = listState,
+            contentPadding = PaddingValues(start = sides.start, end = sides.end, bottom = bottomPadding),
+            content = content,
+        )
+        ScrolledTopBar(artwork, topInset)
+    }
 }
 
 @Composable
@@ -556,6 +579,7 @@ internal const val DETAIL_LIST_TAG = "detailList"
 
 /** Test tag of the icon row under the poster (library, notifications, lists, favorite), for layout checks. */
 internal const val DETAIL_ACTIONS_TAG = "detailActions"
+internal const val ADD_TO_LIST_TAG = "detailAddToList"
 
 /** The bulk-mark undo snackbar's host, so a test can find where it sits over the list. */
 internal const val DETAIL_SNACKBAR_TAG = "detailSnackbar"
@@ -692,9 +716,14 @@ internal fun DetailBackdrop(
 
 /** Compact hero: backdrop + poster overlapping down into the content. */
 @Composable
-private fun DetailHero(details: MediaDetails, onOpenImage: (ImageKind, String) -> Unit, horizontalInsets: WindowInsets) {
+private fun DetailHero(
+    details: MediaDetails,
+    onOpenImage: (ImageKind, String) -> Unit,
+    horizontalInsets: WindowInsets,
+    topInset: Dp,
+) {
     Box(Modifier.fillMaxWidth()) {
-        DetailBackdrop(details, height = 200.dp, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
+        DetailBackdrop(details, height = 200.dp, topInset = topInset, horizontalInsets = horizontalInsets, onOpenImage = onOpenImage)
         Row(
             Modifier
                 .align(Alignment.BottomStart)
@@ -767,12 +796,15 @@ private fun ActionRow(
     val icons: @Composable () -> Unit = {
         // A FlowRow, not a Row: four 48 dp targets are wider than the 150 dp poster column, so a Row overflowed it.
         FlowRow(Modifier.testTag(DETAIL_ACTIONS_TAG), horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s), verticalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
-            OutlinedIconButton(onClick = viewModel::toggleFavorite) {
-                Icon(
-                    if (state.favorite) MuvissIcons.Favorite else MuvissIcons.FavoriteOutline,
-                    contentDescription = stringResource(if (state.favorite) Res.string.favorite_remove else Res.string.favorite_add),
-                    tint = if (state.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            // A removed title shown from its snapshot is read-only until Add restores it (#1256); a favorite is a library edit.
+            if (!state.readOnly) {
+                OutlinedIconButton(onClick = viewModel::toggleFavorite) {
+                    Icon(
+                        if (state.favorite) MuvissIcons.Favorite else MuvissIcons.FavoriteOutline,
+                        contentDescription = stringResource(if (state.favorite) Res.string.favorite_remove else Res.string.favorite_add),
+                        tint = if (state.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             // Per-show new-episode notification mute (EPIC 5); only meaningful once saved.
             if (state.saved) {
@@ -784,13 +816,16 @@ private fun ActionRow(
                     )
                 }
             }
-            // Lists (EPIC 17) are orthogonal to library membership — always available.
-            OutlinedIconButton(onClick = callbacks.onAddToList) {
-                Icon(
-                    MuvissIcons.AddToList,
-                    contentDescription = stringResource(Res.string.add_to_list),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            // Lists (EPIC 17) are orthogonal to library membership, so they stay available for a saved title. A removed
+            // title shown read-only (#1256) offers none until Add restores it (#1275).
+            if (!state.readOnly) {
+                OutlinedIconButton(onClick = callbacks.onAddToList, modifier = Modifier.testTag(ADD_TO_LIST_TAG)) {
+                    Icon(
+                        MuvissIcons.AddToList,
+                        contentDescription = stringResource(Res.string.add_to_list),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             // Library membership (#721): the bookmark removes a saved title (Undo brings it back) and adds an unsaved one.
             OutlinedIconButton(onClick = if (state.saved) viewModel::removeFromLibrary else viewModel::addToLibrary) {
@@ -1013,7 +1048,7 @@ internal fun NoteField(note: String?, onEdit: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoteEditorSheet(initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    MuvissModalBottomSheet(onDismissRequest = onDismiss) {
         NoteEditorContent(initial = initial, onSave = onSave, onCancel = onDismiss)
     }
 }
@@ -1108,7 +1143,11 @@ private fun LazyListScope.seasonItems(context: DetailListContext, inset: Modifie
             SeasonsHeader(details.seasons.size)
             // Nothing aired means nothing to mark: the button is off and says so, rather than a silent no-op (#721).
             val anyAired = details.seasons.any { season -> season.episodes.any { it.hasAiredBy(viewModel.todayEpochDay) } }
-            MarkShowSeenButton(enabled = anyAired, onClick = { seasons.confirmMarkShow.value = true })
+            MarkShowSeenButton(
+                enabled = anyAired && !state.readOnly,
+                noneAired = !anyAired,
+                onClick = { seasons.confirmMarkShow.value = true },
+            )
         }
     }
     details.seasons.forEachIndexed { index, season ->
@@ -1131,10 +1170,14 @@ private fun LazyListScope.seasonItems(context: DetailListContext, inset: Modifie
                 },
                 onUnmarkSeason = { viewModel.unmarkSeason(season) },
                 onTapEpisode = { episodeId ->
-                    if (state.isSeen(episodeId)) callbacks.onTapSeenEpisode(episodeId) else viewModel.toggleEpisodeSeen(episodeId)
+                    when {
+                        !state.isSeen(episodeId) -> viewModel.toggleEpisodeSeen(episodeId)
+                        !state.readOnly -> callbacks.onTapSeenEpisode(episodeId)
+                    }
                 },
                 onCatchUp = viewModel::markPreviousSeen,
                 onOpenEpisode = callbacks.navigation.onOpenEpisode,
+                readOnly = state.readOnly,
             ),
             inset = inset,
         )
@@ -1188,16 +1231,20 @@ internal class SeasonActions(
     val onTapEpisode: (EpisodeId) -> Unit,
     val onCatchUp: (EpisodeId) -> Unit,
     val onOpenEpisode: (EpisodeId) -> Unit,
+    /** A removed title shown from its snapshot (#1256): its season and episode ticks take nothing. */
+    val readOnly: Boolean = false,
 )
 
 @Composable
-private fun MarkShowSeenButton(enabled: Boolean, onClick: () -> Unit) {
+private fun MarkShowSeenButton(enabled: Boolean, noneAired: Boolean, onClick: () -> Unit) {
     Column {
         TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag(MARK_SHOW_TAG)) {
             Icon(MuvissIcons.CaughtUp, contentDescription = null, modifier = Modifier.size(18.dp))
             Text(stringResource(Res.string.mark_show_seen), modifier = Modifier.padding(start = MuvissSpacing.s))
         }
-        if (!enabled) {
+        // The reason is for a show with nothing aired. A read-only show is disabled for another reason, and its
+        // banner already says why (#1256).
+        if (noneAired) {
             Text(
                 stringResource(Res.string.mark_show_seen_none_aired),
                 style = MaterialTheme.typography.bodySmall,
@@ -1383,7 +1430,7 @@ private fun SeasonHeader(
             // would be a control that silently does nothing.
             Checkbox(
                 checked = summary.allAiredSeen,
-                enabled = summary.aired > 0,
+                enabled = summary.aired > 0 && !actions.readOnly,
                 onCheckedChange = { checked -> if (checked) actions.onMarkSeasonSeen() else actions.onUnmarkSeason() },
                 modifier = Modifier
                     .testTag("$SEASON_TOGGLE_TAG_PREFIX${season.number}")
@@ -1424,14 +1471,16 @@ private fun SeasonEpisodeRow(
     val subtitle = code + watchedTimes + notAired
     // Catch-up only makes sense for something already out, and only ahead of
     // where you are.
-    val offerCatchUp = hasAired && !isSeen && episode.id != nextUpId
+    val offerCatchUp = hasAired && !isSeen && episode.id != nextUpId && !actions.readOnly
     EpisodeRow(
         title = episode.name,
         subtitle = subtitle,
         seen = isSeen,
         // An unaired episode cannot be ticked: doing so pushes seen past
         // aired, which WatchProgress forbids and the library would throw on.
-        onToggle = { if (hasAired) actions.onTapEpisode(episode.id) },
+        // The toggle is disabled rather than left live to do nothing (#1256).
+        toggleEnabled = hasAired && !actions.readOnly,
+        onToggle = { if (hasAired && !actions.readOnly) actions.onTapEpisode(episode.id) },
         stillUrl = episode.stillUrl,
         nextUp = episode.id == nextUpId,
         onClick = { actions.onOpenEpisode(episode.id) },
