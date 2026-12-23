@@ -356,6 +356,7 @@ case "$*" in
   "pr list"*--base*) printf '%s' "${FAKE_SIBLING_PRS:-}" ;;
   "pr list"*) printf '%s' "${FAKE_OPEN_PR:-}" ;;
   "pr view"*) printf '%s' "${FAKE_CROSS:-false}" ;;
+  "pr create"*) [ -z "${FAKE_CUT_ON_CREATE:-}" ] || { eval "$FAKE_CUT_ON_CREATE" >/dev/null 2>&1; FAKE_CUT_ON_CREATE=; } ;;
 esac
 exit 0
 FAKEGH
@@ -616,6 +617,20 @@ sbf 10 >/dev/null
 expect_eq "a sibling PR making another change does not stop the forward" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "1"
 sbf "" >/dev/null
 expect_eq "with no sibling PR the conflicting forward is opened as before" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "1"
+
+# (e) #1560: a release line cut while the forwards run is not in the list `all` started with. The fake gh cuts release/5.2.0
+# from develop (without the fix) when the first PR is created; the second pass lists the targets again and forwards to it.
+nl="$(new_repo)"; mkdir -p "$nl/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$nl/scripts/release/"
+must eval 'echo base >"$nl/a.txt"'; must git -C "$nl" add -A; commit "$nl" "chore: init"
+nlo="$(mktemp -d)"; git -C "$nlo" init -q --bare -b develop; git -C "$nl" remote add origin "$nlo"; git -C "$nl" push -q origin develop
+must git -C "$nl" switch -q -c release/5.1.0 develop; must git -C "$nl" push -q origin release/5.1.0
+must git -C "$nl" switch -q -c hotfix/5.0.1 develop; must eval 'echo fix >"$nl/fix.txt"'; must git -C "$nl" add -A; commit "$nl" "fix: late"
+NL_FIX="$(git -C "$nl" rev-parse HEAD)"; must git -C "$nl" push -q origin hotfix/5.0.1; must git -C "$nl" switch -q develop
+nlf() { : >"$FAKE_GH_LOG"; (cd "$nl" && FAKE_CUT_ON_CREATE="$1" PATH="$ffbin:$PATH" "$nl/scripts/release/forward-fix.sh" all 61 hotfix/5.0.1 "$NL_FIX" 2>&1); }
+nl_out="$(nlf "git -C $nl push -q origin develop:refs/heads/release/5.2.0")"
+expect_eq "a line cut during the forwards gets the fix too" "$(grep -c 'forward #61 to release/5.2.0: opened' <<<"$nl_out")" "1"
+expect_eq "and the lines it already forwarded to are not forwarded again" "$(grep -c 'forward #61 to release/5.1.0' <<<"$nl_out")" "1"
+expect_eq "three PRs in all: the old line, develop, the new line" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "3"
 
 # Round 9 of #1575: git's binary boundary is the first 8000 bytes, the configured marker size is read, and an untracked file
 # at a path the pick names (the source of a rename the target made) is not staged.
