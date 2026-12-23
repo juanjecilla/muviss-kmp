@@ -130,6 +130,33 @@ class WebTransactionTest {
         driver.close()
     }
 
+    /** #1829: a write outside any transaction used to land in the open one and go with its rollback. */
+    @Test
+    fun a_write_made_outside_a_transaction_survives_the_rollback_of_an_open_one() = runTest {
+        val driver = openDriver()
+        val written = CompletableDeferred<Unit>()
+        val mayFail = CompletableDeferred<Unit>()
+        val failing = launch(start = CoroutineStart.UNDISPATCHED) {
+            assertFailsWith<BodyFailure> {
+                Transactions(driver).transaction {
+                    driver.run("INSERT INTO transactionTest VALUES(1, NULL);")
+                    written.complete(Unit)
+                    mayFail.await()
+                    throw BodyFailure()
+                }
+            }
+        }
+        written.await()
+        val outside = launch(start = CoroutineStart.UNDISPATCHED) { driver.run("INSERT INTO transactionTest VALUES(2, NULL);") }
+        mayFail.complete(Unit)
+        failing.join()
+        outside.join()
+
+        assertEquals(listOf(2L), driver.ids())
+        aTransactionCanRollBackAndCommit(driver)
+        driver.close()
+    }
+
     /** The first use of the database, from two callers at once: the schema's own transaction must not wait for theirs. */
     @Test
     fun a_first_transaction_and_a_first_query_do_not_block_each_other() = runTest {

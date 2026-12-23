@@ -3,7 +3,9 @@ package com.codingpit.muviss.core.database
 import app.cash.sqldelight.SuspendingTransacter
 import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
@@ -30,7 +32,8 @@ import kotlin.coroutines.CoroutineContext
  *
  * Transactions themselves take turns too ([dispatch], #1742). The database has one connection, so two that overlapped
  * would share one, and a failure in either would undo the writes of both. A transaction begun inside a running one still
- * joins it. A single statement sent outside a transaction does not wait: it lands in whichever one is open.
+ * joins it. A statement sent outside any transaction takes a turn too (#1829): left alone it would land in whichever
+ * transaction is open, and be undone if that one failed. A statement from inside a transaction's body goes straight through.
  *
  * Only web uses this. It is in `commonMain` so that `jvmTest` covers it: CI does not run the browser tests while web is
  * deferred.
@@ -59,6 +62,31 @@ internal class WorkerTransactionDriver(private val delegate: SqlDriver) :
                 running.isOver = true
             }
         }
+    }
+
+    /** Runs [block] at once from inside a running transaction, and otherwise when no transaction is running. */
+    private suspend fun <R> inTurn(block: suspend () -> R): R {
+        if (currentCoroutineContext()[runningKey]?.isOver == false) return block()
+        return turn.withLock { block() }
+    }
+
+    override fun execute(
+        identifier: Int?,
+        sql: String,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<Long> = QueryResult.AsyncValue {
+        inTurn { delegate.execute(identifier, sql, parameters, binders).await() }
+    }
+
+    override fun <R> executeQuery(
+        identifier: Int?,
+        sql: String,
+        mapper: (SqlCursor) -> QueryResult<R>,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<R> = QueryResult.AsyncValue {
+        inTurn { delegate.executeQuery(identifier, sql, mapper, parameters, binders).await() }
     }
 
     /** Marks the coroutines of a running transaction. One started in the body inherits it and can outlive it, hence [isOver]. */

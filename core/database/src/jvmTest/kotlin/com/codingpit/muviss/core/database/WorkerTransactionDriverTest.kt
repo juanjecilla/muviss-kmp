@@ -222,6 +222,95 @@ class WorkerTransactionDriverTest {
         assertEquals(listOf(1L), worker.rows())
     }
 
+    /** #1829: a write made outside any transaction used to land in the open one and be rolled back with it. */
+    @Test
+    fun `a write made outside a transaction survives the rollback of one that is open`() = runTest {
+        val mayFail = CompletableDeferred<Unit>()
+        val tick = launch {
+            runCatching {
+                transacter.transaction {
+                    insert(1)
+                    mayFail.await()
+                    throw BodyFailure()
+                }
+            }
+        }
+        runCurrent()
+        val setting = launch { insert(2) }
+        runCurrent()
+        assertEquals(listOf(1L), worker.rows(), "the outside write waits: only the transaction's own row is there")
+
+        mayFail.complete(Unit)
+        tick.join()
+        setting.join()
+
+        assertEquals(listOf(BEGIN, ROLLBACK), worker.boundaries)
+        assertEquals(listOf(2L), worker.rows())
+    }
+
+    @Test
+    fun `a read made outside a transaction waits for the open one and sees its result`() = runTest {
+        val mayEnd = CompletableDeferred<Unit>()
+        val tick = launch {
+            transacter.transaction {
+                insert(1)
+                mayEnd.await()
+            }
+        }
+        runCurrent()
+        var seen: List<Long>? = null
+        val reader = launch { seen = readIds() }
+        runCurrent()
+        assertNull(seen, "the read waits for the transaction")
+
+        mayEnd.complete(Unit)
+        tick.join()
+        reader.join()
+
+        assertEquals(listOf(1L), seen)
+    }
+
+    @Test
+    fun `an outside write cancelled while it waits sends nothing`() = runTest {
+        val mayEnd = CompletableDeferred<Unit>()
+        val tick = launch { transacter.transaction { mayEnd.await() } }
+        runCurrent()
+        val setting = launch { insert(2) }
+        runCurrent()
+
+        setting.cancel()
+        setting.join()
+        mayEnd.complete(Unit)
+        tick.join()
+
+        assertEquals(emptyList(), worker.rows())
+        theNextTransactionIsProtected()
+    }
+
+    @Test
+    fun `a write made inside a transaction body still joins it`() = runTest {
+        assertFailsWith<BodyFailure> {
+            transacter.transaction {
+                insert(1)
+                withContext(NonCancellable) { insert(2) }
+                throw BodyFailure()
+            }
+        }
+
+        assertEquals(emptyList(), worker.rows())
+    }
+
+    private suspend fun readIds(): List<Long> = driver.executeQuery(
+        identifier = null,
+        sql = "SELECT id FROM t ORDER BY id;",
+        mapper = { cursor ->
+            val ids = mutableListOf<Long>()
+            while (cursor.next().value) ids += checkNotNull(cursor.getLong(0))
+            QueryResult.Value(ids.toList())
+        },
+        parameters = 0,
+    ).await()
+
     /** A body that changes its job or its dispatcher is still inside its transaction: waiting for it would never end. */
     @Test
     fun `a nested transaction joins under another job or dispatcher`() = runTest {
