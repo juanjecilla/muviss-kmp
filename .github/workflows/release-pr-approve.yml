@@ -8,6 +8,8 @@ name: Approve a release PR
 #   - forward/pr-N-to-TARGET into develop or release/*: when it is a clean cherry-pick of the merged PR #N (the
 #     same changed lines, in the same order, and the same file operations) and its checks are green. An empty
 #     forward is never approved; it is commented on.
+#   - sync/main-into-release-X into release/X: when the merge recomputes exactly from its two parents (the release
+#     head it is based on, and a commit on main), and its checks are green (fastlane/release_approval.rb).
 # Anything else is left open for a person, and the refusals are named in the job summary. A refusal is a
 # successful run; a judgement that could not be made fails the job.
 #
@@ -76,10 +78,12 @@ jobs:
           private-key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
 
       # The default branch, never the PR: the script that judges is the trusted one.
+      # Full history: a sync merge is recomputed from its parents, which a shallow clone does not hold.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.ready.outputs.ok == 'true'
         with:
           persist-credentials: false
+          fetch-depth: 0
           ref: ${{ github.event.repository.default_branch }}
 
       - name: Judge and approve the release PRs on this head
@@ -90,6 +94,12 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
           RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          # The sync recomputation (verify_sync) builds a merge with commit-tree, which needs an identity this checkout
+          # does not set. The merge is never pushed and only its parents and tree are compared (#1577 review).
+          GIT_AUTHOR_NAME: release-approver-judge
+          GIT_AUTHOR_EMAIL: release-approver-judge@invalid
+          GIT_COMMITTER_NAME: release-approver-judge
+          GIT_COMMITTER_EMAIL: release-approver-judge@invalid
         run: |
           set -euo pipefail
           # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head
@@ -125,19 +135,19 @@ jobs:
             # not this rule's.
             if [ "$draft" != false ]; then
               case "$ref" in
-                release/*|hotfix/*|back-merge/*|forward/pr-*)
+                release/*|hotfix/*|back-merge/*|forward/pr-*|sync/main-into-release-*)
                   dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
                   echo "- #$number (\`$ref\` into \`$base\`): a draft, not judged; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY" ;;
               esac
               continue
             fi
             case "$base:$ref" in
-              main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*) ;;
+              main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*|release/*:sync/main-into-release-*) ;;
               # A release-shaped head on another base was retargeted (its head may be unchanged). Nothing judges it here,
               # but an approval judged against its old base must not stay standing: the clean dismissal reads the live
               # head, base and ref itself, and leaves an owned PR (and an approval the live target stands behind) alone
               # (review on #1558, round 17).
-              *:release/*|*:hotfix/*|*:back-merge/*)
+              *:release/*|*:hotfix/*|*:back-merge/*|*:sync/main-into-release-*)
                 dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
                 echo "- #$number (\`$ref\` into \`$base\`): not a target this rule judges; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY"
                 continue ;;

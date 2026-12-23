@@ -343,9 +343,12 @@ the schedule, the gates and where a fix goes.
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*`, `hotfix/*` or `main` | open the fix again into every newer `release/*` and `develop`; a PR into `main` is always a release or hotfix branch (`main-source-guard`), so it is skipped, its own merge having forwarded it, unless it comes from a fork |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
+| `release-train.yml` mergeability (nightly, #c) | nightly, for each live release branch | when a release branch's conflict with main is only in `docs/adr/*.md`, release notes, `docs/changelog/` or `CHANGELOG.md`, push the nightly's merge of main to `sync/main-into-release-X` and open the PR into `release/X`; any other conflict stays a `release-blocker` for a person; a sync that depends on an earlier version's unlanded sync is held and not pushed; a release that merges into main again closes its stale sync PR |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand); `upload` puts a candidate on a track (`tag`, optional `run_id`, `track`, `fraction`, `branch`), a no-op when the track already holds it (#1520) |
+
+A sync PR (`sync/main-into-release-X`, #c) is judged by recomputing the merge from its two parents: the first must be the `release/X` head the PR is based on, the second a commit on `main`, and the merge must be exactly the one the parents give. The approver also needs a non-draft PR with green checks, and approves nothing it cannot recompute. A sync PR that is not approved is a person's to merge or close. `release-forward.yml` skips the App's sync PRs, since a sync carries main and is not a fix. A sync branch holding a commit that is not the nightly's own merge is never overwritten: the blocker says so, and a person judges it.
 
 A manual dispatch that changes production (`promote`, `rollout`, and `upload` with `track=production`) waits for the `production` environment's approval; `halt`, `resume`, and uploads to internal or beta do not (#1545). The routine release paths are not gated.
 
@@ -475,11 +478,16 @@ an approval and a snapshot from different attempts ever reach it.
   A dry run says `would self-resolve`; the union is verified (#854) when it is built.
 - **The nightly check finds a conflict before the Sunday.** The `mergeability` job
   of `release-train.yml` merges every live release branch onto main, in version
-  order, each one on top of the merges before it. It does this in memory and
-  pushes nothing. A branch that conflicts on anything except `CHANGELOG.md`
-  raises a `release-blocker` issue in its milestone, which holds the Sunday step,
-  and one comment on its "Release X.Y.Z" issue naming the paths. The run fails
-  visibly while any version is blocked. A fix clears the blocker and closes it,
+  order, each one on top of the merges before it, in memory. A conflict only in
+  `docs/adr/*.md`, release notes, `docs/changelog/` or `CHANGELOG.md` is pushed
+  as the nightly's merge of main to `sync/main-into-release-X`, with its PR into
+  `release/X`. Any other conflict raises a `release-blocker` issue in its
+  milestone, which holds the Sunday step, and one comment on its "Release X.Y.Z"
+  issue naming the paths. A sync that depends on an earlier version's sync that
+  is not on main yet is not pushed; it raises the blocker "depends on a sync not
+  yet on main" and waits. A release that merges into main again closes its stale
+  sync PR before the blocker clears. The run fails visibly while any version is
+  blocked, a held dependent sync included. A fix clears the blocker and closes it,
   and a rerun adds nothing (`fastlane/release_mergeability.rb`, #713). The
   blocker clears on the next night, so a fix that lands in the meantime holds the
   version until then; to clear it sooner, close the "Release X.Y.Z does not merge
@@ -790,7 +798,7 @@ target (exit 5), not a refusal: nothing is judged on that base, so the workflow 
 approval the live target does not stand behind goes, one that does stays) and moves on to the next PR. Every
 dismissal reads the PR's ownership again on its own live read and leaves a back-merge the back-merge workflow owns alone,
 so a retarget away from `develop` and back between the `owned` read and the cleanup does not remove that workflow's approval.
-A release, hotfix or back-merge head on a base this rule does not judge (a back-merge retargeted from `develop` to `main`, say)
+A release, hotfix, back-merge or main-into-release sync head on a base this rule does not judge (a back-merge retargeted from `develop` to `main`, say)
 is not judged, but it gets the same clean dismissal first, so an approval judged against its old base does not stay standing.
 The approve step reads both again right before it submits (`release_approval.rb still`). When this head already has a
 standing approval for that target, the step reads the target again after it reads the saved review, before it reports the
@@ -808,8 +816,8 @@ keeps the strict rule: the owner or CodeRabbit, with no other approver.
 The judge also reads the PR's state at the final read: a PR that is closed or a draft by then is not approved, whatever its
 SHAs say (`release_approval.rb still` exits 4 and the approve step skips it). A draft is never judged, so on an open draft
 that read first runs the clean dismissal, whatever moved: an approval for an older head or an older base goes, and one that
-matches the live target stays. The listing includes open drafts for the same reason: a release, hotfix, back-merge or forward
-head that is a draft gets that clean dismissal and nothing else (no ownership read, judgement or approval), so a run for its
+matches the live target stays. The listing includes open drafts for the same reason: a release, hotfix, back-merge, forward or
+sync head that is a draft gets that clean dismissal and nothing else (no ownership read, judgement or approval), so a run for its
 head (a push, or a rerun of its checks) withdraws an approval it no longer stands behind (#1636). A closed PR is left alone.
 The judged branch name is passed to the dismissal, so a refusal for one branch never dismisses an approval that stands for
 another branch at the same commit.
@@ -829,8 +837,8 @@ is written once, in `fastlane/release_approval.rb` ("The read order"), and a tab
 The refusal cleanup leaves a PR that is closed on its live read alone, and keeps, on a PR that is a draft on that read, the
 approval its live target stands behind, as the clean dismissal does.
 
-A draft is a state of the PR, not a verdict on it (review on #1558, round 32). A back-merge or forward that the judge reads
-as a draft, with nothing else on the PR object refusing it, exits 7: nothing is judged, approved or refused, the workflow
+A draft is a state of the PR, not a verdict on it (review on #1558, round 32). A back-merge, forward or sync PR that the judge
+reads as a draft, with nothing else on the PR object refusing it, exits 7: nothing is judged, approved or refused, the workflow
 dismisses clean (an approval the live target stands behind is kept, so a PR made a draft during the judgement and ready
 again before the cleanup keeps it; one for another head or base goes), and the job summary says to rerun its checks, or
 push to it, once it is ready. A draft that the PR object also refuses (a confirmed conflict, a wrong target) exits 1 for
