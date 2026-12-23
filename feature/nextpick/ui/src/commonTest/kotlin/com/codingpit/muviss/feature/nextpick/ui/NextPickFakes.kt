@@ -41,6 +41,11 @@ internal class RecordingNextPickActions : NextPickActions {
     var hold: CompletableDeferred<Unit>? = null
     var fail = false
 
+    /** What Triage reports as ruled on; a test sets it to play a decision made in the Deck. */
+    val decided = MutableStateFlow<Set<MediaId>>(emptySet())
+
+    override fun observeDecided(): Flow<Set<MediaId>> = decided
+
     override suspend fun add(summary: MediaSummary) = write { added += summary.id }
 
     override suspend fun notForMe(summary: MediaSummary) = write { refused += summary.id }
