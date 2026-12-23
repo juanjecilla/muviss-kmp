@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.EmptyState
 import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
@@ -117,7 +119,7 @@ private fun ShortlistRow(item: ShortlistItem, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.l),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PosterImage(url = item.posterUrl, title = item.title, size = PosterSize.Thumbnail)
+        PosterImage(url = item.posterUrl, title = item.title, modifier = Modifier.size(width = 72.dp, height = 108.dp), size = PosterSize.Thumbnail)
         Column(Modifier.fillMaxWidth()) {
             Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(

@@ -6,12 +6,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.feature.cowatch.api.Shortlist
 import com.codingpit.muviss.feature.cowatch.api.ShortlistReason
@@ -24,6 +26,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * Drives the real [ShortlistScreen] over a fake [com.codingpit.muviss.feature.cowatch.api.CoWatchApi]:
@@ -163,5 +166,20 @@ class ShortlistScreenTest {
         waitForIdle()
 
         assertEquals(1, api.refreshPublishedPoolCalls)
+    }
+
+    /** #1889: an unsized poster filled the row and left the text a column one letter wide. */
+    @Test
+    fun a_row_with_a_poster_leaves_room_for_its_text() = runComposeUiTest {
+        val item = shortlistItem("1").copy(posterUrl = "https://image.tmdb.org/t/p/w500/poster.jpg")
+        val api = FakeCoWatchApi().apply {
+            shortlists.value = mapOf("pal" to Shortlist(items = listOf(item), companionPoolPublishedAtEpochMs = 1_000L))
+        }
+        setContent { MuvissTheme(darkTheme = false) { ShortlistScreen("pal", ShortlistViewModel(api), onBack = {}, onOpenDetail = {}) } }
+        mainClock.autoAdvance = false
+
+        val title = onNodeWithText(item.title).getUnclippedBoundsInRoot()
+        assertTrue(title.right - title.left > 40.dp, "title is ${title.right - title.left} wide")
+        assertTrue(title.left < 200.dp, "title starts at ${title.left}")
     }
 }
