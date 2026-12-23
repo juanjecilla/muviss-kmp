@@ -430,6 +430,11 @@ class ReleasePromotion
 
     tags.each do |tag|
       code = @git.version_code(tag)
+      # With no key there is nothing to ask and nothing here could have uploaded, so the operator's word is all there is.
+      if ios_never_built && !@ios.configured?
+        @out.puts "TestFlight not checked for #{tag}: the App Store Connect key is not set, and ios_never_built was given"
+        next
+      end
       if @ios.build_listed?(version, code)
         raise "#{version}'s build #{code} (#{tag}) is on TestFlight but the iOS track has no record of it: nothing was " \
               "retired (record it, then the track is in flight)"
@@ -1152,8 +1157,16 @@ module ReleasePromotionAdapters
 
     # Whether TestFlight lists a build of this version and code, in any processing state. The lookups are strict: a
     # failed answer (a 404 included) raises, and only a successful empty list is "no build".
+    def configured?
+      missing_keys.empty?
+    end
+
+    def missing_keys
+      KEYS.values.select { |name| @env[name].to_s.empty? }
+    end
+
     def build_listed?(version, code)
-      missing = KEYS.values.select { |name| @env[name].to_s.empty? }
+      missing = missing_keys
       raise "the App Store Connect key is not set (#{missing.join(', ')}): TestFlight cannot be checked" unless missing.empty?
 
       client = AppStoreConnect::Client.new(**connection)
