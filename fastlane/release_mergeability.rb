@@ -156,12 +156,25 @@ module ReleaseMergeability
         raise_blocker(result)
         result
       when :clean, :allowed
+        failed = close_stale_sync(result)
+        return failed if failed
+
         clear_blocker(result.version)
         result
       when :sync then publish_sync(result, dependent: dependent)
       # Unknown is reported and the run fails, but it clears nothing and raises no blocker: the check could not judge it.
       when :unknown then result
       end
+    end
+
+    # A sync PR left from an earlier conflict is stale once the release merges into main again. It would hold promotion as
+    # a fix in flight, so it is closed first. If it cannot be closed the blocker stays (review on #1577).
+    def close_stale_sync(result)
+      pr = @issues.sync_pr(result.version)
+      @issues.close_sync_pr(result.version, pr.fetch("number")) if pr
+      nil
+    rescue StandardError
+      held(result, "could not close its stale sync PR; held until the next run closes it")
     end
 
     # Any failure to publish a sync holds its release: the conflict with main is still there, so the release keeps its
@@ -184,6 +197,13 @@ module ReleaseMergeability
     def apply_sync(result, dependent: false)
       branch = "sync/main-into-release-#{result.version}"
       release_branch = "release/#{result.version}"
+      # A dependent sync is held before anything is pushed or opened: the predecessor's sync is not on main, so this
+      # one waits for it. The verdict stays :sync so the chain still carries (review on #1577).
+      if dependent
+        reason = "depends on a sync not yet on main; held until that sync lands"
+        raise_blocker(Result.new(result.version, :blocked, result.paths, reason))
+        return result.dup.tap { |r| r.reason = reason; r.held = true }
+      end
       # The merge's first parent is the release head the check read. A head that moved since is not published on it:
       # held, and the next run judges the new head (review on #1577).
       unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first
@@ -218,13 +238,6 @@ module ReleaseMergeability
       tip = @git.fetched_branch_sha(branch)
       unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first && tip && same_merge?(tip, result.commit)
         return held(result, "#{release_branch} or #{branch} moved after the sync was published; held until the next run judges it")
-      end
-      # A dependent sync was built on a chain with an unlanded sync, so it records its own hold and clears nothing. The
-      # verdict stays :sync, so the chain still carries (review on #1577).
-      if dependent
-        reason = "depends on a sync not yet on main; held until that sync lands"
-        raise_blocker(Result.new(result.version, :blocked, result.paths, reason))
-        return result.dup.tap { |r| r.reason = reason; r.held = true }
       end
       clear_blocker(result.version)
       result
@@ -383,6 +396,11 @@ module ReleaseMergeability
       # gh prints a bot author as app/<slug> (as back-merge.sh and dependabot-approve.yml read it), not <slug>[bot].
       login = ENV["RELEASE_APP_SLUG"].to_s.empty? ? nil : "app/#{ENV['RELEASE_APP_SLUG']}"
       found.find { |pr| login && !pr["isCrossRepository"] && pr.dig("author", "login") == login }
+    end
+
+    def close_sync_pr(version, number)
+      gh("pr", "close", number.to_s, "--repo", @repo,
+         "--comment", "Closed by the nightly check: release/#{version} merges into main again, so this sync is stale (#713).")
     end
 
     def open_sync_pr(version, branch, body)

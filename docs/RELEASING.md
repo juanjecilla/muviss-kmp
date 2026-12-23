@@ -342,7 +342,7 @@ the schedule, the gates and where a fix goes.
 | `back-merge-auto.yml` | CI or PR guards finished green on a `back-merge/v*` PR | approve the untouched back-merge PR as the approver App, merge it into `develop` with a merge commit as the App (#890) |
 | `release-forward.yml` | a PR merged into `release/*`, `hotfix/*` or `main` | open the fix again into every newer `release/*` and `develop`; a PR into `main` is always a release or hotfix branch (`main-source-guard`), so it is skipped, its own merge having forwarded it, unless it comes from a fork |
 | `forward-auto.yml` | CI or PR guards finished green on a `forward/*` PR | approve the forward PR as the approver App and merge it with a merge commit as the release App, only when it is the fix already merged (#573) |
-| `release-train.yml` mergeability (nightly, #c) | nightly, for each live release branch | when a release branch's conflict with main is only in `docs/adr/*.md`, release notes, `docs/changelog/` or `CHANGELOG.md`, push the nightly's merge of main to `sync/main-into-release-X` and open the PR into `release/X`; any other conflict stays a `release-blocker` for a person |
+| `release-train.yml` mergeability (nightly, #c) | nightly, for each live release branch | when a release branch's conflict with main is only in `docs/adr/*.md`, release notes, `docs/changelog/` or `CHANGELOG.md`, push the nightly's merge of main to `sync/main-into-release-X` and open the PR into `release/X`; any other conflict stays a `release-blocker` for a person; a sync that depends on an earlier version's unlanded sync is held and not pushed; a release that merges into main again closes its stale sync PR |
 | `release-milestone.yml` | a PR opened into `release/*` or `hotfix/*` | milestone `X.Y.Z` on it |
 | `play-rollout-ramp.yml` | daily 08:00 UTC; dispatch | raise the production fraction along the ramp; close the release issue at 100% |
 | `play-promote.yml` | dispatch | `rollout`, `halt`, `resume` (and `promote`, by hand); `upload` puts a candidate on a track (`tag`, optional `run_id`, `track`, `fraction`, `branch`), a no-op when the track already holds it (#1520) |
@@ -477,11 +477,16 @@ an approval and a snapshot from different attempts ever reach it.
   A dry run says `would self-resolve`; the union is verified (#854) when it is built.
 - **The nightly check finds a conflict before the Sunday.** The `mergeability` job
   of `release-train.yml` merges every live release branch onto main, in version
-  order, each one on top of the merges before it. It does this in memory and
-  pushes nothing. A branch that conflicts on anything except `CHANGELOG.md`
-  raises a `release-blocker` issue in its milestone, which holds the Sunday step,
-  and one comment on its "Release X.Y.Z" issue naming the paths. The run fails
-  visibly while any version is blocked. A fix clears the blocker and closes it,
+  order, each one on top of the merges before it, in memory. A conflict only in
+  `docs/adr/*.md`, release notes, `docs/changelog/` or `CHANGELOG.md` is pushed
+  as the nightly's merge of main to `sync/main-into-release-X`, with its PR into
+  `release/X`. Any other conflict raises a `release-blocker` issue in its
+  milestone, which holds the Sunday step, and one comment on its "Release X.Y.Z"
+  issue naming the paths. A sync that depends on an earlier version's sync that
+  is not on main yet is not pushed; it raises the blocker "depends on a sync not
+  yet on main" and waits. A release that merges into main again closes its stale
+  sync PR before the blocker clears. The run fails visibly while any version is
+  blocked, a held dependent sync included. A fix clears the blocker and closes it,
   and a rerun adds nothing (`fastlane/release_mergeability.rb`, #713). The
   blocker clears on the next night, so a fix that lands in the meantime holds the
   version until then; to clear it sooner, close the "Release X.Y.Z does not merge

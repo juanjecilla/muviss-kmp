@@ -32,6 +32,11 @@ class FakeIssues
     @sync_prs[version] = { "number" => 700 + @sync_prs.size, "headRefName" => branch }
   end
 
+  def close_sync_pr(version, number)
+    @calls << [:close_sync_pr, version, number]
+    @sync_prs.delete(version)
+  end
+
   def release_issues
     @release_issues.map(&:dup)
   end
@@ -250,7 +255,35 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert results.last.held, "the dependent sync is held in the result, not only on its issue"
     assert c.failed?(results), "a held dependent sync fails the run, as a blocked version does"
     assert_match(/depends on a sync not yet on main/, issues.open_blocker("1.4.0")["body"])
+    assert_nil issues.sync_pr("1.4.0"), "a dependent sync is held before its branch is pushed or its PR opened"
     assert_nil issues.open_blocker("1.3.0"), "the first sync is on main's chain, so it clears nothing and holds nothing"
+  end
+
+  # Round 10 of #1577: a release that merges into main again closes its stale sync PR before it clears the hold.
+  def test_a_clean_release_closes_its_stale_sync_pr_and_clears_the_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.3.0" => :sync }, verdicts(issues: issues))
+    refute_nil issues.sync_pr("1.3.0")
+    release("1.3.0", "recut.txt" => "x\n")
+    assert_equal({ "1.3.0" => :clean }, verdicts(issues: issues))
+    assert_nil issues.sync_pr("1.3.0")
+    assert_includes issues.calls, [:close_sync_pr, "1.3.0", 700]
+    assert_nil issues.open_blocker("1.3.0")
+  end
+
+  # Round 10 of #1577: when the stale sync PR cannot be closed, the release keeps its blocker.
+  def test_a_failed_close_of_the_stale_sync_pr_keeps_the_hold
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    verdicts(issues: issues)
+    release("1.3.0", "recut.txt" => "x\n")
+    issues.create_blocker("1.3.0", "an earlier hold")
+    issues.define_singleton_method(:close_sync_pr) { |*| raise "gh pr close exited 1" }
+    assert_equal({ "1.3.0" => :blocked }, verdicts(issues: issues))
+    assert_match(/could not close its stale sync PR/, issues.open_blocker("1.3.0")["body"])
   end
 
   # Round 9 of #1577: a writer pushes to the sync branch after the push and the PR. The blocker is not cleared.
