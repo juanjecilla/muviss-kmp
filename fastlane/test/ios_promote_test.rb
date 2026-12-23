@@ -198,6 +198,25 @@ class IosPromoteTest < Minitest::Test
     assert_empty lanes.calls
   end
 
+  # #1643: the marker filed under one version's title names another (a hand edit): the iOS run does not take it for that
+  # version's retirement, or for anything else. It stops, as the Play gates do, and touches nothing.
+  def test_a_marker_naming_another_version_stops_the_run_and_touches_nothing
+    state = internal_state.merge("stage" => "done", "retired_in" => "1.1.2")
+    issue = issue_for(state).merge("title" => ReleaseStages.title("1.2.0"))
+    promotion, gh, _asc, lanes, _sentry, _out = build(issues: [issue])
+    error = assert_raises(RuntimeError) { promotion.run }
+    assert_includes error.message, "names 1.1.0"
+    assert_empty lanes.calls
+    assert_empty gh.updates
+  end
+
+  def test_a_marker_with_an_unknown_stage_stops_the_run
+    state = internal_state.merge("stage" => "Done", "retired_in" => "1.1.2")
+    promotion, _gh, _asc, lanes, _sentry, _out = build(issues: [issue_for(state)])
+    assert_raises(RuntimeError) { promotion.run }
+    assert_empty lanes.calls
+  end
+
   def test_a_version_without_an_ios_track_is_left_alone
     state = internal_state
     state.delete("ios")

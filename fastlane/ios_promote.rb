@@ -190,11 +190,20 @@ class IosPromotion
   # retired version must not hold or post on its closed issue.
   def live_records
     @github.release_issues.map { |issue| [issue, state_of(issue)] }
-      .select { |_, state| state && !retired?(state) && (track = ReleaseStages.ios_of(state)) && %w[internal beta].include?(track["stage"]) }
+      .select { |issue, state| state && !retired?(issue, state) && (track = ReleaseStages.ios_of(state)) && %w[internal beta].include?(track["stage"]) }
   end
 
-  def retired?(state)
-    state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
+  # The same marker predicate the Play gates use (ReleasePromotion.marker_conflict, #1622): a marker filed under one
+  # version's title that names another, or one with a stage no stage list knows, is not that version's retirement, so it
+  # cannot pass as one. It fails closed, like an unreadable marker (#1643).
+  def retired?(issue, state)
+    version = issue["title"].to_s.delete_prefix(ReleaseStages::TITLE_PREFIX)
+    conflict = ReleasePromotion.marker_conflict(state, version)
+    if %i[another_version unknown_stage].include?(conflict)
+      raise "#{ReleasePromotion.conflict_reason(conflict, version, state)}; nothing was promoted or recorded"
+    end
+
+    ReleasePromotion.retired_marker?(state)
   end
 
   def production_records
