@@ -488,6 +488,10 @@ class ReleasePromotion
   end
 
   def retired_marker?(state)
+    self.class.retired_marker?(state)
+  end
+
+  def self.retired_marker?(state)
     state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
   end
 
@@ -502,6 +506,11 @@ class ReleasePromotion
   # stage, is not this version's retirement, so it must not release what a retirement releases.
   # A stage behind what a writer saw is not a conflict here: merge_marker keeps the further stage of two writes.
   def marker_conflict(state, version)
+    self.class.marker_conflict(state, version)
+  end
+
+  # Class-level so the iOS track (ios_promote.rb) asks the same predicate (#1643).
+  def self.marker_conflict(state, version)
     return :another_version if state["version"] != version
     return :unknown_stage unless ReleaseStages::STAGES.include?(state["stage"])
     return :retired if retired_marker?(state)
@@ -512,6 +521,10 @@ class ReleasePromotion
 
   # What a conflict says about the marker, without the boundary's effect (`REFUSAL_EFFECTS`).
   def conflict_reason(conflict, version, state)
+    self.class.conflict_reason(conflict, version, state)
+  end
+
+  def self.conflict_reason(conflict, version, state)
     case conflict
     when :retired then "#{version} was retired in #{state['retired_in']}"
     when :another_version then "the release marker of #{version} names #{state['version']}"
