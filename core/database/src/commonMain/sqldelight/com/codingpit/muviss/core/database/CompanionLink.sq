@@ -18,10 +18,9 @@
 -- different labels for the same link is acceptable, and arguably correct.
 --
 -- `nonce` is the random half of the invite code this side issued or answered.
--- An acceptance is only rendered when its nonce matches a code we actually
--- issued: the invite code carries the inviter's user id in the clear (ADR 0022
--- explains why RLS leaves no alternative), so the nonce is what stops an
--- unsolicited row addressed at a known id from presenting as an invitation.
+-- It is stored and synced but NOT checked against codes this account issued
+-- (#1887; ADR 0022's 2026-12 amendment): an unsolicited row addressed at a known
+-- id arrives as an invitation, and mutual confirmation is what bounds it.
 CREATE TABLE companionLink (
     companionUserId TEXT NOT NULL PRIMARY KEY,
     localName TEXT,

@@ -75,11 +75,10 @@ data class CompanionChangeSet(
  * other's row. "Linked" is therefore an agreement read off two independent
  * statements, which is how ADR 0022 keeps every row to exactly one writer.
  *
- * [nonce] is the random half of the invite code. An acceptance is only ever
- * surfaced when its nonce matches a code this account actually issued: the code
- * carries the inviter's user id in the clear (ADR 0022 explains why RLS leaves
- * no alternative), so the nonce is what stops an unsolicited row addressed at a
- * known id from presenting as an invitation.
+ * [nonce] is the random half of the invite code, carried on the row. It is **not
+ * checked** against codes this account issued (#1887; ADR 0022's 2026-12 amendment):
+ * an unsolicited row addressed at a known id arrives as an invitation, and it is
+ * mutual confirmation that stops it going further.
  *
  * `localName` is absent on purpose — what one person calls another never leaves
  * their device.

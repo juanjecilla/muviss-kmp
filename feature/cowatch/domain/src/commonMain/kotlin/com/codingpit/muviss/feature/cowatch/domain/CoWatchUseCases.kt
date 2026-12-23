@@ -111,11 +111,11 @@ class AcceptInviteUseCase(
 }
 
 /**
- * Mints an invite and remembers its nonce.
+ * Mints an invite: this account's user id and a fresh random nonce.
  *
- * The nonce is recorded before the code is handed out, because it is what makes
- * an unsolicited row harmless: an acceptance is only ever surfaced when it
- * answers a code this account actually issued (ADR 0022).
+ * The nonce is **not remembered** (#1887): nothing matches a later acceptance against
+ * the codes this account issued, so it is not a defence against an unsolicited row.
+ * What bounds one is mutual confirmation (ADR 0022, 2026-12 amendment).
  */
 class CreateInviteUseCase(
     private val repository: CoWatchRepository,
@@ -125,7 +125,6 @@ class CreateInviteUseCase(
         val me = repository.currentUserId()
             ?: return Result.failure(IllegalStateException("sign in before inviting someone"))
         val code = InviteCode(me, randomHex(InviteCode.NONCE_HEX_LENGTH))
-        repository.recordIssuedInvite(code)
         return Result.success(code.encode())
     }
 }

@@ -19,7 +19,7 @@ Two accounts may link, by mutual consent, and each may publish a **Watch Pool** 
 
 **Addressed rows, not shared rows.** A published pool names its recipient, so the policy is `using (auth.uid() = user_id or auth.uid() = recipient_id) with check (auth.uid() = user_id)`. Writes still check `user_id` alone, so no one can forge a row as someone else. The cost is duplication: N companions means N copies of a pool. Accepted, deliberately, over a link-table subquery whose correctness would depend on a second table's integrity — the failure mode there is a silent cross-user read, which `scripts/sync/verify-rls.sh` can only catch if someone runs it.
 
-**The invite code is self-describing** — the inviter's `user_id` plus a nonce. RLS cannot express "readable if you know the secret" without an RPC this project has never had, so the code carries what a lookup would have returned. Your `user_id` is therefore in any code you send, and someone holding it could address rows at you; that is bounded by mutual confirmation and by only rendering acceptances whose nonce matches a code you actually issued.
+**The invite code is self-describing** — the inviter's `user_id` plus a nonce. RLS cannot express "readable if you know the secret" without an RPC this project has never had, so the code carries what a lookup would have returned. Your `user_id` is therefore in any code you send, and someone holding it could address rows at you; that is bounded by mutual confirmation (see the 2026-12 amendment below: the nonce check this sentence once promised does not exist).
 
 **A separate seam, not a bigger change set.** `SyncChangeSet` means *the user's own change-log*, and `SyncChangeSetShapeTest` exists to keep it that way. Companion data is a different animal — addressed, and read-only on the way in — so it gets `CompanionBackend` beside `SyncBackend`, sharing the Postgrest client, token refresh and `server_seq` paging from ADR 0020.
 
@@ -44,3 +44,13 @@ Two accounts may link, by mutual consent, and each may publish a **Watch Pool** 
 **A co-owned shared list.** What "shared list" sounds like, and what a first pass at this design chose. Rejected on reflection: whole-row last-write-wins means one person's reorder silently discards the other's, and it would have been the only co-owned state in the product.
 
 **Cross-ticking "we watched this together".** Genuinely useful, and the obvious next request. Excluded by invariant 1 — RLS forbids writing another user's rows anyway, so it would have to be a signal their device applies, and the first version of this feature does not get to move the source of truth.
+
+## Amendment (2026-12-24, #1887): an incoming link is not matched against a code this account issued
+
+The invite-code paragraph above said the app renders only acceptances whose nonce matches a code you actually issued. It never did: `recordIssuedInvite` stored nothing, and `CompanionSyncer.applyLink` creates a link from any row addressed to the account. The function and the claims are gone; the nonce is still random and still travels on the row, but nothing checks it.
+
+**What actually bounds an unsolicited row** (pinned by `CompanionSyncerGateTest`): it lands as `INVITED` on this side, with this side's own statement un-accepted; `publishPool` writes only to links where both statements read accepted, so nothing is published to its author; nothing is pushed back at them. The person sees an invitation from an account they never invited and does nothing, or unlinks. The cost is a possible nuisance row, not a disclosure.
+
+**Why the check was not built.** A correct one has to survive the cases this design already has: the code is issued on one device and the acceptance can arrive on another, and the accepting account's own second device sees the inviter's row with a nonce it never issued. So issued nonces need a store both an account's devices read, which means a synced local table (a migration) or a server-side issued-invite table that a policy can consult (this ADR's invariant 4 rules out a subquery or RPC in a policy). A store on the issuing device alone would reject legitimate acceptances on the others. Tracked as a follow-up; until then this paragraph is the record.
+
+The comment on `cowatch_link.nonce` in the applied Supabase migration still describes the check. Applied migrations are not edited; this amendment supersedes it.
