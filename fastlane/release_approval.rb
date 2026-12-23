@@ -179,8 +179,8 @@ module ReleaseApproval
     return listing if listing
     # A bot notes commit qualifies on its own files, so it is accepted before the App's forward exception is read: that read
     # (the forward's original, compare and diff) cannot turn a commit the notes rule accepts into a failed judgement (review
-    # on #1558, round 11). The commit's associated PRs and their reviews are still read when its facts are gathered
-    # (Cli#commit_judgement), so a failed read there fails the judgement closed (round 12). A bot commit that changes anything else
+    # on #1558, round 11). Cli#commit_judgement applies the same rule before it reads the commit's associated PRs and their
+    # reviews, so a failed read there cannot fail such a commit either (#1623). A bot commit that changes anything else
     # still needs an approved PR below, and a failed read for it still fails closed.
     return nil if notes_commit?(commit, branch, release_app_slug)
 
@@ -1274,6 +1274,9 @@ module ReleaseApproval
       commit.complete = entries.size < COMMIT_FILES_CAP
       listing = ReleaseApproval.listing_refusal(commit)
       return [sha, listing] if listing
+      # A bot commit that changes only the release notes qualifies on its files alone, so its associated PRs and their reviews
+      # are never read: a failed read there cannot fail a judgement the notes rule already settles (#1623).
+      return [sha, nil] if ReleaseApproval.notes_commit?(commit, branch, slug)
 
       pulls = api("repos/#{@repo}/commits/#{sha}/pulls", list: true)
       commit.prs = pulls.map { |p| pull_request_shell(p) }

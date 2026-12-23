@@ -687,11 +687,10 @@ one of two things:
 - a **bot notes commit**: authored by `github-actions[bot]` or the release App,
   touching only `fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`
   or `CHANGELOG.md` for that branch's own version, and nothing else. Such a commit
-  qualifies on its files alone: the forward comparison for a PR associated with it
-  (the App's forward exception) is not run. The associated PRs and their reviews
-  are still read when the commit's facts are gathered, before the files are
-  checked, so a failed read there still fails the judgement (closed, nothing
-  approved).
+  qualifies on its files alone: its associated PRs and their reviews are never
+  read, so a failed read there cannot fail the judgement. A bot commit that
+  changes anything else is judged through its PRs, and a failed read for it
+  still fails closed (nothing approved).
 
 Anything else is refused, and the job summary names the commit. Approval is for
 the head SHA only, so a new push is judged again; GitHub still requires the
