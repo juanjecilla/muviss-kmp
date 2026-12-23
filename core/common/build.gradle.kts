@@ -73,7 +73,7 @@ kotlin {
         // (see `muviss.kmp.library.gradle.kts`) does not register its source set
         // in time for `withAndroidTarget()` to attach it here, so `extend {}`
         // alone leaves `androidMain dependsOn [commonMain]` with no route to
-        // `sentryMain` — confirmed by printing `sourceSets.forEach { it.name to
+        // `sentryJvmMain` — confirmed by printing `sourceSets.forEach { it.name to
         // it.dependsOn }`. Unlike the manual-`dependsOn`-only approach this
         // module tried first, adding *this one* edge on top of an already
         // -`applyHierarchyTemplate`-templated tree does not trigger the
@@ -90,8 +90,11 @@ kotlin {
             KotlinHierarchyTemplate.Templates.default.extend {
                 common {
                     group("sentry") {
-                        withAndroidTarget()
-                        withJvm()
+                        // Both run the Java SDK, so they share its option mapping.
+                        group("sentryJvm") {
+                            withAndroidTarget()
+                            withJvm()
+                        }
                         withIos()
                     }
                 }
@@ -100,7 +103,16 @@ kotlin {
         sourceSets.getByName("sentryMain") {
             dependencies { implementation(libs.sentry.kotlinMultiplatform) }
         }
-        androidMain.get().dependsOn(sourceSets.getByName("sentryMain"))
+        androidMain.get().dependsOn(sourceSets.getByName("sentryJvmMain"))
+
+        // The iOS start code imports the Cocoa SDK's cinterop, which only the
+        // per-target compilations can resolve (`allMetadataJar` compiles shared
+        // source sets without it). So each iOS target compiles the directory
+        // itself, and it is not a source set of its own.
+        listOf("iosArm64", "iosSimulatorArm64").forEach { target ->
+            getByName("${target}Main").kotlin.srcDir("src/sentryIosMain/kotlin")
+            getByName("${target}Test").kotlin.srcDir("src/sentryIosTest/kotlin")
+        }
 
         // SystemLocale's web actual (`navigator.language`) lives in `webMain`,
         // the shared js+wasmJs source set the default hierarchy template

@@ -61,12 +61,32 @@ copy is yours, not Muviss's.
 
    When it is on, a crash or an unexpected error sends a report to Sentry
    containing: a stack trace, the app version and build, the environment
-   (`production` or `development`), and basic device info (OS version, device
-   model). It does **not** include your collection, watch progress, or any TMDB
-   query content, and no user identifier or cookies are attached. It does
-   include the screen you had open just before the failure, as a breadcrumb
-   named by the screen's type only (for example `SearchRoute`): never a title,
-   an id, a list name or any other detail the screen was showing.
+   (`production` or `development`), and device information. Which device
+   information depends on the platform:
+
+   - **Android:** the device model, manufacturer and brand; the Android version
+     and build; the kernel version and chipset; the CPU architecture, processor
+     count and frequency; the memory and storage sizes and how much is free; the
+     screen size, density and DPI; the timezone and language; the battery level,
+     temperature and charging state; the network connection type; whether the
+     device is online, rooted or an emulator; and its orientation and device
+     I/O flags.
+   - **Desktop:** the Java runtime's version. No other device field is added.
+   - **Web:** the browser's locale, timezone and calendar setting. The browser
+     and operating-system names are not checked yet.
+   - **iOS:** Sentry's Apple SDK adds its own device fields, of the same general
+     kind as Android's. The exact list has not been checked against a report.
+     Muviss removes the device ID, device name and boot time from every iOS
+     report in its own code, whatever the SDK adds, so the removal does not
+     depend on the SDK's settings.
+
+   It does **not** include your collection, watch progress, or any TMDB query
+   content, and no user identifier or cookies are attached. It does include the
+   screen you had open just before the failure, as a breadcrumb named by the
+   screen's type only (for example `SearchRoute`): never a title, an id, a list
+   name or any other detail the screen was showing. On Android, desktop and iOS,
+   the device ID, device name and boot time are removed before a report leaves
+   the device.
    Before a report leaves the device, anything that looks like a credential
    (`api_key=…`, `token=…`, `Authorization: Bearer …`) is removed from its
    messages, tags and context, not just its text. Muviss also does not send
