@@ -94,6 +94,12 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
           RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          # The sync recomputation (verify_sync) builds a merge with commit-tree, which needs an identity this checkout
+          # does not set. The merge is never pushed and only its parents and tree are compared (#1577 review).
+          GIT_AUTHOR_NAME: release-approver-judge
+          GIT_AUTHOR_EMAIL: release-approver-judge@invalid
+          GIT_COMMITTER_NAME: release-approver-judge
+          GIT_COMMITTER_EMAIL: release-approver-judge@invalid
         run: |
           set -euo pipefail
           # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head

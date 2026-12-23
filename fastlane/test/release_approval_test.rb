@@ -2832,6 +2832,25 @@ class BackMergeOwnershipTest < Minitest::Test
   end
 end
 
+# The judge step recomputes a sync merge with commit-tree, so it carries a step-scoped identity; a fresh checkout has none.
+# Read from the workflow's text, like the ownership order below (#1577 review).
+class ApproverJudgeIdentityTest < Minitest::Test
+  def judge_env
+    workflow = YAML.load_file(File.expand_path("../../.github/workflows/release-pr-approve.yml", __dir__))
+    steps = workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
+    step = steps.find { |s| s["run"].to_s.include?("release_approval.rb check") } or flunk "no judge step"
+    step.fetch("env", {})
+  end
+
+  def test_the_judge_step_names_its_own_author_and_committer
+    env = judge_env
+    %w[GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL].each do |key|
+      assert env[key].to_s.length.positive?, "the judge step must set #{key}"
+      refute_includes env[key].to_s, "${{", "#{key} is a literal, not a caller's expression"
+    end
+  end
+end
+
 # The approver job checks ownership before it judges, refuses or dismisses anything, and treats "not mine" (exit 3) as a
 # skip. Read from the workflow's own text: a reorder fails here, not in a rare race on a live PR.
 class ApproverOwnershipOrderTest < Minitest::Test

@@ -29,8 +29,10 @@ require_relative "release_stages"
 
 module ReleaseMergeability
   BLOCKER_LABEL = "release-blocker".freeze
-  # commit is set only for :sync, the nightly's merge of main into release/X, pushed to its sync branch.
-  Result = Struct.new(:version, :verdict, :paths, :reason, :commit)
+  # commit is set only for :sync, the nightly's merge of main into release/X, pushed to its sync branch. chain is the
+  # merge the next version is judged onto: the same sync carried over the chain base it was checked against (review on
+  # #1577). The published commit stays on its own release and main.
+  Result = Struct.new(:version, :verdict, :paths, :reason, :commit, :chain)
 
   def self.blocker_title(version)
     "Release #{version} does not merge into main"
@@ -69,8 +71,11 @@ module ReleaseMergeability
         head = @git.rev_parse("origin/release/#{version}")
         next unless head
 
-        judged, base = judge(version, base, head)
+        judged, next_base = judge(version, base, head)
         result = apply(judged)
+        # The chain moves only for a verdict that was acted on: a sync refused at publication leaves the base where it was
+        # (review on #1577).
+        base = next_base if %i[clean allowed sync].include?(result.verdict)
         @out.puts line(result)
         results << result
       end
@@ -89,8 +94,7 @@ module ReleaseMergeability
       merged = @git.merge_commit(base, head, message: "Merge release/#{version} into main (nightly check, not pushed)")
       if merged[:commit].nil?
         sync = sync_result(version, head, base)
-        # A sync is the merge the next version is judged onto, as the sync branch will hold it (review on #1577).
-        return [sync, sync.commit] if sync
+        return [sync, sync.chain] if sync
 
         [Result.new(version, :blocked, merged[:conflicts], "conflicts in #{merged[:conflicts].join(', ')}"), base]
       else
@@ -114,9 +118,10 @@ module ReleaseMergeability
     def sync_result(version, head, base)
       built = @git.sync_merge(head, @main, message: "Merge main into release/#{version} (sync, nightly)")
       return nil if built[:commit].nil? || built[:conflicts].empty?
-      return nil unless base == @main || @git.sync_merge(base, built[:commit], message: "sync onto the chain")[:commit]
+      chain = base == @main ? built[:commit] : @git.sync_merge(base, built[:commit], message: "sync onto the chain")[:commit]
+      return nil unless chain
 
-      Result.new(version, :sync, built[:conflicts], nil, built[:commit])
+      Result.new(version, :sync, built[:conflicts], nil, built[:commit], chain)
     end
 
     # The result that was acted on: a sync that cannot be pushed becomes a blocker, and is reported as one.
@@ -139,16 +144,29 @@ module ReleaseMergeability
     # pushed there is left alone and the blocker says so. The PR, once open, follows the branch.
     def apply_sync(result)
       branch = "sync/main-into-release-#{result.version}"
+      release_branch = "release/#{result.version}"
+      # The merge's first parent is the release head the check read. A head that moved since is not published on it:
+      # the next run judges it again. Nothing is pushed and no blocker is raised, so the run fails visibly (review on #1577).
+      if @git.fetched_branch_sha(release_branch) != @git.parents_of(result.commit).first
+        return Result.new(result.version, :unknown, result.paths, "#{release_branch} moved during the check; the next run judges it again")
+      end
+
       current = @git.fetched_branch_sha(branch)
       if current.nil? || !same_merge?(current, result.commit)
-        unless current.nil? || own_sync?(current, @git.rev_parse("origin/release/#{result.version}"))
+        unless current.nil? || own_sync?(current, @git.rev_parse("origin/#{release_branch}"))
           blocked = Result.new(result.version, :blocked, result.paths,
                                "#{branch} holds a commit that is not the nightly's own merge; a person judges it")
           raise_blocker(blocked)
           return blocked
         end
 
-        @git.push_sync(result.commit, branch, expected: current)
+        begin
+          @git.push_sync(result.commit, branch, expected: current)
+        rescue RuntimeError
+          # The lease refused: another writer moved the sync branch since it was read. Nothing was changed; the next run
+          # judges it again. The loop goes on with the later versions (review on #1577).
+          return Result.new(result.version, :unknown, result.paths, "#{branch} moved during the check; the next run judges it again")
+        end
       end
       @issues.open_sync_pr(result.version, branch, sync_body(result)) unless @issues.sync_pr(result.version)
       clear_blocker(result.version)

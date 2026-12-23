@@ -125,6 +125,8 @@ class ReleaseMergeabilityTest < Minitest::Test
     git("add", "-A")
     git("commit", "-q", "-m", "release #{version}")
     point("origin/release/#{version}", git("rev-parse", "HEAD"))
+    # The release branch lives on origin too, as on the runner: the nightly reads its head from there.
+    git("push", "-q", "--force", "origin", "#{git('rev-parse', 'HEAD')}:refs/heads/release/#{version}")
     git("switch", "-q", "develop")
   end
 
@@ -338,6 +340,84 @@ class ReleaseMergeabilityTest < Minitest::Test
     results = c.run
     assert_equal :blocked, results.find { |r| r.version == "1.3.0" }.verdict
     assert_match(/not the nightly's own merge/, issues.open_blocker("1.3.0")["body"])
+    assert_equal :clean, results.find { |r| r.version == "1.4.0" }.verdict
+  end
+
+  # Round 5 of #1577: the chain carries the combined merge, not the standalone sync. 1.4.0's sync is standalone-clean
+  # against 1.3.0's sync, but its ADR-only change sits on the chain that already holds 1.3.0's code, so 1.5.0's code
+  # collision with 1.3.0 is seen and blocked.
+  def test_the_chain_carries_the_combined_merge_so_an_older_code_collision_is_seen
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"], ["1.5.0", "internal"]])
+    release("1.3.0", "F.txt" => "x\nA\n", ADR => "# ADR\n\nThe decision.\n\nbranch one\n")
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch two\n")
+    release("1.5.0", "F.txt" => "x\nB\n", ADR => "# ADR\n\nThe decision.\n\nbranch three\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    result = verdicts(issues: issues)
+    assert_equal :sync, result["1.3.0"]
+    assert_equal :sync, result["1.4.0"]
+    assert_equal :blocked, result["1.5.0"]
+  end
+
+  # Round 5 of #1577: a sync refused at publication does not become the chain. 1.4.0 collides with 1.3.0's code, so
+  # judged on the refused repair it would be blocked; judged on main, as if 1.3.0 had not been proposed, it syncs.
+  def test_a_refused_sync_leaves_the_next_version_judged_on_main
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", "F.txt" => "x\nA\n", ADR => "# ADR\n\nThe decision.\n\nbranch one\n")
+    release("1.4.0", "F.txt" => "x\nB\n", ADR => "# ADR\n\nThe decision.\n\nbranch two\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    verdicts(issues: issues)
+    git("switch", "-q", "--detach", git_remote_sha("sync/main-into-release-1.3.0"))
+    write("hand.txt", "a person's edit\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "a person edits the sync branch")
+    git("push", "-q", "origin", "HEAD:refs/heads/sync/main-into-release-1.3.0")
+    git("switch", "-q", "develop")
+    main_moves("other.txt" => "later\n")
+    result = verdicts(issues: issues)
+    assert_equal :blocked, result["1.3.0"]
+    assert_equal :sync, result["1.4.0"], "judged on main, not on the refused repair"
+  end
+
+  # Round 5 of #1577: a release head that moves before the sync is published is not published on the old head. The
+  # result is unknown, nothing is pushed, and no blocker is raised.
+  def test_a_release_head_that_moves_during_the_check_publishes_nothing
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    repo = LocalRepo.new(dir: @dir)
+    dir = @dir
+    head = git("rev-parse", "origin/release/1.3.0")
+    original = repo.method(:sync_merge)
+    repo.define_singleton_method(:sync_merge) do |*args, **kw|
+      built = original.call(*args, **kw)
+      Open3.capture3("git", "switch", "-q", "--detach", head, chdir: dir)
+      File.write(File.join(dir, "moved.txt"), "moved\n")
+      Open3.capture3("git", "add", "-A", chdir: dir)
+      Open3.capture3("git", "commit", "-q", "-m", "release moves", chdir: dir)
+      moved = Open3.capture3("git", "rev-parse", "HEAD", chdir: dir).first.strip
+      Open3.capture3("git", "push", "-q", "--force", "origin", "#{moved}:refs/heads/release/1.3.0", chdir: dir)
+      built
+    end
+    c = ReleaseMergeability::Checker.new(git: repo, issues: issues, out: StringIO.new)
+    result = c.run.first
+    assert_equal :unknown, result.verdict
+    assert_match(/moved during the check/, result.reason)
+    assert_nil git_remote_sha("sync/main-into-release-1.3.0")
+    assert_empty issues.blockers
+    assert c.failed?([result])
+  end
+
+  # Round 5 of #1577: a rejected sync push (the lease refused) is contained: that release is unknown and the later
+  # versions are still judged.
+  def test_a_rejected_sync_push_does_not_stop_the_later_versions
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", "app.txt" => "later\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    repo = LocalRepo.new(dir: @dir)
+    repo.define_singleton_method(:push_sync) { |*_a, **_k| raise "git push exited 1" }
+    results = ReleaseMergeability::Checker.new(git: repo, issues: issues, out: StringIO.new).run
+    assert_equal :unknown, results.find { |r| r.version == "1.3.0" }.verdict
     assert_equal :clean, results.find { |r| r.version == "1.4.0" }.verdict
   end
 
