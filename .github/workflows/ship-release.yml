@@ -343,8 +343,11 @@ jobs:
           echo "::add-mask::$AUTH"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH"
+          # union reads the approval and any request for changes on this head again, just before the push, with
+          # this step's token (--pr, #1393). GitHub takes no precondition on a review, so that read cannot be made
+          # atomic with the git push; it narrows the window to the time between the two calls.
           RC=0
-          COMMIT="$(ruby "$RM" union "$BRANCH" "$HEAD" 2>"$RUNNER_TEMP/union.err")" || RC=$?
+          COMMIT="$(GH_TOKEN="$GH_TOKEN" GITHUB_REPOSITORY="$REPO" ruby "$RM" union "$BRANCH" "$HEAD" --pr "$N" 2>"$RUNNER_TEMP/union.err")" || RC=$?
           case "$RC" in
             0) echo "Pushed the verified union of $BRANCH to main ($COMMIT). #$N is merged by GitHub when its head is in main; release.yml then tags the merge commit. Check the tag names the union commit." >> "$GITHUB_STEP_SUMMARY" ;;
             2) MSG="#$N was not pushed: $(tr '\n' ' ' <"$RUNNER_TEMP/union.err")"; echo "::error::$MSG"; echo "$MSG" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
