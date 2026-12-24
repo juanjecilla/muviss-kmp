@@ -81,7 +81,7 @@ class StripGeneratedChecksumsTest(unittest.TestCase):
         self.assertNotIn('name="binaryen-130-arm64-macos.tar.gz"', text)
 
     def test_keeps_crlf_line_endings_and_declaration(self):
-        # The committed metadata is CRLF; a prune must not turn the whole file into an LF diff.
+        # A CRLF copy (the Windows leg) keeps CRLF; a prune must not turn the whole file into an LF diff.
         out = self.run_script(FIXTURE.replace("\n", "\r\n"))
         self.assertTrue(out.startswith('<?xml version="1.0" encoding="UTF-8"?>\r\n'), out[:80])
         self.assertEqual(out.count("\n"), out.count("\r\n"))

@@ -9,7 +9,9 @@ import app.cash.sqldelight.coroutines.mapToOne
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.localEpochDayOf
+import com.codingpit.muviss.core.common.widget.OpenTransaction
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.EpisodePlayQueries
 import com.codingpit.muviss.core.database.EpisodeProgressQueries
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
@@ -18,12 +20,9 @@ import com.codingpit.muviss.feature.progress.domain.ProgressRepository
 import com.codingpit.muviss.feature.progress.domain.snapshotCount
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
 
 /**
@@ -197,20 +196,11 @@ class SqlDelightProgressRepository(
      * than inside it, so a platform refresher is free to touch the main
      * thread — Glance's `updateAll` and `WidgetCenter` both do.
      */
-    private suspend fun <T> mutate(block: suspend () -> T): T {
-        val result = withContext(dispatchers.io) { block() }
-        // Inside [inTransaction] nothing has committed yet, and a platform refresher may switch threads.
-        if (currentCoroutineContext()[OuterTransaction] == null) widgetRefresher.refresh()
-        return result
-    }
+    private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
 
+    /** The write is one transaction; the refresh is made by [mutate] after it commits, not by the writes inside it (#1375). */
     override suspend fun <T> inTransaction(block: suspend () -> T): T = mutate {
-        queries.transactionWithResult { withContext(OuterTransaction()) { block() } }
-    }
-
-    /** Marks the coroutine as running inside [inTransaction]. */
-    private class OuterTransaction : AbstractCoroutineContextElement(Key) {
-        companion object Key : CoroutineContext.Key<OuterTransaction>
+        queries.transactionWithResult { withContext(OpenTransaction()) { block() } }
     }
 
     /**

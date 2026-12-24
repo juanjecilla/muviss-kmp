@@ -3,20 +3,27 @@ name: Forward a fix
 # A PR merged into release/X.Y.Z or hotfix/X.Y.Z is opened again, as the release
 # App, into every newer open release/* branch and into develop, each linking the
 # original (ADR 0030), so a fix made on an older line is not lost from the next
-# release. A forward PR whose cherry-pick conflicts is still opened, empty, and
-# stays open for a person (scripts/release/forward-fix.sh).
+# release. A line that already has the fix gets no PR and no RC. A forward PR
+# whose cherry-pick conflicts is still opened, empty, and stays open for a person
+# (scripts/release/forward-fix.sh). main accepts only release/* and hotfix/* heads
+# (pr-guards.yml's main-source-guard), so a PR merged into main is always one of
+# those; it is skipped, its own merge forwarded. The main entry below is therefore
+# only reached to skip it. A release or hotfix branch from a fork is forwarded like
+# any other fix, since it is not this repository's branch.
 #
 # The App, not GITHUB_TOKEN: it pushes the forward branches, and the PRs it opens
 # need CI runs and must start release-milestone.yml. A forward PR is not
 # forwarded again: its original already went to every line.
 #
 # pull_request_target, so a fix merged from a fork is forwarded too (a fork's
-# pull_request run gets no secrets, so no App token). It runs only on a merge,
-# and what it checks out is the merge commit: code already accepted into the
-# release branch, never an unmerged PR head.
+# pull_request run gets no secrets, so no App token). It runs only on a merge.
+# The forward script runs from the base branch's revision, as release-milestone.yml
+# does; the merged commit is data only, fetched and cherry-picked, never run. The
+# checkout keeps no credential, and the App's token reaches only the steps that
+# push, through git's environment-scoped config.
 on:
   pull_request_target:
-    branches: [ 'release/**', 'hotfix/**' ]
+    branches: [ 'release/**', 'hotfix/**', 'main' ]
     types: [ closed ]
 
 concurrency:
@@ -34,7 +41,7 @@ jobs:
     steps:
       - name: Mint a release App token
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -50,25 +57,77 @@ jobs:
           AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
         run: |
           if [[ "$HEAD_REF" == forward/* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "A forward PR from ${SLUG}[bot]; its original was already forwarded." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$HEAD_REF" == sync/main-into-release-* && "$HEAD_REPO" == "$REPO" && "$AUTHOR" == "${SLUG}[bot]" ]]; then
+            # A candidate only: whether it is the nightly's own merge is decided after the checkout, by the
+            # same Ruby judge the nightly uses (see the next steps). Until then it is not skipped.
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$BASE_REF" == main && "$HEAD_REPO" == "$REPO" && ( "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ) ]]; then
+            # A release or hotfix merged into main: its own merge already forwarded
+            # the fix, so a second forward would duplicate it.
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$HEAD_REF into main: its fix was forwarded from its own merge." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Keeps the App's credentials, which the forward branches are pushed with.
+      # The base branch's revision: the script that runs below comes from here,
+      # never from the merged change. No credential is persisted in the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
-          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
         if: steps.own.outputs.skip != 'true'
 
+      # The nightly's own sync merge (#1570, #1577) is skipped only when the same Ruby judge the nightly uses says so:
+      # two parents (the first an ancestor-or-equal of the PR base, the second of main) and a tree that is exactly the
+      # recomputed merge (ReleaseMerge#verify_sync). The judge is the base's own code, checked out above, never the
+      # merged change. Any failure, including a head this runner cannot read, answers no, and the commit is forwarded
+      # as a fix for a person to review: a forward is a visible PR, a skip silently drops a fix.
+      - name: Is the sync head the nightly's own merge
+        id: nightly
+        if: steps.own.outputs.sync == 'true' && steps.own.outputs.skip != 'true'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          # The judge recomputes a merge with commit-tree, which needs an identity this checkout does not have. The
+          # commit is never pushed and only its parents and tree are compared, so a fixed placeholder is enough
+          # (review on #1577).
+          GIT_AUTHOR_NAME: release-forward-judge
+          GIT_AUTHOR_EMAIL: release-forward-judge@invalid
+          GIT_COMMITTER_NAME: release-forward-judge
+          GIT_COMMITTER_EMAIL: release-forward-judge@invalid
+        run: |
+          nightly=no
+          if git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --quiet origin "$HEAD_SHA" 2>/dev/null; then
+            if ruby -e '
+              require "./fastlane/release_mergeability"
+              repo = ReleaseMerge::Repo.new(dir: Dir.pwd)
+              exit(ReleaseMergeability.own_sync?(repo, ENV.fetch("HEAD_SHA"), release_head: ENV.fetch("BASE_SHA"),
+                                                 main: repo.rev_parse("origin/main")) ? 0 : 1)
+            '; then
+              nightly=yes
+            fi
+          fi
+          if [[ "$nightly" == yes ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A sync of main into release from ${SLUG}[bot]; it is the nightly's own merge and is not forwarded." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "$HEAD_REF is not the nightly's own sync merge; it is forwarded as a fix, for a person to review." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Commit as the release App
-        if: steps.own.outputs.skip != 'true'
+        if: steps.own.outputs.skip != 'true' && steps.nightly.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SLUG: ${{ steps.app.outputs.app-slug }}
@@ -78,11 +137,28 @@ jobs:
           git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
 
       - name: Forward the fix to the newer lines and develop
-        if: steps.own.outputs.skip != 'true'
+        if: steps.own.outputs.skip != 'true' && steps.nightly.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SOURCE: ${{ github.event.pull_request.base.ref }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-        run: scripts/release/forward-fix.sh all "$PR" "$SOURCE" "$MERGE_SHA"
+        run: |
+          set -euo pipefail
+          # The merged commit is passed as data: it must be a full SHA, fetched
+          # from origin, before the script cherry-picks it.
+          if [[ ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::merge_commit_sha is not a full commit SHA" >&2
+            exit 1
+          fi
+          # Git authenticates to origin for this step only, from the App token in
+          # env; nothing is written to .git/config or to the job's environment file.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git fetch --quiet --no-tags origin "$MERGE_SHA"
+          git cat-file -e "$MERGE_SHA^{commit}"
+          scripts/release/forward-fix.sh all "$PR" "$SOURCE" "$MERGE_SHA"
