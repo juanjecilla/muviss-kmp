@@ -1,6 +1,8 @@
 package com.codingpit.muviss.ios
 
 import com.codingpit.muviss.MuvissCrashReporting
+import com.codingpit.muviss.core.common.erase.ExportedFiles
+import com.codingpit.muviss.core.common.erase.IosExportedFiles
 import com.codingpit.muviss.core.common.motion.SystemMotionPreference
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
@@ -55,6 +57,8 @@ object IosAppStartup {
                 modules(
                     appModules + module {
                         single { DatabaseDriverFactory() }
+                        // The share sheet's file, so Delete all data removes it (#1693).
+                        single<ExportedFiles> { IosExportedFiles() }
                         single<NotificationPermissionRequester> { IosNotificationPermissionRequester }
                         single<SystemNotificationSettings> { IosNotificationSettings }
                         single<SystemMotionPreference> { IosSystemMotionPreference }

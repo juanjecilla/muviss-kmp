@@ -87,4 +87,5 @@
     <string name="nothing_snoozed">Nothing snoozed</string>
     <string name="nothing_snoozed_body">Titles you postpone during triage wait here until the day they come back.</string>
     <string name="unsnooze">Unsnooze</string>
+    <string name="triage_more_actions">More options</string>
 </resources>

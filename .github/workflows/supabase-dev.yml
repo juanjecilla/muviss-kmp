@@ -62,7 +62,9 @@ jobs:
       - name: Edge Functions
         run: |
           if [ -d supabase/functions ] && ls supabase/functions/*/index.ts >/dev/null 2>&1; then
-            supabase functions deploy --project-ref "$PROJECT_REF"
+            # --yes: a CI step has no terminal, and the CLI now refuses to
+            # deploy without a confirmation ("Re-run with --yes to confirm").
+            supabase functions deploy --yes --project-ref "$PROJECT_REF"
           else
             echo "No Edge Functions on this branch."
           fi

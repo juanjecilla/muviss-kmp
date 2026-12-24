@@ -6,16 +6,25 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.feature.collection.data.SqlDelightCollectionRepository
+import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.feature.progress.data.SqlDelightProgressRepository
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
 import com.codingpit.muviss.feature.triage.domain.RecordDecisionUseCase
 import com.codingpit.muviss.feature.triage.domain.UndoDecisionUseCase
+import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.Executors
+import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -37,20 +46,33 @@ class RecordDecisionAtomicityTest {
     private lateinit var triageRepository: SqlDelightTriageDecisionRepository
     private lateinit var collectionApi: RealCollectionApi
     private lateinit var progressApi: RealProgressApi
+    private lateinit var clock: FakeClock
+    private lateinit var details: CountingDetailsSource
+    private lateinit var pinned: ExecutorCoroutineDispatcher
 
     private val ended = showDetails(id = "1396", airedCount = 3, productionStatus = com.codingpit.muviss.models.ProductionStatus.ENDED)
+
+    /** Closed after each test, so no thread outlives the database it served. */
+    @AfterTest
+    fun tearDown() {
+        pinned.close()
+    }
 
     @BeforeTest
     fun setUp() {
         driver = inMemoryDriver()
         database = MuvissDatabase(driver)
-        val dispatchers = ImmediateDispatchers(Dispatchers.IO)
-        val clock = FakeClock(NOW_EPOCH_MS)
+        // One thread for every database call and for the verdict's coroutine. SQLDelight keeps the open transaction per
+        // thread, so a cancellation that resumes on another thread can leave the transaction open (#1406). Pinning makes
+        // this test assert the rollback #1184 claims, not a thread migration it does not control.
+        pinned = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "triage-atomicity-db") }.asCoroutineDispatcher()
+        val dispatchers = ImmediateDispatchers(pinned)
+        clock = FakeClock(NOW_EPOCH_MS)
         val progressRepository = SqlDelightProgressRepository(database.episodeProgressQueries, database.episodePlayQueries, dispatchers, clock, NoOpWidgetRefresher)
         progressApi = RealProgressApi(progressRepository)
         collectionApi = RealCollectionApi(SqlDelightCollectionRepository(database.collectionEntryQueries, dispatchers, clock))
         triageRepository = SqlDelightTriageDecisionRepository(database.triageDecisionQueries, dispatchers, clock)
-        val details = CountingDetailsSource(mapOf(ended.id to ended))
+        details = CountingDetailsSource(mapOf(ended.id to ended))
         record = RecordDecisionUseCase(triageRepository, collectionApi, progressApi, details, clock)
         undo = UndoDecisionUseCase(triageRepository, collectionApi, progressApi)
     }
@@ -146,6 +168,37 @@ class RecordDecisionAtomicityTest {
 
         assertEquals(3, database.episodePlayQueries.selectAll().executeAsList().size)
         assertTrue(triageRepository.observeDecision(ended.id).first()!!.createdEntry)
+    }
+
+    /**
+     * #1184: a cancellation that lands inside the verdict's transaction, after the entry and the claim are written, rolls
+     * the whole verdict back. The suspension follows the viewing writes, the last thing before the transaction commits.
+     *
+     * Runs on the pinned thread (see [setUp]). The thread-migration residual, where a cancelled body resumes elsewhere and
+     * the rollback is lost, is not covered here: it is tracked in #1406.
+     */
+    @Test
+    fun a_cancellation_inside_the_transaction_rolls_back_the_entry_claim_and_viewings() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val gated = RecordDecisionUseCase(triageRepository, collectionApi, GatedProgressApi(progressApi, entered), details, clock)
+
+        val job = launch(pinned) { gated(ended.summary, TriageVerdict.CAUGHT_UP) }
+        withTimeout(TIMEOUT_MS) { entered.await() }
+        job.cancelAndJoin()
+
+        assertNothingWritten("a cancellation inside the transaction")
+    }
+
+    /**
+     * Writes the verdict's viewings through the real repository, then parks until the caller is cancelled, so the
+     * rollback has viewings and ticks to undo as well as the entry and claim.
+     */
+    private class GatedProgressApi(private val delegate: ProgressApi, private val entered: CompletableDeferred<Unit>) : ProgressApi by delegate {
+        override suspend fun recordFirstPlays(episodeIds: List<EpisodeId>, watchedAtEpochMs: Long) {
+            delegate.recordFirstPlays(episodeIds, watchedAtEpochMs)
+            entered.complete(Unit)
+            awaitCancellation()
+        }
     }
 
     private companion object {
