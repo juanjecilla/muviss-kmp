@@ -1085,6 +1085,11 @@ checks the beta track before it waits, so the missed promotion fails early.
   One from a fork is forwarded like any other fix, and its forwards are held for a
   person: `forward-approve.sh` approves only originals merged into a release or hotfix
   branch (#1559).
+- **A line cut during the forwards (#1560).** `forward-fix.sh all` lists the target
+  lines again after the forwards and forwards to any line that was not in the first
+  list, so a `release/*` branch cut from `develop` while the forwards ran does not
+  start without the fix. A line cut after that second listing, before the `develop`
+  forward merges, still needs its fix forwarded by hand.
 - **Present or not (the one rule).** `forward-fix.sh` decides per target, before
   it cherry-picks anything. A fix is **present** on a target when every path the
   fix changes, outside the release-only notes and the changelog, holds the same

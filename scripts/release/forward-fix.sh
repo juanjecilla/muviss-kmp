@@ -33,7 +33,7 @@
 #
 #   forward-fix.sh targets SOURCE_BRANCH                       newer open release/* branches, then develop
 #   forward-fix.sh forward PR SOURCE_BRANCH MERGE_SHA TARGET   open the forward PR into TARGET
-#   forward-fix.sh all PR SOURCE_BRANCH MERGE_SHA              every target, one PR each
+#   forward-fix.sh all PR SOURCE_BRANCH MERGE_SHA              every target, one PR each (targets listed again at the end, #1560)
 #
 # Needs GH_REPO and GH_TOKEN for gh. Git identity comes from the caller.
 set -euo pipefail
@@ -908,8 +908,20 @@ case "${1:-}" in
     pr="${2:?usage: $0 all PR SOURCE_BRANCH MERGE_SHA}"
     source="${3:?}"
     sha="${4:?}"
-    targets "$source" | while read -r target; do
-      forward "$pr" "$source" "$sha" "$target"
+    # The lines are listed again after the forwards (#1560): a release line cut from develop while they ran is not in the first
+    # list, and would start without the fix. A line already forwarded to is not forwarded again; one that has the fix (cut after
+    # a forward merged) is skipped by the presence check. A line cut after this second listing still needs its fix by hand.
+    # The listing is read into a variable first: the status of a process substitution is lost, so a listing that failed would
+    # read as no targets and the run would pass having forwarded nothing.
+    done_targets=" "
+    for _ in 1 2; do
+      listing="$(targets "$source")" || { echo "forward #$pr: the target lines could not be listed" >&2; exit 1; }
+      while read -r target; do
+        [ -n "$target" ] || continue
+        case "$done_targets" in *" $target "*) continue ;; esac
+        done_targets="$done_targets$target "
+        forward "$pr" "$source" "$sha" "$target"
+      done <<<"$listing"
     done
     ;;
   *)
