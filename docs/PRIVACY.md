@@ -147,7 +147,8 @@ copy is yours, not Muviss's.
 4. **GitHub (update notice, desktop only)** — optional, off by default. On the
    desktop app, **Settings → About → Check for updates** asks GitHub's Releases
    API for the latest stable release, at most once a day, and only while the
-   switch is on. When a newer version exists, Settings shows a notice that links
+   switch is on. The check runs when the Settings screen opens and when you turn
+   the switch on; it never runs in the background or at launch. When a newer version exists, Settings shows a notice that links
    to its download page; the app does not download or install anything. The
    request carries no identifier, no library and no settings: only a generic
    `Muviss` user agent, the same as any HTTP client. It does expose your **IP
@@ -177,7 +178,7 @@ of a feature request or bug report may be copied into the project's public
 issue tracker so it can be planned or triaged, **never with your email
 address**; leave anything private out of it.
 
-Apart from the optional calls listed above, Muviss makes no other network calls: no analytics, no advertising, no
+Apart from the calls listed above, Muviss makes no other network calls: no analytics, no advertising, no
 telemetry, no third-party trackers.
 
 ## Assistants on Android

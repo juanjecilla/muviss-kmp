@@ -50,12 +50,17 @@ the pain (a user who does not know a version exists) for the cost of one JSON re
 
 ## Consequences
 
-- The notice is the only desktop network call that is not triggered by a user action on a
-  feature. It is documented in `docs/PRIVACY.md` (item 4) and the privacy statement's "no
-  other network calls" line now reads "apart from the optional calls listed above".
+- Apart from remote config (`docs/PRIVACY.md`, item 3), which fetches on app start and on
+  return to the foreground in builds that have a key, the notice is the only desktop network
+  call not triggered by a person opening a feature. It is documented in `docs/PRIVACY.md`
+  (item 4), and the privacy statement's "no other network calls" line now reads "apart from
+  the calls listed above".
 - The notice lives in Settings > About. It is not a global banner: a banner needs its own
   dismissal and placement decisions, and that is left to a follow-up issue.
 - Pre-releases are never offered, so a release candidate is only reachable by downloading it
   from GitHub directly, as today.
 - `releases/latest` is unauthenticated and rate-limited per IP by GitHub (60 requests an hour).
-  At one request per install per day that limit is not a concern.
+  The app's own daily cap is per install, but installs behind one IP (a household, an office)
+  share GitHub's limit: 61 of them checking within the same hour would exceed it. Those checks
+  fail silently and the notice simply does not change, so this is accepted as a self-limiting
+  degradation, and it is the first thing to revisit if reports of a missing notice arrive.
