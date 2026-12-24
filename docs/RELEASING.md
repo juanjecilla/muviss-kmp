@@ -222,6 +222,18 @@ mapping on release builds when **all three** of `SENTRY_AUTH_TOKEN`,
 without them it does nothing, so a fresh clone still builds. Nothing here has
 been exercised against a real Sentry project yet — see "Sentry test crash" below.
 
+**Web source maps (#161).** A production web bundle is minified and emits
+`.js.map` files next to it (`app/webApp/build/dist/{js,wasmJs}/productionExecutable`).
+`:app:webApp:uploadWebSourceMaps` sends them with `sentry-cli` (on the `PATH`),
+stamped `com.codingpit.muviss@<versionName>+<versionCode>` / `--dist <versionCode>`,
+the strings the browser SDK reports (web's namespace is the application id). It
+needs the same three variables as above and does nothing without them. It is not in
+`assemble`/`check`: run it after the distribution,
+`./gradlew :app:webApp:jsBrowserDistribution :app:webApp:uploadWebSourceMaps`. The
+release/dist/argument logic is unit-tested (`WebSourceMapsTest`); the upload itself
+has not run against a real Sentry project. Serving the `.map` files publicly is a
+separate decision, not made here.
+
 **Scrubbing.** `CrashScrubber` removes `api_key=`, tokens and `Bearer …` from
 messages, exceptions and breadcrumbs in `beforeSend`/`beforeBreadcrumb`.
 
