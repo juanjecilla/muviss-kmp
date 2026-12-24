@@ -7,7 +7,7 @@ Vocabulary is `CONTEXT.md`'s (Completion, Pick Session, Next Pick, Taste Profile
 ## Verdict
 
 - **Do not learn weights.** An adjustment the person cannot see is the thing ADR 0023 warns about, and nothing in the repo can show or reset it today.
-- **Build the explicit version later, if at all:** Muviss *suggests* muting a genre the person keeps refusing, shows the evidence, and changes nothing until they tap. The mute is an existing Muted Genre decision, so it already has a screen, a reset, sync and an export.
+- **Build the explicit version later, if at all:** Muviss *suggests* muting a genre the person keeps refusing, shows the evidence, and changes nothing until they tap. The mute is an existing Muted Genre decision, so it already has a screen, a reset and an export. Its sync is planned (#644), not on develop yet.
 - **Prerequisite the ADR 0032 wording hides:** today nothing records *which* Next Pick a tap came from, or what genres a refused title had. A suggestion needs both, so the "no pick log" decision has to be reopened for the outcome side only.
 
 ## What exists today (verified against code)
@@ -39,7 +39,7 @@ Recommendation: only Add (+) and Not for me (−) carry a signal. The owner's li
 
 Two options exist. Both need a new row, because the current rows cannot answer "which genres did this pick have, and which pick was it".
 
-**Option A: a `pickOutcome` table (recommended if anything is built).** One row per Add or Not for me made from a Next Pick: `id` (derived, `mediaId@decidedAtEpochMs`, the same key style as `episodePlay`), `mediaId`, `mediaType`, `genres` (comma-joined, snapshotted at the time), `outcome` (`ADDED` | `REFUSED`), `sessionId` (a random per-session id, so one session's picks count once per session), `decidedAtEpochMs`, `updatedAtEpochMs`, `isDirty`, `deleted`. Written in the same transaction as the Add or Skip it describes. Soft-deleted only through a per-outcome "forget", so sync can carry the tombstone (the `episodePlay` and `triageSnooze` lesson). Pruned locally after the window below; the prune is a tombstone when synced.
+**Option A: a `pickOutcome` table (recommended if anything is built).** One row per Add or Not for me made from a Next Pick: `id` (derived, `mediaId@decidedAtEpochMs`, the same key style as `episodePlay`), `mediaId`, `mediaType`, `genres` (comma-joined, snapshotted at the time), `outcome` (`ADDED` | `REFUSED`), `sessionId` (a random per-session id, so one session's picks count once per session), `decidedAtEpochMs`, `updatedAtEpochMs`, `isDirty`, `deleted`. Written in the same transaction as the Add or Skip it describes. Soft-deleted only through a per-outcome "forget", so sync can carry the tombstone (the `episodePlay` and `triageSnooze` lesson). Retention pruning is separate from forget and is not decided (open question 4); if pruning happens, it is a tombstone when synced.
 
 **Option B: add `genres` and `origin` columns to `triageDecision` and `collectionEntry`.** No new table, but it changes two synced shapes that every Triage and Library user carries, and it cannot tell a Triage Skip from a Next Pick Skip without another column. Rejected for that reason, unless the owner wants Triage skips to count too (see open questions).
 
@@ -48,7 +48,7 @@ Two options exist. Both need a new row, because the current rows cannot answer "
 These are starting values, labelled as such, to be tuned on real use, like the ranker's constants.
 
 - A genre's **evidence** is the decayed sum of its outcomes: an Add counts +1, a Not for me −1, each multiplied by `0.5^(ageDays / 90)` (half-life 90 days).
-- A **suggestion** to mute a genre needs: at least **5** Not for me outcomes on that genre, from **at least 3 distinct sessions**, and a decayed net of at most **−2.0**. An Add of the same genre cancels it. Nothing is suggested from a single session, so one bad evening cannot mute a genre.
+- A **suggestion** to mute a genre needs: at least **5** Not for me outcomes on that genre, from **at least 3 distinct sessions**, and a decayed net of at most **−2.0**. An Add of the same genre counts +1 in the same decayed net, so it offsets a refusal; it does not veto the suggestion. Five recent refusals and one Add give a net of about −4, which still passes the gate. Nothing is suggested from a single session, so one bad evening cannot mute a genre.
 - The gate has **no fixed window**: the decay is the window. Five refusals from three sessions, all 100 days old, decay to a net of about −2.3 and pass the gate. How long rows are kept is open question 4.
 - A suggestion is **never a weight**. It is a row in the Muted Genres screen, offered once, with its evidence shown. The evidence line names the count and the date of the oldest counted outcome (for example "You passed on 5 horror picks, the oldest 100 days ago"). Dismissing it records that dismissal, so it does not return unless the evidence doubles. That holds on the device that holds the dismissal. If dismissals are stored per device, another device can show the suggestion again without doubled evidence; the guarantee holds across devices only if dismissals sync (open question 10).
 - Suggestions to **like** a genre are out of scope. Adding a like would be inference, which CONTEXT forbids for the Taste Profile.
@@ -69,7 +69,7 @@ These are starting values, labelled as such, to be tuned on real use, like the r
 
 ## Offline
 
-Everything is local: outcomes are written with the Add or Skip, suggestions are computed from local rows when the Muted Genres screen opens. No network. Genres come from the snapshot, not a catalogue lookup, so a refused title offline still counts. (A catalogue lookup at suggestion time would fail offline and is rejected for that reason.)
+Everything is local: outcomes are written with the Add or Skip, suggestions are computed from local rows when the Muted Genres screen opens. No network. Genres come from the snapshot, not a catalogue lookup, so a refused title offline still counts toward the genres it has. A refusal whose genre names map to no known genre is still written but adds no genre evidence, offline or online; whether to store the unmapped names instead is not decided. (A catalogue lookup at suggestion time would fail offline and is rejected for that reason.)
 
 ## Sync, export, erase
 
@@ -89,7 +89,7 @@ This needs the `docs/PRIVACY.md` sync paragraph to name the new table, and the l
 - Migration test: `N.sqm` produces the `N+1.db` fixture; `verifyMigrations` green.
 - Shape tests: `ExportShapeTest`, `SyncChangeSetShapeTest` updated deliberately; a backup written before the change still restores.
 - Erase test: Delete all data leaves zero `pickOutcome` rows and no suggestion.
-- Engine tests on `commonTest` with `underscore_case` names (CLAUDE.md, Kotlin/Native): decay half-life; the 5-outcome and 3-session gates; one session cannot suggest; an Add cancels a suggestion; Not now and question skip write nothing.
+- Engine tests on `commonTest` with `underscore_case` names (CLAUDE.md, Kotlin/Native): decay half-life; the 5-outcome and 3-session gates; one session cannot suggest; an Add offsets a refusal and does not veto (five refusals plus one Add: suggested at net −4); an unmapped refusal adds no genre evidence; Not now and question skip write nothing.
 - A soft-delete test: a "forget" tombstone is read as absent everywhere (`deleted = 0`).
 - Compose test for the suggestion row in `jvmTest`; a golden for it.
 - Six-target parity: the suggestion is shared code, but `AppGraphTest` must resolve the new binding in both orders.
