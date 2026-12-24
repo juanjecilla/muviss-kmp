@@ -69,6 +69,15 @@ class PrGuardsTest < Minitest::Test
     end
   end
 
+  # #1822: a test nothing runs guards nothing. The release tooling job names each of these Ruby suites.
+  UNRUN_BEFORE_1822 = %w[retire_release_workflow replaced_runs play_promote_notes forward_trigger production_guard].freeze
+
+  def test_the_release_tooling_job_runs_the_suites_that_nothing_ran
+    run = workflow.dig("jobs", "release-tooling", "steps").map { |step| step["run"].to_s }.join("\n")
+    missing = UNRUN_BEFORE_1822.reject { |name| run.match?(/\b#{name}\b/) && run.include?("_test.rb") }
+    assert_empty missing, "release-tooling does not run: #{missing.join(', ')}"
+  end
+
   def test_required_check_names_are_unchanged
     REQUIRED_NAMES.each do |job, name|
       assert_equal name, jobs.fetch(job).fetch("name"), "the #{job} check name is required by a ruleset"
