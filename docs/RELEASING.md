@@ -1090,6 +1090,14 @@ checks the beta track before it waits, so the missed promotion fails early.
   list, so a `release/*` branch cut from `develop` while the forwards ran does not
   start without the fix. A line cut after that second listing, before the `develop`
   forward merges, still needs its fix forwarded by hand.
+- **Two forwards of one fix (#1561).** Two jobs that check at the same moment can each
+  open a forward of one fix to the same line. After it opens its PR, `forward-fix.sh`
+  looks for an older open forward into that line that makes the same change (compared
+  by the changed lines on the fix's paths, as for a sibling PR) and closes its own newer
+  PR, naming the one that carries the fix. The lower PR number is always the one kept,
+  so two jobs that each see the other close exactly one. A concurrency group was not
+  used: GitHub keeps one pending run per group and drops the others, which would lose
+  a forward.
 - **Present or not (the one rule).** `forward-fix.sh` decides per target, before
   it cherry-picks anything. A fix is **present** on a target when every path the
   fix changes, outside the release-only notes and the changelog, holds the same
