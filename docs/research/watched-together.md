@@ -25,7 +25,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 **Recipient.** A pull stores the inbound row in a cache table, which has no dirty flag and is never pushed (the same shape as `companionPoolIn`). The inbound row becomes a **Joint Viewing Prompt** when all of these hold:
 
-1. The companion link is accepted on both sides, and it is the link keyed by the signal's `user_id` in this account's `companionLink` (the other party, in either role). The signal's `pairing_nonce` must equal the stored link's nonce, so a signal sent under an earlier pairing never prompts under a new one. The role decides what that nonce is matched against:
+1. The companion link is accepted on both sides, and it is the link keyed by the signal's `user_id` in the device's `companionLink` (the other party, in either role). That table is not scoped to an account today: an account switch leaves it and the companion caches in place. Isolation is a precondition (#1932). The signal's `pairing_nonce` must equal the stored link's nonce, so a signal sent under an earlier pairing never prompts under a new one. The role decides what that nonce is matched against:
    - **Inviter role** (this account issued the code): the stored link's nonce matches a code this account issued (ADR 0022).
    - **Invitee role** (this account accepted the sender's code): the stored link's nonce is the code this account accepted. It is not a code this account issued, so the inviter-side rule does not apply.
 
