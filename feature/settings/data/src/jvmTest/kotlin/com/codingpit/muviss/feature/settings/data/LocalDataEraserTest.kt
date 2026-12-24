@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
@@ -6,13 +8,16 @@ import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.erase.DataEraseFence
+import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
+import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
 import com.codingpit.muviss.core.network.tmdb.SaveOwnKeyResult
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.OAuthProvider
+import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
@@ -42,6 +47,7 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -260,11 +266,146 @@ class LocalDataEraserTest {
         assertNull(secrets.get(OwnTmdbKey.STORE_NAME), "nor stored after the erase wiped the store")
     }
 
+    @Test
+    fun `the last export goes with everything else, and one that cannot be deleted does not stop the erase`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        var cleared = 0
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                cleared++
+                error("the file is locked")
+            }
+        }
+
+        assertFailsWith<IllegalStateException> { eraser(database, NoOpSyncBackend(), exportedFiles = exports).deleteAllData() }
+
+        assertEquals(1, cleared)
+        assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull())
+    }
+
+    @Test
+    fun `the last export is removed before the library, so a death between the two strands no copy`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        var libraryStillThereWhenCleared = false
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                libraryStillThereWhenCleared = database.syncStateQueries.selectState().awaitAsOneOrNull() != null
+            }
+        }
+
+        eraser(database, NoOpSyncBackend(), exportedFiles = exports).deleteAllData()
+
+        assertTrue(libraryStillThereWhenCleared)
+    }
+
+    @Test
+    fun `the widgets are refreshed even when the last export cannot be cleared, and the failure is still thrown`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        var refreshed = 0
+        val exports = object : ExportedFiles {
+            override suspend fun clear() = error("the file is locked")
+        }
+        val eraser = SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            OwnTmdbKey(InMemorySecretStore(), HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
+            InMemorySecretStore(),
+            widgetRefresher = WidgetRefresher { refreshed++ },
+            syncBackend = NoOpSyncBackend(),
+            erasures = DataEraseFence(),
+            exportedFiles = exports,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> { eraser.deleteAllData() }
+
+        assertEquals("the file is locked", failure.message)
+        assertEquals(1, refreshed)
+        assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull(), "the rows went as well")
+    }
+
+    @Test
+    fun `a later failure is attached to the first, and every step still runs`() = runTest {
+        val database = inMemoryDatabase()
+        signedIn(database)
+        val locked = { name: String -> IllegalStateException("$name is locked") }
+        val failingStore = object : SecretStore by InMemorySecretStore() {
+            override suspend fun clear(name: String) = throw locked("own key store")
+            override suspend fun clearAll() = throw locked("keychain")
+        }
+        val eraser = SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            OwnTmdbKey(failingStore, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
+            failingStore,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = DataEraseFence(),
+            exportedFiles = ExportedFiles.None,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> { eraser.deleteAllData() }
+
+        assertEquals("own key store is locked", failure.message)
+        assertEquals(listOf("keychain is locked"), failure.suppressed.map { it.message })
+        assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull(), "the rows were erased before both failures")
+    }
+
+    @Test
+    fun `the last export is cleared inside the erase fence, so an export after it cannot lose its file`() = runTest {
+        val database = inMemoryDatabase()
+        val fence = DataEraseFence()
+        val countBeforeErase = fence.request()
+        var countSeenByClear = -1L
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                countSeenByClear = fence.request()
+            }
+        }
+
+        eraser(database, NoOpSyncBackend(), erasures = fence, exportedFiles = exports).deleteAllData()
+
+        // Inside the fence the count has not moved yet; after it, it would read countBeforeErase + 1.
+        assertEquals(countBeforeErase, countSeenByClear)
+    }
+
+    @Test
+    fun `the last export is cleared even when a step before it fails, and the original failure is kept`() = runTest {
+        val database = inMemoryDatabase()
+        var cleared = 0
+        val exports = object : ExportedFiles {
+            override suspend fun clear() {
+                cleared++
+            }
+        }
+        val failingSecrets = object : SecretStore by InMemorySecretStore() {
+            override suspend fun clearAll() = error("the keychain is locked")
+        }
+        val eraser = SqlDelightLocalDataEraser(
+            database,
+            dispatchers,
+            OwnTmdbKey(InMemorySecretStore(), HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
+            failingSecrets,
+            widgetRefresher = WidgetRefresher {},
+            syncBackend = NoOpSyncBackend(),
+            erasures = DataEraseFence(),
+            exportedFiles = exports,
+        )
+
+        val failure = assertFailsWith<IllegalStateException> { eraser.deleteAllData() }
+
+        assertEquals("the keychain is locked", failure.message)
+        assertEquals(1, cleared)
+    }
+
     private fun eraser(
         database: MuvissDatabase,
         backend: SyncBackend,
         idle: SyncIdleLock = SyncIdleLock.None,
         erasures: DataEraseFence = DataEraseFence(),
+        exportedFiles: ExportedFiles = ExportedFiles.None,
     ) = SqlDelightLocalDataEraser(
         database,
         dispatchers,
@@ -274,6 +415,7 @@ class LocalDataEraserTest {
         syncBackend = backend,
         syncIdle = idle,
         erasures = erasures,
+        exportedFiles = exportedFiles,
     )
 
     private suspend fun signedIn(database: MuvissDatabase) {
@@ -301,5 +443,9 @@ class LocalDataEraserTest {
         }
         override suspend fun push(changes: SyncChangeSet): Result<Unit> = Result.success(Unit)
         override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
+        override suspend fun syncGrantedUntil(): Long? = null
+        override suspend fun refreshSession(): Result<SyncSession> = Result.failure(UnsupportedOperationException())
+        override suspend fun fetchEntitlement(): Result<ServerEntitlement?> = Result.failure(UnsupportedOperationException())
+        override suspend fun deleteAccount(accountId: String): Result<Unit> = Result.failure(UnsupportedOperationException())
     }
 }

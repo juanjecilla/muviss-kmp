@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.triage.data.di
 
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.feature.triage.api.TriageApi
@@ -69,7 +70,7 @@ val triageDataModule: Module = module {
     single<TriageDetailsSource> { RegistryTriageDetailsSource(get(), get()) }
     single { DeckLoader(get()) }
 
-    factory { RecordDecisionUseCase(get(), get(), get(), get(), get()) }
+    factory { RecordDecisionUseCase(get(), get(), get(), get(), get(), get<FeatureFlags>().countSpecialsTowardProgress) }
     factory { RestoreDecisionUseCase(get()) }
     factory { ObserveDecidedIdsUseCase(get()) }
     factory { ObserveSkippedUseCase(get()) }
