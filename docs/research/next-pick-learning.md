@@ -69,7 +69,7 @@ These are starting values, labelled as such, to be tuned on real use, like the r
 
 ## Offline
 
-Everything is local: outcomes are written with the Add or Skip, suggestions are computed from local rows when the Muted Genres screen opens. No network. Genres come from the snapshot, not a catalogue lookup, so a refused title offline still counts toward the genres it has. A refusal whose genre names map to no known genre is still written but adds no genre evidence, offline or online; whether to store the unmapped names instead is not decided. (A catalogue lookup at suggestion time would fail offline and is rejected for that reason.)
+Recording an outcome and computing suggestions add no network dependency: an outcome is written in the same transaction as its Not for me, and suggestions are computed from local rows when the Muted Genres screen opens. Add keeps its existing dependency: `DefaultNextPickActions.add` fetches the title's details (`metadata.details`) before it adds the collection entry, so an offline Add fails before any outcome is written. Not for me works offline. Genres come from the snapshot, not a catalogue lookup, so a refused title offline still counts toward the genres it has. A refusal whose genre names map to no known genre is still written but adds no genre evidence, offline or online; whether to store the unmapped names instead is not decided. (A catalogue lookup at suggestion time would fail offline and is rejected for that reason.)
 
 ## Sync, export, erase
 
