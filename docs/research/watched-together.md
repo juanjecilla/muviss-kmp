@@ -29,7 +29,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
    - **Inviter role** (this account issued the code): the stored link's nonce matches a code this account issued (ADR 0022).
    - **Invitee role** (this account accepted the sender's code): the stored link's nonce is the code this account accepted. It is not a code this account issued, so the inviter-side rule does not apply.
 
-   The nonce match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard. The link itself needs no schema change, because `companionLink` is already keyed by the other party's `user_id`.
+   The nonce match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard. Nonces must also be fresh: re-pairing must not restore a prior nonce from a reused code, or an old signal with the same `pairing_nonce` would match the new link. The link itself needs no schema change, because `companionLink` is already keyed by the other party's `user_id`.
 2. The element is saved in the recipient's library (Question 4).
 3. The element has aired on the recipient's device, using the local catalog and `EpisodeOrdering.airedBy`.
 4. The recipient has not already seen the element. If they have, the prompt is hidden. A seen element that is watched again is Question 8.
@@ -83,7 +83,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 ## Duplicates
 
-- The signal id is random and generated once per announcement, so it reveals neither the element nor the time. A double tap is one row because the announce action writes one outbound row. The tombstone can keep the id without disclosing the viewing.
+- The signal id is random, so it reveals neither the element nor the time, and the tombstone can keep it. A random id per write does not dedupe a double tap. How a double tap is deduplicated is **not decided**. Candidates are a local unique key on (companion, element, viewing time) written with `INSERT OR IGNORE`, and a disabled button until the write lands.
 - The recipient shows one prompt per (sender, element, time). Two prompts for one element collapse once one is accepted, because the element is then seen.
 - Pairwise only. Groups of more than two are #120 and are not affected.
 
@@ -166,7 +166,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - **A progress write that takes an explicit element and an explicit Play time**, sharing ADR 0037's snackbar undo. Verify whether the existing tick API already takes a timestamp before assuming it does.
 - **Migrations.** A local `.sqm` for the cache and outbound tables. The highest `.sqm` on `develop` is 33; re-check the next free number when the branch opens. CLAUDE.md's "next free is 30.sqm" is stale (#1342). A Supabase migration after `20261126000200`.
 - **Privacy documents amended** in the same change.
-- **Tests.** The #123 "done" criterion: a dismissed prompt leaves the Play and streak counts unchanged. Add the `AtomicTickTest`-style rollback test for accept, and a `FakeSupabaseServer` case for the addressed rows. Add a case where a signal is pulled before its link is accepted and shows once the link is accepted.
+- **Tests.** The #123 "done" criterion: a dismissed prompt leaves the Play and streak counts unchanged. Add the `AtomicTickTest`-style rollback test for accept, and a `FakeSupabaseServer` case for the addressed rows. Add a case where a signal is pulled before its link is accepted and shows once the link is accepted. Add a re-pairing case where an old signal stays on the server and does not prompt under the new link.
 
 ## Done criteria, from #123
 
