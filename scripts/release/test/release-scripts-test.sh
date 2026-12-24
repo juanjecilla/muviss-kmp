@@ -632,6 +632,12 @@ expect_eq "a line cut during the forwards gets the fix too" "$(grep -c 'forward 
 expect_eq "and the lines it already forwarded to are not forwarded again" "$(grep -c 'forward #61 to release/5.1.0' <<<"$nl_out")" "1"
 expect_eq "three PRs in all: the old line, develop, the new line" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "3"
 
+# A listing that fails (the remote cannot be read) fails the run: no targets must not read as nothing to forward.
+nlb="$(mktemp -d)"; git clone -q "$nl" "$nlb/c" 2>/dev/null; mkdir -p "$nlb/c/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$nlb/c/scripts/release/"
+must git -C "$nlb/c" remote set-url origin "$nlb/does-not-exist"
+(cd "$nlb/c" && PATH="$ffbin:$PATH" "$nlb/c/scripts/release/forward-fix.sh" all 62 hotfix/5.0.1 "$NL_FIX" >/dev/null 2>&1); nl_rc=$?
+expect_eq "a target listing that fails fails the run" "$([ "$nl_rc" -ne 0 ] && echo failed || echo passed)" "failed"
+
 # Round 9 of #1575: git's binary boundary is the first 8000 bytes, the configured marker size is read, and an untracked file
 # at a path the pick names (the source of a rename the target made) is not staged.
 # (a) A NUL after the first 8000 bytes does not make a text conflict binary: git merges it as text, and it has markers.
