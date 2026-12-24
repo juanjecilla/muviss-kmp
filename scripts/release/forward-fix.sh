@@ -555,15 +555,20 @@ change_signature() { # A B PATH...
 # as the fix's own, if there is one. A hotfix whose fix a release branch already has in an open PR would otherwise forward
 # into that branch as a conflict and hold its promotion (#1491). Nothing is printed when no PR matches or a read fails:
 # the forward goes on as before.
-sibling_pr_with_fix() { # TARGET SHA
-  local target="$1" sha="$2" paths=() path fix_sig="" n="" ref="" base="" sig="" numbers=""
+sibling_pr_with_fix() { # TARGET SHA [OWN_NUMBER]
+  local target="$1" sha="$2" own="${3:-}" paths=() path fix_sig="" n="" ref="" base="" sig="" numbers="" filter=""
   while IFS= read -r -d '' path; do paths+=("$path"); done < <(git diff --name-only -z --no-renames "$sha^1" "$sha")
   [ "${#paths[@]}" -gt 0 ] || return 0
   fix_sig="$(change_signature "$sha^1" "$sha" "${paths[@]}")" || return 0
   [ "$fix_sig" != "$(printf '' | git hash-object --stdin)" ] || return 0
+  # With OWN_NUMBER (#1561) the candidates are the other forwards instead of the ordinary PRs, and only the older ones: of two
+  # forwards of one fix, the lower number is kept, so two jobs that each see the other close exactly one.
+  filter='.[] | select(.headRefName | startswith("forward/") | not) | .number'
+  [ -z "$own" ] || filter='.[] | select(.headRefName | startswith("forward/")) | .number'
   numbers="$(gh pr list --repo "$GH_REPO" --base "$target" --state open --limit 100 --json number,headRefName \
-    --jq '.[] | select(.headRefName | startswith("forward/") | not) | .number')" || return 0
+    --jq "$filter")" || return 0
   for n in $numbers; do
+    if [ -n "$own" ]; then [ "$n" -lt "$own" ] 2>/dev/null || continue; fi
     ref="refs/remotes/sibling/pr-$n"
     git fetch --quiet --no-tags origin "+refs/pull/$n/head:$ref" 2>/dev/null || continue
     base="$(git merge-base "origin/$target" "$ref" 2>/dev/null)" || continue
@@ -669,7 +674,7 @@ forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
   local existing body title status="clean" flags notes="" skipped_line="" docs_union="" text_paths="" binary_paths="" one_side_paths="" rec="" code="" p=""
-  local skip_rc=0 collision="" picked_clean="" labels sibling=""
+  local skip_rc=0 collision="" picked_clean="" labels sibling="" url="" mine="" older=""
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=()
 
@@ -893,8 +898,19 @@ forward() {
   labels=(--label no-landing)
   # A held ADR union waits for a person as a conflict does, so it takes the label too.
   if [ "$status" = conflict ] || [ -n "$docs_union" ]; then labels+=(--label needs-owner); fi
-  gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" "${labels[@]}" --body "$body" >/dev/null
+  url="$(gh pr create --repo "$GH_REPO" --base "$target" --head "$branch" --title "$title" "${labels[@]}" --body "$body")"
   echo "forward #$pr to $target: opened ($status)"
+  # Two jobs that checked at the same moment can each open a forward of one fix to this line (#1561). Now that this one exists,
+  # an older open forward into the line that makes the same change wins, and this newer PR is closed so it does not hold the
+  # line's promotion after the other merges. A failed read leaves the PR open, as before.
+  mine="${url##*/}"
+  if [[ "$mine" =~ ^[0-9]+$ ]]; then
+    older="$(sibling_pr_with_fix "$target" "$sha" "$mine")"
+    if [ -n "$older" ]; then
+      gh pr close --repo "$GH_REPO" "$mine" --delete-branch --comment "Closed: #$older already forwards the same change to \`$target\` (two forwards of one fix, #1561). It carries the fix; if it is closed unmerged, forward #$pr again." >/dev/null || true
+      echo "forward #$pr to $target: #$older already forwards the same change; closed #$mine"
+    fi
+  fi
 }
 
 case "${1:-}" in

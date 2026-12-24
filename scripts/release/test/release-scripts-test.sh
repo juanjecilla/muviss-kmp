@@ -356,7 +356,7 @@ case "$*" in
   "pr list"*--base*) printf '%s' "${FAKE_SIBLING_PRS:-}" ;;
   "pr list"*) printf '%s' "${FAKE_OPEN_PR:-}" ;;
   "pr view"*) printf '%s' "${FAKE_CROSS:-false}" ;;
-  "pr create"*) [ -z "${FAKE_CUT_ON_CREATE:-}" ] || { eval "$FAKE_CUT_ON_CREATE" >/dev/null 2>&1; FAKE_CUT_ON_CREATE=; } ;;
+  "pr create"*) [ -z "${FAKE_CREATE_URL:-}" ] || printf '%s\n' "$FAKE_CREATE_URL"; [ -z "${FAKE_CUT_ON_CREATE:-}" ] || { eval "$FAKE_CUT_ON_CREATE" >/dev/null 2>&1; FAKE_CUT_ON_CREATE=; } ;;
 esac
 exit 0
 FAKEGH
@@ -631,6 +631,29 @@ nl_out="$(nlf "git -C $nl push -q origin develop:refs/heads/release/5.2.0")"
 expect_eq "a line cut during the forwards gets the fix too" "$(grep -c 'forward #61 to release/5.2.0: opened' <<<"$nl_out")" "1"
 expect_eq "and the lines it already forwarded to are not forwarded again" "$(grep -c 'forward #61 to release/5.1.0' <<<"$nl_out")" "1"
 expect_eq "three PRs in all: the old line, develop, the new line" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "3"
+
+# (f) #1561: two jobs that checked at the same moment each open a forward of one fix to a line. After a job opens its PR it
+# looks for an older open forward into the line that makes the same change, and closes its own (newer) PR in favour of it. The
+# fake lists PR 9 as the other forward; its head is the same change, another change, or absent.
+dq="$(new_repo)"; mkdir -p "$dq/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$dq/scripts/release/"
+must eval 'printf "a\nb\nc\n" >"$dq/f.txt"'; must git -C "$dq" add -A; commit "$dq" "chore: init"
+dqo="$(mktemp -d)"; git -C "$dqo" init -q --bare -b develop; git -C "$dq" remote add origin "$dqo"; git -C "$dq" push -q origin develop
+must git -C "$dq" switch -q -c release/6.0.0 develop; must git -C "$dq" push -q origin release/6.0.0
+must git -C "$dq" switch -q -c dq-same release/6.0.0; must eval 'printf "a\nb\nC-fix\n" >"$dq/f.txt"'; must git -C "$dq" add -A; must git -C "$dq" commit -q -m "fix: C"; must git -C "$dq" push -q origin dq-same:refs/pull/9/head
+must git -C "$dq" switch -q -c dq-other release/6.0.0; must eval 'printf "a\nb\nC-different\n" >"$dq/f.txt"'; must git -C "$dq" add -A; must git -C "$dq" commit -q -m "fix: other"; must git -C "$dq" push -q origin dq-other:refs/pull/9/head -f
+must git -C "$dq" switch -q -c dq-fix develop; must eval 'printf "a\nb\nC-fix\n" >"$dq/f.txt"'; must git -C "$dq" add -A; must git -C "$dq" commit -q -m "fix: C"; DQ_FIX="$(git -C "$dq" rev-parse HEAD)"; must git -C "$dq" push -q origin dq-fix; must git -C "$dq" switch -q develop
+dqf() { : >"$FAKE_GH_LOG"; (cd "$dq" && FAKE_CREATE_URL="https://github.com/muviss/test/pull/$2" FAKE_SIBLING_PRS="$1" PATH="$ffbin:$PATH" "$dq/scripts/release/forward-fix.sh" forward 71 dq-fix "$DQ_FIX" release/6.0.0 2>&1); }
+must git -C "$dq" push -q origin dq-other:refs/pull/9/head -f
+dqf 9 12 >/dev/null
+expect_eq "an older forward with another change leaves this one open" "$(grep -c 'pr close' "$FAKE_GH_LOG")" "0"
+must git -C "$dq" push -q origin dq-same:refs/pull/9/head -f
+dq_out="$(dqf 9 12)"
+expect_eq "an older open forward with the same change closes this newer one" "$(grep -c 'pr close --repo [^ ]* 12 --delete-branch' "$FAKE_GH_LOG")" "1"
+expect_eq "and says which PR carries the fix" "$(grep -c 'forward #71 to release/6.0.0: #9 already forwards the same change; closed #12' <<<"$dq_out")" "1"
+dqf 20 12 >/dev/null
+expect_eq "a forward opened after this one is left to close itself" "$(grep -c 'pr close' "$FAKE_GH_LOG")" "0"
+dqf "" 12 >/dev/null
+expect_eq "no other forward leaves this one open" "$(grep -c 'pr close' "$FAKE_GH_LOG")" "0"
 
 # A listing that fails (the remote cannot be read) fails the run: no targets must not read as nothing to forward.
 nlb="$(mktemp -d)"; git clone -q "$nl" "$nlb/c" 2>/dev/null; mkdir -p "$nlb/c/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$nlb/c/scripts/release/"
