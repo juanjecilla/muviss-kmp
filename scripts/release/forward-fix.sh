@@ -927,14 +927,17 @@ case "${1:-}" in
     # The lines are listed again after the forwards (#1560): a release line cut from develop while they ran is not in the first
     # list, and would start without the fix. A line already forwarded to is not forwarded again; one that has the fix (cut after
     # a forward merged) is skipped by the presence check. A line cut after this second listing still needs its fix by hand.
+    # The listing is read into a variable first: the status of a process substitution is lost, so a listing that failed would
+    # read as no targets and the run would pass having forwarded nothing.
     done_targets=" "
     for _ in 1 2; do
+      listing="$(targets "$source")" || { echo "forward #$pr: the target lines could not be listed" >&2; exit 1; }
       while read -r target; do
         [ -n "$target" ] || continue
         case "$done_targets" in *" $target "*) continue ;; esac
         done_targets="$done_targets$target "
         forward "$pr" "$source" "$sha" "$target"
-      done < <(targets "$source")
+      done <<<"$listing"
     done
     ;;
   *)
