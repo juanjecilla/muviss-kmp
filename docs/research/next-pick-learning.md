@@ -49,15 +49,16 @@ These are starting values, labelled as such, to be tuned on real use, like the r
 
 - A genre's **evidence** is the decayed sum of its outcomes: an Add counts +1, a Not for me −1, each multiplied by `0.5^(ageDays / 90)` (half-life 90 days).
 - A **suggestion** to mute a genre needs: at least **5** Not for me outcomes on that genre, from **at least 3 distinct sessions**, and a decayed net of at most **−2.0**. An Add of the same genre cancels it. Nothing is suggested from a single session, so one bad evening cannot mute a genre.
-- A suggestion is **never a weight**. It is a row in the Muted Genres screen, offered once, with its evidence shown ("You passed on 5 horror picks in the last 3 months"). Dismissing it writes a tombstone for that genre's suggestion, so it does not return unless the evidence doubles.
+- The gate has **no fixed window**: the decay is the window. Five refusals from three sessions, all 100 days old, decay to a net of about −2.3 and pass the gate. How long rows are kept is open question 4.
+- A suggestion is **never a weight**. It is a row in the Muted Genres screen, offered once, with its evidence shown. The evidence line names the count and the date of the oldest counted outcome (for example "You passed on 5 horror picks, the oldest 100 days ago"). Dismissing it writes a tombstone for that genre's suggestion, so it does not return unless the evidence doubles.
 - Suggestions to **like** a genre are out of scope. Adding a like would be inference, which CONTEXT forbids for the Taste Profile.
-- The ranker is unchanged in this option. If a later option adjusts ranking, its term is capped at ±1.0, below `LIKED_GENRE` (1.5), so a learned term never outranks a liked genre the person chose.
+- The ranker is unchanged in this option. If a later option adjusts ranking, its term is capped at ±1.0, below `LIKED_GENRE` (1.5). That keeps one learned term from erasing a liked genre's bonus, but it does not order candidates: a liked candidate with a −1.0 term scores 0.5 from these two terms, and an otherwise equal unliked candidate with +1.0 scores 1.0. Guaranteeing that order would need a rule of its own, which is not decided.
 
 ## How the person sees and resets it
 
 - Suggestions appear in **Settings > Muted Genres**, as a short list above the genre list. Each row names the genre, the evidence count and the window, and has **Mute** and **Not now** (the latter is the tombstone above). Nothing changes until Mute is tapped.
 - Every Muted Genre already has an unmute control, so reversal exists without a new screen.
-- There is **no** learned-weight screen, because there are no weights. The reset for suggestions is "Forget my picks", which tombstones the `pickOutcome` rows and clears suggestion dismissals. It sits next to Delete all data's explanation, not inside it.
+- There is **no** learned-weight screen, because there are no weights. The reset for suggestions is "Forget my picks", which tombstones the `pickOutcome` rows this device holds and clears suggestion dismissals. It does not reach outcomes another device recorded and has not yet synced; see open question 9. It sits next to Delete all data's explanation, not inside it.
 - Each Next Pick's reason text stays the existing one. A mute can make a title disappear; the Muted Genres screen names the genre, so the disappearance is explained.
 
 ## Interaction with Muted Genres and Taste Profile
@@ -79,7 +80,7 @@ Everything is local: outcomes are written with the Add or Skip, suggestions are 
 
 ## Privacy text (draft, for `docs/PRIVACY.md` and the landing, en + es, only if it ships)
 
-> When you add a Next Pick to your library or choose "Not for me", Muviss notes the pick's genres on your device, and on your sync account if you use sync. If you refuse several picks in one genre, Muviss may offer to mute that genre. It never mutes anything without your tap, and you can forget all of it under Settings, Muted Genres, or with Delete all data.
+> When you add a Next Pick to your library or choose "Not for me", Muviss notes the pick's genres on your device, and on your sync account if you use sync. If you refuse several picks in one genre, Muviss may offer to mute that genre. It never mutes anything without your tap. Forgetting your picks removes those genre notes; the deletion record kept for each forgotten pick still holds the title's ID and the time of the pick, and it is included in your data export. Delete all data removes these notes from this device.
 
 This needs the `docs/PRIVACY.md` sync paragraph to name the new table, and the landing copy only when it ships (EPIC 51 rule: free feature, same PR).
 
@@ -114,6 +115,7 @@ Option 1 now, which is what v1 already does. When the owner wants adaptation, bu
 6. **Analytics for tuning.** The thresholds above are guesses. Tuning needs aggregate, opt-in data that does not exist (#29 has no decision). Is "tune by inspection" acceptable for a post-v1 feature?
 7. **Question skips.** Confirm they are not signals (the owner's list had "skip").
 8. **Timing of the Taste Profile rule.** CONTEXT forbids inference into the Taste Profile. Does the owner want that rule restated for "suggestions" explicitly, so a future suggestion to *like* is not argued from it?
+9. **Forget across devices.** A forget tombstones only the outcomes this device holds. An outcome recorded offline on another device before the forget can count again once it syncs. An account-wide reset marker could hide earlier outcomes, but device clocks disagree, so a time comparison alone is not safe; the sync design (`docs/SYNC.md`) decides how to order it. Not decided. Tracked in #1933.
 
 ## Domain terms (proposed, not yet in CONTEXT.md)
 
