@@ -21,15 +21,15 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 ## The model: publish a signal, apply locally
 
-**Sender.** After watching, the user taps "We watched this together" on a movie or an episode. The app writes one outbound row for one Companion: a deterministic signal id, the element id, and the sender's viewing time. It carries no rating, note, other ticks or title text. The sender's own progress does not change. The row syncs as an addressed row (see RLS).
+**Sender.** After watching, the user taps "We watched this together" on a movie or an episode. The app writes one outbound row for one Companion: a random signal id generated once, the element id, the sender's viewing time, and the nonce of the pairing it was sent under. It carries no rating, note, other ticks or title text. The sender's own progress does not change. The row syncs as an addressed row (see RLS).
 
 **Recipient.** A pull stores the inbound row in a cache table, which has no dirty flag and is never pushed (the same shape as `companionPoolIn`). The inbound row becomes a **Joint Viewing Prompt** when all of these hold:
 
-1. The companion link is accepted on both sides, and it is the link keyed by the signal's `user_id` in this account's `companionLink` (the other party, in either role). The joint-viewing row has no nonce, so the check runs against the stored link, and the role decides what the nonce must match:
+1. The companion link is accepted on both sides, and it is the link keyed by the signal's `user_id` in this account's `companionLink` (the other party, in either role). The signal's `pairing_nonce` must equal the stored link's nonce, so a signal sent under an earlier pairing never prompts under a new one. The role decides what that nonce is matched against:
    - **Inviter role** (this account issued the code): the stored link's nonce matches a code this account issued (ADR 0022).
    - **Invitee role** (this account accepted the sender's code): the stored link's nonce is the code this account accepted. It is not a code this account issued, so the inviter-side rule does not apply.
 
-   The nonce match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard. No schema change is needed for the binding, because `companionLink` is already keyed by the other party's `user_id`.
+   The nonce match is **not enforced today**: `recordIssuedInvite` stores nothing and `CompanionSyncer.applyLink` never compares nonces (#1887). It is a precondition of this feature, not an existing guard. The link itself needs no schema change, because `companionLink` is already keyed by the other party's `user_id`.
 2. The element is saved in the recipient's library (Question 4).
 3. The element has aired on the recipient's device, using the local catalog and `EpisodeOrdering.airedBy`.
 4. The recipient has not already seen the element. If they have, the prompt is hidden. A seen element that is watched again is Question 8.
@@ -83,7 +83,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 
 ## Duplicates
 
-- The signal id is a deterministic function of sender, element and sender's viewing time. A double tap on the sender's side is one row.
+- The signal id is random and generated once per announcement, so it reveals neither the element nor the time. A double tap is one row because the announce action writes one outbound row. The tombstone can keep the id without disclosing the viewing.
 - The recipient shows one prompt per (sender, element, time). Two prompts for one element collapse once one is accepted, because the element is then seen.
 - Pairwise only. Groups of more than two are #120 and are not affected.
 
@@ -93,7 +93,7 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 - The sender's outbound joint-viewing rows are soft-deleted, and the tombstones are pushed. A soft delete alone does not remove the server copy: the row keeps its payload with `deleted = true`, and the addressee's SELECT policy still returns it. So the tombstone is **redacting**. In the same push it nulls `element_id`, `media_id` and `watched_at_epoch_ms`. The server keeps only `signal_id`, the owner ids, `deleted` and `server_seq`, which the pull needs to propagate the deletion. Those payload columns must therefore be nullable. The sync client sends explicit nulls (CLAUDE.md), so the nulls land.
 - The recipient deletes that companion's cached joint-viewing rows when the unlink is pulled, and pending prompts disappear then. Until that pull the device cannot know of the unlink, so a cached prompt can stay available and can be accepted offline. Question 12 decides whether that is acceptable (see Offline).
 - **Confirmed ticks and Plays stay.** They are the recipient's own data, and an unlink cannot claw them back. That is the same reason ADR 0022 rejected full library replication. The privacy text must say so.
-- The pull refuses a joint-viewing row only when its link is revoked (soft-deleted or `REVOKED`). Rows from a pending link stay cached and are gated at prompt time (condition 1), so a signal pulled before the link is accepted shows once it is.
+- The pull refuses nothing on link state. Every joint-viewing row is cached, whether its link is pending or revoked, and condition 1 gates it at prompt time. A row under a revoked link is removed by the next unlink pull or by reconciliation by absence. Because nothing is refused, the cursor never skips a signal.
 
 ## Account deletion
 
@@ -105,8 +105,9 @@ Before this can be built, one stated rule has to change. The Watch Pool definiti
 ## RLS and retention
 
 - New table, proposed `cowatch_joint_viewing`. Use the **split** policies from migration `20261017000000` from day one: one `select` for author or addressee, and `insert`, `update` and `delete` for the author only. Do not repeat the `for all` shape that #129 had to fix.
-- Columns: `user_id`, `recipient_id`, `signal_id`, `media_id`, `element_id` (the episode id, or the movie's synthetic id), `watched_at_epoch_ms`, `published_at_epoch_ms` (set once on insert by a server trigger from the server clock, so a sender's clock cannot extend the window), `created_at_epoch_ms`, `updated_at_epoch_ms`, `deleted`, `server_seq`. **No title, poster, genre or provider.** The recipient looks up the title in their own library, which is why Question 4 matters for the wire format too.
+- Columns: `user_id`, `recipient_id`, `signal_id` (random, reveals neither element nor time), `pairing_nonce` (the pairing the signal was sent under), `media_id`, `element_id` (the episode id, or the movie's synthetic id), `watched_at_epoch_ms`, `published_at_epoch_ms` (set once on insert by a server trigger from the server clock, so a sender's clock cannot extend the window), `created_at_epoch_ms`, `updated_at_epoch_ms`, `deleted`, `server_seq`. **No title, poster, genre or provider.** The recipient looks up the title in their own library, which is why Question 4 matters for the wire format too.
 - pgTAP cases in `supabase/tests/database/`: the addressee reads; the addressee cannot insert, update or delete the author's row; a third account reads nothing. Then `scripts/sync/verify-rls.sh` against the hosted project with three accounts, as #129 did.
+- **Known limit.** The insert policy checks only the author, as the existing `cowatch_*` policies do. A modified client could therefore address a row to an account it has no link with, and that reader is bounded by age only. Accepting this is part of Question 13.
 - **The SELECT policy must enforce the cutoff.** The split policies above check neither the link's state nor the row's age, and the addressee's read covers soft-deleted rows. Hiding a prompt or syncing a soft delete therefore does not end database read access. Before activation, one of two options must ship, and both need an age bound:
   - **(a) Age bound plus redaction.** The addressee's read also bounds `published_at_epoch_ms` by 30 days, as a flat clause with no subquery. A sender's clock cannot move that window. Redaction on tombstone (see Unlinking) applies once the sender's device syncs it, and redaction alone leaves reads open until then, so the age bound is what caps exposure. Fully redacted tombstones (element and watched time null) pass the bound, so deletion still reaches the addressee. They carry no viewing data.
   - **(b) Mutual-link check.** The addressee's read also requires the mutual active `cowatch_link`, plus the age bound. This is a cross-table policy, which ADR 0022 invariant 4 forbids. It is only an option after the owner amends invariant 4 and states the access-control tradeoff.
