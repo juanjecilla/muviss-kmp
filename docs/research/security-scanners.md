@@ -20,7 +20,7 @@ Verified read-only on 2026-12-05 through the GitHub API and the repository's wor
 | Secret scanning with push protection | Enabled | repository settings |
 | Android licence allow-list (`licensee`) | Running | `app/androidApp` |
 | Gradle dependency verification | Checked in (`gradle/verification-metadata.xml`); no Gradle lockfiles | `gradle/` |
-| Action pins to commit SHAs, runner pins, token permissions | Enforced in CI | `scripts/ci/check-*.rb`, `pr-guards.yml` |
+| Action pins to commit SHAs, runner pins; every workflow declares a top-level `permissions` key. CI checks that the key is present, not that its values are least-privilege | Enforced in CI | `scripts/ci/check-*.rb`, `pr-guards.yml` |
 | Sourcery security scanning | Connected to this repository with security scanning on | Sourcery account (overlaps with the tools below; see section 5) |
 
 Gap in the baseline that is not about the three candidates: CodeQL does not cover iOS and Swift sources (`iosMain`, `app/iosApp`, the widget). `SECURITY.md` already says so.
@@ -54,10 +54,10 @@ Gap in the baseline that is not about the three candidates: CodeQL does not cove
 - **Gradle and Kotlin, which was the open question in #1038:** the supported-lockfiles page lists the Java formats `buildscript-gradle.lockfile`, `gradle.lockfile`, `gradle/verification-metadata.xml`, and `pom.xml` (https://google.github.io/osv-scanner/supported-languages-and-lockfiles/, checked 2026-12-05). So **OSV-Scanner can read this repository's `verification-metadata.xml`**, but the page does not describe what it extracts from it. The docs say transitive scanning is covered only for `pom.xml`. The page does not list `build.gradle` or `libs.versions.toml`. Kotlin is not mentioned. **Unverified:** whether it reads the `verification-metadata.xml` entries that matter, and whether its Gradle coverage matches Dependabot's.
 - **npm:** `package-lock.json`, `yarn.lock`, `bun.lock` and `pnpm-lock.yaml` are supported. This repo's npm lockfiles are the website's and the `kotlin-js-store` yarn lockfiles.
 - **Permissions:** the action's PR scan needs `actions: read`, `security-events: write` (to upload SARIF, which defaults to on) and `contents: read`. It does not post PR comments; results go to the check details and to annotations.
-- **Overlap:** high. Dependabot already covers npm and Gradle manifests and its alerts are on, and CodeQL does not cover dependencies. The only likely gain is a second source for Gradle, which is **unverified**.
-- **Noise:** depends on the database, which is the same advisory data Dependabot uses.
+- **Overlap:** expected to be high. Dependabot already covers npm and Gradle manifests and its alerts are on, and CodeQL does not cover dependencies. OSV's database aggregates the GitHub Advisory Database and other sources, so the two may not list the same advisories, in either direction. Whether that difference matters here is **unverified**; it is what the one-off check would measure. The only likely gain is a second source for Gradle, which is also **unverified**.
+- **Noise:** depends on OSV's database. It is not necessarily identical to Dependabot's advisory data (see Overlap), so the size of any difference is **unverified**.
 - **Setup effort:** small.
-- **Recommendation:** **do not adopt on its own.** If the owner wants to close the Gradle question, run the CLI once, locally and read-only, against `gradle/verification-metadata.xml` and compare its output with Dependabot's alerts. Adopt only if it finds something Dependabot does not.
+- **Recommendation:** **do not adopt on its own.** If the owner wants to close the Gradle question, run the CLI once, locally and read-only, against `gradle/verification-metadata.xml` and compare its output with Dependabot's alerts. Check each finding against the versions the resolved Gradle graph actually uses before counting it. A finding for a version that appears in `verification-metadata.xml` but is not in the resolved graph is not evidence that Dependabot missed a current vulnerability. Adopt only if a resolved, current dependency has a finding that Dependabot does not.
 
 ## 3. Things that are obviously missing and not in #1038
 
@@ -72,7 +72,7 @@ These are candidates, not verified tools. Each needs its own research issue.
 |---|---|---|---|---|---|---|
 | Aikido | Unknown until a trial; Kotlin SAST listed, Gradle SCA unverified | $0 Developer plan; public-repo terms and PR checks unverified | GitHub App, read-only (AutoFix app: write) | Unknown | Low; third party reads source | Not now; trial only if SaaS access is accepted |
 | OpenSSF Scorecard | Practice checks, mostly not vulnerabilities | Free for public repos (verified) | Read; `security-events` and `id-token` only for publishing | Low to moderate | Small | Cheap report-only trial, no publish |
-| OSV-Scanner | Little beyond Dependabot; Gradle coverage partly unverified | Free (Apache-2.0) | Read; `security-events` to upload SARIF | Same advisories as Dependabot | Small | Not on its own; check Gradle coverage once locally |
+| OSV-Scanner | Little beyond Dependabot; Gradle coverage partly unverified | Free (Apache-2.0) | Read; `security-events` to upload SARIF | Overlaps Dependabot's advisory data; not necessarily identical (section 2.3) | Small | Not on its own; check Gradle coverage once locally |
 
 ## 5. Overlap with Sourcery
 
