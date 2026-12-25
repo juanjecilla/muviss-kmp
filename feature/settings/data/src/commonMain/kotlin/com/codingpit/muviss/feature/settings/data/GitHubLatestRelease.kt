@@ -14,8 +14,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Asks GitHub's Releases API for the latest release's tag (#82, ADR 0041). It runs on the shared client, which
- * already sends the generic Muviss user agent and nothing identifying. Nothing is added to that client here.
+ * Asks GitHub's Releases API for the latest release's tag (#82, ADR 0041). It runs on a client derived from the
+ * shared one (bound in `SettingsDataModule`), which already sends nothing identifying. Nothing is added to the shared
+ * client here.
  *
  * `releases/latest` already skips pre-releases and drafts; the flags are read anyway so a change to GitHub's
  * answer cannot put a pre-release in front of someone. Every failure (offline, rate limited, a malformed body)

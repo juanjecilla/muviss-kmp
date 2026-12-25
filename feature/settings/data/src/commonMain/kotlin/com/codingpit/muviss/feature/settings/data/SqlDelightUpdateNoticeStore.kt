@@ -38,18 +38,13 @@ class SqlDelightUpdateNoticeStore(
         }
     }
 
-    // NonCancellable for the two writes around a request: an attempt stamped before the request must stick even if
-    // the Settings screen is left while it runs, so a closed window does not ask again within the day.
-    override suspend fun recordAttempt(checkedAtEpochMs: Long) {
-        withContext(dispatchers.io + NonCancellable) {
-            settingsQueries.ensureRow()
-            settingsQueries.recordUpdateCheckAttempt(checkedAtEpochMs = checkedAtEpochMs, latestVersion = null)
-        }
+    // NonCancellable for the claim and the result: a claim made before the request must stick even if the Settings
+    // screen is left while it runs, so a closed window does not ask again within the day. Neither creates the row.
+    override suspend fun claimAttempt(now: Long, dueBefore: Long): Boolean = withContext(dispatchers.io + NonCancellable) {
+        settingsQueries.claimUpdateCheck(now = now, dueBefore = dueBefore) > 0L
     }
 
-    override suspend fun recordLatestVersion(version: String) {
-        withContext(dispatchers.io + NonCancellable) {
-            settingsQueries.recordUpdateLatestVersion(latestVersion = version)
-        }
+    override suspend fun recordLatestVersion(claimedAt: Long, version: String): Boolean = withContext(dispatchers.io + NonCancellable) {
+        settingsQueries.recordUpdateLatestVersion(latestVersion = version, claimedAt = claimedAt) > 0L
     }
 }

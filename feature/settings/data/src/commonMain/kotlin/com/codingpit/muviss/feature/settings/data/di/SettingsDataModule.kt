@@ -67,6 +67,7 @@ import com.codingpit.muviss.feature.settings.domain.TraktImportParser
 import com.codingpit.muviss.feature.settings.domain.TvTimeImportParser
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
 import com.codingpit.muviss.models.GenreKey
+import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.koin.core.module.Module
@@ -102,7 +103,8 @@ val settingsDataModule: Module = module {
     single { DeviceBackupWrites() }
     // The desktop update notice (#82, ADR 0041). Built everywhere, but only the desktop screen ever asks it anything.
     single<UpdateNoticeStore> { SqlDelightUpdateNoticeStore(get(), get()) }
-    single<LatestReleaseSource> { GitHubLatestRelease(get()) }
+    // Its own client, derived from the shared one and never added to it (ADR 0041): GitHub's status is read by the caller.
+    single<LatestReleaseSource> { GitHubLatestRelease(get<HttpClient>().config { expectSuccess = false }) }
     // The store-review counters (#410): per device, the same appSettings row as the switches above.
     single<ReviewLedger> { SqlDelightReviewLedger(get(), get()) }
     single { MutedGenresSession() }

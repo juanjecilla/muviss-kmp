@@ -30,8 +30,9 @@ class SetUpdateCheckEnabledUseCase(private val store: UpdateNoticeStore) {
 
 /**
  * Asks GitHub for the latest stable version, at most once a day, and only when the person has turned the notice on
- * and this platform offers it. The platform and switch checks come first, so an off switch or another platform makes
- * no request at all. Failure is silent: the attempt time is kept and the last good version stays.
+ * and this platform offers it. The platform check comes first, then one atomic claim in the store, which also
+ * requires the switch to be on: an off switch, a Delete all data (no row) or another check already claimed today
+ * makes no request at all. Failure is silent: the claim stays and the last good version stays.
  */
 class CheckForUpdatesUseCase(
     private val store: UpdateNoticeStore,
@@ -41,22 +42,12 @@ class CheckForUpdatesUseCase(
 ) {
     suspend operator fun invoke() {
         if (!supported) return
-        val state = store.observe().first()
-        if (!state.enabled) return
         val now = clock.nowEpochMs()
-        if (!isDue(state.checkedAtEpochMs, now)) return
-        store.recordAttempt(now)
+        if (!store.claimAttempt(now = now, dueBefore = now - UPDATE_CHECK_INTERVAL_MS)) return
+        // An Off that committed after the claim stops the request here. A request already on the wire cannot be
+        // recalled, and the write below is conditional on the switch again, so such an answer is not kept.
+        if (!store.observe().first().enabled) return
         val version = UpdateVersions.normalise(source.latestStableVersion()) ?: return
-        store.recordLatestVersion(version)
-    }
-
-    /**
-     * Due when there was no check, or the last one is a day old or more. A stored time in the future (the clock
-     * moved back) counts as due rather than blocking checks until the clock catches up.
-     */
-    internal fun isDue(checkedAtEpochMs: Long?, nowEpochMs: Long): Boolean {
-        if (checkedAtEpochMs == null) return true
-        val elapsed = nowEpochMs - checkedAtEpochMs
-        return elapsed < 0 || elapsed >= UPDATE_CHECK_INTERVAL_MS
+        store.recordLatestVersion(claimedAt = now, version = version)
     }
 }

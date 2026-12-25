@@ -68,7 +68,16 @@ interface UpdateNoticeStore {
     fun observe(): Flow<UpdateNoticeState>
     suspend fun setEnabled(enabled: Boolean)
 
-    /** Stamps that a check was attempted now, before the request, so a failure is not retried until the next day. */
-    suspend fun recordAttempt(checkedAtEpochMs: Long)
-    suspend fun recordLatestVersion(version: String)
+    /**
+     * Claims today's check in one atomic write: true only when the switch is on and the last check is missing, at or
+     * before [dueBefore], or stamped after [now]. A claim stamps [now] before the request, so a failure is not retried
+     * until the next day, and two overlapping checks cannot both claim.
+     */
+    suspend fun claimAttempt(now: Long, dueBefore: Long): Boolean
+
+    /**
+     * Stores [version] only if the check claimed at [claimedAt] is still the current one and the switch is still on.
+     * Returns false, and writes nothing, after an Off, a Delete all data, or a newer claim.
+     */
+    suspend fun recordLatestVersion(claimedAt: Long, version: String): Boolean
 }

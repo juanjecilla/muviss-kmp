@@ -10,26 +10,51 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+/** Mirrors the store's contract: the claim needs the switch on and a due stamp; the result needs the same claim. */
 private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : UpdateNoticeStore {
     private val state = MutableStateFlow(initial)
-    val attempts = mutableListOf<Long>()
+    val claims = mutableListOf<Long>()
+
+    /** Runs right after a successful claim, before the caller's next step: lets a test change the switch in between. */
+    var afterClaim: (() -> Unit)? = null
     override fun observe(): Flow<UpdateNoticeState> = state.asStateFlow()
     override suspend fun setEnabled(enabled: Boolean) = state.update { it.copy(enabled = enabled) }
-    override suspend fun recordAttempt(checkedAtEpochMs: Long) {
-        attempts += checkedAtEpochMs
-        state.update { it.copy(checkedAtEpochMs = checkedAtEpochMs) }
+    override suspend fun claimAttempt(now: Long, dueBefore: Long): Boolean {
+        val current = state.value
+        val checked = current.checkedAtEpochMs
+        val due = checked == null || checked <= dueBefore || checked > now
+        if (!current.enabled || !due) return false
+        claims += now
+        state.update { it.copy(checkedAtEpochMs = now) }
+        afterClaim?.invoke()
+        return true
     }
-    override suspend fun recordLatestVersion(version: String) = state.update { it.copy(latestVersion = version) }
+    override suspend fun recordLatestVersion(claimedAt: Long, version: String): Boolean {
+        val current = state.value
+        if (!current.enabled || current.checkedAtEpochMs != claimedAt) return false
+        state.update { it.copy(latestVersion = version) }
+        return true
+    }
     fun snapshot(): UpdateNoticeState = state.value
+
+    /** What another screen or Delete all data does to the row while a check is in flight. */
+    fun forceState(enabled: Boolean, checkedAt: Long? = state.value.checkedAtEpochMs) {
+        state.update { it.copy(enabled = enabled, checkedAtEpochMs = checkedAt) }
+    }
 }
 
 private class SourceFake(var answer: String?) : LatestReleaseSource {
     var requests = 0
+
+    /** Runs while the request is in flight, so a test can change the switch or erase the row under it. */
+    var onRequest: (() -> Unit)? = null
     override suspend fun latestStableVersion(): String? {
         requests++
+        onRequest?.invoke()
         return answer
     }
 }
@@ -50,7 +75,7 @@ class CheckForUpdatesUseCaseTest {
         val source = SourceFake("1.7.0")
         useCase(store, source).invoke()
         assertEquals(0, source.requests)
-        assertTrue(store.attempts.isEmpty())
+        assertTrue(store.claims.isEmpty())
     }
 
     @Test
@@ -67,7 +92,7 @@ class CheckForUpdatesUseCaseTest {
         val source = SourceFake("v1.7.0")
         useCase(store, source).invoke()
         assertEquals(1, source.requests)
-        assertEquals(listOf(now), store.attempts)
+        assertEquals(listOf(now), store.claims)
         assertEquals("1.7.0", store.snapshot().latestVersion)
     }
 
@@ -100,12 +125,54 @@ class CheckForUpdatesUseCaseTest {
         val store = StoreFake(UpdateNoticeState(enabled = true, latestVersion = "1.6.0"))
         val source = SourceFake(null)
         useCase(store, source).invoke()
-        assertEquals(listOf(now), store.attempts)
+        assertEquals(listOf(now), store.claims)
         assertEquals("1.6.0", store.snapshot().latestVersion)
 
         val rc = SourceFake("v1.8.0-rc1")
         useCase(StoreFake(UpdateNoticeState(enabled = true, latestVersion = "1.6.0")), rc).invoke()
         assertEquals(1, rc.requests)
+    }
+
+    @Test
+    fun overlapping_checks_from_separate_instances_claim_once_and_ask_once() = runTest {
+        val store = StoreFake(UpdateNoticeState(enabled = true))
+        val source = SourceFake("1.7.0")
+        // Two Settings jobs (two factory instances) both start before either has claimed.
+        useCase(store, source).invoke()
+        useCase(store, source).invoke()
+        assertEquals(1, store.claims.size)
+        assertEquals(1, source.requests)
+    }
+
+    @Test
+    fun an_off_switch_that_lands_after_the_claim_sends_no_request() = runTest {
+        val store = StoreFake(UpdateNoticeState(enabled = true))
+        val source = SourceFake("1.7.0")
+        store.afterClaim = { store.forceState(false) }
+        useCase(store, source).invoke()
+        assertEquals(0, source.requests)
+        assertNull(store.snapshot().latestVersion)
+    }
+
+    @Test
+    fun an_off_switch_during_the_request_discards_the_answer() = runTest {
+        val store = StoreFake(UpdateNoticeState(enabled = true))
+        val source = SourceFake("1.7.0")
+        source.onRequest = { store.forceState(false) }
+        useCase(store, source).invoke()
+        assertEquals(1, source.requests)
+        assertNull(store.snapshot().latestVersion)
+    }
+
+    @Test
+    fun delete_all_data_during_the_request_discards_the_answer_and_recreates_nothing() = runTest {
+        val store = StoreFake(UpdateNoticeState(enabled = true))
+        val source = SourceFake("1.7.0")
+        source.onRequest = { store.forceState(enabled = false, checkedAt = null) }
+        useCase(store, source).invoke()
+        assertNull(store.snapshot().latestVersion)
+        assertNull(store.snapshot().checkedAtEpochMs)
+        assertFalse(store.snapshot().enabled)
     }
 
     @Test

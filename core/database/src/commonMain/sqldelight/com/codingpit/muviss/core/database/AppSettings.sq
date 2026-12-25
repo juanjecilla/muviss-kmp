@@ -288,16 +288,20 @@ SELECT updateCheckEnabled, updateCheckedAtEpochMs, updateLatestVersion FROM appS
 updateUpdateCheckEnabled:
 UPDATE appSettings SET updateCheckEnabled = :enabled WHERE id = 0;
 
--- Stamps the attempt before the request is judged, so a failing or offline machine is not asked again until the next day.
--- COALESCE keeps the last version GitHub answered with when this attempt got no answer (null).
-recordUpdateCheckAttempt:
-UPDATE appSettings
-SET updateCheckedAtEpochMs = :checkedAtEpochMs,
-    updateLatestVersion = COALESCE(:latestVersion, updateLatestVersion)
-WHERE id = 0;
+-- The one claim on this device's daily check (#82, ADR 0041). A single UPDATE, so the switch, the once-a-day test and the
+-- stamp are judged together: two overlapping checks cannot both claim, and an Off or Delete all data (no row) claims
+-- nothing. It never creates the row. Due = never checked, a day old or more (<= dueBefore), or stamped in the future.
+-- Returns the affected row count: 1 when claimed, 0 otherwise.
+claimUpdateCheck:
+UPDATE appSettings SET updateCheckedAtEpochMs = :now
+WHERE id = 0 AND updateCheckEnabled = 1
+  AND (updateCheckedAtEpochMs IS NULL OR updateCheckedAtEpochMs <= :dueBefore OR updateCheckedAtEpochMs > :now);
 
+-- Stores the answer only for the check that claimed at :claimedAt, and only while the switch is still on. An Off, a
+-- Delete all data (no row) or a newer claim in the meantime leaves the row as it is. Returns the affected row count.
 recordUpdateLatestVersion:
-UPDATE appSettings SET updateLatestVersion = :latestVersion WHERE id = 0;
+UPDATE appSettings SET updateLatestVersion = :latestVersion
+WHERE id = 0 AND updateCheckEnabled = 1 AND updateCheckedAtEpochMs = :claimedAt;
 
 -- `completionPromptShownAtEpochMs` was added in `22.sqm` (Next Pick, EPIC 51 #400). The last time the
 -- "What's next?" sheet was shown on this device; null means never. Per device, not synced, not exported.
