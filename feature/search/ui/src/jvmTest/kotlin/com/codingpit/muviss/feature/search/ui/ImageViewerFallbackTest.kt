@@ -28,6 +28,7 @@ import com.codingpit.muviss.models.ImageKind
 import com.codingpit.muviss.models.TitleImage
 import kotlinx.coroutines.CompletableDeferred
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -58,8 +59,12 @@ internal class ScriptedFetcherFactory(
     val requested: MutableList<String>,
     val finished: MutableList<String>,
 ) : Fetcher.Factory<Uri> {
+    /** The size each address was last asked for. */
+    val sizes: MutableMap<String, coil3.size.Size> = ConcurrentHashMap()
+
     override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher = Fetcher {
         val url = data.toString()
+        sizes[url] = options.size
         requested += url
         try {
             when (val answer = answers[url] ?: Answer.Fails) {
