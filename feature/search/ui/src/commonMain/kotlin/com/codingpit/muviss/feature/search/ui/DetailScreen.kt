@@ -131,7 +131,6 @@ import com.codingpit.muviss.core.designsystem.text.resolveAsync
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.progress.api.EpisodeOrdering
 import com.codingpit.muviss.feature.search.domain.ExternalLinks
-import com.codingpit.muviss.feature.search.domain.JUSTWATCH_ATTRIBUTION_TEXT
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.a11y_collapsed
 import com.codingpit.muviss.feature.search.ui.generated.resources.a11y_expanded
@@ -151,6 +150,7 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.episode_not_ai
 import com.codingpit.muviss.feature.search.ui.generated.resources.episode_watched_times
 import com.codingpit.muviss.feature.search.ui.generated.resources.favorite_add
 import com.codingpit.muviss.feature.search.ui.generated.resources.favorite_remove
+import com.codingpit.muviss.feature.search.ui.generated.resources.justwatch_attribution
 import com.codingpit.muviss.feature.search.ui.generated.resources.mark_seen
 import com.codingpit.muviss.feature.search.ui.generated.resources.mark_show_seen
 import com.codingpit.muviss.feature.search.ui.generated.resources.mark_show_seen_body
@@ -966,7 +966,7 @@ private fun WhereToWatchSection(providers: WatchProviders) {
         // TMDB's terms require this attribution wherever JustWatch-sourced
         // provider data renders — do not remove without checking ADR 0001.
         Text(
-            JUSTWATCH_ATTRIBUTION_TEXT,
+            stringResource(Res.string.justwatch_attribution),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

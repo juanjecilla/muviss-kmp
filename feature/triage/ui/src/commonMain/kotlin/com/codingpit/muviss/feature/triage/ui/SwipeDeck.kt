@@ -23,12 +23,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.feature.triage.api.TriageVerdict
+import com.codingpit.muviss.feature.triage.ui.generated.resources.Res
+import com.codingpit.muviss.feature.triage.ui.generated.resources.open_details
 import com.codingpit.muviss.models.MediaId
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 
 /** Which way the card is being pulled, once it has moved far enough to mean anything. */
@@ -264,6 +269,10 @@ fun rememberSwipeDeckState(animated: Boolean): SwipeDeckState {
  * and a full-card ripple on it. A tap never crosses touch slop, so
  * `detectDragGestures` never claims it and the two coexist. A long press
  * (EPIC 42) rides in the same detector and snoozes the card.
+ *
+ * Neither detector is visible to accessibility services, so the card also
+ * carries a labelled semantics click that opens it. It adds no role and does
+ * not merge its children, which keeps the snooze button reachable on its own.
  */
 @Composable
 fun SwipeCard(
@@ -278,6 +287,7 @@ fun SwipeCard(
     content: @Composable BoxScope.(pending: TriageVerdict?, progress: Float) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val openLabel = stringResource(Res.string.open_details)
 
     val thresholdPx = with(LocalDensity.current) { COMMIT_THRESHOLD.toPx() }
 
@@ -295,6 +305,12 @@ fun SwipeCard(
 
     Box(
         modifier = modifier
+            .semantics {
+                onClick(label = openLabel) {
+                    if (!state.busy) onTap()
+                    true
+                }
+            }
             .onSizeChanged(state::measured)
             .graphicsLayer {
                 val offset = state.offsetOf(cardId)

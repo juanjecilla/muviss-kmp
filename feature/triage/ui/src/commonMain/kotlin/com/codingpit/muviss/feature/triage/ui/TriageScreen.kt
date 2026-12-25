@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
@@ -238,7 +239,9 @@ fun TriageScreen(
             .focusable()
             // Preview, not bubble: the arrow keys would otherwise be taken by
             // focus traversal before the deck ever sees them.
-            .onPreviewKeyEvent { event -> handleKey(event.key, event.type, state, keyActions) },
+            .onPreviewKeyEvent { event -> handleKey(event.key, event.type, state, keyActions) }
+            // Bubble, not preview: a focused verdict or snooze button must keep Enter for itself.
+            .onKeyEvent { event -> handleOpenKey(event.key, event.type, state.topCard?.id.takeUnless { deck.busy }, onOpenDetail) },
     ) {
         Scaffold(
             // ScreenInsets already pads the NavHost; see MuvissTopBar.
@@ -387,6 +390,19 @@ private class DeckKeyActions(
     val onSnooze: () -> Unit,
     val decide: (TriageVerdict, Boolean) -> Unit,
 )
+
+/** Enter opens the top card's details, the keyboard's counterpart of a tap on it. */
+private fun handleOpenKey(
+    key: Key,
+    type: KeyEventType,
+    top: MediaId?,
+    onOpenDetail: (MediaId) -> Unit,
+): Boolean {
+    if (type != KeyEventType.KeyDown || top == null) return false
+    if (key != Key.Enter && key != Key.NumPadEnter) return false
+    onOpenDetail(top)
+    return true
+}
 
 /**
  * Arrow keys mirror the drags exactly, `Z` undoes, `S` snoozes. Down is inert under

@@ -1,7 +1,6 @@
 package com.codingpit.muviss.feature.triage.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -26,6 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import com.codingpit.muviss.core.common.CivilDate
 import com.codingpit.muviss.core.common.civilDateOf
@@ -34,6 +37,7 @@ import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.triage.ui.generated.resources.Res
 import com.codingpit.muviss.feature.triage.ui.generated.resources.action_cancel
+import com.codingpit.muviss.feature.triage.ui.generated.resources.full_date
 import com.codingpit.muviss.feature.triage.ui.generated.resources.month_names
 import com.codingpit.muviss.feature.triage.ui.generated.resources.month_year
 import com.codingpit.muviss.feature.triage.ui.generated.resources.next_month
@@ -139,6 +143,7 @@ internal fun SnoozeDatePickerDialog(
                 MonthGrid(
                     year = visibleYear,
                     month = visibleMonth,
+                    monthName = monthNames[visibleMonth - 1],
                     minEpochDay = minEpochDay,
                     selectedEpochDay = selectedEpochDay,
                     onDayClick = { selectedEpochDay = it },
@@ -158,6 +163,7 @@ internal fun SnoozeDatePickerDialog(
 private fun MonthGrid(
     year: Int,
     month: Int,
+    monthName: String,
     minEpochDay: Long,
     selectedEpochDay: Long?,
     onDayClick: (Long) -> Unit,
@@ -179,6 +185,7 @@ private fun MonthGrid(
                             DayCell(
                                 epochDay = firstOfMonth + (day - 1),
                                 day = day,
+                                description = stringResource(Res.string.full_date, monthName, day, year),
                                 enabled = firstOfMonth + (day - 1) >= minEpochDay,
                                 selected = firstOfMonth + (day - 1) == selectedEpochDay,
                                 onClick = onDayClick,
@@ -192,14 +199,23 @@ private fun MonthGrid(
 }
 
 @Composable
-private fun DayCell(epochDay: Long, day: Int, enabled: Boolean, selected: Boolean, onClick: (Long) -> Unit) {
+private fun DayCell(
+    epochDay: Long,
+    day: Int,
+    description: String,
+    enabled: Boolean,
+    selected: Boolean,
+    onClick: (Long) -> Unit,
+) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize(DAY_CELL_FRACTION)
             .clip(CircleShape)
             .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-            .clickable(enabled = enabled) { onClick(epochDay) }
+            .selectable(selected = selected, enabled = enabled, role = Role.Button) { onClick(epochDay) }
+            // The bare number says neither month nor year.
+            .semantics { contentDescription = description }
             .testTag("$TRIAGE_DATE_PICKER_DAY_TAG:$epochDay"),
     ) {
         Text(
