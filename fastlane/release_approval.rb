@@ -6,7 +6,8 @@
 #   - a bot commit of the release train: authored by the release App or
 #     github-actions, touching only release notes and the changelog, and nothing else.
 #
-# And the head must be green: every check on it has finished and passed, and at least one ran.
+# And the head must be green: every check on it has finished and passed, at least one ran, and every commit status on it is
+# success.
 #
 # Anything else refuses the approval, naming the commit, so a person judges it.
 # Pure: the facts come from GitHub (see the CLI below), so the rule is table-tested
@@ -32,6 +33,7 @@
 # Needs GH_REPO and GH_TOKEN for gh. The workflow (release-pr-approve.yml) mints the approver App's token and
 # approves the PR's head SHA only when this says so.
 require "json"
+require "open3"
 # Set is autoloaded only from Ruby 3.2; the Gemfile allows 3.1, where to_set is a NoMethodError (a crash, not a verdict).
 require "set"
 require_relative "release_merge"
@@ -107,17 +109,17 @@ module ReleaseApproval
   #                                          branch (an approval, or the App's forward exception, which judges that
   #                                          forward in this same order), then the other PRs' reviews (still read for a
   #                                          commit nothing refused, round 12)
-  #                                       -> the head's checks
+  #                                       -> the head's checks -> its commit statuses
   #   back-merge (Cli#back_merge_reasons) the PR object (back_merge_shape, the conflict included)
-  #                                       -> the pinned comparison (back_merge_policy) -> the head's checks
+  #                                       -> the pinned comparison (back_merge_policy) -> the head's checks -> its commit statuses
   #                                       -> a pending mergeability, last
   #   sync (Cli#sync_reasons)             the PR object (sync_shape, the conflict included)
-  #                                       -> the recomputation from git (sync_verdict) -> the head's checks
+  #                                       -> the recomputation from git (sync_verdict) -> the head's checks -> its commit statuses
   #                                       -> a pending mergeability, last
   #   forward (Cli#forward_judgement)     the PR object (forward_shape, the conflict included)
   #                                       -> the pinned comparison (forward_eligibility)
   #                                       -> the original's PR object (original_metadata_refusals)
-  #                                       -> its reviews (original_refusals) -> the forward's checks
+  #                                       -> its reviews (original_refusals) -> the forward's checks -> its commit statuses
   #                                       -> the original's merge and patch (original_change_refusals)
   #                                       -> the forward's diff (forward_change_refusals) -> a pending mergeability, last
   #
@@ -352,6 +354,14 @@ module ReleaseApproval
     red ? "check #{red[:name]} is #{red[:conclusion]}" : nil
   end
 
+  # The commit statuses on the head, the other way GitHub reports a result (#1586): each context must be success. A head with
+  # no contexts passes, since most have none; the combined state is not read, because GitHub calls that head "pending".
+  # Statuses never stand in for the check runs, of which at least one must have run (checks_green?).
+  def status_refusals(statuses)
+    held = statuses.find { |status| status[:state].to_s != "success" }
+    held ? ["commit status #{held[:context]} is #{held[:state].to_s.empty? ? 'unknown' : held[:state]}"] : []
+  end
+
   # --- Back-merges and forward PRs into develop (and release/*) -----------------------------------
   #
   # Both are judged on what the merge would introduce: the comparison of the PR's base commit with the judged head
@@ -468,11 +478,12 @@ module ReleaseApproval
   # A back-merge into develop (back-merge/vX.Y.Z), opened by the release App. Approvable when it touches only the
   # release notes of its own version and nothing else, is not a draft, merges cleanly, and its checks are green.
   # Returns the reasons it is refused; [] means approvable.
-  def back_merge_refusals(pr:, checks:, release_app_slug: nil)
+  def back_merge_refusals(pr:, checks:, statuses: [], release_app_slug: nil)
     # Cli#back_merge_reasons's stages, in the same order (the read order above).
     first_refusal(
       -> { back_merge_policy(pr, release_app_slug: release_app_slug) },
       -> { green_refusals(checks) },
+      -> { status_refusals(statuses) },
       -> { pending_refusals(pr) }
     )
   end
@@ -515,11 +526,12 @@ module ReleaseApproval
   # the head's checks, and a pending mergeability last. A pending mergeability is no refusal (PENDING_MERGEABILITY), and
   # Cli#check approves it once its final read says the PR merges cleanly, so it is never returned before the
   # recomputation and the checks have both had their say.
-  def sync_refusals(pr:, sha:, base_sha:, checks:, release_app_slug: nil, verify:)
+  def sync_refusals(pr:, sha:, base_sha:, checks:, statuses: [], release_app_slug: nil, verify:)
     first_refusal(
       -> { sync_shape(pr, release_app_slug: release_app_slug) },
       -> { verdict_refusals(verify.call(sha, base_sha)) },
       -> { green_refusals(checks) },
+      -> { status_refusals(statuses) },
       -> { pending_refusals(pr) }
     )
   end
@@ -600,12 +612,13 @@ module ReleaseApproval
 
   # forward_judgement's stages on facts already in hand, in the same order (the read order above), so the verdict does not
   # depend on which caller asked.
-  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, release_app_slug: nil)
+  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, statuses: [], release_app_slug: nil)
     number = original_number(pr[:head_ref])
     first_refusal(
       -> { forward_eligibility(pr, release_app_slug: release_app_slug) },
       -> { original_refusals(original, number) },
       -> { green_refusals(checks) },
+      -> { status_refusals(statuses) },
       -> { original_change_refusals(original_patch, pr[:base_ref], number) },
       -> { forward_change_refusals(pr, forward_patch, original_patch) },
       -> { pending_refusals(pr) }
@@ -642,7 +655,11 @@ module ReleaseApproval
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
 
     original_change = drop_other_notes(original_patch, pr[:base_ref])
-    same_change?(forward_patch, original_change) ? [] : ["the forward is not the same change as ##{original_number(pr[:head_ref])}"]
+    number = original_number(pr[:head_ref])
+    return ["the forward is not the same change as ##{number}"] unless same_edits?(forward_patch, original_change)
+    return [] if same_change?(forward_patch, original_change)
+
+    ["the forward makes the edits of ##{number}, but the unchanged lines around them differ, so their place is not confirmed: a person judges it"]
   end
 
   # A confirmed conflict with the target, from the PR's own facts: the last of forward_shape, so it is refused before the
@@ -747,10 +764,34 @@ module ReleaseApproval
     changes
   end
 
-  # Two patches make the same change when they change the same files, with the same significant lines in the same
-  # order, and the same file operations. Context may differ (the cherry-pick lands on another base). An empty patch
-  # never matches: it changes nothing.
+  # Each file's hunks, as their edited AND unchanged lines. The @@ line is dropped (its numbers and heading move with the
+  # base), and so is a "\ No newline" marker after an unchanged line, as in changed_lines.
+  def hunks(patch)
+    patch.to_s.b.split(/(?=^diff --git )/).select { |block| block.start_with?("diff --git ") }.to_h do |block|
+      found = []
+      block.lines.drop(1).each do |raw|
+        line = raw.delete_suffix("\n")
+        if line.start_with?("@@")
+          found << []
+        elsif found.any?
+          found.last << line unless line.start_with?("\\") && !found.last.last.to_s.start_with?("+", "-")
+        end
+      end
+      [block_paths(block).last || block.lines.first.to_s.chomp, found]
+    end
+  end
+
+  # Two patches make the same change when they make the same edits in the same place. The place is the unchanged lines
+  # around each hunk, line numbers ignored (owner decision on #1608): without them, a setting that a file repeats could be
+  # changed in the wrong section and read the same. Two sections whose surrounding lines are identical too still read the
+  # same; only the tree rule (forward-approve.sh) tells those apart.
   def same_change?(patch_a, patch_b)
+    same_edits?(patch_a, patch_b) && hunks(patch_a) == hunks(patch_b)
+  end
+
+  # The same files, with the same significant lines in the same order, and the same file operations. An empty patch never
+  # matches: it changes nothing.
+  def same_edits?(patch_a, patch_b)
     a = changed_lines(patch_a)
     b = changed_lines(patch_b)
     !a.empty? && a.values.any?(&:any?) && a == b && !binary_change?(patch_a) && !binary_change?(patch_b)
@@ -760,17 +801,52 @@ module ReleaseApproval
   # posts the comment (it is looked for by its marker).
   class CommentFailed < StandardError; end
 
+  # A gh call that exited nonzero. transient names a failure a later read can recover from (a secondary rate limit, a 5xx
+  # answer), else nil. The message carries the exit status only: gh's own text can hold a URL or a response body.
+  class GhFailed < StandardError
+    attr_reader :transient
+
+    def initialize(status, stderr = "")
+      @transient = case stderr
+                   when /secondary rate limit/i, /\(HTTP 429\)/ then "a rate limit"
+                   when /\(HTTP 5\d\d\)/ then "a server error"
+                   end
+      super("gh exited #{status.inspect}")
+    end
+  end
+
+  # A read that kept failing on a transient error until its retries or the step's time for them ran out (#1584). The
+  # message is fixed text, so it can be shown where other errors show their class only.
+  class RetriesExhausted < StandardError
+    def initialize(kind)
+      super("GitHub kept answering a read with #{kind} and the retries ran out; nothing was approved. Rerun this job later")
+    end
+  end
+
   # The gh-backed facts for one PR, then the rule. Every API call is a read; the only write is the approval the
   # workflow makes after this returns 0, and the one comment on an empty forward.
   class Cli
     DISMISSAL_MESSAGE = "Dismissed by the release-approval rule (#1521): this approval is not for the PR's current head, " \
                         "or the rule no longer approves the PR."
     MARKER_EMPTY_FORWARD = "<!-- release-approval:empty-forward -->"
+    FORWARD_SCRIPT = File.expand_path("../scripts/release/forward-approve.sh", __dir__).freeze
     BACK_MERGE_SCRIPT = File.expand_path("../scripts/release/back-merge.sh", __dir__).freeze
 
-    def initialize(repo:, runner: nil)
+    # Seconds waited before each retry of a read that failed on a transient error (#1584), and before each new read of a
+    # mergeability GitHub is still computing (#1542).
+    READ_RETRY_DELAYS = [5, 20, 60].freeze
+    MERGEABILITY_DELAYS = [5, 10, 20].freeze
+    # How long one process may still start a wait when the caller gives no deadline.
+    DEFAULT_RETRY_SECONDS = 120
+
+    # APPROVAL_RETRY_DEADLINE (epoch seconds) is one deadline for every process of the workflow's step: a PR takes several, and
+    # a budget for each could outlast the job, which would then be killed before its cleanup and summary. No wait that would
+    # end after it is started. sleeper is for the tests.
+    def initialize(repo:, runner: nil, sleeper: nil, deadline: nil)
       @repo = repo
       @runner = runner || ->(args) { gh(args) }
+      @sleeper = sleeper || ->(seconds) { sleep(seconds) }
+      @deadline = deadline || Integer(ENV["APPROVAL_RETRY_DEADLINE"].to_s, 10, exception: false) || (Time.now.to_i + DEFAULT_RETRY_SECONDS)
     end
 
     # Judges the PR on expected_sha. Returns :stale, without judging, when the PR's head is not expected_sha, and again when
@@ -812,7 +888,10 @@ module ReleaseApproval
                 when ReleaseApproval::FORWARD_HEAD then forward_judgement(number, pr, slug, expected_sha)
                 else release_reasons(number, pr, slug, expected_sha)
                 end
+      # A pending mergeability is no policy reason (PENDING_MERGEABILITY): nothing else refused the judged commit.
+      pending = reasons == [ReleaseApproval::PENDING_MERGEABILITY]
       after = api("repos/#{@repo}/pulls/#{number}")
+      after = await_mergeability(number, pr, after) if pending
       moved = after.dig("head", "sha")
       # A base that moved during the judgement is :stale whatever the verdict was: the judged target is no longer the live one,
       # and a refusal of it would clean up an approval the live base may still stand behind (review on #1558, round 9).
@@ -824,8 +903,6 @@ module ReleaseApproval
         warn "stale target: the base branch changed to #{after.dig('base', 'ref')} during the judgement; nothing was judged on it"
         return :stale
       end
-      # A pending mergeability is no policy reason (PENDING_MERGEABILITY): nothing else refused the judged commit.
-      pending = reasons == [ReleaseApproval::PENDING_MERGEABILITY]
       # A draft that nothing else refused is no policy reason either (DRAFT): a PR made a draft during the judgement and
       # ready again before the cleanup keeps the approval its live target stands behind (review on #1558, round 32).
       draft = reasons == [ReleaseApproval::DRAFT]
@@ -875,10 +952,33 @@ module ReleaseApproval
       reasons.empty?
     end
 
+    # Reads the PR again, a bounded number of times, while GitHub has not computed its mergeability (#1542): nothing starts a run
+    # when it has. The last read is the final read, so check's guards (a moved head, base or branch) judge that one. A PR
+    # that moved, closed or became a draft is not waited for.
+    def await_mergeability(number, judged, latest)
+      target = ->(pr) { [pr.dig("head", "sha"), pr.dig("base", "sha"), pr.dig("base", "ref"), pr["state"], pr["draft"] == true] }
+      MERGEABILITY_DELAYS.each do |delay|
+        break unless latest["mergeable"].nil? && target.call(latest) == target.call(judged) && wait(delay)
+
+        latest = api("repos/#{@repo}/pulls/#{number}")
+      end
+      latest
+    end
+
     # The base an approval was judged against: its commit AND its branch name (BASE_MARKER, written by the approve step).
     # The name is kept because a PR retargeted to another branch that points at the same commit is another target. An
     # approval written before the marker carried a name has no target, so it matches nothing and is judged again.
     BASE_MARKER = /<!-- release-approval: base=(\h{40}) ref=(\S+) -->/.freeze
+
+    # The second marker forward-auto.yml writes after BASE_MARKER: it approved the forward because recomputing the original's
+    # change gives the forward's tree (forward-approve.sh decide), a rule this judge's patch comparison does not repeat.
+    TREE_VERIFIED_MARKER = "<!-- release-approval:tree-verified -->".freeze
+
+    # Whether an approval is forward-auto.yml's own on a forward (owner decision on #1626). On any other head the marker
+    # means nothing.
+    def tree_verified_forward?(pr, review)
+      pr.dig("head", "ref").to_s.match?(ReleaseApproval::FORWARD_HEAD) && review["body"].to_s.include?(TREE_VERIFIED_MARKER)
+    end
 
     def approval_target(review)
       match = review["body"].to_s.match(BASE_MARKER)
@@ -916,13 +1016,27 @@ module ReleaseApproval
         # keeps it (review on #1558, round 30). A draft alone is no refusal (it exits 7, round 32); this covers a PR refused
         # for another reason that is a draft when the cleanup reads it.
         own_refusal = refused && live["draft"] != true && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
-        next if !own_refusal && review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
+        # forward-auto.yml's tree-verified approval of a forward outlives this judge's refusal of that same target, whatever the
+        # reason, so the two workflows do not undo each other; a push or a retarget still dismisses it (owner decision, #1626).
+        current = review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
+        next if current && (!own_refusal || tree_verified_forward?(live, review))
 
-        @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
-                      "repos/#{@repo}/pulls/#{number}/reviews/#{review.fetch('id')}/dismissals"])
-        dismissed << review.fetch("id")
+        dismissed << review.fetch("id") if dismiss_review(number, review.fetch("id"))
       end
       dismissed
+    end
+
+    # Dismisses one review. True when this call dismissed it, false when it was dismissed already: runs for different heads are
+    # not serialised, so two can dismiss one stale approval at once and GitHub refuses the second (#1585). Only a review that
+    # reads DISMISSED after the failure is a no-op; every other failure, a failed re-read included, still raises.
+    def dismiss_review(number, id)
+      @runner.call(["api", "-X", "PUT", "-f", "message=#{DISMISSAL_MESSAGE}",
+                    "repos/#{@repo}/pulls/#{number}/reviews/#{id}/dismissals"])
+      true
+    rescue StandardError
+      raise unless api("repos/#{@repo}/pulls/#{number}/reviews/#{id}")["state"] == "DISMISSED"
+
+      false
     end
 
     # The approval's last gate, read immediately before it is submitted (the workflow's approve step). :current when the
@@ -1060,7 +1174,8 @@ module ReleaseApproval
           ReleaseApproval.judge_all(listed) { |raw| commit_judgement(raw, branch, slug) }
                          .map { |r| "#{r[:sha][0, 12]}: #{r[:reason]}" }
         },
-        -> { ReleaseApproval.green_refusals(head_checks(sha)) }
+        -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.status_refusals(head_statuses(sha)) }
       )
     end
 
@@ -1075,6 +1190,7 @@ module ReleaseApproval
           ReleaseApproval.back_merge_policy(facts, release_app_slug: slug)
         },
         -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.status_refusals(head_statuses(sha)) },
         -> { ReleaseApproval.pending_refusals(facts) }
       )
     end
@@ -1093,6 +1209,7 @@ module ReleaseApproval
         },
         -> { ReleaseApproval.verdict_refusals(sync_verdict(sha, pr.dig("base", "sha"))) },
         -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.status_refusals(head_statuses(sha)) },
         -> { ReleaseApproval.pending_refusals(own) }
       )
     end
@@ -1115,7 +1232,10 @@ module ReleaseApproval
     # order (ReleaseApproval, "The read order"): each refusal the facts read so far decide comes before the next read. An
     # empty forward is named on the comparison, before the original, the checks or a diff is read, so a failed read
     # cannot stop the notice (review on #1558, round 9).
-    def forward_judgement(number, pr, slug, sha)
+    # merged: the PR is a forward already merged into a release branch, judged again for its release PR. When the patch rule
+    # refuses its change, the tree rule decides (tree_refusals, #1608): forward-auto.yml merges forwards the patch
+    # rule cannot confirm (a binary change, other lines around the edit).
+    def forward_judgement(number, pr, slug, sha, merged: false)
       facts = original = original_patch = nil
       original_number = ReleaseApproval.original_number(pr.dig("head", "ref"))
       ReleaseApproval.first_refusal(
@@ -1133,13 +1253,31 @@ module ReleaseApproval
           ReleaseApproval.original_refusals(original, original_number)
         },
         -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.status_refusals(head_statuses(sha)) },
         lambda {
-          original_patch = original_patch_of(original)
-          ReleaseApproval.original_change_refusals(original_patch, facts[:base_ref], original_number)
+          refused = ReleaseApproval.first_refusal(
+            lambda {
+              original_patch = original_patch_of(original)
+              ReleaseApproval.original_change_refusals(original_patch, facts[:base_ref], original_number)
+            },
+            -> { ReleaseApproval.forward_change_refusals(facts, raw(compare_path(facts[:base_sha], sha)), original_patch) }
+          )
+          merged && refused.any? ? tree_refusals(original, facts[:base_ref], sha) : refused
         },
-        -> { ReleaseApproval.forward_change_refusals(facts, raw(compare_path(facts[:base_sha], sha)), original_patch) },
         -> { ReleaseApproval.pending_refusals(facts) }
       )
+    end
+
+    # The tree rule on a merged forward, from git objects pinned by SHA: the original's change applied to the forward commit's
+    # parent gives the forward's tree. forward-approve.sh owns that rule (the one forward-auto.yml approves by), so it is
+    # asked, not copied; the approval's text is never the evidence. An answer it could not reach raises.
+    def tree_refusals(original, target, sha)
+      out, status = Open3.capture2({ "HEAD_SHA" => sha, "MERGE_SHA" => original[:merge], "TARGET" => target, "FORWARD_FETCH" => "1" },
+                                   FORWARD_SCRIPT, "verify", err: File::NULL)
+      raise "forward-approve.sh verify exited #{status.exitstatus}" unless status.success?
+
+      verdict = out.lines.last.to_s.strip
+      verdict == "same" ? [] : ["the forward of ##{original[:number]} is not its change on the target: #{verdict}"]
     end
 
     def owner
@@ -1224,6 +1362,13 @@ module ReleaseApproval
       end
     end
 
+    # Every page of the latest commit status of each context on the head. A page without the list raises, so an answer of another
+    # shape is unjudged, never read as "no statuses".
+    def head_statuses(sha)
+      pages = api("repos/#{@repo}/commits/#{sha}/status?per_page=100", list: true)
+      pages.flat_map { |page| page.fetch("statuses") }.map { |status| { context: status["context"], state: status["state"] } }
+    end
+
     # The commits of the head being judged, read from immutable SHAs only: the range from the base commit this read
     # saw to expected_sha. The PR's commit listing and branch names are live views that a force-push can move
     # between two reads, so a commit from another head could join this set (H1 -> H2 -> H1). A range that the API
@@ -1257,7 +1402,7 @@ module ReleaseApproval
     end
 
     def raw(path)
-      @runner.call(["api", "-H", "Accept: application/vnd.github.diff", path]).b
+      read(["api", "-H", "Accept: application/vnd.github.diff", path]).b
     end
 
     # One commit of a release PR, judged in its stages (the read order): its files, its associated PRs, the reviews of those
@@ -1338,25 +1483,50 @@ module ReleaseApproval
       return false unless last && last["state"] == "APPROVED" && last["commit_id"] == head && last.dig("user", "type") == "Bot"
 
       # A merged forward was mergeable when it merged; GitHub may no longer report that, so it is not re-read.
-      forward_judgement(pr.fetch("number"), pr.merge("mergeable" => true), slug, head).empty?
+      forward_judgement(pr.fetch("number"), pr.merge("mergeable" => true), slug, head, merged: true).empty?
     end
 
     # Lists are paginated and slurped into one array of pages, then flattened; a
     # single object is fetched as it is. Parsing whole pages never splices text.
     # The gh call, read whole. A nonzero exit raises, so a reply that is not a complete answer is never used as one.
-    # IO.popen sets $? when its block returns; the English alias $CHILD_STATUS is nil without the English library.
+    # stderr is read apart from the answer, to tell a transient failure (GhFailed); it is never shown.
     def gh(args)
-      out = IO.popen(["gh", *args], err: [:child, :out], &:read)
-      raise "gh exited #{$?&.exitstatus}" unless $?&.success?
+      out, err, status = Open3.capture3("gh", *args)
+      raise GhFailed.new(status.exitstatus, err.scrub) unless status.success?
 
       out
     end
 
+    # A read, tried again on a transient failure only (#1584). Every read goes through here (api, raw) and no write does: a
+    # repeated write can act twice. Any other failure, and one that outlasts the retries, raises: the run fails closed.
+    def read(args)
+      attempt = 0
+      begin
+        @runner.call(args)
+      rescue GhFailed => e
+        raise unless e.transient
+
+        delay = READ_RETRY_DELAYS[attempt]
+        raise RetriesExhausted, e.transient unless delay && wait(delay)
+
+        attempt += 1
+        retry
+      end
+    end
+
+    # Waits, unless the wait would end after the step's deadline: then false, at once.
+    def wait(seconds)
+      return false if Time.now.to_i + seconds > @deadline
+
+      @sleeper.call(seconds)
+      true
+    end
+
     def api(path, list: false)
       if list
-        JSON.parse(@runner.call(["api", "--paginate", "--slurp", path])).flatten(1)
+        JSON.parse(read(["api", "--paginate", "--slurp", path])).flatten(1)
       else
-        JSON.parse(@runner.call(["api", path]))
+        JSON.parse(read(["api", path]))
       end
     end
   end
@@ -1364,6 +1534,15 @@ end
 
 if __FILE__ == $PROGRAM_NAME
   SHA_PATTERN = /\A\h{40}\z/
+  # The class only: a message can carry a URL or a response body. Exhausted retries have a fixed text, which also goes to the
+  # job summary (to_summary: false for check, whose stderr the workflow puts there itself).
+  report_failure = lambda do |what, error, to_summary: true|
+    exhausted = error.is_a?(ReleaseApproval::RetriesExhausted)
+    text = "#{what}: #{exhausted ? error.message : error.class}"
+    warn text
+    summary = ENV["GITHUB_STEP_SUMMARY"].to_s
+    File.open(summary, "a") { |file| file.puts "- #{text}" } if exhausted && to_summary && !summary.empty?
+  end
   command, number, expected = ARGV
   if command == "dismiss"
     # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean`: see Cli#dismiss_approvals.
@@ -1381,8 +1560,7 @@ if __FILE__ == $PROGRAM_NAME
                                                          judged_base: judged_base, judged_ref: judged_ref,
                                                          refused: mode == "refused")
     rescue StandardError => e
-      # The class only: a message can carry a URL or a response body.
-      warn "could not dismiss the approvals on ##{number}: #{e.class}"
+      report_failure.call("could not dismiss the approvals on ##{number}", e)
       exit 2
     end
     puts "dismissed #{dismissed.size} approval(s) on ##{number}"
@@ -1398,7 +1576,7 @@ if __FILE__ == $PROGRAM_NAME
     begin
       owned = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).owned_pr?(number, expected)
     rescue StandardError => e
-      warn "could not read ##{number}: #{e.class}"
+      report_failure.call("could not read ##{number}", e)
       exit 2
     end
     puts(owned ? "owned by the back-merge workflow" : "not owned by the back-merge workflow")
@@ -1421,7 +1599,7 @@ if __FILE__ == $PROGRAM_NAME
       state = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).target_state(number, judged_head: expected, judged_base: base_sha, judged_ref: base_ref,
                                                                               approver: ENV.fetch("APPROVER_LOGIN"))
     rescue StandardError => e
-      warn "could not read ##{number}: #{e.class}"
+      report_failure.call("could not read ##{number}", e)
       exit 2
     end
     puts state
@@ -1437,8 +1615,7 @@ if __FILE__ == $PROGRAM_NAME
     warn e.message
     exit 2
   rescue StandardError => e
-    # The class only: a message can carry a URL or a response body.
-    warn "could not judge ##{number}: #{e.class}"
+    report_failure.call("could not judge ##{number}", e, to_summary: false)
     exit 2
   end
   if ok == :not_mine

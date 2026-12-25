@@ -11,6 +11,11 @@
 #                                      TESTED_SHA APP_LOGIN APP_EMAIL GH_REPO REPO_OWNER
 #                                      FORWARD_FETCH (1: fetch a missing commit by SHA)
 #
+#   forward-approve.sh verify     one line: `same` or `differs: <why>`; exit 2 when a
+#                                 commit cannot be read. The tree rule alone, for a forward
+#                                 already merged (release_approval.rb, #1608)
+#                                 env: HEAD_SHA MERGE_SHA TARGET FORWARD_FETCH
+#
 # `decide` says `merge` only when the forward PR is the change of its original,
 # and nothing else. Every check is one of these; each failure is a `hold`:
 #
@@ -317,19 +322,46 @@ decide() {
   # against its first parent, applied to the forward commit's parent, then the
   # release-notes rules. A conflict forward-fix.sh cannot settle, or a tree other
   # than that one, is not the original's change.
-  local orig_parents orig_base want=""
-  read -r -a orig_parents <<<"$(git rev-list --parents -n 1 "$merge_sha")"
-  [ "${#orig_parents[@]}" -ge 2 ] || hold "the original's merge commit has no parent"
-  orig_base="${orig_parents[1]}"
+  local want=""
   [ "$target" = develop ] || want="${target#release-}"
-  if ! expected_tree "$parent" "$orig_base" "$merge_sha" "$want"; then hold "$WHY"; fi
-  [ "$EXPECTED_TREE" = "$(git rev-parse "$commit^{tree}")" ] \
-    || hold "the forward commit is not the original's change on $parent, with the release notes as forward-fix.sh leaves them (edited, or a note kept or dropped otherwise)"
+  is_original_change "$commit" "$parent" "$merge_sha" "$want" || hold "$WHY"
 
   echo merge
 }
 
+# True when COMMIT's tree is the original's change (MERGE against its first parent)
+# applied to PARENT. Otherwise WHY says what differs.
+is_original_change() { # COMMIT PARENT MERGE WANT
+  local orig_parents
+  read -r -a orig_parents <<<"$(git rev-list --parents -n 1 "$3")"
+  [ "${#orig_parents[@]}" -ge 2 ] || { WHY="the original's merge commit has no parent"; return 1; }
+  expected_tree "$2" "${orig_parents[1]}" "$3" "$4" || return 1
+  [ "$EXPECTED_TREE" = "$(git rev-parse "$1^{tree}")" ] && return 0
+  WHY="the forward commit is not the original's change on $2, with the release notes as forward-fix.sh leaves them (edited, or a note kept or dropped otherwise)"
+  return 1
+}
+
+# The tree rule alone, on pinned commits (#1608). Everything else decide checks is
+# the caller's (release_approval.rb). A commit that cannot be read is an error, not
+# a verdict.
+verify() {
+  local want="" parents
+  case "${TARGET:-}" in
+    develop) ;;
+    release/*) want="${TARGET#release/}" ;;
+    *) echo "verify: TARGET is neither develop nor a release branch" >&2; exit 2 ;;
+  esac
+  if ! need_commit "${MERGE_SHA:-}" || ! need_commit "${HEAD_SHA:-}"; then
+    echo "verify: a commit could not be read" >&2
+    exit 2
+  fi
+  read -r -a parents <<<"$(git rev-list --parents -n 1 "$HEAD_SHA")"
+  [ "${#parents[@]}" = 2 ] || { echo "differs: the forward commit is a merge or a root commit"; return; }
+  if is_original_change "$HEAD_SHA" "${parents[1]}" "$MERGE_SHA" "$want"; then echo same; else echo "differs: $WHY"; fi
+}
+
 case "${1:-}" in
   decide) decide ;;
-  *) echo "usage: $0 decide" >&2; exit 2 ;;
+  verify) verify ;;
+  *) echo "usage: $0 decide|verify" >&2; exit 2 ;;
 esac

@@ -201,10 +201,12 @@ jobs:
           # The approval names the base commit and branch it was judged against, in the format the approval sweep reads
           # (fastlane/release_approval.rb BASE_MARKER, #1621). Without it the sweep reads this approval as stale and
           # dismisses it before the judge runs. The base is the PR's own base.sha, read by the decide step before its verdict.
-          marker="<!-- release-approval: base=$BASE_SHA ref=$BASE -->"
-          # An approval already on this commit, not dismissed, that names this base, is enough. Its id still goes to
-          # review_id, so the dismissal step can withdraw it if the merge is refused. An approval without the marker is
-          # not adopted: a new one is posted in its place.
+          # The second marker says the forward was verified by its tree (forward-approve.sh decide). The sweep keeps such an
+          # approval while the head and the base are unchanged, even when the judge's patch rule refuses the forward (#1626).
+          marker="<!-- release-approval: base=$BASE_SHA ref=$BASE --> <!-- release-approval:tree-verified -->"
+          # An approval already on this commit, not dismissed, that names this base and is tree-verified, is enough. Its id still goes to
+          # review_id, so the dismissal step can withdraw it if the merge is refused. An approval without both markers is
+          # not adopted (the judge's own can still be withdrawn by its refusal): a new one is posted.
           existing="$(BASE_MARKER="$marker" gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
             --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.TESTED_SHA and (.body | contains(env.BASE_MARKER))) | .id' \
             | sed -n '1p')"

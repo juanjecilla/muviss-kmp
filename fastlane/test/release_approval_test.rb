@@ -16,6 +16,9 @@ module NoRerunPromise
 end
 Minitest::Test.include(NoRerunPromise)
 
+# No test waits: a retry whose wait would end after the deadline is not made. A test of the retries passes its own.
+ENV["APPROVAL_RETRY_DEADLINE"] = "0"
+
 class ReleaseApprovalTest < Minitest::Test
   BRANCH = "release/1.8.0".freeze
   APP = "release-app".freeze
@@ -204,6 +207,8 @@ class ReleaseApprovalTest < Minitest::Test
   HEAD = ("a" * 40).freeze
   OLD = ("b" * 40).freeze
   BASE_SHA = ("d" * 40).freeze
+  # GitHub's answer for a head with no commit statuses: its combined state is "pending" all the same.
+  NO_STATUSES = [{ "state" => "pending", "total_count" => 0, "statuses" => [] }].freeze
 
   def pr_json(head: HEAD, ref: BRANCH, base: "main")
     { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base, "sha" => BASE_SHA } }
@@ -222,6 +227,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
+      "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
     }
     a
   end
@@ -588,6 +594,44 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal :stale, result
   end
 
+  # #1542: GitHub answers after a while, and nothing starts a run then, so the judge asks again a few times.
+  def test_a_mergeability_computed_after_the_final_read_is_waited_for
+    assert_equal [true, [5, 10]], check_waiting([nil, nil, nil, true])
+    assert_equal [false, [5]], check_waiting([nil, nil, false])
+    assert_equal [:pending, [5, 10, 20]], check_waiting([nil])
+    assert_equal [:pending, []], check_waiting([nil], deadline: 0)
+  end
+
+  # The guards judge the last read: a head that moves while the judge waits is stale, and is not waited for again.
+  def test_a_head_that_moves_while_the_mergeability_is_waited_for_is_stale
+    assert_equal [:stale, [5]], check_waiting([nil, nil, nil, true], head_from: 2)
+  end
+
+  # Judges a back-merge whose successive reads have MERGEABLE (the last repeating); from read HEAD_FROM the head is another.
+  def check_waiting(mergeable, head_from: nil, deadline: Time.now.to_i + 1000)
+    gh = FakeGh.new(back_merge_answers(live_files: [], compared: ["fastlane/release-notes/v1.8.0/en-US.txt"])
+                      .merge("repos/#{REPO}/git/matching-refs/tags/v1.8.0" => []))
+    reads = -1
+    runner = lambda do |args|
+      next gh.call(args) unless args.last == "repos/#{REPO}/pulls/7"
+
+      reads += 1
+      pr = back_merge_pr_json.merge("mergeable" => mergeable.fetch(reads, mergeable.last))
+      pr = pr.merge("head" => pr["head"].merge("sha" => OLD)) if head_from && reads >= head_from
+      JSON.generate(pr)
+    end
+    waits = []
+    ENV["RELEASE_APP_SLUG"] = APP
+    result = nil
+    capture_io do
+      result = ReleaseApproval::Cli.new(repo: REPO, runner: runner, sleeper: waits.method(:<<), deadline: deadline)
+                                   .check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA)
+    end
+    [result, waits]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
   # Review on #1558, round 24: without the expected base, a pending mergeability is still resolved only on the base the
   # first read judged. A clean answer for another base commit or branch is :stale, never an approval of the judged one.
   def test_a_pending_mergeability_without_the_expected_base_is_stale_when_the_base_moved
@@ -655,18 +699,18 @@ class ReleaseApprovalTest < Minitest::Test
      context after
   PATCH
 
-  # The same change against another base: different context and line numbers, same changed lines.
+  # The same change against another base: other line numbers and another section heading, the same lines around it.
   FORWARD_PATCH = <<~PATCH
     diff --git a/fastlane/Fastfile b/fastlane/Fastfile
     index 3333333..4444444 100644
     --- a/fastlane/Fastfile
     +++ b/fastlane/Fastfile
-    @@ -40,3 +41,4 @@ module Fastlane
-     other context
+    @@ -40,3 +41,4 @@ module Elsewhere
+     context before
     -old line
     +new line
     +another line
-     other context after
+     context after
   PATCH
 
   # The release App's committer, as GitHub resolves its noreply address (release-forward.yml commits with it).
@@ -775,8 +819,36 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal({ "a.txt" => ["--- was this", "+--- now this"] }, ReleaseApproval.changed_lines(patch))
   end
 
-  def test_the_same_changed_lines_are_the_same_change_whatever_the_context
+  def test_the_same_change_at_other_line_numbers_is_the_same_change
     assert ReleaseApproval.same_change?(ORIGINAL_PATCH, FORWARD_PATCH)
+  end
+
+  # #1608: a file repeats a setting in two sections, and the forward edits the other one. The edits read the same; the
+  # unchanged lines around them do not.
+  def test_the_same_edit_in_another_section_is_held_for_its_place
+    first = "diff --git a/c.yml b/c.yml\n@@ -1,3 +1,3 @@\n debug:\n-  minify: false\n+  minify: true\n   shrink: false\n"
+    second = "diff --git a/c.yml b/c.yml\n@@ -5,3 +5,3 @@\n release:\n-  minify: false\n+  minify: true\n   shrink: false\n"
+    assert ReleaseApproval.same_edits?(first, second)
+    refute ReleaseApproval.same_change?(first, second)
+    reasons = forward_reasons(forward(files: ["c.yml"]), fwd: second, orig_patch: first)
+    assert_equal 1, reasons.size
+    assert_match(/the unchanged lines around them differ/, reasons.first)
+  end
+
+  # Two hunks of one file whose places are swapped have the same lines in total: each hunk is compared on its own.
+  def test_lines_that_move_from_one_hunk_to_another_are_not_the_same_change
+    one = "diff --git a/f b/f\n@@ -1,2 +1,2 @@\n a\n-x\n+y\n@@ -9,2 +9,2 @@\n b\n-x\n+y\n"
+    two = "diff --git a/f b/f\n@@ -1,3 +1,3 @@\n a\n-x\n+y\n b\n@@ -9,1 +9,1 @@\n-x\n+y\n"
+    assert ReleaseApproval.same_edits?(one, two)
+    refute ReleaseApproval.same_change?(one, two)
+  end
+
+  # #1601, owner decision: a forward that restores a file its target deleted creates what the original edits, so this judge
+  # keeps refusing it.
+  def test_a_forward_that_restores_a_file_the_target_deleted_stays_refused
+    restored = "diff --git a/fastlane/Fastfile b/fastlane/Fastfile\nnew file mode 100644\nindex 0000000..2222222\n" \
+               "--- /dev/null\n+++ b/fastlane/Fastfile\n@@ -0,0 +1,4 @@\n+context before\n+new line\n+another line\n+context after\n"
+    assert_equal ["the forward is not the same change as #1534"], forward_reasons(fwd: restored)
   end
 
   def test_an_empty_patch_is_never_the_same_change
@@ -1478,6 +1550,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/7/files" => [live_files.map { |f| { "filename" => f } }],
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => compared.map { |f| { "filename" => f } } },
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
     }
   end
 
@@ -1494,6 +1567,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1,
                                                        "commits" => [listed_commit(HEAD)] },
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" },
                                       "user" => { "login" => "someone" }, "merged_at" => "t", "merge_commit_sha" => merge },
       "repos/#{REPO}/pulls/1534/reviews" => [reviews],
@@ -1705,7 +1779,9 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/commits/c1/pulls" => [[forward_pr]],
       "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
       "repos/#{REPO}/commits/#{FWD_HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
+      "repos/#{REPO}/commits/#{FWD_HEAD}/status?per_page=100" => NO_STATUSES,
       "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1,
                                                          "commits" => [listed_commit(FWD_HEAD)] },
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => original_author,
@@ -1720,11 +1796,14 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
   end
 
-  def release_judged?(answers, diffs: release_judgement_diffs, approver: APPROVER)
+  # tree: what the tree rule answers when it is asked, or nil when it must not be asked.
+  def release_judged?(answers, diffs: release_judgement_diffs, approver: APPROVER, tree: nil)
     gh = FakeGh.new(answers, diffs)
     ENV["RELEASE_APP_SLUG"] = APP
     ENV["APPROVER_LOGIN"] = approver
-    ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("9", HEAD)
+    cli = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call))
+    cli.define_singleton_method(:tree_refusals) { |*_args| tree || raise("the tree rule was asked") }
+    cli.check("9", HEAD)
   ensure
     ENV.delete("RELEASE_APP_SLUG")
     ENV.delete("APPROVER_LOGIN")
@@ -1732,6 +1811,28 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_the_approver_apps_approval_on_a_clean_forward_head_counts_for_the_release_rule
     assert_equal true, release_judged?(release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)]))
+  end
+
+  # #1608: forward-auto.yml merges a clean forward this judge's patch rule cannot confirm. Its release PR counts it only when
+  # the tree rule says so again, and only for the change: the tree rule is never asked about an original nobody approved.
+  def test_a_merged_forward_the_patch_rule_refuses_counts_on_its_tree
+    answers = release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)])
+    moved = release_judgement_diffs.merge("repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => FORWARD_PATCH.sub("context before", "other context"))
+    binary = release_judgement_diffs.merge("repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => BINARY_PATCH)
+    [moved, binary].each do |diffs|
+      assert_equal true, release_judged?(answers, diffs: diffs, tree: [])
+      capture_io { assert_equal false, release_judged?(answers, diffs: diffs, tree: ["differs"]) }
+    end
+    unapproved = release_judgement_answers(approver_reviews: [approver_review("APPROVED", FWD_HEAD)], original_reviews: [])
+    capture_io { assert_equal false, release_judged?(unapproved, diffs: moved) }
+  end
+
+  # An open forward is not approved on its tree here: forward-auto.yml does that. This judge holds it.
+  def test_an_open_forward_is_never_judged_on_its_tree
+    answers = forward_answers(reviews: [review("muviss", "APPROVED")])
+    diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH.sub("context before", "other context"),
+              "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
+    assert_equal :refused, verdict_of("1535", answers, diffs)
   end
 
   def test_an_approval_on_an_older_forward_head_does_not_count
@@ -1808,6 +1909,28 @@ class ReleaseApprovalTest < Minitest::Test
     assert_empty failures
   end
 
+  STATUS_READ = "repos/#{REPO}/commits/#{HEAD}/status?per_page=100".freeze
+  RED_CHECK = [{ "name" => "build", "status" => "completed", "conclusion" => "failure" }].freeze
+
+  def statuses(contexts)
+    [{ "state" => "pending", "statuses" => contexts.map { |context, state| { "context" => context, "state" => state } } }]
+  end
+
+  # #1586: every context must be success, on every page; no context at all holds nothing, and a status never stands in for
+  # the check runs.
+  def test_a_commit_status_that_is_not_success_refuses_the_head
+    clean = answers
+    assert_equal :approvable, verdict_of("7", clean)
+    assert_equal :approvable, verdict_of("7", clean.merge(STATUS_READ => statuses("a" => "success")))
+    %w[pending failure error].each do |state|
+      assert_equal :refused, verdict_of("7", clean.merge(STATUS_READ => statuses("a" => "success", "b" => state))), state
+    end
+    assert_equal :refused, verdict_of("7", clean.merge(STATUS_READ => statuses("a" => "success") + statuses("b" => "pending")))
+    assert_equal :unjudged, verdict_of("7", clean.merge(STATUS_READ => [{ "message" => "another shape" }]))
+    assert_equal :refused, verdict_of("7", answers(checks: [[]]).merge(STATUS_READ => statuses("a" => "success")))
+    assert_equal ["commit status b is error"], ReleaseApproval.status_refusals([{ context: "b", state: "error" }])
+  end
+
   def with_commit(answers, sha, author:, files:, pulls:)
     a = answers.dup
     range = a.find { |path, _| path.match?(%r{/compare/#{BASE_SHA}\.\.\.#{HEAD}\z}) }
@@ -1851,6 +1974,8 @@ class ReleaseApprovalTest < Minitest::Test
       ["another PR's reviews, the fix approved", with_other.call(fix), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
       ["the head's checks, a commit refused", refused, {}, checks, :refused],
       ["the head's checks, every commit approvable", clean, {}, checks, :unjudged],
+      ["the head's statuses, a check red", answers(checks: [RED_CHECK]), {}, STATUS_READ, :refused],
+      ["the head's statuses, the checks green", clean, {}, STATUS_READ, :unjudged],
     ])
   end
 
@@ -1885,6 +2010,8 @@ class ReleaseApprovalTest < Minitest::Test
       ["the comparison of an eligible back-merge", notes, {}, compare, :unjudged],
       ["the checks of a back-merge that changes code", code, {}, checks, :refused],
       ["the checks of a notes-only back-merge", notes, {}, checks, :unjudged],
+      ["the statuses of a back-merge with a red check", notes.merge(checks => [{ "check_runs" => RED_CHECK }]), {}, STATUS_READ, :refused],
+      ["the statuses of a back-merge with green checks", notes, {}, STATUS_READ, :unjudged],
     ])
   end
 
@@ -1896,7 +2023,7 @@ class ReleaseApprovalTest < Minitest::Test
            "base" => { "ref" => "release/1.9.0", "sha" => BASE_SHA }, "user" => { "login" => "#{APP}[bot]" },
            "draft" => draft, "merged_at" => nil }
     check_read = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
-    answers = {}
+    answers = { "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES }
     answers[check_read] = [{ "check_runs" => GREEN.map { |c| c.transform_keys(&:to_s).merge("conclusion" => checks) } }] unless checks == :missing
     gh = FakeGh.new(answers)
     reads = []
@@ -1997,6 +2124,9 @@ class ReleaseApprovalTest < Minitest::Test
       ["the reviews of an original merged into a hotfix branch", approved, diffs, original_reviews, :unjudged],
       ["the checks of a forward whose original nobody approved", unapproved, diffs, checks, :refused],
       ["the checks of a forward whose original stands", approved, diffs, checks, :unjudged],
+      ["the statuses, with a red check", red, diffs, STATUS_READ, :refused],
+      ["the statuses, with green checks", approved, diffs, STATUS_READ, :unjudged],
+      ["the original's merge, with a red status", approved.merge(STATUS_READ => statuses("ci/x" => "failure")), diffs, merge, :refused],
       ["the original's merge, with a red check", red, diffs, merge, :refused],
       ["the original's merge, with green checks", approved, diffs, merge, :unjudged],
       ["the original's diff, with a red check", red, diffs, original_diff, :refused],
@@ -2054,6 +2184,7 @@ class ApprovalSyncVerdictTest < Minitest::Test
     checks_path = "repos/#{SYNC_REPO}/commits/#{@sync}/check-runs?per_page=100"
     runner = lambda do |args|
       reads << args.last
+      next JSON.generate([{ "statuses" => [] }]) if args.last.include?("/status?")
       raise "no answer for #{args.last}" unless args.last == checks_path
 
       JSON.generate([[{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => conclusion }] }]])
@@ -2085,8 +2216,8 @@ class ApprovalSyncVerdictTest < Minitest::Test
   def test_the_cli_judges_a_genuine_sync_pr_end_to_end
     reads = []
     assert_equal [], cli_sync_reasons(reads, conclusion: "success")
-    assert_equal ["repos/#{SYNC_REPO}/commits/#{@sync}/check-runs?per_page=100"], reads,
-                 "only the head's checks are read from the API: the sync rule needs no comparison"
+    assert_equal %w[check-runs status].map { |read| "repos/#{SYNC_REPO}/commits/#{@sync}/#{read}?per_page=100" }, reads,
+                 "only the head's checks and statuses are read from the API: the sync rule needs no comparison"
   end
 
   def test_the_cli_refuses_a_genuine_sync_pr_whose_check_failed
@@ -2152,6 +2283,8 @@ class ApprovalExitStatusTest < Minitest::Test
     elsif path.end_with?("/pulls/7/reviews")
       # No review yet: one empty page (--paginate --slurp).
       puts JSON.generate([[]])
+    elsif path.include?("/status?")
+      puts JSON.generate([{ "state" => "pending", "statuses" => [] }])
     elsif path.include?("/check-runs")
       puts JSON.generate([{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => "success" }] }])
     else
@@ -2334,8 +2467,9 @@ class ApprovalDismissalTest < Minitest::Test
 
     # live_sequence: the heads successive PR reads return, the last repeating, for a head that moves during a run.
     # state and draft: what every live read of the PR says (an open, ready PR unless given).
-    def initialize(live:, reviews:, fail_dismissal: false, live_sequence: [], state: "open", draft: false)
+    def initialize(live:, reviews:, fail_dismissal: false, live_sequence: [], state: "open", draft: false, head_ref: nil)
       @live = live
+      @head_ref = head_ref
       @live_sequence = live_sequence.dup
       @reviews = reviews
       @fail_dismissal = fail_dismissal
@@ -2358,7 +2492,7 @@ class ApprovalDismissalTest < Minitest::Test
 
         return "{}"
       end
-      return JSON.generate("state" => @state, "draft" => @draft, "head" => { "sha" => next_live }, "base" => { "sha" => BASE, "ref" => BASE_REF }) if path.match?(%r{/pulls/\d+\z})
+      return JSON.generate("state" => @state, "draft" => @draft, "head" => { "sha" => next_live, "ref" => @head_ref }, "base" => { "sha" => BASE, "ref" => BASE_REF }) if path.match?(%r{/pulls/\d+\z})
       return JSON.generate([@reviews]) if path.end_with?("/reviews")
 
       raise "no answer for #{path}"
@@ -2460,6 +2594,43 @@ class ApprovalDismissalTest < Minitest::Test
   def test_a_failed_dismissal_raises_so_the_job_fails
     gh = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", OLD)], fail_dismissal: true)
     assert_raises(RuntimeError) { dismiss(gh, judged: HEAD, refused: true) }
+  end
+
+  # #1585: two runs dismiss one stale approval at once and GitHub refuses the second. Already dismissed is done; a review that
+  # still stands after the failure, or cannot be read, fails the job.
+  def test_a_dismissal_another_run_already_made_is_done
+    stale = [review(1, APPROVER, "APPROVED", OLD), review(3, APPROVER, "APPROVED", OLD)]
+    raced = lambda do |state|
+      gh = Gh.new(live: HEAD, reviews: stale)
+      lambda do |args|
+        raise ReleaseApproval::GhFailed.new(1, "gh: Unprocessable (HTTP 422)") if args.last.end_with?("/1/dismissals")
+        next JSON.generate("state" => state) if args.last.end_with?("/reviews/1")
+
+        gh.call(args)
+      end
+    end
+    assert_equal [3], dismiss(raced.call("DISMISSED"), judged: HEAD, refused: false)
+    assert_raises(ReleaseApproval::GhFailed) { dismiss(raced.call("APPROVED"), judged: HEAD, refused: false) }
+  end
+
+  # #1626, owner decision: forward-auto.yml's approval of a forward outlives this judge's refusal while the head and the base
+  # are the ones it was given for. A push, a base move or a retarget still dismisses it.
+  def tree_verified(commit: HEAD, base: BASE, ref: BASE_REF)
+    approval = review(1, APPROVER, "APPROVED", commit, base: base, ref: ref)
+    approval.merge("body" => "#{approval['body']} <!-- release-approval:tree-verified -->")
+  end
+
+  def test_a_tree_verified_forward_approval_survives_a_refusal_of_its_target_only
+    forward = "forward/pr-1534-to-develop"
+    kept = ->(approval, head_ref) { dismiss(Gh.new(live: HEAD, head_ref: head_ref, reviews: [approval]), judged: HEAD, refused: true).empty? }
+    assert kept.call(tree_verified, forward)
+    refute kept.call(review(1, APPROVER, "APPROVED", HEAD), forward), "the judge's own approval goes with its refusal"
+    refute kept.call(tree_verified(commit: OLD), forward), "a push dismisses it"
+    refute kept.call(tree_verified(base: OTHER_BASE), forward), "a base move dismisses it"
+    refute kept.call(tree_verified(ref: "release/1.8.0"), forward), "a retarget dismisses it"
+    refute kept.call(tree_verified, "back-merge/v1.8.0"), "the marker means nothing on another kind of PR"
+    no_base = tree_verified.merge("body" => "<!-- release-approval:tree-verified -->")
+    refute kept.call(no_base, forward), "the marker alone names no base"
   end
 
   # The head moves while the cleanup works. The reviews are listed first, then the head is read before EACH dismissal:
@@ -3153,9 +3324,12 @@ class ApproverRetargetOrderTest < Minitest::Test
   # order of its calls is what is tested, not the order of its text (#1609). `ruby` answers by subcommand and logs the
   # base commit that reaches `check` and `still`; `gh` logs a review POST. Extra fake behaviour comes through `still_codes`
   # (the exit codes `still` returns, one per call, the last one repeating).
-  def run_approve_step(still_codes:, review_post_id: "901")
+  # put_fails makes every dismissal PUT fail, and review_state is what a saved review then reads as. The step runs in its own
+  # directory, with the repository's scripts linked in, so the files it writes do not land in the checkout.
+  def run_approve_step(still_codes:, review_post_id: "901", put_fails: false, review_state: "APPROVED")
     require "tmpdir"
     Dir.mktmpdir do |dir|
+      File.symlink(File.join(REPO_ROOT_FOR_STEP, "scripts"), File.join(dir, "scripts"))
       bin = File.join(dir, "bin")
       Dir.mkdir(bin)
       calls = File.join(dir, "calls.log")
@@ -3179,10 +3353,10 @@ class ApproverRetargetOrderTest < Minitest::Test
         #!/bin/sh
         case "$*" in
           *"-X POST"*) echo "gh POST $*" >> "$CALLS"; echo "$REVIEW_ID"; exit 0 ;;
-          *"-X PUT"*) echo "gh PUT $*" >> "$CALLS"; exit 0 ;;
+          *"-X PUT"*) echo "gh PUT $*" >> "$CALLS"; exit "$PUT_STATUS" ;;
           *"commits/"*"/pulls"*) printf '7\tforward/pr-1-to-develop\tdevelop\tbase111\tfalse\n'; exit 0 ;;
           *"pulls/7 --jq .head.sha"*) echo "$HEAD_SHA"; exit 0 ;;
-          *"pulls/7/reviews/"*) echo APPROVED; exit 0 ;;
+          *"pulls/7/reviews/"*) echo "$REVIEW_STATE"; exit 0 ;;
           *) exit 0 ;;
         esac
       SH
@@ -3193,8 +3367,9 @@ class ApproverRetargetOrderTest < Minitest::Test
       end
       env = { "PATH" => "#{bin}:#{ENV['PATH']}", "CALLS" => calls, "STILL_FILE" => File.join(dir, "still_codes"),
               "GH_REPO" => "o/r", "HEAD_SHA" => "head222", "APPROVER_LOGIN" => "app[bot]", "RELEASE_APP_SLUG" => "rel",
-              "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"), "REVIEW_ID" => review_post_id, "GH_TOKEN" => "x" }
-      _out, err, status = Open3.capture3(env, "bash", "-e", "-c", step_run, chdir: REPO_ROOT_FOR_STEP)
+              "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"), "REVIEW_ID" => review_post_id, "GH_TOKEN" => "x",
+              "PUT_STATUS" => put_fails ? "1" : "0", "REVIEW_STATE" => review_state }
+      _out, err, status = Open3.capture3(env, "bash", "-e", "-c", step_run, chdir: dir)
       [status, File.readlines(calls, chomp: true), err]
     end
   end
@@ -3215,6 +3390,14 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert status.success?, err
     assert_equal 1, calls.count { |c| c.start_with?("gh POST") }
     assert(calls.any? { |c| c.start_with?("gh PUT") && c.include?("reviews/901/dismissals") }, calls.to_s)
+  end
+
+  # #1585: the gate after the POST may have dismissed the review itself, so the second dismissal is refused by GitHub.
+  def test_a_new_approval_that_is_dismissed_already_does_not_fail_the_step
+    status, _calls, err = run_approve_step(still_codes: [0, 4], put_fails: true, review_state: "DISMISSED")
+    assert status.success?, err
+    status, = run_approve_step(still_codes: [0, 4], put_fails: true, review_state: "APPROVED")
+    refute status.success?, "an approval still standing on a closed or draft PR fails the job"
   end
 
   def test_a_pr_still_open_after_the_post_keeps_its_approval
@@ -3245,6 +3428,40 @@ class ApproverRetargetOrderTest < Minitest::Test
     assert_includes draft_block, "continue", "a draft is never judged"
     refute_includes draft_block, "refused"
     assert branch < text.index("release_approval.rb owned"), "drafts leave before the ownership read and the judgement"
+  end
+
+  def sweep_step
+    workflow = YAML.load_file(File.expand_path("../../.github/workflows/release-pr-approve.yml", __dir__))
+    workflow.dig("jobs", "approve", "steps").find { |step| step["name"] == "Withdraw stale approvals on the open drafts" } or flunk "no sweep step"
+  end
+
+  # #1636: the sweep covers the heads of the draft arm, runs whatever the judge step did, and only ever dismisses clean.
+  def test_the_draft_sweep_covers_the_draft_arm_and_only_dismisses_clean
+    draft_arm = step_run[/case "\$ref" in\n\s*([^\n)]+)\)/, 1]
+    assert_equal draft_arm, sweep_step["run"][/case "\$ref" in\n\s*([^\n)]+)\)/, 1]
+    assert_includes sweep_step["if"], "!cancelled()"
+    assert_includes sweep_step["run"], "select(.draft and .head.repo.full_name == env.GH_REPO)"
+    refute_match(/refused|-X POST|release_approval.rb check/, sweep_step["run"])
+  end
+
+  # A failure on one draft does not stop the others, and still fails the step. Other drafts are not this rule's.
+  def test_the_draft_sweep_cleans_every_release_shaped_draft
+    Dir.mktmpdir do |dir|
+      File.symlink(File.join(REPO_ROOT_FOR_STEP, "scripts"), File.join(dir, "scripts"))
+      calls = File.join(dir, "calls.log")
+      File.write(File.join(dir, "gh"), "#!/bin/sh\nprintf '3\\tforward/pr-1-to-develop\\th3\\tdevelop\\tb3\\n4\\tfeat/x\\th4\\tdevelop\\tb4\\n5\\trelease/1.8.0\\th5\\tmain\\tb5\\n'\n")
+      File.write(File.join(dir, "ruby"), "#!/bin/sh\nshift\necho \"$*\" >> \"$CALLS\"\n[ \"$2\" != \"$FAILS\" ]\n")
+      %w[gh ruby].each { |tool| File.chmod(0o755, File.join(dir, tool)) }
+      run = lambda do |fails|
+        File.write(calls, "")
+        env = { "PATH" => "#{dir}:#{ENV['PATH']}", "CALLS" => calls, "FAILS" => fails, "GH_REPO" => "o/r" }
+        _out, _err, status = Open3.capture3(env, "bash", "-e", "-c", sweep_step["run"], chdir: dir)
+        [status.exitstatus, File.readlines(calls, chomp: true)]
+      end
+      both = ["dismiss 3 h3 b3 develop clean", "dismiss 5 h5 b5 main clean"]
+      assert_equal [0, both], run.call("none")
+      assert_equal [1, both], run.call("3")
+    end
   end
 
   # Every head the judge accepts when it is ready gets the clean dismissal when it is a draft, a sync PR included: otherwise a
@@ -3710,5 +3927,149 @@ class ApprovedRuleTest < Minitest::Test
     assert approved_with_slug?(pr, [review("ann")])
     assert approved_with_slug?(pr, [review("ann")], slug: "")
     refute approved_with_slug?(pr, [review("ann", "COMMENTED")])
+  end
+end
+
+# Bounded retries of the reads (#1584): a secondary rate limit or a 5xx only, never a write, and closed when they run out.
+class ReadRetryTest < Minitest::Test
+  RATE = "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)".freeze
+
+  # A Cli whose gh fails with each of ERRORS in turn, then answers. Returns [cli, calls, waits].
+  def cli_failing(*errors, deadline: Time.now.to_i + 1000)
+    calls = []
+    waits = []
+    runner = lambda do |args|
+      calls << args
+      error = errors.shift
+      raise ReleaseApproval::GhFailed.new(1, error) if error
+
+      "{}"
+    end
+    [ReleaseApproval::Cli.new(repo: "o/r", runner: runner, sleeper: waits.method(:<<), deadline: deadline), calls, waits]
+  end
+
+  def test_a_transient_failure_is_retried_with_backoff
+    cli, calls, waits = cli_failing(RATE, "gh: Bad Gateway (HTTP 502)")
+    assert_equal({}, cli.send(:api, "x"))
+    assert_equal [5, 20], waits
+    assert_equal 3, calls.size
+  end
+
+  def test_the_retries_run_out_and_the_read_fails_closed
+    cli, calls, waits = cli_failing(*[RATE] * 9)
+    error = assert_raises(ReleaseApproval::RetriesExhausted) { cli.send(:raw, "x") }
+    assert_includes error.message, "a rate limit"
+    assert_equal [5, 20, 60], waits
+    assert_equal 4, calls.size
+  end
+
+  def test_no_wait_starts_that_would_end_after_the_deadline
+    cli, _calls, waits = cli_failing(RATE, deadline: Time.now.to_i + 2)
+    assert_raises(ReleaseApproval::RetriesExhausted) { cli.send(:api, "x") }
+    assert_empty waits
+  end
+
+  # The primary limit resets within the hour, not within a retry; a 404 or a 403 without the secondary text is an answer.
+  def test_other_failures_are_not_retried
+    ["gh: Not Found (HTTP 404)", "gh: API rate limit exceeded for installation (HTTP 403)", ""].each do |error|
+      cli, calls, = cli_failing(error)
+      assert_raises(ReleaseApproval::GhFailed) { cli.send(:api, "x") }
+      assert_equal 1, calls.size, error
+    end
+  end
+
+  def test_a_dismissal_is_never_repeated
+    cli, calls, waits = cli_failing(RATE)
+    assert_raises(ReleaseApproval::GhFailed) { cli.dismiss_review(7, 1) }
+    assert_equal 1, calls.count { |args| args.include?("PUT") }
+    assert_empty waits
+  end
+
+  # Runs COMMAND with a gh that fails FAILURES times with STDERR, then prints "answer". A fake sleep records the waits.
+  def with_gh(stderr, failures, *command, deadline: Time.now.to_i + 1000)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "gh"), "#!/bin/sh\necho x >> #{dir}/calls\nif [ $(wc -l < #{dir}/calls) -le #{failures} ]; then echo '#{stderr}' >&2; exit 1; fi\necho answer\n")
+      File.write(File.join(dir, "sleep"), "#!/bin/sh\necho \"$1\" >> #{dir}/waits\n")
+      %w[gh sleep].each { |tool| File.chmod(0o755, File.join(dir, tool)) }
+      summary = File.join(dir, "summary")
+      env = { "PATH" => "#{dir}:#{ENV['PATH']}", "GITHUB_STEP_SUMMARY" => summary, "APPROVAL_RETRY_DEADLINE" => deadline.to_s,
+              "GH_REPO" => "o/r", "APPROVER_LOGIN" => "a[bot]" }
+      out, err, status = Open3.capture3(env, *command)
+      lines = ->(name) { File.exist?(File.join(dir, name)) ? File.readlines(File.join(dir, name), chomp: true) : [] }
+      { out: out, err: err, status: status.exitstatus, waits: lines.call("waits"), summary: lines.call("summary").join }
+    end
+  end
+
+  WRAPPER = File.expand_path("../../scripts/release/retry-read.sh", __dir__)
+
+  def test_the_workflows_wrapper_follows_the_same_rule
+    ok = with_gh(RATE, 2, WRAPPER, "gh", "api", "x")
+    assert_equal ["answer\n", 0, %w[5 20]], ok.values_at(:out, :status, :waits)
+    spent = with_gh(RATE, 9, WRAPPER, "gh", "api", "x")
+    assert_equal ["", 1, %w[5 20 60]], spent.values_at(:out, :status, :waits)
+    assert_includes spent[:summary], "the retries ran out"
+    other = with_gh("gh: Not Found (HTTP 404)", 9, WRAPPER, "gh", "api", "x")
+    assert_equal [1, [], ""], other.values_at(:status, :waits, :summary)
+    late = with_gh(RATE, 9, WRAPPER, "gh", "api", "x", deadline: 0)
+    assert_equal [1, []], late.values_at(:status, :waits)
+  end
+
+  def test_the_cli_says_in_the_summary_that_the_retries_ran_out
+    got = with_gh(RATE, 9, "ruby", File.expand_path("../release_approval.rb", __dir__), "owned", "7", "a" * 40, deadline: 0)
+    assert_equal 2, got[:status]
+    assert_includes got[:summary], "could not read #7: GitHub kept answering a read with a rate limit"
+    refute_includes got[:err], "secondary", "gh's own text is not shown"
+  end
+end
+
+# The tree evidence for a forward already merged into a release branch (#1608), against a real repository.
+class MergedForwardTreeTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    @base = save("icon.bin" => "\x00old", "c.yml" => "debug:\n  minify: false\nx\nx\nx\nx\nrelease:\n  minify: false\n")
+    @fix = save("icon.bin" => "\x00new", "c.yml" => "debug:\n  minify: true\nx\nx\nx\nx\nrelease:\n  minify: false\n")
+    git("switch", "-q", "--detach", @base)
+    save("other.txt" => "target")
+  end
+
+  def teardown
+    FileUtils.remove_entry(@dir)
+  end
+
+  def git(*args)
+    out, err, status = Open3.capture3("git", *args, chdir: @dir)
+    raise err unless status.success?
+
+    out.strip
+  end
+
+  def save(files)
+    files.each { |path, text| File.binwrite(File.join(@dir, path), text) }
+    git("add", "-A")
+    git("commit", "-q", "-m", "c")
+    git("rev-parse", "HEAD")
+  end
+
+  def refusals(sha, merge: @fix)
+    Dir.chdir(@dir) { ReleaseApproval::Cli.new(repo: "o/r").send(:tree_refusals, { number: 1534, merge: merge }, "release/1.8.0", sha) }
+  end
+
+  def test_a_clean_binary_forward_is_confirmed_by_its_tree
+    git("cherry-pick", @fix)
+    assert_equal [], refusals(git("rev-parse", "HEAD"))
+  end
+
+  def test_the_edit_in_the_other_section_is_refused_by_its_tree
+    wrong = save("icon.bin" => "\x00new", "c.yml" => "debug:\n  minify: false\nx\nx\nx\nx\nrelease:\n  minify: true\n")
+    assert_match(/not the original's change/, refusals(wrong).first)
+  end
+
+  def test_a_commit_that_cannot_be_read_is_no_verdict
+    git("cherry-pick", @fix)
+    assert_raises(RuntimeError) { refusals(git("rev-parse", "HEAD"), merge: "f" * 40) }
   end
 end

@@ -76,6 +76,16 @@ class ForwardApprovalBaseTest < Minitest::Test
     assert_match judge_pattern, marker, "the judge's BASE_MARKER reads this marker"
   end
 
+  # #1626: the cleanup keeps a forward's approval by this marker, so it must be the judge's constant, and apart from BASE_MARKER.
+  def test_the_approval_body_carries_the_judges_tree_verified_marker
+    status, output, log, = run_approve
+    assert status.success?, output
+    source = File.read(File.join(REPO, "fastlane/release_approval.rb"))
+    marker = source[/TREE_VERIFIED_MARKER = "(.*?)"/, 1]
+    assert marker, "release_approval.rb defines TREE_VERIFIED_MARKER"
+    assert_includes posted_body(log), "ref=develop --> #{marker}"
+  end
+
   # #1621 review: the base is read before the verdict, so a base that moves afterwards makes the approval stale, not
   # current. The approve step takes it from the decide step's output and reads nothing itself.
   def test_the_base_sha_is_read_before_the_verdict_and_handed_to_the_approval
@@ -102,7 +112,7 @@ class ForwardApprovalBaseTest < Minitest::Test
 
   def test_the_lookup_and_the_review_body_carry_the_same_marker
     script = approve_step["run"]
-    assert_includes script, 'marker="<!-- release-approval: base=$BASE_SHA ref=$BASE -->"'
+    assert_includes script, 'marker="<!-- release-approval: base=$BASE_SHA ref=$BASE --> <!-- release-approval:tree-verified -->"'
     assert_includes script, 'BASE_MARKER="$marker"'
     assert_includes script, '$marker"'
   end
