@@ -1,43 +1,49 @@
 # Maestro golden-path flows (#484)
 
-Two end-to-end flows for the paths a release smoke pass used to check by hand (`docs/RELEASING.md` §8):
+End-to-end flows for the paths a release smoke pass checks by hand (`docs/RELEASING.md` §8), on an Android
+emulator:
 
 | Flow | Path |
 |---|---|
-| `first_launch.yaml` | A fresh install shows the introduction; Skip lands on Search. |
-| `add_and_tick.yaml` | Find a show, add it to the Library, tick its next episode, see it in the Library. |
-
-Restore is not written. Its import goes through the Android system file picker, whose screens differ
-by Android version, and nothing here could observe them. Add it only after someone has run it by hand.
-
-**Status: unrun.** Written on 2026-12-25 with no Maestro CLI and no emulator on the machine that wrote them.
-Nothing here has been seen to pass or to fail.
+| `first_launch.yaml` | A fresh install shows the introduction; Skip lands on Search; it stays gone after a restart. |
+| `add_and_tick.yaml` | Find a show, add it to the Library, tick an episode; restart; the tick and the status are kept. |
+| `restore.yaml` | Restore a backup through the system file picker; restart; its titles and ticks are in the Library. |
 
 ## Rules for these flows
 - Select by what a screen reader announces: visible text or accessibility label. Never by index or coordinates.
-- Do not duplicate a `runComposeUiTest`. These cross navigation, persistence and the real database, which no
-  in-process test reaches.
-- Not in CI. The add-and-tick flow needs a TMDB key, and CI here has no secrets, so a CI lane could only run
-  the first-launch flow. That is too little to justify an emulator job.
+- Do not duplicate a `runComposeUiTest`. These cross navigation, persistence, the real database and the system
+  file picker, which no in-process test reaches.
+- The emulator's language must be English.
 - iOS is not covered. The selectors may port, but nothing has been tried on the simulator.
 
-## Running locally (Android emulator)
-You need Maestro installed (its own installer, not part of this repo) and a running emulator.
+## In CI
+`.github/workflows/maestro.yml` runs all three weekly and on demand (Actions → Maestro → Run workflow). It is
+not a required check. It uses the `TMDB_READ_TOKEN` secret and talks to TMDB, so read a red run's screenshots
+(the `maestro-output` artifact) before blaming the code.
+
+## Running locally
+You need [Maestro](https://docs.maestro.dev) (`brew install mobile-dev-inc/tap/maestro`; CI pins the version in
+the workflow), one running emulator, and a TMDB credential in `local.properties` (CLAUDE.md, "Setup gotchas").
 
 ```bash
 ./gradlew :app:androidApp:assembleDebug
-adb install -r app/androidApp/build/outputs/apk/debug/androidApp-debug.apk   # adjust the path if the output differs
-maestro test maestro/first_launch.yaml
-maestro test maestro/add_and_tick.yaml   # needs a TMDB key in local.properties, see CLAUDE.md
+maestro/run.sh app/androidApp/build/outputs/apk/debug/androidApp-debug.apk              # every flow
+maestro/run.sh app/androidApp/build/outputs/apk/debug/androidApp-debug.apk maestro/restore.yaml
 ```
 
-## Before trusting a flow: see it go red
-A check that never fails proves nothing. Before a flow is relied on, a person must see it fail on a
-deliberately broken build, and the result must be recorded. For example:
+The flows wipe the app's data, so `run.sh` refuses anything but an emulator. It also turns off the emulator's
+"isn't responding" dialogs, which on a slow machine cover the app and fail every flow. Screenshots and logs
+are written under `build/maestro/`.
 
-- `first_launch.yaml`: change `onboarding_skip` in `feature/onboarding/ui/src/commonMain/composeResources/values/strings.xml`
-  to another word, run the flow, expect failure at `tapOn: "Skip"`.
-- `add_and_tick.yaml`: change `add_to_library` in `feature/search/ui/src/commonMain/composeResources/values/strings.xml`,
-  run the flow, expect failure at `tapOn: "Add to Library"`.
+## Seeing a flow go red
+A check that never fails proves nothing. Break the **behaviour**, not a label (renaming a string only shows that
+the selector reads text), build, run the flow, see it fail at the expected step, and revert.
 
-Revert the change before committing. Record the device, the build and the failing step in #484.
+| Flow | Break | Expected failure |
+|---|---|---|
+| `first_launch` | In `OnboardingViewModel.finish`, remove the `onFinished()` call. | `"Search movies & TV" is visible` |
+| `add_and_tick` | In `SqlDelightProgressRepository.setSeen`, skip `recordFirstPlayIfUnseen`. | `"Mark season 1 episode 2 as seen" is visible` |
+| `restore` | In `SqlDelightBackupRestorer`, skip the `backup.progress` loop. | `"Not started 1" is visible` |
+
+All three were seen to fail that way, and to pass again after reverting, on 2026-12-25 (Maestro 2.14.0, API 36
+arm64 emulator).

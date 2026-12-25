@@ -47,7 +47,7 @@ before the merge, and CI's clean checkout will not.
 | Server (live) | `scripts/sync/verify-*.sh` | Run against a Supabase project, never in CI — see [SYNC.md](SYNC.md). They are the only check on `FakeSupabaseServer`'s assumptions. |
 | Performance | `*PerformanceBudgetTest`, `*QueryBudgetTest`, `SyncIdleBudgetTest` | Budgets are **operation counts** (queries via `CountingDriver`, requests), not wall-clock times, so they are stable on any machine. |
 | UI | `:ui` modules' `jvmTest`, `runComposeUiTest` | Compose tests only execute on the JVM (Skiko ships with the desktop artifact). Test JVMs are pinned to `en-US`. |
-| End-to-end (unrun) | `maestro/` | Maestro golden-path flows for an Android emulator, run by hand, not in CI (#484). Written, not yet seen to pass or fail; see `maestro/README.md`. |
+| End-to-end | `maestro/` | Maestro golden-path flows on an Android emulator (first launch, add and tick, restore). `maestro.yml` runs them weekly and on demand, not a required check (#484); see `maestro/README.md`. |
 | Screenshot | `src/jvmTest/resources/screenshots/` per module | `assertMatchesGolden(name)` inside `GoldenSurface`. Always pass `darkTheme` explicitly. Tolerance and the macOS/Linux font drift are in CLAUDE.md. |
 | Graph | `app/shared/.../AppGraphTest` | Builds the real Koin graph and resolves every contract — the only test that catches a peer `:api` construction cycle. |
 | Shape | `SyncChangeSetShapeTest`, `ExportShapeTest` | Pin which tables sync and which fields a backup carries, so neither changes by accident. |
