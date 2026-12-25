@@ -1289,10 +1289,10 @@ class ReleasePromotionTest < Minitest::Test
 
   # ---- retire a version that never reached production (#1571) ---------------
 
-  def retire(version, by, ios_never_built: false)
+  def retire(version, by, ios_never_built: false, never_shipped: false)
     ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
                          today: Date.new(2026, 12, 15), apply: true, out: @out, ios: @ios)
-                    .retire(version, by, ios_never_built: ios_never_built)
+                    .retire(version, by, ios_never_built: ios_never_built, never_shipped: never_shipped)
   end
 
   def test_a_beta_only_version_retires_with_a_truthful_close_and_leaves_the_live_set
@@ -1894,6 +1894,73 @@ class ReleasePromotionTest < Minitest::Test
     retire("1.8.0", "1.8.2")
     assert issue_for("1.8.0")["closed"]
     assert_equal "1.8.2", ReleaseStages.parse(issue_for("1.8.0")["body"])["retired_in"]
+  end
+
+  # ---- #1612: production having passed a version is not proof it shipped; --never-shipped is the owner's tick ----
+
+  def test_a_refusal_for_production_having_passed_a_version_names_the_never_shipped_tick
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_090_001 }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/run retire again with --never-shipped/, error.message)
+    refute issue_for("1.8.0")["closed"], "a refusal closes nothing"
+  end
+
+  def test_never_shipped_retires_a_version_a_newer_hotfix_passed_on_production
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_090_001 }
+    retire("1.8.0", "1.8.1", never_shipped: true)
+    assert issue_for("1.8.0")["closed"]
+    body = ReleaseStages.parse(issue_for("1.8.0")["body"])
+    assert_equal "done", body["stage"]
+    assert_equal "1.8.1", body["retired_in"]
+    assert_match(/--never-shipped was given, so this retirement goes on/, @out.string, "the override is on the record")
+  end
+
+  def test_never_shipped_does_not_override_a_marker_that_records_production
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "production_started_on" => "2026-12-10")
+    add_version("1.8.1", "internal")
+    @play.newest_codes = { "production" => 1_090_001 }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", never_shipped: true) }
+    assert_match(/has begun production/, error.message)
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  def test_never_shipped_still_fails_closed_when_production_cannot_be_read
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06")
+    add_version("1.8.1", "internal")
+    @play.newest_error = RuntimeError.new("the production track's newest versionCode could not be read")
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1", never_shipped: true) }
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # ---- #1645: the replacement chain believes a hop's retired_in only when the hop names its own version and a known stage
+
+  def test_retire_refuses_a_chain_hop_whose_marker_names_another_version
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "done", "retired_in" => "1.8.2", "ios" => nil)
+    add_version("1.8.2", "internal", "ios" => nil)
+    issue_for("1.8.2")["body"] = ReleaseStages.render(ReleaseStages.new_state("1.8.9", CUT).merge("stage" => "internal", "ios" => nil))
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/names "1\.8\.9", not 1\.8\.2/, error.message)
+    refute issue_for("1.8.0")["closed"], "nothing is closed on a refusal"
+  end
+
+  def test_retire_refuses_a_chain_hop_whose_stage_is_not_a_known_stage
+    @github.issues.clear
+    add_version("1.8.0", "beta", "beta_done_on" => "2026-12-06", "ios" => nil)
+    add_version("1.8.1", "Done", "retired_in" => "1.8.2", "ios" => nil)
+    add_version("1.8.2", "internal", "ios" => nil)
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/no known stage \("Done"\)/, error.message)
+    refute issue_for("1.8.0")["closed"], "a hand-edited stage is not read as a retirement into 1.8.1"
   end
 
   # Review on #1616: a close that failed after 1.8.0 recorded 1.9.0, and 1.9.0 was later retired into 1.10.0. A rerun naming

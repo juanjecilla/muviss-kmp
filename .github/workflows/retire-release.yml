@@ -25,6 +25,10 @@ on:
         description: 'Only acknowledge when TestFlight truly lists no build for this version''s release candidates (iOS never built them)'
         type: boolean
         default: false
+      never_shipped:
+        description: 'Only acknowledge when this version never reached production: a newer hotfix can pass its versionCode on production without it having shipped (#1612)'
+        type: boolean
+        default: false
       dry_run:
         description: 'Run every check and print what would happen; save and close nothing'
         type: boolean
@@ -74,12 +78,14 @@ jobs:
           VERSION: ${{ inputs.version }}
           BY: ${{ inputs.by }}
           IOS_NEVER_BUILT: ${{ inputs.ios_never_built }}
+          NEVER_SHIPPED: ${{ inputs.never_shipped }}
         run: |
           set -o pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "::error::version and by must each be X.Y.Z"; exit 1; }
           ARGS=(retire "$VERSION" "$BY")
           [ "$IOS_NEVER_BUILT" = "true" ] && ARGS+=(--ios-never-built)
+          [ "$NEVER_SHIPPED" = "true" ] && ARGS+=(--never-shipped)
           status=0
           ruby fastlane/release_promote.rb "${ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/retire.log" || status=$?
           {
@@ -150,12 +156,14 @@ jobs:
           VERSION: ${{ inputs.version }}
           BY: ${{ inputs.by }}
           IOS_NEVER_BUILT: ${{ inputs.ios_never_built }}
+          NEVER_SHIPPED: ${{ inputs.never_shipped }}
         run: |
           set -o pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
             || { echo "::error::version and by must each be X.Y.Z"; exit 1; }
           ARGS=(retire "$VERSION" "$BY")
           [ "$IOS_NEVER_BUILT" = "true" ] && ARGS+=(--ios-never-built)
+          [ "$NEVER_SHIPPED" = "true" ] && ARGS+=(--never-shipped)
           status=0
           ruby fastlane/release_promote.rb "${ARGS[@]}" 2>&1 | tee "$RUNNER_TEMP/retire.log" || status=$?
           {
