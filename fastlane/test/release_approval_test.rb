@@ -1828,11 +1828,39 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   # An open forward is not approved on its tree here: forward-auto.yml does that. This judge holds it.
+  # #1626, owner decision (2026-12-25): the refusals that disagree with the tree rule about the change are told apart from every
+  # other refusal, because only they leave forward-auto.yml's approval standing.
+  def test_only_a_refusal_of_the_forwards_change_is_a_change_refusal
+    approved = forward_answers(reviews: [review("muviss", "APPROVED")])
+    forward_diff = "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"
+    original_diff = "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}"
+    diffs = { forward_diff => FORWARD_PATCH, original_diff => ORIGINAL_PATCH }
+    moved = diffs.merge(forward_diff => FORWARD_PATCH.sub("context before", "other context"))
+    checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
+    withdrawn = forward_answers(reviews: [review("muviss", "APPROVED"), review("muviss", "DISMISSED")])
+    rows = [
+      ["other context", approved, moved, :change_refused],
+      ["another edit", approved, diffs.merge(forward_diff => FORWARD_PATCH.sub("+new line", "+newer line")), :change_refused],
+      ["a binary change", approved, diffs.merge(original_diff => BINARY_PATCH), :change_refused],
+      # The change is refused in each of these too, but the other reason is what decides.
+      ["the original's approval withdrawn", withdrawn, moved, :refused],
+      ["a red check", approved.merge(checks => [{ "check_runs" => RED_CHECK }]), moved, :refused],
+      ["a red status", approved.merge(STATUS_READ => statuses("ci/x" => "failure")), moved, :refused],
+      ["an empty forward", approved.merge(forward_diff => approved[forward_diff].merge("files" => []),
+                                          "repos/#{REPO}/issues/1535/comments" => [[]]), moved, :refused],
+    ]
+    failures = rows.filter_map do |what, answers, patches, expected|
+      got = verdict_of("1535", answers, patches)
+      "#{what}: #{got}, not #{expected}" unless got == expected
+    end
+    assert_empty failures
+  end
+
   def test_an_open_forward_is_never_judged_on_its_tree
     answers = forward_answers(reviews: [review("muviss", "APPROVED")])
     diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH.sub("context before", "other context"),
               "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
-    assert_equal :refused, verdict_of("1535", answers, diffs)
+    assert_equal :change_refused, verdict_of("1535", answers, diffs)
   end
 
   def test_an_approval_on_an_older_forward_head_does_not_count
@@ -2112,7 +2140,7 @@ class ReleaseApprovalTest < Minitest::Test
     to_release = approved.merge(pr_read => forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" },
                                                                  "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA }))
     cross = diffs.merge(original_diff => ORIGINAL_PATCH + CROSS_RENAME)
-    assert_equal :refused, verdict_of("1535", to_release, cross)
+    assert_equal :change_refused, verdict_of("1535", to_release, cross)
     assert_read_order("1535", [
       ["the comparison of a conflicting forward", conflict, diffs, compare, :refused],
       ["the comparison of a draft forward", draft, diffs, compare, :draft],
@@ -2131,8 +2159,8 @@ class ReleaseApprovalTest < Minitest::Test
       ["the original's merge, with green checks", approved, diffs, merge, :unjudged],
       ["the original's diff, with a red check", red, diffs, original_diff, :refused],
       ["the original's diff, with green checks", approved, diffs, original_diff, :unjudged],
-      ["the forward's diff, the original's change binary", approved, binary, [:diff, forward_diff], :refused],
-      ["the forward's diff, the original renaming notes across versions", to_release, cross, [:diff, forward_diff], :refused],
+      ["the forward's diff, the original's change binary", approved, binary, [:diff, forward_diff], :change_refused],
+      ["the forward's diff, the original renaming notes across versions", to_release, cross, [:diff, forward_diff], :change_refused],
       ["the forward's diff, the original's change comparable", approved, diffs, [:diff, forward_diff], :unjudged],
     ])
   end
@@ -2509,9 +2537,9 @@ class ApprovalDismissalTest < Minitest::Test
       "body" => "<!-- release-approval: base=#{base} ref=#{ref} -->" }
   end
 
-  def dismiss(gh, judged:, refused:, base: BASE, ref: BASE_REF)
+  def dismiss(gh, judged:, refused:, base: BASE, ref: BASE_REF, **change)
     ReleaseApproval::Cli.new(repo: REPO, runner: gh).dismiss_approvals(7, approver: APPROVER, judged_head: judged,
-                                                                        judged_base: base, judged_ref: ref, refused: refused)
+                                                                        judged_base: base, judged_ref: ref, refused: refused, **change)
   end
 
   # The late cleanup: H1's run finishes after H2 is approved. It judged H1 cleanly, so it removes what the live head H2
@@ -2613,16 +2641,22 @@ class ApprovalDismissalTest < Minitest::Test
     assert_raises(ReleaseApproval::GhFailed) { dismiss(raced.call("APPROVED"), judged: HEAD, refused: false) }
   end
 
-  # #1626, owner decision: forward-auto.yml's approval of a forward outlives this judge's refusal while the head and the base
-  # are the ones it was given for. A push, a base move or a retarget still dismisses it.
+  # #1626, owner decision (2026-12-25): forward-auto.yml's approval of a forward outlives this judge's refusal of the CHANGE
+  # alone (the tree rule judged the same change), while the head and the base are the ones it was given for. Any other
+  # refusal, a push, a base move or a retarget dismisses it.
   def tree_verified(commit: HEAD, base: BASE, ref: BASE_REF)
     approval = review(1, APPROVER, "APPROVED", commit, base: base, ref: ref)
     approval.merge("body" => "#{approval['body']} <!-- release-approval:tree-verified -->")
   end
 
-  def test_a_tree_verified_forward_approval_survives_a_refusal_of_its_target_only
+  def test_a_tree_verified_forward_approval_survives_a_refusal_of_its_change_only
     forward = "forward/pr-1534-to-develop"
-    kept = ->(approval, head_ref) { dismiss(Gh.new(live: HEAD, head_ref: head_ref, reviews: [approval]), judged: HEAD, refused: true).empty? }
+    refusal = lambda do |approval, head_ref, change|
+      dismiss(Gh.new(live: HEAD, head_ref: head_ref, reviews: [approval]), judged: HEAD, refused: true, **change).empty?
+    end
+    kept = ->(approval, head_ref) { refusal.call(approval, head_ref, { change_only: true }) }
+    refute refusal.call(tree_verified, forward, {}), "any other refusal dismisses it, and a caller that does not say is one"
+    refute refusal.call(tree_verified, forward, { change_only: false })
     assert kept.call(tree_verified, forward)
     refute kept.call(review(1, APPROVER, "APPROVED", HEAD), forward), "the judge's own approval goes with its refusal"
     refute kept.call(tree_verified(commit: OLD), forward), "a push dismisses it"
@@ -2680,6 +2714,30 @@ class ApprovalDismissalTest < Minitest::Test
       out, err, status = Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", "a" * 40,
                                         BASE, "develop", "refused")
       [out, err, status, File.read(log).lines.map(&:strip)]
+    end
+  end
+
+  # The CLI passes the mode on: a refusal of the change alone is the only one that keeps the tree-verified approval.
+  def test_the_cli_keeps_a_tree_verified_approval_on_a_change_refusal_only
+    stub = <<~RUBY
+      #!/usr/bin/env ruby
+      require "json"
+      path = ARGV.last
+      if path.end_with?("/dismissals") then puts "{}"
+      elsif path.end_with?("/reviews") then puts JSON.generate([[#{tree_verified.inspect}]])
+      else puts JSON.generate("state" => "open", "draft" => false, "head" => { "sha" => "#{HEAD}", "ref" => "forward/pr-1534-to-develop" },
+                              "base" => { "sha" => "#{BASE}", "ref" => "#{BASE_REF}" })
+      end
+    RUBY
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "gh"), stub)
+      File.chmod(0o755, File.join(dir, "gh"))
+      env = { "PATH" => "#{dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "APPROVER_LOGIN" => APPROVER }
+      counts = %w[change-refused refused clean].map do |mode|
+        out, = Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", HEAD, BASE, BASE_REF, mode)
+        out[/dismissed (\d+)/, 1]
+      end
+      assert_equal %w[0 1 0], counts
     end
   end
 
@@ -3324,9 +3382,9 @@ class ApproverRetargetOrderTest < Minitest::Test
   # order of its calls is what is tested, not the order of its text (#1609). `ruby` answers by subcommand and logs the
   # base commit that reaches `check` and `still`; `gh` logs a review POST. Extra fake behaviour comes through `still_codes`
   # (the exit codes `still` returns, one per call, the last one repeating).
-  # put_fails makes every dismissal PUT fail, and review_state is what a saved review then reads as. The step runs in its own
+  # check_code is the judge's exit code. put_fails makes every dismissal PUT fail, and review_state is what a saved review then reads as. The step runs in its own
   # directory, with the repository's scripts linked in, so the files it writes do not land in the checkout.
-  def run_approve_step(still_codes:, review_post_id: "901", put_fails: false, review_state: "APPROVED")
+  def run_approve_step(still_codes:, review_post_id: "901", put_fails: false, review_state: "APPROVED", check_code: 0)
     require "tmpdir"
     Dir.mktmpdir do |dir|
       File.symlink(File.join(REPO_ROOT_FOR_STEP, "scripts"), File.join(dir, "scripts"))
@@ -3340,8 +3398,8 @@ class ApproverRetargetOrderTest < Minitest::Test
         sub="$2"
         case "$sub" in
           owned) echo "ruby owned" >> "$CALLS"; exit 1 ;;
-          dismiss) echo "ruby dismiss $3 $4 $5 $6" >> "$CALLS"; exit 0 ;;
-          check) echo "ruby check base=$6" >> "$CALLS"; exit 0 ;;
+          dismiss) echo "ruby dismiss $3 $4 $5 $6 $7" >> "$CALLS"; exit 0 ;;
+          check) echo "ruby check base=$6" >> "$CALLS"; exit "$CHECK_CODE" ;;
           still)
             code="$(head -n 1 "$STILL_FILE")"
             [ "$(wc -l < "$STILL_FILE")" -gt 1 ] && sed -i.bak 1d "$STILL_FILE"
@@ -3368,12 +3426,26 @@ class ApproverRetargetOrderTest < Minitest::Test
       env = { "PATH" => "#{bin}:#{ENV['PATH']}", "CALLS" => calls, "STILL_FILE" => File.join(dir, "still_codes"),
               "GH_REPO" => "o/r", "HEAD_SHA" => "head222", "APPROVER_LOGIN" => "app[bot]", "RELEASE_APP_SLUG" => "rel",
               "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"), "REVIEW_ID" => review_post_id, "GH_TOKEN" => "x",
-              "PUT_STATUS" => put_fails ? "1" : "0", "REVIEW_STATE" => review_state }
+              "PUT_STATUS" => put_fails ? "1" : "0", "REVIEW_STATE" => review_state, "CHECK_CODE" => check_code.to_s }
       _out, err, status = Open3.capture3(env, "bash", "-e", "-c", step_run, chdir: dir)
       [status, File.readlines(calls, chomp: true), err]
     end
   end
   REPO_ROOT_FOR_STEP = File.expand_path("../..", __dir__)
+
+  # #1626: each refusal reaches the cleanup as what it is, and neither is approved. An exit the step does not know fails the job
+  # with the clean cleanup, as before.
+  def test_a_refusal_of_the_change_alone_reaches_the_cleanup_as_one
+    { 1 => "refused", 8 => "change-refused" }.each do |code, mode|
+      status, calls, err = run_approve_step(still_codes: [0], check_code: code)
+      assert status.success?, err
+      assert_equal "ruby dismiss 7 head222 base111 develop #{mode}", calls.last
+      refute(calls.any? { |c| c.start_with?("gh POST") }, calls.to_s)
+    end
+    status, calls, = run_approve_step(still_codes: [0], check_code: 9)
+    refute status.success?
+    assert_equal "ruby dismiss 7 head222 base111 develop clean", calls.last
+  end
 
   def test_a_failing_still_gate_posts_no_approval_when_the_step_runs
     status, calls, err = run_approve_step(still_codes: [3])

@@ -202,7 +202,7 @@ jobs:
           # (fastlane/release_approval.rb BASE_MARKER, #1621). Without it the sweep reads this approval as stale and
           # dismisses it before the judge runs. The base is the PR's own base.sha, read by the decide step before its verdict.
           # The second marker says the forward was verified by its tree (forward-approve.sh decide). The sweep keeps such an
-          # approval while the head and the base are unchanged, even when the judge's patch rule refuses the forward (#1626).
+          # approval while the head and the base are unchanged, when the judge's patch rule alone refuses the forward (#1626).
           marker="<!-- release-approval: base=$BASE_SHA ref=$BASE --> <!-- release-approval:tree-verified -->"
           # An approval already on this commit, not dismissed, that names this base and is tree-verified, is enough. Its id still goes to
           # review_id, so the dismissal step can withdraw it if the merge is refused. An approval without both markers is

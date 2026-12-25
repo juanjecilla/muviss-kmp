@@ -730,8 +730,8 @@ job fails and its summary says so, and a rerun later judges the PR (#1584). Writ
 a dismissal) are never retried. It is not a
 refusal either: its cleanup is the clean one, so an approval that still stands behind the
 live head and base is kept, and only an approval for another head or base is dismissed.
-Only a refusal (exit 1) withdraws the approval on the judged head, and not a tree-verified one
-on a forward (#1626, below).
+Only a refusal withdraws the approval on the judged head (exit 1). A refusal of a forward's
+change alone (exit 8) leaves a tree-verified one standing (#1626, below).
 GitHub computes whether a PR merges cleanly in the background. The judge's first read of a back-merge or a forward
 usually has the answer, and then that answer stands: a clean answer can approve, a conflict refuses, and the final read's
 mergeability is not consulted, so a final read that reports it unknown does not give exit 6. The final read decides only
@@ -780,10 +780,13 @@ and `back-merge-auto.yml`'s has none. Before judging a PR,
 `release-pr-approve.yml` runs a clean dismissal: it dismisses the approver App's
 approvals that are not on the live head with a marker for the live base commit and
 branch (a PR the back-merge workflow owns is left alone). The two forward workflows do not
-make the same decisions, so a tree-verified approval on a forward also survives a refusal
-here, whatever the reason, while the head, the base commit and the base branch are the ones
-it names (owner decision, #1626). A push, a base move or a retarget dismisses it, and the
-branch's required checks still apply to the merge. This rule's own approval still goes with
+make the same decisions, so a tree-verified approval on a forward survives a refusal here
+when the only disagreement is about the change (a binary file, other lines around an edit),
+while the head, the base commit and the base branch are the ones it names (owner decision of
+2026-12-25, #1626). Every other refusal dismisses it: the original's approval was withdrawn, a
+check or a commit status on the head is red or not finished, the PR conflicts. So does a push, a
+base move or a retarget. This judge reaches the change only after the original's approval and the checks passed.
+A withdrawn approval on the original starts no run: the dismissal happens on the next run for the forward's head. This rule's own approval still goes with
 its refusal.
 
 **Commit statuses (#1586).** After the check runs, the judge reads the head's commit
@@ -808,7 +811,7 @@ octal escapes, and both forms name the same bytes.
 The approval is bound to the PR's head **and** base as the listing read them: the base commit and the base branch name. Each
 approval names both in its body (a marker the approve step writes), and an approval counts as current only when its commit is
 the live head and its named base commit and branch name are the live ones. A refusal dismisses the approval on the refused
-head (except a tree-verified one on a forward, #1626) and any approval judged against another base; a base change dismisses every approval that does not match the live target,
+head (except a tree-verified one when only a forward's change was refused, #1626) and any approval judged against another base; a base change dismisses every approval that does not match the live target,
 and an approval that names no base, or names a commit without a branch, is dismissed too, so the run that judged the live
 target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
 approvals do not stand. A base commit or branch that differs from the listed one, before or during the judgement, is a stale
@@ -909,7 +912,7 @@ approval round, not a person's review.
 This workflow adds a second, in-repository invalidation for the same PR, which covers
 the gap GitHub cannot: a run that refuses, holds or moves on a head dismisses every
 approval the approver holds on the PR (except a tree-verified one on a forward whose head and
-base are unchanged, #1626), and before judging, every approval for an earlier
+base are unchanged, when only its change was refused, #1626), and before judging, every approval for an earlier
 head is dismissed. A dismissal that fails fails the job, so a stale approval is never left
 standing silently. The approver's token already has the pull-request write it needs to
 approve, so no permission is added. Until the run for the new head completes (CI first,
@@ -1218,7 +1221,7 @@ Approval is by rule for release App PRs and by a person for everything else. The
 
 | PR | Approved by | When |
 |---|---|---|
-| `forward/pr-N-to-X` into `release/*` or `develop` | the approver App, by `forward-auto.yml` (`forward-approve.sh`, which compares trees, so it can approve a clean binary forward, and whose approval this judge's refusal leaves standing, #1626) or by `release-pr-approve.yml` (`release_approval.rb`, which refuses a binary change, or other unchanged lines around an edit) | the cherry-pick is the same change as the merged PR N, not empty, and its checks are green; the original PR N has a standing approval from the owner or CodeRabbit and no other standing approval, a condition both judges check |
+| `forward/pr-N-to-X` into `release/*` or `develop` | the approver App, by `forward-auto.yml` (`forward-approve.sh`, which compares trees, so it can approve a clean binary forward, and whose approval stands when this judge refuses only the change, #1626) or by `release-pr-approve.yml` (`release_approval.rb`, which refuses a binary change, or other unchanged lines around an edit) | the cherry-pick is the same change as the merged PR N, not empty, and its checks are green; the original PR N has a standing approval from the owner or CodeRabbit and no other standing approval, a condition both judges check |
 | `back-merge/vX.Y.Z` into `develop` | the approver App: `back-merge-auto.yml` approves an untouched back-merge whose head is the commit the release tag is on, with its required checks green; `release-pr-approve.yml` judges any other back-merge notes-only (it touches only the release notes of its own version, merges cleanly, and its checks are green) | an untouched tagged back-merge is approved by `back-merge-auto.yml` on its tag commit, not by the notes-only rule; any other back-merge by `release-pr-approve.yml`'s notes-only rule |
 | `release/*` or `hotfix/*` into `main` | the approver App (`release-pr-approve.yml`) | every commit is an approved fix or a bot notes commit, and the checks are green |
 | `sync/main-into-release-X` into `release/X` | the approver App (`release-pr-approve.yml`) | it is not a draft, its checks are green, and the merge recomputes exactly from its two parents (the first must be the PR's base) |

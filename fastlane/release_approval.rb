@@ -27,6 +27,9 @@
 #       approved or refused (the caller dismisses clean, keeping an approval the live target stands behind; a rerun of the
 #       PR's checks once it is ready judges it). A draft that the PR object also refuses (a conflict, a wrong target)
 #       exits 1 (review on #1558, round 32).
+#     exit 8: a forward refused for its change alone, by this script's patch comparison (a binary change, other lines around an
+#       edit). The original's approval stands and the head is green, so the caller's cleanup keeps forward-auto.yml's
+#       tree-verified approval, and no other (dismiss ... change-refused, #1626).
 #
 # Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
@@ -81,6 +84,9 @@ module ReleaseApproval
   # PR object refuses the PR, and Cli#check turns it into :draft (exit 7), whose cleanup is the clean one (review on #1558,
   # round 32).
   DRAFT = "the PR is a draft".freeze
+  # A refusal of a forward's change by the patch comparison, which the tree rule (forward-approve.sh) can disagree with. It reads
+  # as any other reason; its class tells Cli#check that nothing but the change was refused (#1626).
+  class ChangeRefusal < String; end
   # The notes paths of each version, as forward-fix.sh's notes_version reads them (the capture is the version).
   NOTES_VERSION = [
     %r{\Afastlane/release-notes/v([^/]+)/},
@@ -852,7 +858,8 @@ module ReleaseApproval
     # Judges the PR on expected_sha. Returns :stale, without judging, when the PR's head is not expected_sha, and again when
     # the head moved while its commits and checks were read and nothing refused the judged commit: only the head that was
     # judged is approved, and a head move alone is not a refusal of it.
-    # Returns true (approvable), false (refused, with the reasons on stderr), :stale (the head or the base is not the judged
+    # Returns true (approvable), false (refused, with the reasons on stderr), :change_refused (a forward refused for its change
+    # alone, #1626), :stale (the head or the base is not the judged
     # one: nothing is refused), :pending (GitHub has still not computed its mergeability on the final read: nothing is
     # approved or refused), :draft (a draft that nothing on the PR object refuses: nothing is judged, approved or refused),
     # or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
@@ -949,7 +956,9 @@ module ReleaseApproval
         end
       end
       reasons.each { |reason| warn "refused: #{reason}" }
-      reasons.empty?
+      return true if reasons.empty?
+
+      reasons.all?(ReleaseApproval::ChangeRefusal) ? :change_refused : false
     end
 
     # Reads the PR again, a bounded number of times, while GitHub has not computed its mergeability (#1542): nothing starts a run
@@ -988,11 +997,11 @@ module ReleaseApproval
     # Dismisses the approver App's APPROVED reviews that do not stand behind the PR as it is now. One rule for every
     # caller: an approval is current only when its commit is the live head AND its recorded base is the live base commit.
     # A run refusing the judged target itself also dismisses the approval on that target, except forward-auto.yml's
-    # tree-verified one on a forward (#1626). The reviews are listed first,
+    # tree-verified one when only the forward's change was refused (change_only, #1626; not said means another reason). The reviews are listed first,
     # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
     # kept. A PR the back-merge workflow owns on that live read is left alone. An unreadable target raises, and a dismissal
     # that fails raises, so the caller fails.
-    def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:)
+    def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:, change_only: false)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
@@ -1017,10 +1026,11 @@ module ReleaseApproval
         # keeps it (review on #1558, round 30). A draft alone is no refusal (it exits 7, round 32); this covers a PR refused
         # for another reason that is a draft when the cleanup reads it.
         own_refusal = refused && live["draft"] != true && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
-        # forward-auto.yml's tree-verified approval of a forward outlives this judge's refusal of that same target, whatever the
-        # reason, so the two workflows do not undo each other; a push or a retarget still dismisses it (owner decision, #1626).
+        # forward-auto.yml's tree-verified approval of a forward outlives this judge's refusal of the change alone on that same
+        # target, so the two workflows do not undo each other. An original whose approval was withdrawn, a red check, any other
+        # refusal, a push and a retarget still dismiss it (owner decision of 2026-12-25, #1626).
         current = review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
-        next if current && (!own_refusal || tree_verified_forward?(live, review))
+        next if current && (!own_refusal || (change_only && tree_verified_forward?(live, review)))
 
         dismissed << review.fetch("id") if dismiss_review(number, review.fetch("id"))
       end
@@ -1263,7 +1273,10 @@ module ReleaseApproval
             },
             -> { ReleaseApproval.forward_change_refusals(facts, raw(compare_path(facts[:base_sha], sha)), original_patch) }
           )
-          merged && refused.any? ? tree_refusals(original, facts[:base_ref], sha) : refused
+          next tree_refusals(original, facts[:base_ref], sha) if merged && refused.any?
+
+          # Every stage before this one passed: the original's approval stands, and the checks and statuses are green.
+          refused.map { |reason| ReleaseApproval::ChangeRefusal.new(reason) }
         },
         -> { ReleaseApproval.pending_refusals(facts) }
       )
@@ -1546,20 +1559,20 @@ if __FILE__ == $PROGRAM_NAME
   end
   command, number, expected = ARGV
   if command == "dismiss"
-    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean`: see Cli#dismiss_approvals.
+    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|change-refused|clean`: see Cli#dismiss_approvals.
     judged_base = ARGV[3].to_s
     judged_ref = ARGV[4].to_s
     mode = ARGV[5]
     unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && judged_base.match?(SHA_PATTERN) &&
-           ReleaseApproval.git_branch_name?(judged_ref) && %w[refused clean].include?(mode)
-      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|clean"
+           ReleaseApproval.git_branch_name?(judged_ref) && %w[refused change-refused clean].include?(mode)
+      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|change-refused|clean"
       exit 2
     end
     begin
       dismissed = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO"))
                                       .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"), judged_head: expected,
                                                          judged_base: judged_base, judged_ref: judged_ref,
-                                                         refused: mode == "refused")
+                                                         refused: mode != "clean", change_only: mode == "change-refused")
     rescue StandardError => e
       report_failure.call("could not dismiss the approvals on ##{number}", e)
       exit 2
@@ -1639,6 +1652,11 @@ if __FILE__ == $PROGRAM_NAME
     puts "pending: GitHub has not computed whether the PR merges cleanly; nothing was approved or refused"
     exit 6
   end
-  puts(ok ? "approvable" : "not approvable: a person judges the refused commits")
-  exit(ok ? 0 : 1)
+  if ok == :change_refused
+    puts "not approvable: the forward's change is refused, and nothing else; a person judges it"
+    exit 8
+  end
+  # Only true approves: a result this list does not know must never read as one.
+  puts(ok == true ? "approvable" : "not approvable: a person judges the refused commits")
+  exit(ok == true ? 0 : 1)
 end
