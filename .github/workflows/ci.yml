@@ -666,7 +666,8 @@ jobs:
   ios:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
-    runs-on: macos-15
+    # macos-26: macos-15 arm64 runners were often not acquired at all (#1901).
+    runs-on: macos-26
     # Written when the repo was private and macOS billed at 10x, so the
     # default 360-minute ceiling was a month's allowance in one hung run. The
     # repo is public now and standard runners are free, so the ceiling is back
