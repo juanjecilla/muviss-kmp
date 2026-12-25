@@ -37,6 +37,7 @@ class DiscoverSourceTest {
 
         override suspend fun trending(): List<MediaSummary> = error("unused")
 
+        override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
         override suspend fun details(id: MediaId): MediaDetails = error("unused")
 
         override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = throw MetadataError.RateLimited()
@@ -77,6 +78,7 @@ class DiscoverSourceTest {
 
         override suspend fun trending(): List<MediaSummary> = error("unused")
 
+        override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
         override suspend fun details(id: MediaId): MediaDetails = error("unused")
 
         override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {

@@ -26,6 +26,10 @@ fun sdkLevel(name: String): Int = catalog.findVersion(name).get().requiredVersio
 val moduleNamespace: String = "com.codingpit.muviss." +
     path.removePrefix(":").replace(":", ".").replace("-", "")
 
+// One karma config directory for every module's js and wasmJs browser tests,
+// pinning the browser to en-US (config/karma/chrome-en-us.js, #1294).
+val karmaConfigDirectory: File = rootProject.file("config/karma")
+
 // The metadata compilations' klib name (`unique_name=<name>_commonMain`) comes from
 // `archivesName`, falling back to `project.name` (KGP's `baseModuleName`). `project.name`
 // is `api`/`domain`/`data`/`ui` in every feature, so the KLIB loader warned about the
@@ -46,12 +50,16 @@ kotlin {
     jvm()
 
     js {
-        browser()
+        browser {
+            testTask { useKarma { useChromeHeadless(); useConfigDirectory(karmaConfigDirectory) } }
+        }
     }
 
     @OptIn(ExperimentalWasmDsl::class)
     wasmJs {
-        browser()
+        browser {
+            testTask { useKarma { useChromeHeadless(); useConfigDirectory(karmaConfigDirectory) } }
+        }
         // The browser actuals call `external`/`js()` interop, which Kotlin 2.4
         // marks experimental. Opting in here, for this one target, keeps the
         // warning from needing a file-level @OptIn in every web actual (#485).
@@ -73,6 +81,23 @@ kotlin {
     sourceSets {
         commonTest.dependencies {
             implementation(kotlin("test"))
+        }
+    }
+}
+
+// #1295: a non-Compose module's JS browser test bundle reaches Skiko through the
+// test classpath, but Skiko's `skiko.mjs` is only copied into a test package
+// when the module has Compose resources, so webpack cannot resolve it. Add a
+// stand-in to the JS test resources, and only where the compose plugin is
+// absent: a UI module would otherwise get two `skiko.mjs` files in one folder.
+// Wasm is not covered: the stand-in leaves its bundle waiting for Skiko's
+// loader (the browser disconnects), so wasm keeps the resolve error until the
+// Compose dependency is out of those test classpaths.
+afterEvaluate {
+    if (!pluginManager.hasPlugin("org.jetbrains.compose")) {
+        val stubDir = rootProject.file("config/js-test-stubs")
+        kotlin.sourceSets.matching { it.name == "jsTest" }.configureEach {
+            resources.srcDir(stubDir)
         }
     }
 }
