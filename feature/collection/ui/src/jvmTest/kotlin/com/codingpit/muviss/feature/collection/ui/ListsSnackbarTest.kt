@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
@@ -61,8 +62,7 @@ class ListsSnackbarTest {
 
         // Through the view model: at 2x in a narrow column the row has no room left for its delete button.
         runOnIdle { vm.deleteList(lists.first()) }
-        mainClock.advanceTimeBy(100)
-        onNodeWithText("Deleted “$firstName”").assertExists()
+        awaitText("Deleted “$firstName”")
         onNodeWithTag(LISTS_LIST_TAG).performScrollToIndex(18)
         // Past the last row into the end padding, as far as the list goes.
         repeat(3) { onNodeWithTag(LISTS_LIST_TAG).performTouchInput { swipeUp() } }
@@ -71,6 +71,21 @@ class ListsSnackbarTest {
         val snackbarTop = onNodeWithTag(LISTS_SNACKBAR_TAG).fetchSemanticsNode().boundsInRoot.top
         val lastRowBottom = onAllNodesWithTag(LISTS_ROW_TAG).fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
         assertTrue(lastRowBottom <= snackbarTop, "last row ends at $lastRowBottom, snackbar starts at $snackbarTop")
+    }
+
+    /**
+     * The snackbar's message comes from `getString`, which reads the string resource on a real thread. With the
+     * test clock stopped, one fixed advance can end before that read does, and nothing moves the clock afterwards
+     * (#1689). So this steps a frame and gives the read real time until the text is there. The virtual time it can
+     * spend stays well under the snackbar's own timeout.
+     */
+    private fun ComposeUiTest.awaitText(text: String) {
+        repeat(MAX_FRAMES) {
+            mainClock.advanceTimeByFrame()
+            if (onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()) return
+            Thread.sleep(REAL_PAUSE_MS)
+        }
+        onNodeWithText(text).assertExists()
     }
 
     @Test
@@ -84,5 +99,7 @@ class ListsSnackbarTest {
     }
 }
 
+private const val MAX_FRAMES = 200
+private const val REAL_PAUSE_MS = 25L
 private val NARROW_WIDTH = 220.dp
 private const val LONG_NAME = "Christmas classics with the family"
