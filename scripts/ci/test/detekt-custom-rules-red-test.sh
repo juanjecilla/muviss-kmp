@@ -100,6 +100,27 @@ private fun retry(): String = "Retry"
 
 fun screen() = Text(retry())'
 
+init_red='package fixture
+
+class FixtureViewModel {
+    init {
+        println()
+    }
+
+    private var job: Any? = null
+}'
+init_ok='package fixture
+
+class FixtureViewModel {
+    private var job: Any? = null
+
+    init {
+        println()
+    }
+}'
+
+expect "ViewModelPropertyAfterInit: a property below init fails"         1 ViewModelPropertyAfterInit Fixture.kt "$init_red"
+expect "ViewModelPropertyAfterInit: a property above init passes"        0 ViewModelPropertyAfterInit Fixture.kt "$init_ok"
 expect "ForbiddenViewModelScopeLaunch: bare viewModelScope.launch fails" 1 ForbiddenViewModelScopeLaunch Fixture.kt "$vm_red"
 expect "ForbiddenViewModelScopeLaunch: launchReporting passes"           0 ForbiddenViewModelScopeLaunch Fixture.kt "$vm_ok"
 expect "HardcodedUiCopy: a literal in Text() in commonMain fails"        1 HardcodedUiCopy commonMain/Copy.kt "$copy_red"

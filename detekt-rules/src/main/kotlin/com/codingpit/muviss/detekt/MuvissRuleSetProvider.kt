@@ -20,6 +20,7 @@ class MuvissRuleSetProvider : RuleSetProvider {
         listOf(
             ForbiddenViewModelScopeLaunch(config),
             HardcodedUiCopy(config),
+            ViewModelPropertyAfterInit(config),
         ),
     )
 }

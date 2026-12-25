@@ -264,6 +264,18 @@ class DetailViewModel(
         },
     )
 
+    /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
+    private var membershipObservation: Job? = null
+
+    /** The seen episodes of this title. Replaces any earlier collector; [DetailUiState.progressLoaded] stays false until one emits. */
+    private var progressObservation: Job? = null
+
+    /** Numbers each [Celebration], so a second one with the same label still restarts the burst. */
+    private var celebrations = 0
+
+    /** Numbers each [BulkMarkUndo] offer, see [BulkMarkUndo.id]. */
+    private var undoOffers = 0
+
     init {
         load()
         animateTicks
@@ -352,9 +364,6 @@ class DetailViewModel(
         loadMoreLikeThisRow()
     }
 
-    /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
-    private var membershipObservation: Job? = null
-
     private fun observeMembership() {
         membershipObservation?.cancel()
         membershipObservation = collectionApi.observeMembership(mediaId)
@@ -382,9 +391,6 @@ class DetailViewModel(
             }
             .launchInReporting(viewModelScope)
     }
-
-    /** The seen episodes of this title. Replaces any earlier collector; [DetailUiState.progressLoaded] stays false until one emits. */
-    private var progressObservation: Job? = null
 
     private fun observeProgress() {
         progressObservation?.cancel()
@@ -590,12 +596,6 @@ class DetailViewModel(
         }
         launchEdit { collectionApi.setRevisitWillingness(mediaId, next) }
     }
-
-    /** Numbers each [Celebration], so a second one with the same label still restarts the burst. */
-    private var celebrations = 0
-
-    /** Numbers each [BulkMarkUndo] offer, see [BulkMarkUndo.id]. */
-    private var undoOffers = 0
 
     /**
      * Ticks a single episode's checkmark, and offers the same Undo a primary tick does (#751: a checkmark tap used

@@ -116,6 +116,9 @@ class OnboardingViewModel(
     /** Set once [finish] starts: no new write is accepted after it, so the wait in [finish] is complete. */
     private var finishing = false
 
+    /** The latest backup write; each toggle waits for the one before it, so they land in order. */
+    private var deviceBackupWrite: Job? = null
+
     init {
         viewModelScope.launchReporting {
             // Read once: pages appearing or vanishing under a user mid-flow would move their place.
@@ -235,9 +238,6 @@ class OnboardingViewModel(
             _state.update { it.copy(notificationsDenied = change == NotificationsChange.DENIED) }
         }
     }
-
-    /** The latest backup write; each toggle waits for the one before it, so they land in order. */
-    private var deviceBackupWrite: Job? = null
 
     /** The backup page's switch (ADR 0034). Nothing is copied now; the OS decides at its next backup. */
     fun onDeviceBackupToggled(enabled: Boolean) {
