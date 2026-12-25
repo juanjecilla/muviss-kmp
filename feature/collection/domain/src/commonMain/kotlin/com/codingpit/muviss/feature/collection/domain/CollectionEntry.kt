@@ -58,7 +58,7 @@ data class CollectionEntry(
     val specialsSeen: Int = 0,
     /** Cached aired specials for this title (#938). Read at read time, never stored in the snapshot. */
     val specialsAired: Int = 0,
-    /** The per-device "Count specials toward progress" setting (#938, ADR 0037), as the read saw it. */
+    /** The per-device "Count specials toward progress" setting (#938, ADR 0038), as the read saw it. */
     val countSpecials: Boolean = false,
 ) {
     val mediaType: MediaType get() = mediaId.type

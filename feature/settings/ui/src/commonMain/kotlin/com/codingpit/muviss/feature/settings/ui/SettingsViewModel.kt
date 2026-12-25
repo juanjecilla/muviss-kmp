@@ -53,7 +53,7 @@ data class SettingsUiState(
     val triageDeckAnimations: Boolean = true,
     /** Tick feedback on Progress and Detail (EPIC 52). Narrows [animationsEnabled] like the deck switch. */
     val tickAnimations: Boolean = true,
-    /** Whether an aired special counts toward a show's progress on this device (#938, ADR 0037). Off by default. */
+    /** Whether an aired special counts toward a show's progress on this device (#938, ADR 0038). Off by default. */
     val countSpecialsTowardProgress: Boolean = false,
     /** The user just asked for notifications and the OS said no (EPIC 47); the blocked note explains the snapped-back switch. */
     val notificationsDenied: Boolean = false,

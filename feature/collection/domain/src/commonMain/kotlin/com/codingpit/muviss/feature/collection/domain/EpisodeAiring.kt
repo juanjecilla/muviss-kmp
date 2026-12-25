@@ -14,7 +14,7 @@ import com.codingpit.muviss.models.Season
  * [WatchProgress][com.codingpit.muviss.core.model.WatchProgress]'s movie
  * convention.
  *
- * Specials (season 0) are never in these counts (ADR 0037, #938). The snapshot is shared
+ * Specials (season 0) are never in these counts (ADR 0038, #938). The snapshot is shared
  * and synced, and whether specials count is a per-device choice applied at read time, so
  * a refresh must not write them in. Their absence also keeps new-episode alerts from
  * firing for a special (`NewEpisodesCalculator` compares these counts), with no baseline
@@ -51,7 +51,7 @@ fun MediaDetails.latestAiredEpisodeLabel(todayEpochDay: Long): String? {
     return "S${latest.seasonNumber.zeroPadded()}E${latest.episodeNumber.zeroPadded()}"
 }
 
-/** Seasons 1 onward. Season 0 (Specials) is excluded from every count the snapshot keeps (ADR 0037, #938). */
+/** Seasons 1 onward. Season 0 (Specials) is excluded from every count the snapshot keeps (ADR 0038, #938). */
 private fun MediaDetails.regularSeasons(): List<Season> = seasons.filter { it.number >= 1 }
 
 // A local val (rather than `episode.airDateEpochDay != null && episode.airDateEpochDay <= ...`) because
