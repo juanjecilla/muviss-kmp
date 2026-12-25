@@ -20,14 +20,32 @@ val entitlementOverride: Boolean = run {
     (props.getProperty("SYNC_ENTITLEMENT_OVERRIDE") ?: System.getenv("SYNC_ENTITLEMENT_OVERRIDE")).toBoolean()
 }
 
+// The store SDK's public keys (RevenueCat). They ship in the binary, so they are not secrets, but a blank
+// one keeps the SDK out of the build entirely: that absence is what makes a release build sell nothing.
+// Per store, because RevenueCat issues one key per app.
+fun billingProperty(name: String): String {
+    val props = Properties()
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { props.load(it) }
+    return (props.getProperty(name) ?: System.getenv(name))?.trim().orEmpty()
+}
+val revenueCatAndroidKey: String = billingProperty("REVENUECAT_ANDROID_KEY")
+val revenueCatIosKey: String = billingProperty("REVENUECAT_IOS_KEY")
+
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
 val generateBuildConfig by tasks.registering {
     val outDir = buildConfigDir
     val override = entitlementOverride
+    val androidKey = revenueCatAndroidKey
+    val iosKey = revenueCatIosKey
     inputs.property("entitlementOverride", override)
+    inputs.property("revenueCatAndroidKey", androidKey)
+    inputs.property("revenueCatIosKey", iosKey)
     outputs.dir(outDir)
     doLast {
+        // A value ends up inside a Kotlin string literal. Local to the task so it serialises with the configuration cache.
+        fun literal(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
         val target = outDir.get()
             .file("com/codingpit/muviss/core/billing/MuvissBuildConfig.kt").asFile
         target.parentFile.mkdirs()
@@ -37,6 +55,8 @@ val generateBuildConfig by tasks.registering {
 
             internal object MuvissBuildConfig {
                 const val SYNC_ENTITLEMENT_OVERRIDE: Boolean = $override
+                const val REVENUECAT_ANDROID_KEY: String = "${literal(androidKey)}"
+                const val REVENUECAT_IOS_KEY: String = "${literal(iosKey)}"
             }
             """.trimIndent() + "\n",
         )
@@ -55,9 +75,19 @@ kotlin {
                 implementation(libs.koin.core)
             }
         }
+        androidMain.dependencies {
+            // Android + iOS only: purchases-kmp publishes no wasm-js artifact, so it can never be in commonMain.
+            implementation(libs.revenuecat.purchasesCore)
+        }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutinesTest)
             implementation(libs.turbine)
         }
     }
+}
+
+// Muviss ships on Google Play only. The SDK brings the Amazon Appstore SDK for Amazon builds, under Amazon's
+// own licence, which `licensee` rightly refuses; nothing here would ever call it.
+configurations.configureEach {
+    exclude(group = "com.revenuecat.purchases", module = "purchases-store-amazon")
 }

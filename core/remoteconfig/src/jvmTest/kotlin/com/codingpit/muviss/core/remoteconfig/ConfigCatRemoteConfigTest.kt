@@ -201,6 +201,32 @@ class ConfigCatRemoteConfigTest {
         assertEquals(false to true, servedSwitches(sync = false, coWatch = true))
     }
 
+    @Test
+    fun the_paywall_switch_is_off_until_served_on_and_is_not_read_from_a_sync_key() = runTest {
+        val config = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        config.refreshIfStale()
+        assertEquals(false, config.values.value.paywallEnabled)
+        ConfigCatClient.closeAll()
+
+        // Sync and co-watch on, paywall off: the paywall must not borrow either's key.
+        body = """
+            {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},
+             "f":{"syncEnabled":{"t":0,"v":{"b":true}},"coWatchEnabled":{"t":0,"v":{"b":true}},"paywallEnabled":{"t":0,"v":{"b":false}}}}
+        """.trimIndent()
+        val offConfig = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        offConfig.refreshIfStale()
+        assertEquals(false, offConfig.values.value.paywallEnabled)
+        ConfigCatClient.closeAll()
+
+        body = """
+            {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},
+             "f":{"paywallEnabled":{"t":0,"v":{"b":true}}}}
+        """.trimIndent()
+        val onConfig = remote(sdkKey(), inMemoryDatabase(), FakeClock(0))
+        onConfig.refreshIfStale()
+        assertEquals(true, onConfig.values.value.paywallEnabled)
+    }
+
     private suspend fun servedSwitches(sync: Boolean, coWatch: Boolean): Pair<Boolean, Boolean> {
         body = """
             {"p":{"u":"https://cdn-eu.configcat.com","r":0,"s":"salt"},

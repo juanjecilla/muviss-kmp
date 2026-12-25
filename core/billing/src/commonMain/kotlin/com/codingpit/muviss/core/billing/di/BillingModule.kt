@@ -5,7 +5,12 @@ import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.billing.EntitlementSource
 import com.codingpit.muviss.core.billing.MuvissBuildConfig
 import com.codingpit.muviss.core.billing.NoEntitlementProvider
+import com.codingpit.muviss.core.billing.NoPurchaseGateway
+import com.codingpit.muviss.core.billing.PaywallSwitch
+import com.codingpit.muviss.core.billing.PurchaseGateway
+import com.codingpit.muviss.core.billing.RemotePaywallSwitch
 import com.codingpit.muviss.core.billing.SupabaseEntitlementProvider
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -28,4 +33,11 @@ val billingModule: Module = module {
             else -> getOrNull<EntitlementSource>()?.let { source -> SupabaseEntitlementProvider(source, get()) } ?: NoEntitlementProvider()
         }
     }
+
+    // Nothing is sold unless a host binds a store SDK over this (Android: `androidPurchaseGateway()`), as
+    // the secret store is. Koin's last binding wins, so the host's comes after this one.
+    single<PurchaseGateway> { NoPurchaseGateway }
+
+    // Remote Config's `paywallEnabled`; with no Remote Config in the graph nothing is sold.
+    single<PaywallSwitch> { getOrNull<RemoteConfig>()?.let { RemotePaywallSwitch(it) } ?: PaywallSwitch.AlwaysOff }
 }

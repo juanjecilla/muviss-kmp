@@ -3,6 +3,8 @@ package com.codingpit.muviss.di
 import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.billing.EntitlementRecord
 import com.codingpit.muviss.core.billing.EntitlementSource
+import com.codingpit.muviss.core.billing.PaywallSwitch
+import com.codingpit.muviss.core.billing.PurchaseGateway
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.SyncBackend
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +41,7 @@ val billingSyncBridgeModule: Module = module {
         EntitlementGate { provider.entitlement.first().isEntitled }
     }
     single<EntitlementSource> { SyncBackendEntitlementSource(get()) }
+    single { PurchaseIdentitySync(get<SyncBackend>().session, get<PaywallSwitch>(), get<PurchaseGateway>()) }
 }
 
 /**

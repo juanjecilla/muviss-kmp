@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.StateFlow
  * @property syncEnabled whether sync is switched on (#1158). Off hides it and stops every cycle; the session
  *   and local data are kept. It never decides what the server accepts.
  * @property coWatchEnabled the same for co-watch, which also needs [syncEnabled].
+ * @property paywallEnabled whether the store SDK may start and the paywall may sell. Off, the build sells nothing and
+ *   the SDK is never configured, whatever store keys it carries. It never decides what the server accepts.
  */
 data class RemoteValues(
     val byokEnabled: Boolean,
@@ -40,6 +42,7 @@ data class RemoteValues(
     val lineupUrl: String? = null,
     val syncEnabled: Boolean = false,
     val coWatchEnabled: Boolean = false,
+    val paywallEnabled: Boolean = false,
 )
 
 /** The compiled default for [RemoteValues.nextPickDefaultResultMode]: `ResultMode.DEFAULT` in `:feature:nextpick:api`. */

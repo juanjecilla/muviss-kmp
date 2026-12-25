@@ -105,6 +105,10 @@ _Avoid_: backend, cloud (those are vendors behind this seam).
 Whether the user currently holds the paid feature. Distinct from whether the build *has* the feature at all: a build without it shows nothing, a build with it that the user has not paid for shows the feature and a way to buy it. A different thing from being signed in — one is bought, the other is an account (ADR 0018) — but not separable from it: buying needs an account to hold it, and a signed-out user holds none. Belongs to the account, not the device: bought once on a phone, it holds on every device signed in to that account, including those that cannot sell it. Acquired by subscribing, so it ends unless renewed (ADR 0019).
 _Avoid_: subscription, purchase, licence (those are how an Entitlement is acquired, and vendors behind that seam); premium, pro (those name a tier this app does not have).
 
+**Purchase Gateway**:
+The seam to the store SDK (`:core:billing`): who the store knows the buyer as, and restoring what they bought. It does not answer whether the user holds the Entitlement — the server does (ADR 0019) — so it has no such question. Absent where there is nothing to sell: a build with no store key, a platform without the SDK, or the paywall switched off.
+_Avoid_: billing client, store client (vendors behind this seam); entitlement provider (that is the answer to "has the user paid", read from the server).
+
 **Sync Switch**:
 The remote on/off for sync, with a second one for co-watch, which needs both. Off, the feature is not offered at all; nobody is signed out and nothing is erased. It says nothing about who has paid: that is the Entitlement.
 _Avoid_: feature flag (that names the mechanism, and `FeatureFlags` is the person's own preferences); kill switch (it is also how the feature is launched).

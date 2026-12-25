@@ -45,6 +45,8 @@ detekt = "1.23.8"
 detektCompose = "0.6.8"
 spotless = "8.12.0"
 ktlint = "1.8.0"
+# RevenueCat purchases-kmp: Android + iOS artifacts only (no wasm-js), so it may only appear in androidMain/iosMain.
+revenuecatKmp = "1.8.5+13.38.1"
 sentryKmp = "0.30.0"
 # The Cocoa SDK version `sentryKmp`'s cinterop klibs were generated against
 # (`buildSrc/.../Config.kt` in that release). Keep the two in step.
@@ -160,6 +162,7 @@ turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 # implementations and no-op stubs for js/wasmJs — we still scope the dependency
 # to android/jvm/iOS source sets ourselves (see :core:common CrashReporter) so
 # web targets never pull it in at all.
+revenuecat-purchasesCore = { module = "com.revenuecat.purchases:purchases-kmp-core", version.ref = "revenuecatKmp" }
 sentry-kotlinMultiplatform = { module = "io.sentry:sentry-kotlin-multiplatform", version.ref = "sentryKmp" }
 
 # Detekt plugins/rules (referenced by build-logic + detekt config)

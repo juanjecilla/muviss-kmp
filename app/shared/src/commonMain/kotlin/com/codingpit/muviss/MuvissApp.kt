@@ -68,6 +68,7 @@ import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncEngine
+import com.codingpit.muviss.di.PurchaseIdentitySync
 import com.codingpit.muviss.di.appModules
 import com.codingpit.muviss.di.rememberDatabaseDriverFactory
 import com.codingpit.muviss.feature.collection.ui.collectionSection
@@ -180,6 +181,7 @@ fun MuvissApp(
         }
         AutoSyncOnForeground()
         AskForReviewAfterCompletion()
+        IdentifyPurchaserOnSignIn()
         RefreshRemoteConfigOnForeground()
         CompleteOAuthOnRedirect(oauthCode, onOAuthCodeConsumed)
         MuvissTheme(darkTheme = darkTheme) {
@@ -237,6 +239,16 @@ private fun AutoSyncOnForeground() {
 private fun AskForReviewAfterCompletion() {
     val listener = koinInject<ReviewPromptOnCompletion>()
     LaunchedEffect(listener) { listener.start(this) }
+}
+
+/**
+ * Keeps the store SDK's identity equal to the signed-in sync user (ADR 0019). Nothing happens on a build
+ * without a store key or with the paywall switch off; see [PurchaseIdentitySync] for why it is here.
+ */
+@Composable
+private fun IdentifyPurchaserOnSignIn() {
+    val identity = koinInject<PurchaseIdentitySync>()
+    LaunchedEffect(identity) { identity.start(this) }
 }
 
 /**
