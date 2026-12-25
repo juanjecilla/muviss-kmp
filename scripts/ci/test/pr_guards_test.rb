@@ -18,6 +18,7 @@ BASE_SCOPED_JOBS = {
   "main-source-guard" => "main",
   "release-notes-guard" => "main",
   "landing-guard" => "develop",
+  "forward-changes-guard" => "develop",
   "migration-order" => "main"
 }.freeze
 
