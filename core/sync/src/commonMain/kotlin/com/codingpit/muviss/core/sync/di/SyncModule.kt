@@ -109,6 +109,7 @@ val syncModule: Module = module {
             dispatchers = get(),
             clock = get(),
             entitlementGate = get(),
+            erasures = get(),
             automatic = get(),
             titleRefresher = get(),
             localDataEraser = get(),

@@ -6,6 +6,7 @@ import app.cash.sqldelight.coroutines.mapToOne
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
@@ -65,7 +66,7 @@ enum class AccountChangeResolution {
     /** Delete this device's library and take the new account's. The safe default: nothing of the previous person survives on the device. */
     DiscardLocalData,
 
-    /** Keep this device's library and merge it into the new account, as if it had always been theirs. */
+    /** Keep this device's library and merge it into the new account, as if it had always been theirs. Co-watch links stay with the previous account. */
     MergeLocalDataIntoAccount,
 }
 
@@ -106,6 +107,8 @@ class SyncEngine(
     private val clock: AppClock,
     private val entitlementGate: EntitlementGate = EntitlementGate.AlwaysEntitled,
     private val widgetRefresher: WidgetRefresher = AppWidgets,
+    // Shared through Koin with every writer of fetched data; see [discardLocalData].
+    private val erasures: DataEraseFence = DataEraseFence(),
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
@@ -171,15 +174,21 @@ class SyncEngine(
      * [SyncOutcome.NotSignedIn] / [SyncOutcome.NotEntitled]) having touched
      * neither the database nor the network.
      */
-    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome {
-        val outcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }
-        // Any cycle that got past the policy gates: the library may still have failed (Failed), and co-watch runs anyway.
-        // Its own failures never reach the outcome, and the library's never reach it. It runs after serialised has
-        // released syncMutex, never inside it (CompanionSync). The build gate is checked here too, since a manual run
-        // skips the automatic switch and the build flag and would otherwise reach co-watch in a build with no sync.
-        val gatesPassed = outcome is SyncOutcome.Success || outcome is SyncOutcome.Failed
+    override suspend fun syncNow(trigger: SyncTrigger): SyncOutcome = serialised(trigger) { userId -> guarded { syncCycle(userId) } }.alsoRunCompanion()
+
+    /**
+     * Runs co-watch's cycle after a library cycle that got past the policy gates, and hands the outcome back. Every
+     * path that runs a library cycle ends with this: [syncNow], [resolveAccountChange] and [resyncEverything] (#1802).
+     *
+     * The library may still have failed ([SyncOutcome.Failed]), and co-watch runs anyway. Its own failures never
+     * reach the outcome. It runs after [serialised] has released [syncMutex], never inside it ([CompanionSync]). The
+     * build gate is checked here too, since a manual run skips the automatic switch and the build flag and would
+     * otherwise reach co-watch in a build with no sync.
+     */
+    private suspend fun SyncOutcome.alsoRunCompanion(): SyncOutcome {
+        val gatesPassed = this is SyncOutcome.Success || this is SyncOutcome.Failed
         if (gatesPassed && availability.isConfigured()) runCompanionCycle()
-        return outcome
+        return this
     }
 
     /** Co-watch's own cycle. A failure here is co-watch's, not the library's: it is swallowed, and cancellation still propagates. */
@@ -247,7 +256,7 @@ class SyncEngine(
             }
             syncCycle(userId)
         }
-    }
+    }.alsoRunCompanion()
 
     /**
      * The repair path: forgets where every pull stopped, puts every local row
@@ -265,7 +274,7 @@ class SyncEngine(
                 }
             }
         }
-    }
+    }.alsoRunCompanion()
 
     /** Gates, then runs [block] with the signed-in account's id, one cycle at a time. */
     private suspend fun serialised(
@@ -569,20 +578,32 @@ class SyncEngine(
 
     private suspend fun currentOwner(): String? = database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId
 
-    /** Makes [userId] the owner of whatever is on this device, and puts all of it on the change-log for the full reconcile that follows. */
+    /**
+     * Makes [userId] the owner of the library on this device, and puts all of it on the change-log for the full reconcile
+     * that follows. Co-watch is not part of the library: its rows are a previous account's links to other people, and are
+     * deleted rather than sent as [userId]'s (#1802).
+     */
     private suspend fun adoptAccount(userId: String) {
         database.transaction {
+            changeLog.deleteCompanionData()
             changeLog.markAllDirty()
             changeLog.resetCursors()
             database.syncStateQueries.setOwner(userId)
         }
     }
 
+    /**
+     * Fenced like Delete all data: a fetch asked for the library being left (For you, say) answers after this has
+     * finished, and must not store its result for the next one (#1774). The fence goes around the transaction, never
+     * inside it: a writer holds the fence while it waits for the database.
+     */
     private suspend fun discardLocalData(userId: String) {
-        database.transaction {
-            changeLog.deleteAllUserData()
-            changeLog.resetCursors()
-            database.syncStateQueries.setOwner(userId)
+        erasures.erase {
+            database.transaction {
+                changeLog.deleteAllUserData()
+                changeLog.resetCursors()
+                database.syncStateQueries.setOwner(userId)
+            }
         }
         refreshWidgets()
     }

@@ -210,9 +210,8 @@ internal class CompanionSyncer(
 
     /**
      * Drops a link from this account to itself. `AcceptInviteUseCase` refuses one, but a link does not record which
-     * account wrote it: one that another account on this device made to [me] becomes a self-link when [me] takes the
-     * library over ("Add this device's library"), or signs back in to its own. The server refuses such a row, and
-     * the whole request with it, on every cycle (`cowatch_link_not_self`).
+     * account wrote it. An account choice now deletes the previous account's (#1802), so this covers one already stored.
+     * The server refuses such a row, and the whole request with it, on every cycle (`cowatch_link_not_self`).
      *
      * [cycle] only gets here once the library is [me]'s; until the person chooses, the link is still the previous account's.
      */

@@ -151,11 +151,15 @@ class CoreSyncRepository(
         backend.signOut()
     }
 
-    override suspend fun syncNow(): SyncOutcomeSummary = if (isAvailable) summarise(engine.syncNow()) else SyncOutcomeSummary.Unavailable
+    override suspend fun syncNow(): SyncOutcomeSummary = if (isAvailable) summarise(coordinator.runManual { engine.syncNow() }) else SyncOutcomeSummary.Unavailable
 
-    override suspend fun resyncEverything(): SyncOutcomeSummary = if (isAvailable) summarise(engine.resyncEverything()) else SyncOutcomeSummary.Unavailable
+    override suspend fun resyncEverything(): SyncOutcomeSummary = if (isAvailable) summarise(coordinator.runManual { engine.resyncEverything() }) else SyncOutcomeSummary.Unavailable
 
-    override suspend fun resolveAccountChange(choice: AccountChangeChoice): SyncOutcomeSummary = if (isAvailable) summarise(engine.resolveAccountChange(choice.toEngine())) else SyncOutcomeSummary.Unavailable
+    override suspend fun resolveAccountChange(choice: AccountChangeChoice): SyncOutcomeSummary = if (isAvailable) {
+        summarise(coordinator.runManual { engine.resolveAccountChange(choice.toEngine()) })
+    } else {
+        SyncOutcomeSummary.Unavailable
+    }
 
     private fun AccountChangeChoice.toEngine(): AccountChangeResolution = when (this) {
         AccountChangeChoice.ReplaceWithAccountLibrary -> AccountChangeResolution.DiscardLocalData

@@ -16,6 +16,7 @@ import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
+import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncCursor
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.core.sync.SyncPage
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -43,6 +45,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 /** EPIC 40's additions to [CoreSyncRepository]: the switch, the status line's inputs, typed failures and a session that dies. */
 class CoreSyncRepositoryAutomaticTest {
@@ -59,6 +62,9 @@ class CoreSyncRepositoryAutomaticTest {
         var failure: Throwable? = null
         var pushes = 0
 
+        /** Runs while a push is on the wire, which is when an edit leaves its row dirty. */
+        var onPush: suspend () -> Unit = {}
+
         override suspend fun signInAnonymously() = error("not used")
         override suspend fun beginOAuth(provider: OAuthProvider, redirectUri: String) = error("not used")
         override suspend fun completeOAuth(authCode: String) = error("not used")
@@ -68,6 +74,7 @@ class CoreSyncRepositoryAutomaticTest {
 
         override suspend fun push(changes: SyncChangeSet): Result<Unit> {
             pushes++
+            onPush()
             return failure?.let { Result.failure(it) } ?: Result.success(Unit)
         }
 
@@ -79,7 +86,7 @@ class CoreSyncRepositoryAutomaticTest {
         override suspend fun deleteAccount(accountId: String) = error("not used")
     }
 
-    private class Rig(scope: TestScope, backgroundAvailable: Boolean = true) {
+    private class Rig(scope: TestScope, backgroundAvailable: Boolean = true, watching: Boolean = false) {
         val flags = FakeFeatureFlags()
         val database: MuvissDatabase = inMemoryDatabase()
         val backend = ScriptedBackend(SyncSession(SyncBackendId.SUPABASE, "user-1", "person@example.com", "token", null, null))
@@ -108,7 +115,11 @@ class CoreSyncRepositoryAutomaticTest {
             signInFeedback = SignInFeedback(),
             redirectTarget = DeepLinkRedirectTarget(),
             flags = flags,
-            coordinator = idleCoordinator(engine, clock, scope.backgroundScope),
+            coordinator = if (watching) {
+                SyncCoordinator(engine, engine.observePendingChanges(), flags.syncAutomatically, clock, scope.backgroundScope).also { it.start() }
+            } else {
+                idleCoordinator(engine, clock, scope.backgroundScope)
+            },
         )
     }
 
@@ -117,6 +128,51 @@ class CoreSyncRepositoryAutomaticTest {
             "tmdb:movie:603", "MOVIE", "The Matrix", null, 1999L, "RELEASED", 0L, 0L, false, "", null, 500L, 900L, true, false, false, null, null, null, false,
         )
     }
+
+    /**
+     * #1707: the row edited while it was being sent keeps the pending count at 1, so only a recheck after the run finds
+     * it. Every run the person asks for from Profile has to go through the coordinator to get one.
+     */
+    private fun editDuring(run: suspend (CoreSyncRepository) -> SyncOutcomeSummary) = runTest {
+        val rig = Rig(this, watching = true)
+        rig.database.syncStateQueries.ensureRow()
+        rig.database.syncStateQueries.setOwner("previous-account".takeIf { run === resolveAsMerge } ?: "user-1")
+        dirtyRow(rig.database)
+        rig.backend.onPush = {
+            rig.backend.onPush = {}
+            rig.database.collectionEntryQueries.setFavorite(favorite = true, now = 950L, mediaId = "tmdb:movie:603")
+        }
+
+        // The change run for this row finds nobody signed in, so the watcher has used up the only change it will hear of.
+        val session = rig.backend.sessionState.value
+        rig.backend.sessionState.value = null
+        rig.repository.setAutomaticSync(true)
+        advanceTimeBy(60.seconds)
+        runCurrent()
+        assertEquals(0, rig.backend.pushes)
+        rig.backend.sessionState.value = session
+
+        assertTrue(run(rig.repository) is SyncOutcomeSummary.Success)
+        assertEquals(1, rig.database.collectionEntryQueries.selectDirty().awaitAsList().size, "the edit made meanwhile is still waiting")
+        val before = rig.backend.pushes
+
+        advanceTimeBy(60.seconds)
+        runCurrent()
+
+        assertEquals(before + 1, rig.backend.pushes)
+        assertEquals(emptyList(), rig.database.collectionEntryQueries.selectDirty().awaitAsList())
+    }
+
+    private val resolveAsMerge: suspend (CoreSyncRepository) -> SyncOutcomeSummary = { it.resolveAccountChange(AccountChangeChoice.AddDeviceLibraryToAccount) }
+
+    @Test
+    fun an_edit_made_during_sync_now_is_sent_without_another_trigger() = editDuring { it.syncNow() }
+
+    @Test
+    fun an_edit_made_during_a_full_resync_is_sent_without_another_trigger() = editDuring { it.resyncEverything() }
+
+    @Test
+    fun an_edit_made_while_an_account_choice_syncs_is_sent_without_another_trigger() = editDuring(resolveAsMerge)
 
     @Test
     fun the_switch_starts_off_and_round_trips_through_the_flag() = runTest {

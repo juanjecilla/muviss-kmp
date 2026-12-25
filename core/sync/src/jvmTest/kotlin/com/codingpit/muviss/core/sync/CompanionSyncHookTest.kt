@@ -149,4 +149,72 @@ class CompanionSyncHookTest {
 
         assertEquals(1, reentrant.runs)
     }
+
+    // --- an account choice and a full resync (#1802) ----------------------------------------------------------
+
+    /** The library belongs to someone else, so an account choice is pending. */
+    private suspend fun libraryOfAnotherAccount() {
+        database.syncStateQueries.ensureRow()
+        database.syncStateQueries.setOwner("someone-else")
+    }
+
+    @Test
+    fun an_account_choice_runs_the_companion_once() = runTest {
+        AccountChangeResolution.entries.forEachIndexed { index, resolution ->
+            libraryOfAnotherAccount()
+
+            assertEquals(SyncOutcome.Success::class, engine().resolveAccountChange(resolution)::class, "$resolution")
+            assertEquals(index + 1, hook.runs, "$resolution")
+        }
+    }
+
+    @Test
+    fun a_full_resync_runs_the_companion_once() = runTest {
+        assertEquals(SyncOutcome.Success::class, engine().resyncEverything()::class)
+        assertEquals(1, hook.runs)
+    }
+
+    @Test
+    fun a_failed_account_choice_or_resync_still_runs_the_companion() = runTest {
+        libraryOfAnotherAccount()
+        backend.pullFailure = IllegalStateException("the server is unreachable")
+
+        assertTrue(engine().resolveAccountChange(AccountChangeResolution.MergeLocalDataIntoAccount) is SyncOutcome.Failed)
+        assertEquals(1, hook.runs)
+        assertTrue(engine().resyncEverything() is SyncOutcome.Failed)
+        assertEquals(2, hook.runs)
+    }
+
+    @Test
+    fun an_account_choice_or_resync_that_is_refused_does_not_run_the_companion() = runTest {
+        libraryOfAnotherAccount()
+        assertTrue(engine().resyncEverything() is SyncOutcome.AccountChanged, "a resync does not answer the choice")
+
+        backend.setSession(null)
+        assertEquals(SyncOutcome.NotSignedIn, engine().resyncEverything())
+        assertEquals(SyncOutcome.NotSignedIn, engine().resolveAccountChange(AccountChangeResolution.DiscardLocalData))
+        assertEquals(0, hook.runs)
+    }
+
+    @Test
+    fun a_build_without_sync_configured_runs_no_companion_for_either() = runTest {
+        engine(configured = false).resyncEverything()
+        engine(configured = false).resolveAccountChange(AccountChangeResolution.MergeLocalDataIntoAccount)
+
+        assertEquals(0, hook.runs)
+    }
+
+    @Test
+    fun the_companion_runs_outside_the_engines_lock_for_both() = runTest {
+        lateinit var subject: SyncEngine
+        val reentrant = RecordingCompanionSync(onRun = { subject.runIdle {} })
+        subject = engine(reentrant)
+
+        withTimeout(5.seconds) {
+            subject.resyncEverything()
+            subject.resolveAccountChange(AccountChangeResolution.MergeLocalDataIntoAccount)
+        }
+
+        assertEquals(2, reentrant.runs)
+    }
 }
