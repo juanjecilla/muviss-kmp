@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -205,6 +206,24 @@ class DetailProgressWritesTest {
 
         assertTrue(vm.state.value.membershipLoaded)
         assertNull(vm.state.value.error)
+    }
+
+    /**
+     * A restart after an earlier good answer: the old answer must not hide a replacement that fails before its own
+     * first emission. The old collector is cancelled, so the failure is the only thing left to show (#1321 review).
+     */
+    @Test
+    fun a_restarted_library_read_that_fails_before_reporting_shows_an_error_despite_an_earlier_answer() = runTest {
+        val collection = FakeCollectionApi()
+        val vm = viewModel(collectionApi = collection, detailsToLoad = tvDetails, id = show)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.membershipLoaded)
+        assertNull(vm.state.value.error)
+
+        collection.failNextMembershipObservation = true
+        vm.load()
+
+        assertTrue(vm.state.value.error != null)
     }
 
     /** Every reload cancels the previous seen collector before starting its own: there is never more than one. */
