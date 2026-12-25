@@ -232,6 +232,10 @@ class DiscoverOfflineViewModelTest {
         vm.onQueryChange("")
         advanceUntilIdle()
         assertTrue(repo.discoverExcluded.size > heldRequests, "clearing the query sent a new discover request after the cancelled one")
+        assertFalse(
+            repo.discoverExcluded.last().second.contains(talk.id),
+            "the request after the cancel no longer excludes the genre that was unmuted, even though the fake answers the same",
+        )
 
         gate.complete(Unit)
         advanceUntilIdle()

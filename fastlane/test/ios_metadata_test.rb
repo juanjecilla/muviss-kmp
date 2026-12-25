@@ -86,7 +86,9 @@ class IosMetadataTest < Minitest::Test
       path = File.join(IOS, "review_information", file)
       assert File.file?(path), "review_information/#{file} is missing"
     end
-    assert_equal PLACEHOLDER, File.read(File.join(IOS, "review_information", "first_name.txt")).strip
+    %w[first_name.txt last_name.txt phone_number.txt].each do |file|
+      assert_equal PLACEHOLDER, File.read(File.join(IOS, "review_information", file)).strip, "#{file} is still the owner's to fill"
+    end
     assert_equal "support@muvissapp.com", File.read(File.join(IOS, "review_information", "email_address.txt")).strip
   end
 end
