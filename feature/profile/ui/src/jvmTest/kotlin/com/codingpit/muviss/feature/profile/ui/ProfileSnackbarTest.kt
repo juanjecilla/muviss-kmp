@@ -22,6 +22,7 @@ import com.codingpit.muviss.core.designsystem.layout.ScreenInsets
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.TestSafeAreaInsets
+import com.codingpit.muviss.core.testing.awaitTag
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.profile.domain.ObserveLastSyncedAtUseCase
 import com.codingpit.muviss.feature.profile.domain.ObserveProfileStatsUseCase
@@ -80,8 +81,7 @@ class ProfileSnackbarTest {
         // A sign-in failure surfaces as a sync message, which the screen shows as a snackbar.
         syncRepository.signInFailure.value = SignInFailure.Declined(message)
         waitForIdle()
-        mainClock.advanceTimeBy(500)
-        onNodeWithTag(PROFILE_SNACKBAR_TAG).assertExists()
+        awaitTag(PROFILE_SNACKBAR_TAG)
 
         assertLastRowClearsSnackbar(lastRowTag = MOST_REWATCHED_CARD_TAG)
     }

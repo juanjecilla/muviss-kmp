@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -19,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
+import com.codingpit.muviss.core.testing.awaitText
 import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
 import com.codingpit.muviss.feature.progress.domain.FetchEpisodeCatalogUseCase
@@ -77,8 +77,7 @@ class UpcomingSnackbarTest {
         source.failure = MetadataError.Offline()
         viewModel.refresh()
         waitForIdle()
-        mainClock.advanceTimeBy(100)
-        onNodeWithText(MetadataError.Offline().userMessage).assertExists()
+        awaitText(MetadataError.Offline().userMessage)
 
         onNodeWithTag(UPCOMING_LIST_TAG).performScrollToIndex(shows.size)
         mainClock.advanceTimeBy(500)

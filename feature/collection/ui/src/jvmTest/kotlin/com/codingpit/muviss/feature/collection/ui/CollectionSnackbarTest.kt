@@ -4,11 +4,11 @@ package com.codingpit.muviss.feature.collection.ui
 
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.FakeClock
+import com.codingpit.muviss.core.testing.awaitText
 import com.codingpit.muviss.feature.collection.domain.CollectionEntry
 import com.codingpit.muviss.feature.collection.domain.CollectionRefreshThrottle
 import com.codingpit.muviss.feature.collection.domain.ListsUseCases
@@ -59,8 +59,7 @@ class CollectionSnackbarTest {
         }
         waitForIdle()
         mainClock.autoAdvance = false
-        mainClock.advanceTimeBy(100)
-        onNodeWithText("Couldn't refresh your library").assertExists()
+        awaitText("Couldn't refresh your library")
 
         onNodeWithTag(COLLECTION_GRID_TAG).performScrollToIndex(59)
         mainClock.advanceTimeBy(500)
