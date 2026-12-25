@@ -2,7 +2,8 @@
 # Start a release or hotfix branch (ADR 0025). Pushing the branch is the whole
 # trigger: .github/workflows/release-rc.yml then builds a signed AAB, tags it
 # vX.Y.Z-rcN and uploads it to Play's internal track, and does so again on
-# every later push to the branch.
+# every later push to the branch. A hotfix candidate is built and tagged the same
+# way but not uploaded: its merge into main sends it to production (ADR 0030).
 #
 #   release/X.Y.Z  is cut from origin/develop — by hand for 1.0.0, then by the
 #                  Monday release train (.github/workflows/release-train.yml).
@@ -158,4 +159,11 @@ ok "wrote docs/changelog/$VERSION.md"
 
 git push --quiet -u origin "$BRANCH"
 ok "pushed $BRANCH — release-rc.yml is building rc1"
-printf '\n  Watch it:  gh run watch\n  Next:      the Sunday step promotes %s (docs/RELEASING.md, staged releases)\n\n' "$BRANCH"
+printf '\n  Watch it:  gh run watch\n'
+if [ "$KIND" = hotfix ]; then
+  # The Sunday step skips a hotfix (it has no release issue), so nothing ships until a person merges it (#1494).
+  printf '  Next:      rc1 is a GitHub pre-release, not uploaded to Play. To ship it, open a PR from %s into main, merge it by hand\n' "$BRANCH"
+  printf '             and approve the production environment (docs/RELEASING.md, hotfixes go straight to production)\n\n'
+else
+  printf '  Next:      the Sunday step promotes %s (docs/RELEASING.md, staged releases)\n\n' "$BRANCH"
+fi
