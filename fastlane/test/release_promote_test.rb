@@ -2004,6 +2004,7 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal :retired, outcome.status
     assert_equal [[:production, 1_010_003]], @play.calls
     assert_match(/retired in 1\.1\.1; Play accepted the promotion to production; its record on the marker could not be confirmed/, outcome.reasons.first)
+    assert outcome.unrecorded_play, "Play took the promotion: the run must fail loudly"
     comments = github.calls.select { |c| c.first == :comment }.map(&:last)
     assert_equal 1, comments.size, "only the merge record's comment"
     refute(comments.any? { |c| c.include?("from beta to production") })
@@ -2059,6 +2060,77 @@ class ReleasePromotionTest < Minitest::Test
     @play.calls.select { |c| c.is_a?(Integer) }
   end
 
+  def retire_now(version, by)
+    issue = issue_for(version)
+    issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("stage" => "done", "retired_in" => by))
+  end
+
+  # #1644: the beta step asks the marker before Play, as the production steps do. A retirement that landed after the run
+  # chose the version is not promoted to open beta, and nothing is recorded as promoted.
+  def test_a_version_retired_before_its_beta_step_is_not_promoted_to_open_beta
+    @github.issues.clear
+    beta_candidate("1.1.0", 1_010_001, beta_latest: 1_000_000)
+    @github.foreign_write = ->(_gh) { retire_now("1.1.0", "1.1.1") }
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal %i[beta retired], [outcome.step, outcome.status]
+    assert_match(/retired in 1\.1\.1; nothing was promoted to open beta or recorded as promoted/, outcome.reasons.first)
+    assert_equal [], beta_promotions
+    assert_nil state_of("1.1.0")["beta_done_on"]
+    refute(@github.calls.any? { |c| c.first == :comment }, "no comment on a retired issue")
+    refute outcome.unrecorded_play, "Play was never asked, so there is no unrecorded change"
+  end
+
+  # #1644: the beta record has the production record's predicate on its save. A retirement that lands after Play took the
+  # candidate to open beta refuses the record, says Play has it, and the run is flagged.
+  def test_a_retirement_landing_after_play_promoted_to_beta_refuses_the_beta_record
+    @github.issues.clear
+    beta_candidate("1.1.0", 1_010_001, beta_latest: 1_000_000)
+    test = self
+    @play.define_singleton_method(:promote_to_beta) do |code|
+      calls << code
+      test.retire_on_next_read("1.1.0", "1.1.1")
+    end
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :retired, outcome.status
+    assert_match(/retired in 1\.1\.1; Play accepted the promotion to open beta; its record on the marker could not be confirmed/, outcome.reasons.first)
+    assert_equal [1_010_001], beta_promotions
+    refute(@github.calls.any? { |c| c.first == :comment && c.last.include?("to open beta") }, "no beta comment on the issue")
+    assert outcome.unrecorded_play, "Play took the candidate, so the run must fail loudly"
+  end
+
+  # #1644 and #1642: an unconfirmed beta record, after Play accepted the beta promotion, keeps the beta track reserved for
+  # the rest of the run (the version is on beta), and the run is flagged, not passed off as a clean hold.
+  def test_an_unconfirmed_beta_record_keeps_the_track_reserved_and_flags_the_run
+    @github.issues.clear
+    beta_candidate("1.1.0", 1_010_001, beta_latest: 1_000_000)
+    beta_candidate("1.2.0", 1_020_001)
+    test = self
+    @play.define_singleton_method(:promote_to_beta) do |code|
+      calls << code
+      test.issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->"
+    end
+    outcomes = run_on(SUNDAY_BETA)
+    first = outcome_for(outcomes, "1.1.0")
+    assert_equal %i[beta held], [first.step, first.status]
+    assert_match(/Play accepted the promotion to open beta; its record on the marker could not be confirmed/, first.reasons.first)
+    assert first.unrecorded_play
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal %i[beta held], [later.step, later.status]
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_equal [1_010_001], beta_promotions, "1.2.0 is not promoted to beta in the same run"
+    assert ReleasePromotion.unrecorded_play?(outcomes)
+  end
+
+  # #1642: a run is red when a Play change could not be recorded, whatever else it did; a refusal before Play is not.
+  def test_the_run_is_flagged_only_for_a_play_change_that_could_not_be_recorded
+    flagged = ReleasePromotion::Outcome.new("1.1.0", :production, :retired, ["x"], true)
+    clean = ReleasePromotion::Outcome.new("1.1.0", :beta, :held, ["x"], false)
+    untouched = ReleasePromotion::Outcome.new("1.1.0", :beta, :held, ["x"])
+    assert ReleasePromotion.unrecorded_play?([clean, flagged])
+    refute ReleasePromotion.unrecorded_play?([clean, untouched])
+    refute ReleasePromotion.unrecorded_play?([])
+  end
+
   # 1.1.0 is on beta and its unrecorded merge cannot be confirmed (the marker turns unreadable): 1.2.0 must not take the
   # beta track in the same run, although 1.1.0's marker no longer reads beta.
   def test_an_unconfirmed_reconciliation_keeps_the_beta_track_reserved
@@ -2084,7 +2156,10 @@ class ReleasePromotionTest < Minitest::Test
   # held, naming 1.1.0, instead of replacing it on the beta track.
   def test_an_unconfirmed_beta_record_holds_later_beta_steps_in_the_run
     beta_candidate("1.2.0", 1_020_001, beta_latest: 1_000_000)
-    @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    # The first read is the retirement check before Play; the break lands on the record's own save, after Play took it (#1644).
+    @github.foreign_write = lambda do |_github|
+      @github.foreign_write = ->(_gh) { issue_for("1.1.0")["body"] = "<!-- muviss-release: {broken -->" }
+    end
     outcomes = run_on(SUNDAY_BETA)
     first = outcome_for(outcomes, "1.1.0")
     assert_equal [:beta, :held], [first.step, first.status]

@@ -140,7 +140,8 @@ module ReleaseGates
 end
 
 class ReleasePromotion
-  Outcome = Struct.new(:version, :step, :status, :reasons)
+  # `unrecorded_play`: Play took the step's promotion, and the marker could not be made to say so (#1642). The run fails for it.
+  Outcome = Struct.new(:version, :step, :status, :reasons, :unrecorded_play)
   # A production write the fresh marker read refused (#1606): status is :retired, or :held when the marker cannot be
   # read. Nothing is written to the issue for either: a retired one is closed, and an unreadable one cannot take a hold.
   # `played` is true when Play had already taken the promotion and only its record was refused (#1622): the run's log
@@ -263,9 +264,19 @@ class ReleasePromotion
       problem, state = perform!(step, issue, state, facts)
       if problem.is_a?(Refusal)
         # Play took it to production (only the record is unconfirmed), or a retirement refused it: the track is free.
-        beta_reserved.delete(version) if problem.status == :retired || problem.played
+        # Play accepted a beta promotion: the version is on the track, whatever its marker now says, so the track stays
+        # reserved for the run (#1644). A retirement, or a production promotion Play took, frees it.
+        if problem.status == :retired
+          beta_reserved.delete(version)
+        elsif problem.played
+          if step == :beta
+            beta_reserved |= [version]
+          else
+            beta_reserved.delete(version)
+          end
+        end
         @out.puts "#{state['version']} #{problem.played ? 'promoted, record not confirmed' : 'not promoted'}: #{problem.reason}"
-        next Outcome.new(state["version"], step, problem.status, [problem.reason])
+        next Outcome.new(state["version"], step, problem.status, [problem.reason], problem.played)
       end
       next held.call(step, [problem]) if problem
       if step == :beta
@@ -284,7 +295,9 @@ class ReleasePromotion
                "the step stopped there and is retried next run"
       # Neutral wording: this can fire after a Play call (the beta record, #1644), so it must not say "not promoted".
       @out.puts "#{state['version']} stopped: #{reason}"
-      Outcome.new(state["version"], step, :held, [reason])
+      # A raise from a step that calls Play cannot be told from one before the call, so it counts as a possible Play change
+      # and fails the run (#1642). Every Play-side write now refuses instead of raising, so this is the rare case.
+      Outcome.new(state["version"], step, :held, [reason], %i[beta production play_retry].include?(step))
     end.compact
   end
 
@@ -550,6 +563,11 @@ class ReleasePromotion
   end
 
   # The lowest versionCode of a version's release candidates (major*1_000_000 + minor*10_000 + patch*100; rcN adds N).
+  # Whether any step of a run took a Play promotion it could not record on its marker (#1642). The run exits non-zero for it.
+  def self.unrecorded_play?(outcomes)
+    outcomes.any?(&:unrecorded_play)
+  end
+
   def self.version_code_floor(version)
     major, minor, patch = Gem::Version.new(version).segments
     major * 1_000_000 + minor * 10_000 + patch * 100
@@ -880,6 +898,11 @@ class ReleasePromotion
     version = state["version"]
     rc = facts[:rc_tag]
     if step == :beta
+      # Asked before Play, as the production steps are (#1644): a retirement that landed after the run chose this version
+      # ends its promotion, and nothing is recorded as promoted.
+      refusal = retirement_refusal(issue, version, before: :beta)
+      return [refusal, state] if refusal
+
       # A candidate that went straight to beta (a fix RC on a version whose stage is
       # still internal, or a release cut to beta by hand) is already where this step
       # puts it: the step is a no-op, and the beta week starts when it arrived.
@@ -892,7 +915,13 @@ class ReleasePromotion
       done = ReleaseStages.beta_done_day(@today)
       state = state.merge("stage" => ReleaseStages::BETA, "beta_done_on" => done.iso8601,
                           "production_on" => ReleaseStages.production_on(done).iso8601, "rc_tag" => rc, "holds" => [])
-      persist(issue, state, already ? "#{rc} (versionCode #{facts[:rc_code]}) was already on open beta; the beta week starts now." : "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta.")
+      comment = already ? "#{rc} (versionCode #{facts[:rc_code]}) was already on open beta; the beta week starts now." : "Promoted #{rc} (versionCode #{facts[:rc_code]}) from internal to open beta."
+      # The record has the production record's predicate on its save (#1644). Once this step called Play, a refused record
+      # is `played` and the run is flagged (#1642); an already-on-beta candidate was not sent to Play by this step.
+      refusal = record!(issue, state, comment, what: "the beta promotion of #{version}",
+                        effect: already ? BETA_RECORD_ALREADY_ON : BETA_RECORD_AFTER_PLAY, played: !already)
+      return [refusal, state] if refusal
+
       [nil, state]
     else
       refusal = retirement_refusal(issue, version, before: :merge)
@@ -1002,8 +1031,13 @@ class ReleasePromotion
   # an earlier one's, and stands, so the reason says only that production promotion was refused.
   REFUSAL_EFFECTS = {
     merge: "nothing was merged or promoted",
-    play: "promotion to production was refused before Play was asked; the merge into main stands"
+    play: "promotion to production was refused before Play was asked; the merge into main stands",
+    beta: "nothing was promoted to open beta or recorded as promoted"
   }.freeze
+
+  # What a beta record refused after Play was asked says (#1644). Already on beta, Play was not asked by this step.
+  BETA_RECORD_AFTER_PLAY = "Play accepted the promotion to open beta; its record on the marker could not be confirmed"
+  BETA_RECORD_ALREADY_ON = "the candidate was already on open beta; the beta week is not recorded on the marker"
 
   # What a refused or unconfirmed record after Play says: Play accepted the promotion. It does not say the record is
   # absent: write_marker can PATCH on one attempt and then refuse or raise on a later one (review on #1622).
@@ -1400,6 +1434,11 @@ if __FILE__ == $PROGRAM_NAME
     outcomes.each { |o| puts "#{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}" }
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
+    end
+    # Play took a promotion the marker does not record: the run is red, after every other version has had its turn (#1642).
+    if ReleasePromotion.unrecorded_play?(outcomes)
+      puts "::error::Play took a promotion whose record could not be confirmed on its release marker. The versions marked above need their release issue checked by hand."
+      exit 1
     end
   when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "retired", "mark-superseding", "finalize-superseded"
     # The captured answers (ReleasePromotion::CAPTURED_ANSWERS) print their answer on stdout for $(...): all diagnostics
