@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -471,9 +472,7 @@ private fun MuvissScaffold(
                     selected = selected,
                     onClick = { controller.navigateTo(dest) },
                     icon = { NavItemIcon(dest, needsAttention = accountChangePending && dest.key == ACCOUNT_CHANGE_DESTINATION_KEY) },
-                    // At 200 % text the five labels no longer fit their slots and break mid-word
-                    // ("Searc/h"). The bar's labels stop scaling at 1.3×; the rest of the app does not.
-                    label = { CappedFontScale(NAV_LABEL_MAX_FONT_SCALE) { Text(dest.label, maxLines = 1) } },
+                    label = { NavBarLabel(dest.label) },
                     colors = itemColors,
                 )
             }
@@ -614,7 +613,20 @@ private fun configureImageLoader() {
 }
 
 /** Largest font scale the bottom-bar labels follow. Beyond it the labels would overflow their slots. */
-private const val NAV_LABEL_MAX_FONT_SCALE = 1.3f
+internal const val NAV_LABEL_MAX_FONT_SCALE = 1.3f
+
+/**
+ * One bottom-bar label. Each item gets a fifth of a phone's width, so a word wider than that
+ * (Spanish "Biblioteca" at 1.3x on a 360dp screen) cannot fit, and the default `Clip` cut it
+ * mid-word with no sign. An ellipsis says it was shortened; the whole name stays in the
+ * accessibility tree either way.
+ */
+@Composable
+internal fun NavBarLabel(text: String) {
+    CappedFontScale(NAV_LABEL_MAX_FONT_SCALE) {
+        Text(text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 /** Content whose text stops growing at [max] times the base size: the user's setting still applies up to there. */
 @Composable
