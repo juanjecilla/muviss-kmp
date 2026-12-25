@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.ui
 
 import androidx.lifecycle.ViewModel
@@ -12,8 +14,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -28,9 +33,18 @@ class UpdateNoticeViewModel(
     private val _state = MutableStateFlow(UpdateNotice())
     val state: StateFlow<UpdateNotice> = _state.asStateFlow()
 
+    // One ordered pipeline for live updates and re-reads: a re-read restarts the observation (the restart runs the
+    // select again), so a re-read cannot land after, and overwrite, a newer live value.
+    private val reads = MutableStateFlow(0L)
+    private val applied = MutableStateFlow(-1L)
+
     init {
-        observe()
-            .onEach { notice -> _state.update { notice } }
+        reads
+            .flatMapLatest { read -> observe().map { notice -> read to notice } }
+            .onEach { (read, notice) ->
+                _state.update { notice }
+                applied.value = read
+            }
             .launchInReporting(viewModelScope)
     }
 
@@ -51,10 +65,10 @@ class UpdateNoticeViewModel(
         }
     }
 
-    // A fresh query, not the observed one: `first()` runs the select again.
+    // Restarts the observation and waits until its fresh read is on screen.
     private suspend fun refresh() {
-        val notice = observe().first()
-        _state.update { notice }
+        val read = reads.updateAndGet { it + 1 }
+        applied.first { it >= read }
     }
 
     /**

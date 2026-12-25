@@ -149,8 +149,9 @@ copy is yours, not Muviss's.
    Releases API for the latest stable release, at most once a day (one extra
    check can run after the device clock moves by a day or more, or after
    **Delete all data** when you turn the switch back on), and
-   only while the switch is on. The check runs when the Settings screen opens and
-   when you turn the switch on; it never runs in the background or at launch.
+   only while the switch is on. A check starts only when the Settings screen
+   opens and when you turn the switch on; nothing schedules one at launch or
+   periodically. A check that has started can finish after you leave Settings.
    When a newer version exists, Settings shows a notice that links to its
    download page; the app does not download or install anything. The
    request carries no identifier, no library and no settings: only a generic

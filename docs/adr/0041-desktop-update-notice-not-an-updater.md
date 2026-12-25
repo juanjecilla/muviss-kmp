@@ -16,10 +16,11 @@ It installs nothing.
 - **Desktop only.** Android, iOS and web bind a platform flag that is false, so they show no
   row and make no request. Android and iOS have their own store update paths; web is the
   latest version by definition.
-- **Checked when Settings opens, and nowhere else.** There is no launch-time or background
-  request: the check runs when the Settings screen's view model is created, and when the switch
-  is turned on. A desktop user who never opens Settings is never asked, which is the cheapest
-  way to keep the request inside what the person is looking at.
+- **Started when Settings opens, and nowhere else.** Nothing schedules a check at launch or
+  periodically: one starts each time the Settings screen is resumed, and when the switch is
+  turned on. A check that has started can finish after the person leaves Settings. A desktop
+  user who never opens Settings is never asked, which is the cheapest way to keep the request
+  close to what the person is looking at.
 - **Off by default, no request when off.** The switch is a per-device `appSettings` column
   (migration `34.sqm`). With it off, nothing reaches the network, not even on launch.
 - **The database is the arbiter, across processes.** Two desktop processes can open one

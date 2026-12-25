@@ -87,4 +87,17 @@ class UpdateNoticeViewModelTest {
         viewModel.onToggled(true)
         assertTrue(viewModel.state.value.enabled)
     }
+
+    @Test
+    fun a_re_read_cannot_overwrite_a_newer_Off_from_the_live_observation() {
+        store.row = UpdateNoticeState(enabled = true)
+        val viewModel = viewModel()
+        viewModel.onSettingsOpened()
+        assertTrue(viewModel.state.value.enabled)
+        viewModel.onToggled(false)
+        assertFalse(viewModel.state.value.enabled)
+        // A later re-read reads the row as it is now, after the Off.
+        viewModel.onSettingsOpened()
+        assertFalse(viewModel.state.value.enabled)
+    }
 }
