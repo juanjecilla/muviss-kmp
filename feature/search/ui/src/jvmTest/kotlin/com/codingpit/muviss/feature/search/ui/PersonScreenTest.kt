@@ -23,10 +23,17 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.PersonCredit
 import com.codingpit.muviss.models.PersonDetails
 import com.codingpit.muviss.models.PersonId
+import java.util.Locale
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class PersonScreenTest {
+
+    private val originalLocale: Locale = Locale.getDefault()
+
+    @AfterTest
+    fun restoreLocale() = Locale.setDefault(originalLocale)
 
     private val today = 20_000L
     private val inception = MediaSummary(MediaId.tmdbMovie("1"), "Inception", year = 2010)
@@ -202,6 +209,42 @@ class PersonScreenTest {
         onNodeWithText("Next Film").performClick()
 
         assertEquals(listOf(upcoming.id), opened)
+    }
+
+    @Test
+    fun crew_jobs_are_shown_in_the_app_language_and_an_unknown_job_as_the_source_gave_it() = runComposeUiTest {
+        Locale.setDefault(Locale.forLanguageTag("es-ES"))
+        val crewFilm = MediaSummary(MediaId.tmdbMovie("4"), "Crew Film", year = 2001)
+        val crewPerson = person.copy(
+            knownForDepartment = "Production",
+            credits = listOf(
+                PersonCredit(crewFilm, job = "Executive Producer", acting = false, releaseEpochDay = 12_000L),
+                PersonCredit(crewFilm, job = "Screenplay", acting = false, releaseEpochDay = 12_000L),
+                PersonCredit(crewFilm, job = "Some Unmapped Job", acting = false, releaseEpochDay = 12_000L),
+            ),
+        )
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                PersonBody(crewPerson, FilmographyOrganizer.organize(crewPerson, today), emptySet(), {})
+            }
+        }
+
+        onNodeWithText("2001 · Productor ejecutivo, Guion, Some Unmapped Job").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_character_name_on_the_acting_tab_is_never_looked_up_as_a_job() = runComposeUiTest {
+        Locale.setDefault(Locale.forLanguageTag("es-ES"))
+        val film = MediaSummary(MediaId.tmdbMovie("5"), "Acted Film", year = 2002)
+        // "Director" is also a character name here; on the acting tab it must stay as written.
+        val actor = person.copy(credits = listOf(PersonCredit(film, character = "Director", acting = true, releaseEpochDay = 12_000L)))
+        setContent {
+            MuvissTheme(darkTheme = false) {
+                PersonBody(actor, FilmographyOrganizer.organize(actor, today), emptySet(), {})
+            }
+        }
+
+        onNodeWithText("2002 · Director").assertIsDisplayed()
     }
 }
 
