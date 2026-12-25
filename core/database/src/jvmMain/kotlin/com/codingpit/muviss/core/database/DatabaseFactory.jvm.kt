@@ -53,26 +53,31 @@ internal fun createFileDriver(
 ): SqlDriver = synchronized(createLock) {
     val databaseFile = File(directory, DATABASE_FILE_NAME)
     databaseFile.parentFile?.mkdirs()
-    val isNewDatabase = !databaseFile.exists()
 
     val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${databaseFile.absolutePath}")
     val targetVersion = schema.version
-    if (isNewDatabase) {
-        inTransaction(driver) {
-            schema.create(driver)
-            driver.setUserVersion(targetVersion)
-        }
-    } else {
+    // Deciding and doing happen in one write-locked transaction (#1936). The version used to be read before the lock
+    // was taken, so a second process opening the same file could read v34, wait for the first to commit v35, then run
+    // the 34 -> 35 statements again and report a healthy file as broken. Read under the lock, it sees 35 and does
+    // nothing. The file-exists check is likewise now "no tables yet, under the lock": two first opens of an empty
+    // file each saw "new" and both tried to create the schema.
+    inTransaction(driver) {
         val currentVersion = driver.userVersion()
-        if (currentVersion < targetVersion) {
-            try {
-                inTransaction(driver) {
+        when {
+            currentVersion >= targetVersion -> Unit
+
+            currentVersion == 0L && !driver.hasUserTables() -> {
+                schema.create(driver)
+                driver.setUserVersion(targetVersion)
+            }
+
+            else -> {
+                try {
                     schema.migrate(driver, currentVersion, targetVersion)
-                    driver.setUserVersion(targetVersion)
+                } catch (e: SQLException) {
+                    throw IllegalStateException(unmigratable(databaseFile.name, currentVersion, targetVersion, e), e)
                 }
-            } catch (e: SQLException) {
-                driver.close()
-                throw IllegalStateException(unmigratable(databaseFile.name, currentVersion, targetVersion, e), e)
+                driver.setUserVersion(targetVersion)
             }
         }
     }
@@ -128,6 +133,15 @@ private fun SqlDriver.userVersion(): Long = executeQuery(
     identifier = null,
     sql = "PRAGMA user_version;",
     mapper = { cursor -> QueryResult.Value(if (cursor.next().value) cursor.getLong(0) ?: 0L else 0L) },
+    parameters = 0,
+    binders = null,
+).value
+
+/** Whether the file holds any table yet. A file that exists with no tables has no schema to migrate from. */
+private fun SqlDriver.hasUserTables(): Boolean = executeQuery(
+    identifier = null,
+    sql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
+    mapper = { cursor -> QueryResult.Value(cursor.next().value && (cursor.getLong(0) ?: 0L) > 0L) },
     parameters = 0,
     binders = null,
 ).value

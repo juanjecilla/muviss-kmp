@@ -1,5 +1,6 @@
 package com.codingpit.muviss
 
+import app.cash.sqldelight.db.SqlDriver
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.DefaultAppDispatchers
 import com.codingpit.muviss.core.common.crash.CrashReporter
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.mp.KoinPlatformTools
@@ -74,9 +76,26 @@ object MuvissCrashReporting {
     ) {
         init(config(), CrashReportsConsent.DEFAULT)
         readScope.launch {
-            setEnabled(withContext(readDispatcher) { CrashReportsConsent.read(driverFactory) })
+            setEnabled(withContext(readDispatcher) { storedConsent({ driverFactory.create() }) })
         }
     }
+
+    /**
+     * The stored choice, asking again when the database would not open (#1936). A second process can lose the
+     * migration race for a moment: its open fails while the file is fine, and the stored Off used to be missed,
+     * falling back to On. Three tries spread over about a second cover a migration that is still running. A
+     * database that opens but has no row is a real answer, not a failure, and is not retried.
+     */
+    internal suspend fun storedConsent(open: () -> SqlDriver, pause: suspend (Long) -> Unit = { delay(it) }): Boolean {
+        repeat(CONSENT_OPEN_ATTEMPTS - 1) { attempt ->
+            CrashReportsConsent.readStored(open)?.let { return it }
+            pause(CONSENT_RETRY_BASE_MS * (attempt + 1))
+        }
+        return CrashReportsConsent.readStored(open) ?: CrashReportsConsent.DEFAULT
+    }
+
+    private const val CONSENT_OPEN_ATTEMPTS = 3
+    private const val CONSENT_RETRY_BASE_MS = 250L
 
     /**
      * `MuvissApp()`'s guard. A no-op whenever a host already called [start]

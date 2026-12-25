@@ -1,10 +1,13 @@
 package com.codingpit.muviss.core.database
 
 import app.cash.sqldelight.TransacterImpl
+import app.cash.sqldelight.db.AfterVersion
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlSchema
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.util.Properties
@@ -17,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -218,6 +222,114 @@ class DatabaseFactoryJvmTest {
         val secondDriver = createFileDriver(directory)
         assertEquals(MuvissDatabase.Schema.version, secondDriver.userVersion())
         secondDriver.close()
+    }
+
+    /**
+     * #1936: the version was read before the write lock was taken, so a second process could read v1, wait for the
+     * first to migrate and commit v2, then run the 1 -> 2 statements again ("duplicate column") and report a healthy
+     * file as broken. Here another connection holds the lock while the open is already waiting; it migrates and
+     * commits. The open must see v2 under the lock and run nothing.
+     */
+    @Test
+    fun `an open that waited for another process's migration does not run it again`() {
+        val directory = createTempDirectory("muviss-db-migrate-race").toFile()
+        val file = File(directory, "muviss.db")
+        createFileDriver(directory, FakeSchema(version = 1, onCreate = { driver -> driver.createTable() })).close()
+
+        val holder = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        holder.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+
+        var migrations = 0
+        val schemaV2 = FakeSchema(version = 2, onMigrate = { driver ->
+            migrations++
+            driver.execute(null, "ALTER TABLE t ADD COLUMN c INTEGER;", 0, null)
+        })
+        val opened = java.util.concurrent.atomic.AtomicReference<SqlDriver?>()
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val opener = thread {
+            runCatching { createFileDriver(directory, schemaV2) }
+                .onSuccess(opened::set)
+                .onFailure(failure::set)
+        }
+        Thread.sleep(300) // let the open reach the lock, where it used to have already read v1
+
+        holder.createStatement().use {
+            it.execute("ALTER TABLE t ADD COLUMN c INTEGER;")
+            it.execute("PRAGMA user_version = 2;")
+            it.execute("COMMIT;")
+        }
+        holder.close()
+        opener.join(TimeUnit.SECONDS.toMillis(10))
+
+        assertEquals(null, failure.get(), "a healthy v2 file must open, not be reported as broken")
+        assertEquals(0, migrations, "the other process already migrated; this open must not run 1 -> 2 again")
+        val driver = assertNotNull(opened.get())
+        assertEquals(2L, driver.userVersion())
+        driver.close()
+    }
+
+    /**
+     * #1936, the first-run half: the file-exists check was taken before the lock, so a second first open saw
+     * "new" for a file another process was creating and ran the schema again. The decision is now "no tables yet,
+     * under the lock".
+     */
+    @Test
+    fun `an open that waited for another process's first create does not create the schema again`() {
+        val directory = createTempDirectory("muviss-db-create-race").toFile()
+        val file = File(directory, "muviss.db")
+
+        val holder = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
+        holder.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+
+        var creates = 0
+        val schema = FakeSchema(
+            version = 2,
+            onCreate = { driver ->
+                creates++
+                driver.createTable()
+            },
+            // Had this open read v0 before the other process committed, it would migrate and fail on the table.
+            onMigrate = { driver -> driver.createTable() },
+        )
+        val opened = java.util.concurrent.atomic.AtomicReference<SqlDriver?>()
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val opener = thread {
+            runCatching { createFileDriver(directory, schema) }.onSuccess(opened::set).onFailure(failure::set)
+        }
+        Thread.sleep(300)
+
+        holder.createStatement().use {
+            it.execute("CREATE TABLE t (id INTEGER);")
+            it.execute("PRAGMA user_version = 2;")
+            it.execute("COMMIT;")
+        }
+        holder.close()
+        opener.join(TimeUnit.SECONDS.toMillis(10))
+
+        assertEquals(null, failure.get(), "the other process created the schema; this open must reuse it")
+        assertEquals(0, creates, "the schema must not be created twice")
+        val driver = assertNotNull(opened.get())
+        driver.close()
+    }
+
+    private class FakeSchema(
+        override val version: Long,
+        private val onCreate: (SqlDriver) -> Unit = {},
+        private val onMigrate: (SqlDriver) -> Unit = {},
+    ) : SqlSchema<QueryResult.Value<Unit>> {
+        override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
+            onCreate(driver)
+            return QueryResult.Unit
+        }
+
+        override fun migrate(driver: SqlDriver, oldVersion: Long, newVersion: Long, vararg callbacks: AfterVersion): QueryResult.Value<Unit> {
+            onMigrate(driver)
+            return QueryResult.Unit
+        }
+    }
+
+    private fun SqlDriver.createTable() {
+        execute(null, "CREATE TABLE t (id INTEGER);", 0, null)
     }
 
     private fun SqlDriver.userVersion(): Long = executeQuery(

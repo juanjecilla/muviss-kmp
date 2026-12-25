@@ -24,8 +24,17 @@ import app.cash.sqldelight.db.SqlDriver
 object CrashReportsConsent {
     const val DEFAULT: Boolean = true
 
-    fun read(factory: DatabaseDriverFactory): Boolean {
-        val driver = runCatching { factory.create() }.getOrNull() ?: return DEFAULT
+    fun read(factory: DatabaseDriverFactory): Boolean = readStored(factory) ?: DEFAULT
+
+    /**
+     * The stored choice, or null when the database could not be opened. Null is the one answer a caller may want to
+     * ask again about: a second open that lost a migration race (#1936) can fail while the file is fine a moment later.
+     */
+    fun readStored(factory: DatabaseDriverFactory): Boolean? = readStored { factory.create() }
+
+    /** [readStored] over any opener, so a caller can count its attempts. */
+    fun readStored(open: () -> SqlDriver): Boolean? {
+        val driver = runCatching(open).getOrNull() ?: return null
         return try {
             read(driver)
         } finally {
