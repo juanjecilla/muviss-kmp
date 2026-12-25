@@ -1,0 +1,22 @@
+# Golden path 2: find a show, add it to the Library, tick its next episode, and see it in the Library (#484).
+#
+# Needs a build with a TMDB key (CLAUDE.md, "Setup gotchas") and network access, because search and
+# episode data come from TMDB. Without a key, search fails and this flow fails at the first tap.
+# Selectors are accessibility labels: "Add to Library" and "Mark season 1 episode 1 as seen" are the
+# content descriptions the Detail screen sets (feature/search/ui strings: add_to_library, primary_mark_next_a11y).
+#
+# Unverified: written on 2026-12-25 without Maestro installed or a device to run it on.
+appId: com.codingpit.muviss
+---
+- launchApp:
+    clearState: true
+- tapOn: "Skip"
+- tapOn: "Search movies & TV"
+- inputText: "Severance"
+- hideKeyboard
+- tapOn: "Severance"
+- tapOn: "Add to Library"
+- tapOn: "Mark season 1 episode 1 as seen"
+- assertVisible: "Marked S1·E1 seen"
+- tapOn: "Library"
+- assertVisible: "Severance"

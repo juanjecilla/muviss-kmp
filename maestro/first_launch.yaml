@@ -1,0 +1,14 @@
+# Golden path 1: a fresh install opens the introduction, and Skip lands on Search (#484).
+#
+# Selectors are what a screen reader announces: visible text or accessibility label. Never an index
+# or a coordinate. Run on a debug build against an emulator that has been given no app data.
+#
+# Unverified: written on 2026-12-25 without Maestro installed. Run it once before trusting it, and
+# then against a deliberately broken build (see maestro/README.md).
+appId: com.codingpit.muviss
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Track what you watch"
+- tapOn: "Skip"
+- assertVisible: "Search"
