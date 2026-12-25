@@ -395,11 +395,76 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_includes both.open_blocker("1.4.0")["body"], ADR
     refute_nil both.sync_pr("1.4.0"), "main still conflicts with 1.4.0, so its proposal stays"
     assert_match(/sync PR stays open/, out.string)
+  end
 
-    # With no sync PR there is nothing to decline: an ordinary predecessor does not hold a later version.
-    both.close_sync_pr("1.4.0", 700)
-    assert_equal :clean, verdicts(issues: both)["1.4.0"]
-    assert_nil both.open_blocker("1.4.0")
+  # 1.4.0's sync is published and holds it, then 1.3.0 takes the same resolution by hand: 1.4.0 merges on top of 1.3.0
+  # and still conflicts with main alone. The operator then closes 1.4.0's sync PR unmerged.
+  def a_declined_sync_that_merges_only_on_the_chain
+    @issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.4.0" => :sync }, verdicts)
+    git("switch", "-q", "--detach", "origin/main")
+    write(ADR, "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    git("commit", "-qam", "1.3.0 resolves by hand")
+    point("origin/release/1.3.0", git("rev-parse", "HEAD"))
+    git("switch", "-q", "develop")
+    @issues.close_sync_pr("1.4.0", 700)
+  end
+
+  # Owner decision, 2026-12-25: closing the PR unmerged does not start a countdown. The hold stays every night, and
+  # clears once the cause is gone: here 1.3.0 ships, so main itself merges with 1.4.0.
+  def test_the_hold_of_a_declined_sync_stays_until_main_alone_merges
+    a_declined_sync_that_merges_only_on_the_chain
+    2.times do
+      c = checker
+      results = c.run
+      assert_equal :clean, results.last.verdict
+      refute c.failed?(results), "it waits for a person"
+      refute_nil @issues.open_blocker("1.4.0")
+    end
+    assert_equal 1, @issues.blockers.size, "the same issue every night"
+    assert_match(/removes the release-blocker label/, @issues.open_blocker("1.4.0")["body"])
+
+    point("origin/main", git("rev-parse", "origin/release/1.3.0"))
+    assert_equal :clean, verdicts["1.4.0"]
+    assert_nil @issues.open_blocker("1.4.0"), "main merges with it, so nothing is left to hold"
+  end
+
+  # A night whose check failed rewrites the blocker's text; it must not forget that a declined sync raised it.
+  def test_the_hold_of_a_declined_sync_survives_a_night_whose_check_failed
+    a_declined_sync_that_merges_only_on_the_chain
+    repo = LocalRepo.new(dir: @dir)
+    head = git("rev-parse", "origin/release/1.4.0")
+    original = repo.method(:merge_commit)
+    repo.define_singleton_method(:merge_commit) do |base, branch, **kw|
+      raise "git exited 128" if branch == head
+
+      original.call(base, branch, **kw)
+    end
+    assert_equal :blocked, checker(git: repo).run.last.verdict
+    assert_match(/could not be checked/, @issues.open_blocker("1.4.0")["body"])
+    assert_equal :clean, verdicts["1.4.0"]
+    refute_nil @issues.open_blocker("1.4.0")
+  end
+
+  # The label is the person's way out: without it there is no blocker to keep, and the nightly does not raise it again.
+  def test_a_declined_sync_whose_label_a_person_removed_is_not_held_again
+    a_declined_sync_that_merges_only_on_the_chain
+    verdicts
+    @issues.blockers.first["state"] = "unlabelled"
+    assert_equal :clean, verdicts["1.4.0"]
+    assert_nil @issues.open_blocker("1.4.0")
+    assert_equal 1, @issues.blockers.size
+  end
+
+  # A blocker no sync raised keeps the ordinary policy: it clears once the release merges on top of its predecessor.
+  def test_an_ordinary_blocker_still_clears_on_the_chain
+    a_declined_sync_that_merges_only_on_the_chain
+    @issues.clear_blocker("1.4.0")
+    @issues.create_blocker("1.4.0", "a conflict with 1.3.0, now resolved")
+    assert_equal :clean, verdicts["1.4.0"]
+    assert_nil @issues.open_blocker("1.4.0")
   end
 
   # The hold is raised even when an earlier run already cleared it.
