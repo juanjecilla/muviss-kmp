@@ -88,7 +88,11 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
                     // to the viewing it stood in for; then near-simultaneous duplicates
                     // collapse; then a tick with no play gets a stand-in.
                     database.episodePlayQueries.tombstonePlaysForUnseen(mediaIds)
-                    database.episodePlayQueries.tombstoneStandInPlays(updatedAtEpochMs = clock.nowEpochMs(), mediaIds = mediaIds)
+                    database.episodePlayQueries.tombstoneStandInPlays(
+                        updatedAtEpochMs = clock.nowEpochMs(),
+                        mediaIds = mediaIds,
+                        mergeWindowMs = MERGE_WINDOW_MS,
+                    )
                     mergeDuplicatePlays(mediaIds)
                     database.episodePlayQueries.insertMissingPlaysForSeen(mediaIds)
                     database.collectionEntryQueries.raiseAiredToSeen(mediaIds)
@@ -212,6 +216,15 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
     private suspend fun applyEpisodeProgress(change: EpisodeProgressChange) {
         val local = database.episodeProgressQueries.selectByEpisodeId(change.episodeId).awaitAsOneOrNull()
         if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) return
+        // A tick this device already sent, back with an earlier stamp: the server capped it, because this clock is fast.
+        val stillSeen = local?.seen == true && change.seen
+        if (stillSeen && change.updatedAtEpochMs < local.updatedAtEpochMs) {
+            database.episodePlayQueries.carryCappedStamp(
+                cappedStamp = change.updatedAtEpochMs,
+                episodeId = change.episodeId,
+                heldStamp = local.updatedAtEpochMs,
+            )
+        }
         database.episodeProgressQueries.upsert(
             episodeId = change.episodeId,
             mediaId = change.mediaId,
@@ -304,6 +317,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
     private suspend fun applyEpisodePlay(change: EpisodePlayChange) {
         val local = database.episodePlayQueries.selectById(change.id).awaitAsOneOrNull()
         if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) return
+        if (local != null && change.onlyRestamps(local)) return
         database.episodePlayQueries.upsert(
             id = change.id,
             episodeId = change.episodeId,
@@ -316,6 +330,17 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             rewatch = change.rewatch || local?.rewatch == true,
         )
     }
+
+    /**
+     * Whether this is a viewing already held, unchanged except for a later stamp. The earlier stamp is then kept: it can
+     * be the one its tick was capped to (`carryCappedStamp`), which a stand-in that has not arrived yet is dated at.
+     * Only while this device's clock is past the later stamp, so that a later edit here still wins on the server.
+     */
+    private fun EpisodePlayChange.onlyRestamps(local: EpisodePlayRow): Boolean = !local.isDirty &&
+        local.updatedAtEpochMs < updatedAtEpochMs &&
+        updatedAtEpochMs < clock.nowEpochMs() &&
+        local.deleted == deleted &&
+        (local.rewatch || !rewatch)
 
     private companion object {
         /** How close two devices' plays of the same episode have to land to be treated as one viewing — see [mergeDuplicatePlays]. */

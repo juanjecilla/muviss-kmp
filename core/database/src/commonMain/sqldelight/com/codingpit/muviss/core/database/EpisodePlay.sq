@@ -301,6 +301,16 @@ WHERE isDirty = 1
       LIMIT 1
   );
 
+-- A tick sent by a device with a fast clock comes back with the earlier stamp the
+-- server capped it to, and another device's stand-in is dated there (#1800). The
+-- viewing that shared the old stamp takes the capped one, so `tombstoneStandInPlays`
+-- finds the pair whenever the stand-in arrives. Nothing to send: the row stays as
+-- clean as it was, and the server caps the viewing's own stamp by itself.
+carryCappedStamp:
+UPDATE episodePlay
+SET updatedAtEpochMs = :cappedStamp
+WHERE episodeId = :episodeId AND deleted = 0 AND updatedAtEpochMs = :heldStamp;
+
 -- An un-tick wins: the viewings of an episode that ended up not seen are
 -- tombstoned. Otherwise `recordPlaysForUnseen` sees a live play, skips the
 -- episode, and the title can never reach Watched. The tombstone's stamp is the
@@ -325,17 +335,26 @@ WHERE deleted = 0
 -- the tick's. So a live play dated at another's stamp, and later than it, is that
 -- one's stand-in. It compares the stand-in's date, not its stamp, which the
 -- server can clamp.
+--
+-- A fast clock puts the viewing after its stand-in instead (`carryCappedStamp`).
+-- Then the two must be further apart than `:mergeWindowMs`: closer, every device
+-- merges them down to the stand-in, and removing that one here would leave none.
+-- A play marked `rewatch` was recorded by a person, so it is nobody's stand-in.
 tombstoneStandInPlays:
 UPDATE episodePlay
 SET deleted = 1, isDirty = 1, updatedAtEpochMs = MAX(:updatedAtEpochMs, updatedAtEpochMs + 1)
 WHERE deleted = 0
+  AND rewatch = 0
   AND mediaId IN :mediaIds
   AND EXISTS (
       SELECT 1 FROM episodePlay watched
       WHERE watched.episodeId = episodePlay.episodeId
         AND watched.deleted = 0
         AND watched.updatedAtEpochMs = episodePlay.watchedAtEpochMs
-        AND watched.watchedAtEpochMs < episodePlay.watchedAtEpochMs
+        AND (
+            watched.watchedAtEpochMs < episodePlay.watchedAtEpochMs
+            OR watched.watchedAtEpochMs - episodePlay.watchedAtEpochMs > :mergeWindowMs
+        )
   );
 
 -- Near-duplicate merge (#87/#97, ADR 0013's amendment): two devices that each

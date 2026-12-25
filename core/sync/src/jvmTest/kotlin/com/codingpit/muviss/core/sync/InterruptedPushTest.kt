@@ -20,20 +20,22 @@ private const val START = TODAY_EPOCH_DAY * 86_400_000L
  */
 class InterruptedPushTest {
 
-    private val server = FakeSupabaseServer(serverClock = { START + 60 * MINUTE })
+    private var serverMinute = 60L
+    private val server = FakeSupabaseServer(serverClock = { START + serverMinute * MINUTE })
     private val ahead = AppDevice(server).apply { at(30 * MINUTE) }
     private val behind = AppDevice(server).apply { at(20 * MINUTE) }
     private val episode = episodeIds(1).single()
 
     /** [device]'s ticks arrive and its viewings do not. [other] syncs twice in between, so its stand-in is sent too. */
-    private suspend fun interruptedPush(device: AppDevice, other: AppDevice) {
+    private suspend fun interruptedPush(device: AppDevice, other: AppDevice, otherSyncs: Int = 2) {
         server.failWith(status = 503) { it.table == "episode_play" && it.isUpsert }
         assertIsNot<SyncOutcome.Success>(device.sync())
         server.clearFailures()
-        repeat(2) { other.sync() }
+        repeat(otherSyncs) { other.sync() }
     }
 
-    private suspend fun settle() = repeat(2) {
+    /** A removal is written on one sync and sent on the next, so a device that only finds it at the end needs a third round. */
+    private suspend fun settle(rounds: Int = 2) = repeat(rounds) {
         behind.sync()
         ahead.sync()
     }
@@ -238,5 +240,91 @@ class InterruptedPushTest {
         assertEquals(sent, ahead.device.livePlays(SHOW.toString()).single())
         settle()
         assertViewings(30)
+    }
+
+    /** #1800: the server caps the tick at its own time plus a minute, so the other device's stand-in is dated there, before the viewing. */
+    @Test
+    fun a_tick_on_a_device_with_a_fast_clock_is_one_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind)
+        serverMinute = 65
+        ahead.at(95 * MINUTE)
+        settle(rounds = 3)
+
+        assertViewings(90)
+    }
+
+    @Test
+    fun a_stand_in_sent_after_the_fast_device_recovered_is_removed() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind, otherSyncs = 1)
+        serverMinute = 65
+        ahead.at(95 * MINUTE)
+        ahead.sync()
+        settle(rounds = 3)
+
+        assertViewings(90)
+    }
+
+    /** The tick is applied and the cycle stops before the viewings, so the next pull no longer sees the tick come back capped. */
+    @Test
+    fun a_pull_that_stops_after_the_capped_tick_still_leaves_one_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind)
+        serverMinute = 65
+        server.failWith(status = 503) { it.table == "episode_play" && !it.isUpsert }
+        assertIsNot<SyncOutcome.Success>(ahead.sync())
+        server.clearFailures()
+        settle(rounds = 3)
+
+        assertViewings(90)
+    }
+
+    @Test
+    fun a_viewing_dated_earlier_on_a_device_with_a_fast_clock_is_one_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.recordFirstPlays(listOf(episode), watchedAtEpochMs = START)
+        interruptedPush(ahead, other = behind)
+        serverMinute = 65
+        settle(rounds = 3)
+
+        assertViewings(0)
+    }
+
+    /** Within five minutes the near-duplicate merge keeps the earlier one on every device, so removing it as well would leave none. */
+    @Test
+    fun a_fast_clock_within_the_merge_window_leaves_the_earlier_date() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(64 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind)
+        serverMinute = 62
+        ahead.sync()
+        settle(rounds = 3)
+
+        assertViewings(61)
+    }
+
+    @Test
+    fun a_rewatch_on_another_device_is_kept_when_the_fast_device_recovers() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        ahead.sync()
+        behind.sync()
+        serverMinute = 80
+        behind.at(75 * MINUTE)
+        behind.progress.recordPlay(episode)
+        behind.sync()
+        settle(rounds = 3)
+
+        assertViewings(75, 90)
     }
 }
