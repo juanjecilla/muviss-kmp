@@ -35,7 +35,6 @@
     <string name="error_generic">Something went wrong</string>
     <string name="refresh_failed">Couldn't refresh your library</string>
 
-    <string name="action_back">Back</string>
     <string name="action_undo">Undo</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_create">Create</string>

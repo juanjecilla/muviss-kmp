@@ -31,7 +31,6 @@
     <string name="error_generic">Algo ha fallado</string>
     <string name="refresh_failed">No se pudo actualizar tu biblioteca</string>
 
-    <string name="action_back">Atrás</string>
     <string name="action_undo">Deshacer</string>
     <string name="action_cancel">Cancelar</string>
     <string name="action_create">Crear</string>
