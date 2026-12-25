@@ -264,6 +264,7 @@ class SqlDelightSettingsRepositoryTest {
                 updatedAtEpochMs = watchedAt,
                 isDirty = false,
                 deleted = false,
+                rewatch = false,
             )
         }
 

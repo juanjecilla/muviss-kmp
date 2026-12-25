@@ -34,6 +34,13 @@
 --     Every read below therefore filters `deleted = 0`; forgetting that filter
 --     silently inflates a play count or the profile watch-streak.
 --
+-- `rewatch` (#1680, ADR 0013's second amendment) marks a viewing recorded with
+-- "watched again" on an episode that already had one. The post-pull merge of
+-- near-simultaneous duplicates never tombstones such a row: two ticks minutes
+-- apart may be one viewing on two phones, but a rewatch was said out loud. It is
+-- only ever set, never cleared, and it is not what counts as a rewatch in the
+-- stats: those stay derived from the rows (ADR 0012).
+--
 -- The accepted cost is that two viewings of one episode recorded in the same
 -- millisecond collapse into a single row. That is not reachable by tapping.
 CREATE TABLE episodePlay (
@@ -43,7 +50,8 @@ CREATE TABLE episodePlay (
     watchedAtEpochMs INTEGER NOT NULL,
     updatedAtEpochMs INTEGER NOT NULL,
     isDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
-    deleted INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    deleted INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    rewatch INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
 );
 
 CREATE INDEX episodePlay_episodeId ON episodePlay(episodeId);
@@ -63,8 +71,8 @@ CREATE INDEX episodePlay_dirty ON episodePlay(isDirty) WHERE isDirty = 1;
 -- SQLDelight cannot type). `SqlDelightProgressRepository.playId` is where a
 -- local row's id comes from; a remote one arrives already carrying it.
 upsert:
-INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted)
-VALUES (?, ?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 selectById:
 SELECT *

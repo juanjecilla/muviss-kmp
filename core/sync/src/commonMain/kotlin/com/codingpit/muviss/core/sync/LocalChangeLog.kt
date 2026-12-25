@@ -210,6 +210,7 @@ internal fun EpisodePlayRow.toChange() = EpisodePlayChange(
     watchedAtEpochMs = watchedAtEpochMs,
     updatedAtEpochMs = updatedAtEpochMs,
     deleted = deleted,
+    rewatch = rewatch,
 )
 
 internal fun TriageDecisionRow.toChange() = TriageDecisionChange(

@@ -208,3 +208,40 @@ exactly that reason.
 - The merge only ever runs over titles a pull actually touched, same as the
   rest of `reconcile` — it costs nothing on a sync with no episode-play
   changes.
+
+## Amendment (2026-12-22, issue #1680): an explicit rewatch is never merged away
+
+The merge above said its rule was about plays "from different devices", but it
+never checked: a row carries no origin. So a rewatch logged within five minutes
+of the first tick, on one device, was deleted on the next pull, on every device.
+
+`episodePlay` gains `rewatch` (`37.sqm`, `episode_play.rewatch` on the server).
+`recordPlay` ("watched again") sets it when the episode already has a live
+viewing on that device; a tick never does. A marked play always starts its own
+anchor in `mergeDuplicatePlays`, so it is never tombstoned as a duplicate, and an
+unmarked play within the window after it still merges into it, unless no unmarked
+play comes before that one. The five-minute rule is otherwise unchanged: two
+devices ticking the same episode still end with one viewing.
+
+That exception is for a slow clock. A rewatch logged on a device three minutes
+behind can be dated before the tick it repeats and sort first, and the merge would
+then delete the original. The earliest unmarked play is therefore always kept. The
+cost: if the original was removed by hand and only the rewatch is left, another
+device's unsent tick just after it stays as a second viewing.
+
+- **The mark is only ever set.** A device that pulls a tick before its plays
+  rebuilds the viewing from the tick, with the same id and the same stamp and no
+  mark. An equal stamp is an accepted write, so the server keeps a stored mark
+  through its own trigger, and a pull and a backup restore do the same locally.
+- **`37.sqm` marks what is already there**: a live viewing with an earlier live
+  one of the same episode. Sync has not shipped, so both came from this device.
+- **The mark is not the definition of a rewatch.** Counts and trends stay derived
+  from the rows (ADR 0012).
+- **A backup from before the mark** restores its plays unmarked on a new device,
+  so a pair within five minutes in such a file can still merge after a sync.
+
+Rejected: **inferring the origin** from which plays were just pushed or pulled. A
+third device meets both plays in one pull and cannot tell them apart, and an
+interrupted pull loses the evidence on the others. Also rejected: **a device id on
+the row**, which would answer the question exactly but puts a device identifier on
+the server to settle something the person already said.

@@ -15,6 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+private const val MINUTE = 60_000L
+
 /**
  * Two devices, each with its own real database and the app's real repositories,
  * and one [FakeSupabaseServer] between them. What is asserted is what a person
@@ -284,6 +286,176 @@ class SyncIntegrationTest {
             assertEquals(mapOf(SHOW to 1), awaitItem(), "and the second one is a genuine rewatch")
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun a_rewatch_minutes_after_the_first_tick_survives_on_every_device() = listOf(false, true).forEach { syncedBetween ->
+        runTest {
+            val (server, a, b) = newSetup()
+            val episode = episodeIds(1).single()
+            a.at(1_000)
+            a.collection.upsertSnapshot(showDetails(aired = 1))
+            a.sync()
+            b.sync()
+
+            a.at(10_000)
+            a.progress.setSeen(episode, true)
+            if (syncedBetween) {
+                a.sync()
+                b.sync()
+            }
+            a.at(130_000)
+            a.progress.recordPlay(episode)
+            repeat(2) {
+                a.sync()
+                b.sync()
+            }
+            // Signed in later: it meets both viewings in one pull, with nothing to say they came from one device.
+            val c = AppDevice(server).apply { at(200_000) }
+            c.sync()
+            a.sync()
+
+            listOf(a, b, c).forEach { assertEquals(2, it.livePlayCount(SHOW), "synced between the two: $syncedBetween") }
+        }
+    }
+
+    @Test
+    fun another_devices_tick_merges_into_a_viewing_next_to_a_rewatch_and_the_rewatch_stays() = runTest {
+        val (_, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.sync()
+        b.sync()
+
+        a.at(10_000)
+        a.progress.setSeen(episode, true)
+        a.at(130_000)
+        a.progress.recordPlay(episode)
+        b.at(60_000)
+        b.progress.setSeen(episode, true)
+        repeat(2) {
+            a.sync()
+            b.sync()
+        }
+
+        val expected = listOf(10_000L, 130_000L).map { TODAY_EPOCH_DAY * 86_400_000L + it }
+        listOf(a, b).forEach { device -> assertEquals(expected, device.device.livePlays(SHOW.toString()).map { it.watchedAtEpochMs }.sorted()) }
+    }
+
+    /** A ticks at 30:00; B has pulled that tick, but its clock is three minutes slow when it logs "watched again". */
+    private suspend fun rewatchDatedBeforeTheTick(a: AppDevice, b: AppDevice) {
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.at(30 * MINUTE)
+        a.progress.setSeen(episode, true)
+        a.sync()
+        b.at(26 * MINUTE)
+        b.sync()
+        b.at(27 * MINUTE)
+        b.progress.recordPlay(episode)
+    }
+
+    @Test
+    fun a_rewatch_from_a_slow_device_does_not_remove_the_viewing_it_repeats() = runTest {
+        val (server, a, b) = newSetup()
+        rewatchDatedBeforeTheTick(a, b)
+        repeat(2) {
+            b.sync()
+            a.sync()
+        }
+        val c = AppDevice(server).apply { at(40 * MINUTE) }
+        c.sync()
+        a.sync()
+
+        listOf(a, b, c).forEach { assertViewings(it, 27 * MINUTE, 30 * MINUTE) }
+    }
+
+    @Test
+    fun another_devices_tick_still_merges_when_the_rewatch_is_dated_first() = runTest {
+        val (server, a, b) = newSetup()
+        rewatchDatedBeforeTheTick(a, b)
+        val c = AppDevice(server).apply { at(31 * MINUTE) }
+        c.collection.upsertSnapshot(showDetails(aired = 1))
+        c.progress.setSeen(episodeIds(1).single(), true)
+        repeat(2) { listOf(b, c, a).forEach { it.sync() } }
+
+        listOf(a, b, c).forEach { assertViewings(it, 27 * MINUTE, 30 * MINUTE) }
+    }
+
+    @Test
+    fun another_devices_tick_just_after_a_rewatch_merges_into_it() = runTest {
+        val (_, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.sync()
+        b.sync()
+
+        a.at(MINUTE)
+        a.progress.setSeen(episode, true)
+        a.at(5 * MINUTE)
+        a.progress.recordPlay(episode)
+        b.at(8 * MINUTE) // outside the first viewing's window, inside the rewatch's
+        b.progress.setSeen(episode, true)
+        repeat(2) {
+            a.sync()
+            b.sync()
+        }
+
+        listOf(a, b).forEach { assertViewings(it, MINUTE, 5 * MINUTE) }
+    }
+
+    private fun assertViewings(device: AppDevice, vararg watchedAt: Long) = assertEquals(
+        watchedAt.map { TODAY_EPOCH_DAY * 86_400_000L + it },
+        device.device.livePlays(SHOW.toString()).map { it.watchedAtEpochMs }.sorted(),
+    )
+
+    @Test
+    fun a_first_viewing_logged_as_watched_again_still_merges_with_another_devices_tick() = runTest {
+        val (_, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.sync()
+        b.sync()
+
+        a.at(10_000)
+        a.progress.setSeen(episode, true)
+        b.at(60_000)
+        b.progress.recordPlay(episode) // nothing seen here yet, so this is not a rewatch
+        a.sync()
+        b.sync()
+        a.sync()
+
+        listOf(a, b).forEach { assertEquals(1, it.livePlayCount(SHOW)) }
+    }
+
+    @Test
+    fun a_device_that_rebuilt_a_rewatch_from_its_tick_does_not_clear_the_mark() = runTest {
+        val (server, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.at(10_000)
+        a.progress.setSeen(episode, true)
+        a.at(130_000)
+        a.progress.recordPlay(episode)
+        // A's plays never leave on this cycle, but its tick does. B pulls the tick alone and writes the viewing it proves.
+        server.failWith(503, times = 1) { it.isUpsert && it.table == "episode_play" }
+        assertTrue(a.sync() is SyncOutcome.Failed)
+        b.at(140_000)
+        b.sync()
+        assertEquals(1, b.livePlayCount(SHOW))
+
+        a.sync()
+        b.sync()
+        a.sync()
+        b.sync()
+
+        assertEquals(2, a.livePlayCount(SHOW))
+        assertEquals(2, b.livePlayCount(SHOW))
     }
 
     // --- interruptions ----------------------------------------------------------

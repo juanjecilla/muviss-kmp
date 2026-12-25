@@ -484,6 +484,8 @@ class FakeSupabaseServer(
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
                 // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
                 clamp(candidate)
+                // `episode_play_rewatch_keep`: the mark is only ever set, so a write without it does not clear it.
+                if (existing[REWATCH] == JsonPrimitive(true)) candidate[REWATCH] = JsonPrimitive(true)
                 if (candidate.updatedAt() < existing.updatedAt()) {
                     overlay[storeKey] = existing
                     continue
@@ -603,6 +605,7 @@ class FakeSupabaseServer(
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
         private const val SERVER_SEQ = "server_seq"
+        private const val REWATCH = "rewatch"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
 
         private val text = Column(Type.TEXT)
@@ -742,6 +745,8 @@ class FakeSupabaseServer(
                     "watched_at_epoch_ms" to integer,
                     UPDATED_AT to integer,
                     "deleted" to booleanDefault(false),
+                    // #1680 (20261222000000). Never cleared once set: see `keep_episode_play_rewatch`.
+                    REWATCH to booleanDefault(false),
                 ),
             ),
         ).associateBy { it.name }

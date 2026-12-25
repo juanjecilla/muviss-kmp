@@ -125,6 +125,8 @@ data class EpisodePlayExport(
     val watchedAtEpochMs: Long,
     /** v2; a v1 play restores with its [watchedAtEpochMs], which is what its stamp was when it was written. */
     val updatedAtEpochMs: Long? = null,
+    /** Recorded with "watched again" (#1680). Defaulted so a backup from before it still parses. */
+    val rewatch: Boolean = false,
     /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
     val deleted: Boolean = false,
 )
