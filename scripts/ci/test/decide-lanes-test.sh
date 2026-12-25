@@ -48,6 +48,12 @@ expect "a web-app change runs the web distribution, not iOS" "true false false t
 repo lib/shimmer/src/commonMain/kotlin/com/codingpit/shimmer/Shimmer.kt
 expect "a shimmer-only change reaches the iOS link and the web distribution" "true true false true" "$(lanes pull_request base)"
 
+repo detekt-rules/src/main/kotlin/Rule.kt
+expect "a detekt-rules change runs the code lanes" "true false false false" "$(lanes pull_request base)"
+
+repo kotlin-js-store/yarn.lock
+expect "a lockfile change runs the code lanes and the web distribution" "true false false true" "$(lanes pull_request base)"
+
 repo app/androidApp/src/Main.kt
 expect "an Android-only change skips iOS" "true false false false" "$(lanes pull_request base)"
 

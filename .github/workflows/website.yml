@@ -47,4 +47,6 @@ jobs:
           # develop's entries out of the shared 10 GB Actions cache (#1148).
           package-manager-cache: false
       - run: npm ci
+      # `astro build` does not type-check, so a key missing from es.ts deployed blank (#1665).
+      - run: npx astro check
       - run: npm run build

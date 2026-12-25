@@ -227,6 +227,15 @@ jobs:
       # The migration-number collision check (#1186), proved red and green on a fake gh.
       - name: Migration-number collision check (#1186)
         run: scripts/ci/test/sqm-collision-test.sh
+      # Script tests that had no caller (#1667). All stub what they call: no network, no simulator.
+      - name: needs-owner notice
+        run: scripts/ci/test/needs-owner-notice-test.sh
+      - name: iOS simulator lookup
+        run: scripts/ios/test/simulator-udid-test.sh
+      - name: build-all script
+        run: scripts/test/build-all-test.sh
+      - name: Tally form script
+        run: scripts/feedback/test/tally-form-test.sh
       # ci.yml's lane filter must fail open (#490): proved on throwaway repositories.
       - name: CI lane filter fails open
         run: scripts/ci/test/decide-lanes-test.sh

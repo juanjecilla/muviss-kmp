@@ -47,7 +47,7 @@ echo "$changed" | sed 's/^/  /'
 IOS_PATHS='^(app/shared/|app/iosApp/|scripts/ios/|core/|feature/|models/|lib/|build-logic/|gradle/|config/)|\.gradle\.kts$|^gradle\.properties$|^settings\.gradle\.kts$|^\.github/workflows/ci\.yml$|^scripts/ci/decide-lanes\.sh$|^scripts/release/version-code\.sh$'
 # Everything above, plus the platforms iOS cannot see but `build`,
 # `desktop` and `web-tests` can.
-CODE_PATHS="${IOS_PATHS}"'|^(app/androidApp/|app/desktopApp/|app/webApp/|server/|supabase/|scripts/)'
+CODE_PATHS="${IOS_PATHS}"'|^(app/androidApp/|app/desktopApp/|app/webApp/|server/|supabase/|scripts/|detekt-rules/|kotlin-js-store/)'
 
 # A here-string, not `echo | grep -q`: grep -q stops reading at the first match, the echo then
 # dies of SIGPIPE on a list longer than the pipe buffer, and pipefail would turn the lane off.

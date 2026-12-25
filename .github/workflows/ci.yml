@@ -47,6 +47,9 @@ jobs:
   # Pushes are never filtered — to `main`, `develop` or a release branch. They
   # are the last line of defence and far rarer than PR pushes (4 against 14 PRs
   # in the window above), so the saving would be noise and the risk would not.
+  # The lanes below also run when this job fails (#1666): a job skipped because a need failed
+  # counts as passing for a required check, so an unknown decision must mean "run it".
+  # `!cancelled()` and not `always()`, so a superseded pull request run still stops.
   changes:
     name: Which lanes need running
     runs-on: ubuntu-24.04
@@ -82,7 +85,7 @@ jobs:
   # Kong and the rest would be minutes of image pulls for nothing.
   supabase:
     needs: changes
-    if: needs.changes.outputs.supabase == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.supabase == 'true') }}
     name: Supabase (pgTAP, Edge Functions)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -151,7 +154,7 @@ jobs:
 
   build:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     # Nothing here has ever legitimately approached this. The point is the
     # ceiling, not the number: the default is 360 minutes, and a job that hangs
@@ -202,6 +205,10 @@ jobs:
       # features. Reads Gradle's graph, so an unused forbidden edge fails too.
       - name: Module graph (vertical-slice rule)
         run: ./gradlew verifyModuleGraph --stacktrace
+
+      # Wired into `check`, which no lane runs (#1663, #598).
+      - name: Compose strings escape no apostrophe
+        run: ./gradlew verifyComposeStringEscapes --stacktrace
 
       # The web database worker is plain JavaScript that no Kotlin test reaches,
       # and the web lane is deferred. These run it under the runner's own Node
@@ -490,7 +497,7 @@ jobs:
   # Gradle daemon, they run in parallel, and a failure names which half broke.
   desktop:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-24.04
     # See `build`: the risk being bounded is a hang, not a slow build.
     timeout-minutes: 45
@@ -611,7 +618,7 @@ jobs:
   # always run it, like every other lane.
   web-distribution:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -665,7 +672,7 @@ jobs:
   # about linking, not about talking to anything.
   ios:
     needs: changes
-    if: needs.changes.outputs.ios == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios == 'true') }}
     runs-on: macos-15
     # Written when the repo was private and macOS billed at 10x, so the
     # default 360-minute ceiling was a month's allowance in one hung run. The
@@ -798,6 +805,10 @@ jobs:
       # with one that prints no percentage, must not put RSS in the free column.
       - name: iOS memory sampler tests
         run: scripts/ios/test/with-memory-sample-test.sh
+
+      # pr-guards runs this on Linux, which skips its macOS-only cases (#1667).
+      - name: build-all script tests
+        run: scripts/test/build-all-test.sh
 
       # The XCUITest smoke path: launch, get past onboarding, reach Search and
       # open Settings. Offline-safe, English-only (see MuvissSmokeUITests).
