@@ -1,6 +1,6 @@
 # Privacy Policy — Muviss
 
-_Last updated: 2026-12-03._
+_Last updated: 2026-12-25._
 
 Muviss is a personal, offline-first tracker for movies and TV shows. There are
 no user accounts, no social features, and no analytics/advertising SDKs. This
@@ -144,6 +144,23 @@ copy is yours, not Muviss's.
    offline; **Delete all data** removes it. See
    [ConfigCat's privacy policy](https://configcat.com/privacy/).
 
+4. **GitHub (update notice, desktop only)** — planned, not in any release yet.
+   Until a release includes it, Muviss makes no such request and shows no such
+   switch; this item describes the design in ADR 0041 and will be confirmed when
+   it ships. Once it ships: it is optional and off by default. On the
+   desktop app, **Settings → About → Check for updates** asks GitHub's Releases
+   API for the latest stable release, at most once a day, and only while the
+   switch is on. The check runs when the Settings screen opens and when you turn
+   the switch on; it never runs in the background or at launch. When a newer version exists, Settings shows a notice that links
+   to its download page; the app does not download or install anything. The
+   request carries no identifier, no library and no settings: only a generic
+   `Muviss` user agent, the same as any HTTP client. It does expose your **IP
+   address** to GitHub, as any request to a server does, and GitHub's own
+   [privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)
+   applies to it. A failed or rate-limited check is silent. The switch and the
+   last result are kept on the device only, never synced or exported, and
+   **Delete all data** removes them. Android, iOS and web make no such request.
+
 **Feature requests and bug reports.** Settings → About → **Request a feature**
 and **Report a problem** each open a form in your browser, hosted by [Tally](https://tally.so/help/privacy-policy) (or by
 [Typeform](https://www.typeform.com/privacy-policy/) if we ever switch
@@ -164,7 +181,7 @@ of a feature request or bug report may be copied into the project's public
 issue tracker so it can be planned or triaged, **never with your email
 address**; leave anything private out of it.
 
-Muviss makes no other network calls: no analytics, no advertising, no
+Apart from the calls listed above, Muviss makes no other network calls: no analytics, no advertising, no
 telemetry, no third-party trackers.
 
 ## Assistants on Android
