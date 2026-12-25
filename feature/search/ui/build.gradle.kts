@@ -4,6 +4,26 @@ plugins {
 }
 
 kotlin {
+    // Instrumented tests (#460): the Accessibility Test Framework runs on a device or emulator, so this
+    // module gets an androidDeviceTest compilation that sees commonTest's fixtures (`sourceSetTreeName`).
+    // Only the package below runs on the device; the rest of commonTest is JVM/host territory.
+    android {
+        withDeviceTestBuilder {
+            sourceSetTreeName = "test"
+        }.configure {
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+            instrumentationRunnerArguments["package"] = "com.codingpit.muviss.feature.search.ui.accessibility"
+        }
+    }
+    sourceSets {
+        getByName("androidDeviceTest").dependencies {
+            implementation(libs.androidx.compose.uiTestJunit4)
+            implementation(libs.androidx.compose.uiTestJunit4Accessibility)
+            implementation(libs.androidx.test.runner)
+            runtimeOnly(libs.androidx.compose.uiTestManifest)
+        }
+    }
+
     sourceSets {
         commonMain.dependencies {
             implementation(projects.feature.search.domain)

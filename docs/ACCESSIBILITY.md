@@ -3,6 +3,31 @@
 How specific accessibility decisions were checked. Each entry records the
 numbers, so a future change can be re-verified rather than re-argued.
 
+## Accessibility Test Framework on an emulator (#460)
+
+`feature/search/ui` (Search, Detail) and `feature/triage/ui` (the Triage deck) each have an
+`androidDeviceTest` source set. It renders the real screen and calls
+`tryPerformAccessibilityChecks()` on the root view, so the Accessibility Test Framework checks
+what is composed at runtime: a control with no speakable label, a target that is too small,
+text that is too faint. Lint and the JVM Compose tests cannot see those.
+
+- Runs in `.github/workflows/a11y-emulator.yml` on an x86_64 emulator. It is path-filtered and
+  **not** a required check. Locally: `./gradlew :feature:search:ui:connectedAndroidDeviceTest`
+  with `ANDROID_SERIAL` set to one emulator, so a physical phone on the same machine is not used.
+- Each test asserts a clickable node exists first, so a blank screen cannot pass.
+- Red proof (2026-12-05, Pixel_9a emulator): `contentDescription = null` on Detail's back
+  icon fails with `SpeakableTextPresentCheck` at bounds `[18,18][144,144]`.
+- Why the test code looks the way it does:
+  - Device tests take the fixtures only, not all of `commonTest`: backticked test names with
+    spaces are rejected by DEX (`Space characters in SimpleName`). Triage's fixtures live in
+    `src/commonTestSupport`. Search's fixtures sit beside its tests, so that module still
+    compiles `commonTest`; keep its test names free of spaces.
+  - Do not `Dispatchers.setMain(UnconfinedTestDispatcher())` in these tests. With the test
+    dispatcher as Main, the deck left a pending measure/layout and `waitForIdle` timed out
+    ("busy due to pending measure/layout") on an empty deck too.
+  - Compose's `enableAccessibilityChecks()` only runs on `perform*` actions, so a screen that is
+    never acted on would pass vacuously. The explicit `tryPerformAccessibilityChecks()` is what runs the check.
+
 ## Contrast: rating badge on posters (#458)
 
 `RatingBadge` (`core/designsystem/.../component/RatingBadge.kt`) draws amber

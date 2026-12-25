@@ -1,0 +1,84 @@
+name: Accessibility (emulator)
+
+# The Accessibility Test Framework (#460) over the screens a reader meets first: Search,
+# Detail (feature/search/ui) and the Triage deck (feature/triage/ui). Their device tests
+# (`androidDeviceTest`) run on an x86_64 emulator, because the framework is Android-only;
+# lint and the JVM Compose tests cannot see labels, contrast or touch targets at runtime.
+#
+# NOT a required check. Nothing here is in a ruleset, and a red run is a finding to act on,
+# not a merge block. Path-filtered: a change that cannot reach these screens or their modules
+# does not start an emulator. The paths are wide on purpose (a domain or data change can
+# break a screen test without touching ui/), and the repository is public, so minutes are free.
+on:
+  pull_request:
+    paths:
+      - 'feature/**'
+      - 'core/**'
+      - 'models/**'
+      - 'lib/**'
+      - 'gradle/**'
+      - 'build-logic/**'
+      - '**/*.gradle.kts'
+      - '.github/workflows/a11y-emulator.yml'
+  workflow_dispatch:
+
+# Least privilege, as ci.yml: nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  accessibility:
+    name: Accessibility Test Framework (emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The emulator needs hardware virtualisation; GitHub's standard Linux runners expose
+      # /dev/kvm but do not let the runner user open it by default.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up JDK 21 (Corretto)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      # Boots the emulator, then runs the script inside it, so the connected tasks find exactly one
+      # device: this lane never sees a physical phone. Two workers, as the other Linux lanes.
+      - name: Run the accessibility device tests
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          disable-spellchecker: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim
+          script: ./gradlew :feature:search:ui:connectedAndroidDeviceTest :feature:triage:ui:connectedAndroidDeviceTest --max-workers=2 --stacktrace
+
+      # The XML reports are the evidence: a lane that is green but ran no checks would show zero cases here.
+      - name: Keep the instrumentation reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: a11y-emulator-reports
+          path: |
+            feature/search/ui/build/outputs/androidTest-results/connected/
+            feature/triage/ui/build/outputs/androidTest-results/connected/
+          if-no-files-found: ignore
+          retention-days: 14
