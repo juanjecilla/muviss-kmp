@@ -19,9 +19,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /** Test tag of the solid band behind the status bar and back control, present exactly while content runs under them. */
@@ -38,6 +43,9 @@ internal val BackRowHeight = 60.dp
  *
  * At rest there is no band, so the unscrolled screen looks as it did. The band is the top app bar's scrolled colour, with
  * the status bar and the floating back control inside it. It fades in and out rather than snapping.
+ *
+ * The band also takes presses so the list beneath cannot be tapped or long-pressed through it (#1388, #1468); a drag still
+ * reaches the list.
  *
  * [topInset] is the status-bar band, a parameter for the reason [ImmersiveStatusBar]'s is: Skiko reports zero insets, so
  * tests pass a synthetic one. A screen that sits below the band itself passes zero, and the band is then the back
@@ -60,13 +68,14 @@ internal fun BoxScope.ScrolledTopBar(
     DisposableEffect(artwork) { onDispose { artwork.reportBandOpaque(false) } }
     AnimatedVisibility(
         visibleState = visibleState,
-        modifier = modifier.align(Alignment.TopCenter),
+        modifier = modifier.align(Alignment.TopCenter).consumeBandPresses(),
         enter = fadeIn(),
         exit = fadeOut(),
     ) {
         // A plain Box, not a Surface: Surface installs a pointer-consuming input that swallows a drag starting on the band, so
-        // the list beneath never scrolls from there (review of #1224). The Box takes no pointer input, so a drag reaches the
-        // list. Taps on the band are NOT blocked by this, so list content under the band can still be pressed (tracked in #1388).
+        // the list beneath never scrolls from there (review of #1224). The Box takes no pointer input itself; the band's taps
+        // are handled by the modifier on the AnimatedVisibility above (consumeBandPresses), which is where the sibling sharing
+        // that lets a drag reach the list has to sit (#1388).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -77,4 +86,35 @@ internal fun BoxScope.ScrolledTopBar(
                 .testTag(SCROLLED_TOP_BAR_TAG),
         )
     }
+}
+
+/**
+ * Takes a press on the band, so nothing beneath it is tapped (#1388) or long-pressed (#1468), and leaves drags alone. Only
+ * the down is consumed. Moves are not, so a drag that starts on the band still reaches the list.
+ *
+ * Both of these are required:
+ * - [sharePointerInputWithSiblings] is true, and the node sits on the AnimatedVisibility, not the Box inside it. With the
+ *   node on the Box the drag test failed and the list received nothing; on the AnimatedVisibility the drag reaches the list.
+ * - The consumption happens in the **Initial** pass. The likely reason, not separately verified: the Initial pass reaches
+ *   the whole hit path before any Main handler runs, so the handlers beneath read the down as already consumed.
+ */
+private fun Modifier.consumeBandPresses(): Modifier = this then BandPressElement
+
+private data object BandPressElement : ModifierNodeElement<BandPressNode>() {
+    override fun create(): BandPressNode = BandPressNode()
+
+    override fun update(node: BandPressNode) = Unit
+}
+
+private class BandPressNode :
+    Modifier.Node(),
+    PointerInputModifierNode {
+    override fun sharePointerInputWithSiblings(): Boolean = true
+
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        if (pass != PointerEventPass.Initial) return
+        pointerEvent.changes.forEach { if (it.pressed && !it.previousPressed) it.consume() }
+    }
+
+    override fun onCancelPointerInput() = Unit
 }
