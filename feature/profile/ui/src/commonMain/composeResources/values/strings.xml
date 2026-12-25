@@ -54,6 +54,9 @@
     <string name="sync_pitch">Keep your library, progress and rewatch history on every device.</string>
     <string name="paywall_body">Your library, watch progress and rewatch history, kept in step on every device you sign in on.</string>
     <string name="paywall_unavailable">Purchases aren't available in this build yet.</string>
+    <string name="paywall_confirming">Confirming your purchase…</string>
+    <string name="paywall_unlocked">Sync is unlocked. Thank you!</string>
+    <string name="paywall_processing">Your purchase went through. It can take a minute to reach your account; sync unlocks by itself.</string>
     <string name="sync_unlock">Unlock sync</string>
     <string name="sign_out">Sign out</string>
     <string name="account">Account</string>

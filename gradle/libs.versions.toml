@@ -163,6 +163,7 @@ turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 # to android/jvm/iOS source sets ourselves (see :core:common CrashReporter) so
 # web targets never pull it in at all.
 revenuecat-purchasesCore = { module = "com.revenuecat.purchases:purchases-kmp-core", version.ref = "revenuecatKmp" }
+revenuecat-purchasesUi = { module = "com.revenuecat.purchases:purchases-kmp-ui", version.ref = "revenuecatKmp" }
 sentry-kotlinMultiplatform = { module = "io.sentry:sentry-kotlin-multiplatform", version.ref = "sentryKmp" }
 
 # Detekt plugins/rules (referenced by build-logic + detekt config)

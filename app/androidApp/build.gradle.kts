@@ -52,6 +52,12 @@ licensee {
     allowDependency("com.google.android.gms", "play-services-basement", "18.4.0") {
         because("Google Play services basement, a dependency of Play In-App Review (#410): Android SDK terms (developer.android.com/studio/terms)")
     }
+    allowDependency("org.commonmark", "commonmark", "0.21.0") {
+        because("Markdown renderer behind the store SDK's paywall UI (#725): BSD-2-Clause, permissive but outside the Apache-2.0/MIT list")
+    }
+    allowDependency("org.commonmark", "commonmark-ext-gfm-strikethrough", "0.21.0") {
+        because("Markdown strikethrough extension behind the store SDK's paywall UI (#725): BSD-2-Clause, permissive but outside the Apache-2.0/MIT list")
+    }
     allowDependency("com.android.billingclient", "billing", "7.1.1") {
         because("Google Play Billing Library, which RevenueCat's SDK drives (#725): Android SDK terms (developer.android.com/studio/terms)")
     }
@@ -566,4 +572,11 @@ android {
         htmlReport = true
         sarifReport = true
     }
+}
+
+// Muviss ships on Google Play only. The store SDK brings the Amazon Appstore SDK for Amazon builds, under Amazon's own
+// licence, which `licensee` rightly refuses; nothing here would ever call it. Excluded for the whole app, since both the
+// billing module and the paywall UI module reach it.
+configurations.configureEach {
+    exclude(group = "com.revenuecat.purchases", module = "purchases-store-amazon")
 }

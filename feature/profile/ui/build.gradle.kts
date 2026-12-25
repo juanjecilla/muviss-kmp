@@ -7,6 +7,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.feature.profile.domain)
+            implementation(projects.core.billing)
             implementation(projects.core.common)
             implementation(projects.core.designsystem)
             implementation(projects.models)
@@ -19,6 +20,10 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodel)
             implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
+        }
+        // The server-driven paywall is Android + iOS only (no wasm artifact), so it stays out of commonMain.
+        androidMain.dependencies {
+            implementation(libs.revenuecat.purchasesUi)
         }
         commonTest.dependencies {
             // `FakeClock` (the shared `AppClock` fake).

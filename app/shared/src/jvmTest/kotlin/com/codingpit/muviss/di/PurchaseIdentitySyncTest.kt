@@ -15,6 +15,7 @@ import kotlin.test.assertNull
 
 private class RecordingGateway(override val isAvailable: Boolean = true, private val failLogIn: Boolean = false) : PurchaseGateway {
     val calls = mutableListOf<String>()
+    override val loggedIn = MutableStateFlow(false)
 
     override suspend fun logIn(appUserId: String): Result<Unit> {
         calls += "logIn:$appUserId"
