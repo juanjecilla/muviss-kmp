@@ -1826,6 +1826,7 @@ class ReleaseApprovalTest < Minitest::Test
     clean = answers
     assert_equal :approvable, verdict_of("7", clean)
     # c1, the release App's commit, changes code through a PR that has no approval: refused.
+    fix = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } })
     refused = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } }, reviews: { 90 => [[]] })
     incomplete = answers(details: { "c1" => { "files" => Array.new(3000) { |i| { "filename" => notes_file(i) } } } })
     to_develop = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } },
@@ -1840,11 +1841,14 @@ class ReleaseApprovalTest < Minitest::Test
       ["another commit's files, c1 refused", c2.call(refused), {}, c2_files, :refused],
       ["another commit's files, c1 approvable", c2.call(clean), {}, c2_files, :unjudged],
       ["the PRs of a commit whose listing is incomplete", incomplete, {}, pulls, :refused],
-      ["the PRs of a commit with a complete listing", clean, {}, pulls, :unjudged],
+      # A notes commit is settled by its files (#1623): the read of its PRs and reviews never happens, so it cannot fail.
+      ["the PRs of a bot notes commit", clean, {}, pulls, :approvable],
+      ["the reviews of a bot notes commit's PR", clean, {}, reviews, :approvable],
+      ["the PRs of a fix with a complete listing", fix, {}, pulls, :unjudged],
       ["the reviews, with no PR merged into the branch", to_develop, {}, reviews, :refused],
-      ["the reviews of the PR merged into the branch", clean, {}, reviews, :unjudged],
+      ["the reviews of the PR merged into the branch", fix, {}, reviews, :unjudged],
       ["another PR's reviews, the fix unapproved", with_other.call(refused), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
-      ["another PR's reviews, the fix approved", with_other.call(clean), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
+      ["another PR's reviews, the fix approved", with_other.call(fix), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
       ["the head's checks, a commit refused", refused, {}, checks, :refused],
       ["the head's checks, every commit approvable", clean, {}, checks, :unjudged],
     ])
