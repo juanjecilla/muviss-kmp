@@ -730,7 +730,8 @@ job fails and its summary says so, and a rerun later judges the PR (#1584). Writ
 a dismissal) are never retried. It is not a
 refusal either: its cleanup is the clean one, so an approval that still stands behind the
 live head and base is kept, and only an approval for another head or base is dismissed.
-Only a refusal (exit 1) withdraws the approval on the judged head.
+Only a refusal (exit 1) withdraws the approval on the judged head, and not a tree-verified one
+on a forward (#1626, below).
 GitHub computes whether a PR merges cleanly in the background. The judge's first read of a back-merge or a forward
 usually has the answer, and then that answer stands: a clean answer can approve, a conflict refuses, and the final read's
 mergeability is not consulted, so a final read that reports it unknown does not give exit 6. The final read decides only
@@ -752,8 +753,8 @@ standing approval is the owner's or CodeRabbit's, with no other approver, counts
 it is, with no automatic comparison: that is how a manually resolved forward
 qualifies (see "A manually resolved forward" below). A forward approved by the
 approver App counts only when it passes this rule's forward check, which the release
-rule runs again on the merged forward. When only its change fails that check (a binary
-file, or other lines around the edit, see below), the tree rule decides instead:
+rule runs again on the merged forward. When that check refuses its change, for any reason (a binary
+file, other lines around the edit, a restored file, a rename across versions), the tree rule decides instead:
 `forward-approve.sh verify` applies the original's change to the forward commit's parent,
 both pinned by SHA, and the forward counts when that gives its tree (#1608). The text of
 the approval is never the evidence.
@@ -807,7 +808,7 @@ octal escapes, and both forms name the same bytes.
 The approval is bound to the PR's head **and** base as the listing read them: the base commit and the base branch name. Each
 approval names both in its body (a marker the approve step writes), and an approval counts as current only when its commit is
 the live head and its named base commit and branch name are the live ones. A refusal dismisses the approval on the refused
-head and any approval judged against another base; a base change dismisses every approval that does not match the live target,
+head (except a tree-verified one on a forward, #1626) and any approval judged against another base; a base change dismisses every approval that does not match the live target,
 and an approval that names no base, or names a commit without a branch, is dismissed too, so the run that judged the live
 target approves it again. A PR retargeted to another branch that points at the same commit is a different target, so its
 approvals do not stand. A base commit or branch that differs from the listed one, before or during the judgement, is a stale
@@ -852,7 +853,7 @@ another branch at the same commit.
 The judge reads only what can still change its verdict. A refusal it has already confirmed is returned before the next
 read: the PR's own shape (branch, author, target, a confirmed conflict, then a draft) before the comparison, a back-merge's file
 allow-list or a release PR's commits before the head's checks, a forward's original before the forward's checks, the
-original's merge, branch and author before its reviews, a red or unfinished check before the original's patch, and what the
+original's merge, branch and author before its reviews, a red or unfinished check before the commit statuses, both before the original's patch, and what the
 original's patch alone decides (a rename across versions, a binary change) before the forward's diff. A release PR's
 commits are judged one at a time: a commit with an incomplete file listing is refused before its PRs are read, one with no
 PR merged into the branch before any review is read, and a refused commit is reported even when another commit cannot be
@@ -907,7 +908,8 @@ approval round, not a person's review.
 
 This workflow adds a second, in-repository invalidation for the same PR, which covers
 the gap GitHub cannot: a run that refuses, holds or moves on a head dismisses every
-approval the approver holds on the PR, and before judging, every approval for an earlier
+approval the approver holds on the PR (except a tree-verified one on a forward whose head and
+base are unchanged, #1626), and before judging, every approval for an earlier
 head is dismissed. A dismissal that fails fails the job, so a stale approval is never left
 standing silently. The approver's token already has the pull-request write it needs to
 approve, so no permission is added. Until the run for the new head completes (CI first,

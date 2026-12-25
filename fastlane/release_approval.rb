@@ -987,7 +987,8 @@ module ReleaseApproval
 
     # Dismisses the approver App's APPROVED reviews that do not stand behind the PR as it is now. One rule for every
     # caller: an approval is current only when its commit is the live head AND its recorded base is the live base commit.
-    # A run refusing the judged target itself also dismisses the approval on that target. The reviews are listed first,
+    # A run refusing the judged target itself also dismisses the approval on that target, except forward-auto.yml's
+    # tree-verified one on a forward (#1626). The reviews are listed first,
     # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
     # kept. A PR the back-merge workflow owns on that live read is left alone. An unreadable target raises, and a dismissal
     # that fails raises, so the caller fails.

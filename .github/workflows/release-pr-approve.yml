@@ -260,7 +260,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             # A refusal (exit 1) dismisses the approval on the refused head and any approval judged against another base
             # (the rule in fastlane/release_approval.rb dismiss_approvals); an approval that still stands behind the live
-            # target is kept.
+            # target is kept, and so is forward-auto.yml's tree-verified approval of a forward on this head and base (#1626).
             if [ "$status" -ne 0 ]; then
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               continue
