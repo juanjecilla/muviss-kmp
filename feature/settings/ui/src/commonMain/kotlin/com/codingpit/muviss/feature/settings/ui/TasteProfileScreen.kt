@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
+import com.codingpit.muviss.core.designsystem.genre.genreName
+import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
@@ -31,23 +33,6 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_compan
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_format_limited
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_format_movie
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_format_series
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_10749
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_10751
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_10759
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_10762
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_10765
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_10768
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_16
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_18
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_27
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_28
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_35
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_37
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_53
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_80
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_878
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_9648
-import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genre_99
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genres_offline
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_genres_retry
 import com.codingpit.muviss.feature.settings.ui.generated.resources.taste_muted_hint
@@ -158,8 +143,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chipSection(
 
 @Composable
 private fun TasteChip(option: TasteOption, onToggle: (TasteOption) -> Unit) {
-    // Genres, services and languages carry their own name; only the keyed kinds need a localized one.
-    val label = (keyedName(option) ?: storedGenreName(option))?.let { stringResource(it) } ?: option.item.label
+    // A genre is named by its TMDB id in the app's language (#1882); a format or company by its key; a service or language by its own name.
+    val label = when (option.item.kind) {
+        TasteKind.GENRE -> genreName(option.item.value.substringAfter(':'), option.item.label).resolve()
+        else -> keyedName(option)?.let { stringResource(it) } ?: option.item.label
+    }
     FilterChip(
         selected = option.liked,
         // A muted genre is disabled, not hidden: the person can see why it is not on offer (ADR 0031).
@@ -186,32 +174,4 @@ private fun keyedName(option: TasteOption): StringResource? = when (option.item.
     }
 
     TasteKind.GENRE, TasteKind.SERVICE, TasteKind.LANGUAGE -> null
-}
-
-/**
- * A liked genre shown without TMDB's list (offline) carries the label stored when it was liked, which the first-run page
- * writes in English (#1900). The genres that page offers have a name here; any other keeps its stored label.
- */
-private fun storedGenreName(option: TasteOption): StringResource? {
-    if (option.item.kind != TasteKind.GENRE || !option.labelFromStore) return null
-    return when (option.item.value.substringAfter(':')) {
-        "28" -> Res.string.taste_genre_28
-        "35" -> Res.string.taste_genre_35
-        "18" -> Res.string.taste_genre_18
-        "27" -> Res.string.taste_genre_27
-        "878" -> Res.string.taste_genre_878
-        "10749" -> Res.string.taste_genre_10749
-        "53" -> Res.string.taste_genre_53
-        "16" -> Res.string.taste_genre_16
-        "99" -> Res.string.taste_genre_99
-        "9648" -> Res.string.taste_genre_9648
-        "80" -> Res.string.taste_genre_80
-        "10751" -> Res.string.taste_genre_10751
-        "10759" -> Res.string.taste_genre_10759
-        "10765" -> Res.string.taste_genre_10765
-        "10762" -> Res.string.taste_genre_10762
-        "37" -> Res.string.taste_genre_37
-        "10768" -> Res.string.taste_genre_10768
-        else -> null
-    }
 }

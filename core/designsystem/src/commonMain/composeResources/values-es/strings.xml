@@ -54,4 +54,32 @@
     <string name="tmdb_key_problem_malformed">Eso no parece una clave de TMDB. Pega el token de acceso de lectura v4 o la clave de API v3 de 32 caracteres.</string>
     <string name="tmdb_key_problem_rejected">TMDB ha rechazado esa clave. Revísala e inténtalo de nuevo.</string>
     <string name="tmdb_key_problem_could_not_check">No se pudo comprobar la clave ahora. Revisa tu conexión e inténtalo de nuevo.</string>
+    <!-- Genre names (#1882): TMDB's id, in the app's language. Shared ids read the same for movies and TV. -->
+    <string name="genre_28">Acción</string>
+    <string name="genre_12">Aventura</string>
+    <string name="genre_16">Animación</string>
+    <string name="genre_35">Comedia</string>
+    <string name="genre_80">Crimen</string>
+    <string name="genre_99">Documental</string>
+    <string name="genre_18">Drama</string>
+    <string name="genre_10751">Familia</string>
+    <string name="genre_14">Fantasía</string>
+    <string name="genre_36">Historia</string>
+    <string name="genre_27">Terror</string>
+    <string name="genre_10402">Música</string>
+    <string name="genre_9648">Misterio</string>
+    <string name="genre_10749">Romance</string>
+    <string name="genre_878">Ciencia ficción</string>
+    <string name="genre_10770">Película de TV</string>
+    <string name="genre_53">Suspense</string>
+    <string name="genre_10752">Bélica</string>
+    <string name="genre_37">Western</string>
+    <string name="genre_10759">Acción y Aventura</string>
+    <string name="genre_10762">Infantil</string>
+    <string name="genre_10763">Noticias</string>
+    <string name="genre_10764">Reality</string>
+    <string name="genre_10765">Sci-Fi y Fantasía</string>
+    <string name="genre_10766">Telenovela</string>
+    <string name="genre_10767">Talk</string>
+    <string name="genre_10768">Guerra y política</string>
 </resources>

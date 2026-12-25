@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
+import com.codingpit.muviss.core.designsystem.genre.genreName
+import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
 import com.codingpit.muviss.feature.settings.ui.generated.resources.muted_genres_available
@@ -174,6 +176,6 @@ private fun GenreRow(option: GenreOption, tag: String, onToggle: (GenreOption) -
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = option.muted, onCheckedChange = null)
-        Text(option.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = MuvissSpacing.s))
+        Text(genreName(option.key.id, option.name).resolve(), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = MuvissSpacing.s))
     }
 }

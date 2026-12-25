@@ -125,12 +125,13 @@ class TasteProfileScreenTest {
     }
 
     @Test
-    fun a_genre_label_that_came_from_tmdb_is_shown_as_it_was_given() = runComposeUiTest {
+    fun a_genre_outside_the_table_is_shown_as_tmdb_gave_it() = runComposeUiTest {
         Locale.setDefault(Locale.forLanguageTag("es-ES"))
-        val horror = TasteOption(TasteItem(TasteKind.GENRE, "movie:27", "Pavor"), liked = true, muted = false)
+        // An id the shared genre names do not cover keeps TMDB's wording; covered ids read the app's own (#1882).
+        val other = TasteOption(TasteItem(TasteKind.GENRE, "movie:99999", "Pavor"), liked = true, muted = false)
         setContent {
             MuvissTheme(darkTheme = false) {
-                TasteProfileContent(TasteProfileUiState(loading = false, genresLoading = false, movieGenres = listOf(horror)), onToggle = {})
+                TasteProfileContent(TasteProfileUiState(loading = false, genresLoading = false, movieGenres = listOf(other)), onToggle = {})
             }
         }
 
