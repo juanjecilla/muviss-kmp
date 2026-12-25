@@ -31,8 +31,9 @@ maestro/run.sh app/androidApp/build/outputs/apk/debug/androidApp-debug.apk      
 maestro/run.sh app/androidApp/build/outputs/apk/debug/androidApp-debug.apk maestro/restore.yaml
 ```
 
-The flows wipe the app's data, so `run.sh` refuses anything but an emulator. It also turns off the emulator's
-"isn't responding" dialogs, which on a slow machine cover the app and fail every flow. Screenshots and logs
+The flows wipe the app's data, so `run.sh` refuses anything but an emulator. A slow emulator can show a "System UI
+isn't responding" dialog that covers the app and fails every flow; `run.sh` asks the system not to show new ones
+and taps "Wait" on one that is already up. Screenshots and logs
 are written under `build/maestro/`.
 
 ## Seeing a flow go red

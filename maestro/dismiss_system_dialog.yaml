@@ -1,0 +1,9 @@
+# Not a golden path: maestro/run.sh runs this before the flows. A slow emulator can finish booting with
+# "System UI isn't responding" already over the screen, and it stays there until somebody answers it.
+appId: com.codingpit.muviss
+---
+- runFlow:
+    when:
+      visible: "System UI isn't responding"
+    commands:
+      - tapOn: "Wait"

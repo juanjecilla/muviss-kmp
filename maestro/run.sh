@@ -37,6 +37,9 @@ if [[ $# -eq 0 ]]; then
   set -- "$dir/first_launch.yaml" "$dir/add_and_tick.yaml" "$dir/restore.yaml"
 fi
 
+# hide_error_dialogs does not close a dialog that is already up.
+maestro --device "$serial" test "$dir/dismiss_system_dialog.yaml"
+
 # Every flow runs, so one failure does not hide the next one's result.
 failed=0
 for flow in "$@"; do
