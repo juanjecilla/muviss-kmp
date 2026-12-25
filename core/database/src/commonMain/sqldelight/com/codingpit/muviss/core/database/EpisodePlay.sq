@@ -108,7 +108,7 @@ WHERE mediaId = :mediaId AND deleted = 0;
 countForEpisode:
 SELECT COUNT(*)
 FROM episodePlay
-WHERE episodeId = :episodeId AND deleted = 0;
+WHERE episodeId = :episodeId;
 
 -- Play counts for one title in a single round trip, for the detail screen's
 -- per-episode "watched 3x" markers.

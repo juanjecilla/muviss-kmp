@@ -18,6 +18,7 @@ import com.codingpit.muviss.feature.collection.ui.generated.resources.refresh_fa
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.WatchStatus
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -117,7 +118,7 @@ class CollectionViewModel(
 
     init {
         observeCollection()
-            .catch { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } }
+            .catch { e -> _state.update { it.copy(loading = false, error = UiText.Raw(e.message ?: "")) } }
             .onEach { entries -> _state.update { it.copy(loading = false, entries = entries, error = null) } }
             .launchInReporting(viewModelScope)
         // Automatic, so it defers to the throttle; an explicit pull does not.
@@ -137,7 +138,7 @@ class CollectionViewModel(
     }
 
     fun setFavorite(mediaId: MediaId, favorite: Boolean) {
-        viewModelScope.launchReporting { toggleFavorite(mediaId, favorite) }
+        viewModelScope.launch { toggleFavorite(mediaId, favorite) }
     }
 
     /**
