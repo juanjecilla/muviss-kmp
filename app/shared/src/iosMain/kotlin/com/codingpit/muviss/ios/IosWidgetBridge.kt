@@ -69,6 +69,9 @@ object IosWidgetBridge : KoinComponent {
 
     private val undoMarker: WidgetUndoMarker by lazy { WidgetUndoMarker.appGroup() }
 
+    /** Tells the app process, on its next activation, that this process wrote the database. */
+    private val writeToken: WidgetWriteToken by lazy { WidgetWriteToken.appGroup() }
+
     /**
      * Starts Koin if this process has none — the normal case in a widget
      * extension. Idempotent, and safe to call from the app too.
@@ -186,6 +189,7 @@ object IosWidgetBridge : KoinComponent {
             val markedEpisode = undoMarker.justTicked()
             val markedTitle = undoMarker.justTickedTitle()
             progressApi.setEpisodeSeen(parsed, seen = true)
+            writeToken.bump()
             undoMarker.markJustTicked(episodeId, rememberedTickTitle(episodeId, title, markedEpisode, markedTitle))
         }
     }
@@ -197,6 +201,7 @@ object IosWidgetBridge : KoinComponent {
         ensureStarted()
         val parsed = runCatching { EpisodeId.parse(episodeId) }.getOrNull() ?: return
         runBlocking { progressApi.setEpisodeSeen(parsed, seen) }
+        writeToken.bump()
     }
 }
 

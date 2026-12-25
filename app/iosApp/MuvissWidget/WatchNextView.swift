@@ -98,6 +98,8 @@ private struct EmptyStateView: View {
 }
 
 private struct WatchNextRowView: View {
+    @Environment(\.widgetFamily) private var family
+
     let row: IosWidgetRow
     let justTicked: String?
 
@@ -108,8 +110,40 @@ private struct WatchNextRowView: View {
         return justTicked.hasPrefix(row.mediaId + "/")
     }
 
+    /// A widget honours one `widgetURL`, so only the small family, which has a single row, uses it. Medium and
+    /// large give each row its own `Link`, which small widgets do not support. The Seen and Undo buttons stay
+    /// outside the `Link`, so a tap on them ticks rather than opens.
     var body: some View {
+        if family == .systemSmall {
+            content.widgetURL(titleURL)
+        } else {
+            content
+        }
+    }
+
+    private var titleURL: URL? { URL(string: "muviss://title/\(row.mediaId)") }
+
+    private var content: some View {
         HStack(spacing: 8) {
+            linkedLabels
+            action
+        }
+        .padding(.trailing, 10)
+        .background(MuvissWidgetColors.surface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// The row's padding sits inside the link, so the whole area beside the button is tappable.
+    @ViewBuilder
+    private var linkedLabels: some View {
+        if family != .systemSmall, let titleURL {
+            Link(destination: titleURL) { labels }
+        } else {
+            labels
+        }
+    }
+
+    private var labels: some View {
+        HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
                     .font(.subheadline.weight(.medium))
@@ -120,12 +154,10 @@ private struct WatchNextRowView: View {
                     .lineLimit(1)
                     .foregroundStyle(MuvissWidgetColors.onSurfaceVariant)
             }
-            Spacer(minLength: 4)
-            action
+            Spacer(minLength: 0)
         }
-        .padding(10)
-        .background(MuvissWidgetColors.surface, in: RoundedRectangle(cornerRadius: 12))
-        .widgetURL(URL(string: "muviss://title/\(row.mediaId)"))
+        .padding([.leading, .vertical], 10)
+        .contentShape(Rectangle())
     }
 
     private var subtitle: String {

@@ -1,5 +1,6 @@
 package com.codingpit.muviss.ios
 
+import app.cash.sqldelight.db.SqlDriver
 import com.codingpit.muviss.MuvissCrashReporting
 import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.erase.IosExportedFiles
@@ -9,10 +10,14 @@ import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
 import com.codingpit.muviss.core.common.review.ReviewPrompter
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.database.notifyExternalProgressWrite
 import com.codingpit.muviss.di.appModules
 import org.koin.core.context.startKoin
 import org.koin.dsl.module
 import org.koin.mp.KoinPlatformTools
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 
 /**
  * iOS equivalent of `MuvissApplication.onCreate` (`:app:androidApp`): starts
@@ -69,9 +74,30 @@ object IosAppStartup {
             }
         }
         MuvissCrashReporting.followSettings()
+        observeWidgetWrites()
         AppWidgets.install(IosWidgetRefresher(reloadTimelines = reloadWidgetTimelines))
         IosBackgroundRefresh.register()
         IosBackgroundRefresh.scheduleNext()
         IosNotificationCenter.configure()
+    }
+
+    private var widgetWrites: WidgetWriteWatcher? = null
+
+    /**
+     * Re-runs the app's queries when it becomes active after the widget extension wrote the database. The driver
+     * is resolved only then, and it is the one the app's database runs on. It does not go through a repository:
+     * that would refresh the widget and drop its Undo button.
+     */
+    private fun observeWidgetWrites() {
+        if (widgetWrites != null) return
+        val watcher = WidgetWriteWatcher(WidgetWriteToken.appGroup()) {
+            KoinPlatformTools.defaultContext().get().get<SqlDriver>().notifyExternalProgressWrite()
+        }
+        widgetWrites = watcher
+        NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ -> watcher.check() }
     }
 }
