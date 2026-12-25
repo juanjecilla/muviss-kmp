@@ -40,6 +40,46 @@ text that is too faint. Lint and the JVM Compose tests cannot see those.
   - Compose's `enableAccessibilityChecks()` only runs on `perform*` actions, so a screen that is
     never acted on would pass vacuously. The explicit `tryPerformAccessibilityChecks()` is what runs the check.
 
+## Screen reader semantics on Detail (#1222)
+
+**Approach chosen (owner decision, 2026-12-25):** read the semantics tree in JVM Compose tests, and
+keep the Accessibility Test Framework device tests above for what ATF checks. The other options
+in #1222 were compared and not taken: a logging accessibility service and TalkBack's logcat output
+both need a device lane that runs on every change, and XCUITest audits are iOS-only. Both would
+still need a person to listen, so neither replaces that.
+
+`DetailSemanticsTest` (`feature/search/ui/src/jvmTest`) renders the real `DetailScreen` and reads the
+merged semantics tree. Its focus order is the order `onAllNodes(hasClickAction())` lists nodes, which
+is the order the tree is walked. It asserts:
+
+- the seasons header carries `Heading` and says the season count;
+- the season toggle has `Role.Button` and a spoken open/closed state (`Expanded` or `Collapsed`), and
+  tapping it changes that state;
+- the primary action is read before the season toggles;
+- the Back button is the **last** focusable node (observed, pinned, not endorsed; see below).
+
+Ordering is read without scrolling. A lazy list does not compose rows scrolled off, so a scroll would
+hide the primary action from the check.
+
+What the tests cannot say: how any of this is spoken. Only a person on a device with TalkBack hears it.
+
+### What this covers from the open TalkBack items
+
+| Item | Covered here | Still needs a person |
+|---|---|---|
+| #459, 1. Detail traversal: Back last or first | **Observed**: Back is last in the tree (after the season rows). Pinned by `the_back_button_is_read_last_on_detail_today`. Not decided: whether it should move, and how TalkBack actually walks it. | TalkBack walk on a phone. A fix would use `isTraversalGroup`/`traversalIndex`, which needs a device check after it. |
+| #459, 2. Triage deck focus | No | Everything: the deck is not in this change. |
+| #459, 3. Switch Access and Voice Access | No | Everything. |
+| #459, 4. Season headers, rating row, genre donut read aloud | Partly: season heading role and the toggle's spoken state. Not the rating row or the donut. | Hearing the phrasing on a device. |
+| #1000 device checks (cutout, insets, light status icons, pinch) | No | Skiko reports zero insets and adb cannot pinch. Device only. |
+| #1068 Image Viewer keyboard, cutout, loading artwork announced | No | Device only, and the viewer is outside this test. |
+| #746 Home skeleton announced once while loading | No | Not built yet; Home is not in this change. |
+
+Observed on the first render (2026-12-25, JVM, en-US): the focus order was
+`[detailPrimaryAction, Add to favorites, Mute new-episode notifications, detailAddToList, Remove from
+library, detailNoteField, TMDB, detailMarkShowSeen, seasonHeader1, seasonToggle1, …, Back]`, 13 entries
+with Back last. The pin asserts that order; it does not claim the order is right.
+
 ## Contrast: rating badge on posters (#458)
 
 `RatingBadge` (`core/designsystem/.../component/RatingBadge.kt`) draws amber
