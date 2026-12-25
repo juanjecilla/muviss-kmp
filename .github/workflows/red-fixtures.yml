@@ -33,6 +33,7 @@ jobs:
       lint: ${{ steps.filter.outputs.lint }}
       migrations: ${{ steps.filter.outputs.migrations }}
       detekt: ${{ steps.filter.outputs.detekt }}
+      supabase: ${{ steps.filter.outputs.supabase }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +50,7 @@ jobs:
           set -uo pipefail
           # Fail open: a fixture that is skipped by mistake is a check that cannot go red unnoticed.
           decide_all() {
-            for name in licensee lint migrations detekt; do echo "$name=true" >> "$GITHUB_OUTPUT"; done
+            for name in licensee lint migrations detekt supabase; do echo "$name=true" >> "$GITHUB_OUTPUT"; done
             echo "Running every red fixture."
             exit 0
           }
@@ -74,6 +75,8 @@ jobs:
           decide migrations '^(scripts/ci/test/verify-migrations-red-test\.sh|core/database/)'
           # build-logic is here, not in the others: the :detekt-rules jar is built by the root build.
           decide detekt '^(scripts/ci/test/detekt-custom-rules-red-test\.sh|config/detekt/|detekt-rules/|build-logic/)'
+          # ci.yml too: the fixture reads the lane's service list from it.
+          decide supabase '^(scripts/ci/test/supabase-red-test\.sh|supabase/config\.toml$|supabase/functions/deno\.json$|\.github/workflows/ci\.yml$)'
           echo "Changed files:"
           while IFS= read -r f; do echo "  $f"; done <<< "$changed"
 
@@ -169,3 +172,25 @@ jobs:
 
       - name: Custom Detekt rules fail through the shipped config
         run: scripts/ci/test/detekt-custom-rules-red-test.sh
+
+  supabase:
+    name: 'Red fixture: supabase lane'
+    needs: changes
+    if: needs.changes.outputs.supabase == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: latest
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.1.x
+
+      - name: A broken migration, a failing pgTAP assertion and a failing Deno test go red
+        run: scripts/ci/test/supabase-red-test.sh
