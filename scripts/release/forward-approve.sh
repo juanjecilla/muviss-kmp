@@ -231,11 +231,26 @@ build_expected() { # PARENT BASE PICK WANT
   # Every other version's note is the parent's, whether the pick changed it, added
   # it, or removed it: skip_other_version_notes restores it wherever it differs. NUL-separated,
   # as forward-fix.sh reads them: a quoted name is C-quoted in a line list (review on #1558, round 17).
+  # Each listing goes to a file and its status is checked first (#1629): a failed listing read as "no notes" would leave
+  # notes unrestored, and the verdict would be computed against the wrong tree. That is a hold, never an approval.
+  local lst_a lst_b lst rc2=0
+  lst_a="$(mktemp)" || { WHY="could not list the notes"; return 1; }
+  lst_b="$(mktemp)" || { rm -f "$lst_a"; WHY="could not list the notes"; return 1; }
+  lst="$(mktemp)" || { rm -f "$lst_a" "$lst_b"; WHY="could not list the notes"; return 1; }
+  if ! git ls-tree -r -z --name-only "$tree" >"$lst_a" || ! git ls-tree -r -z --name-only "$parent" >"$lst_b" \
+    || ! sort -zu -o "$lst" "$lst_a" "$lst_b"; then
+    rm -f "$lst_a" "$lst_b" "$lst"
+    WHY="could not list the notes of the merged tree or the parent"
+    return 1
+  fi
+  rm -f "$lst_a" "$lst_b"
   while IFS= read -r -d '' p; do
     is_other_version_note "$p" "$want" || continue
-    ! notes_collision "$parent" "$p" "$want" || return 1
-    take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
-  done < <({ git ls-tree -r -z --name-only "$tree"; git ls-tree -r -z --name-only "$parent"; } | sort -zu)
+    if notes_collision "$parent" "$p" "$want"; then rc2=1; break; fi
+    if ! take_from "$parent" "$p"; then WHY="could not restore $p"; rc2=1; break; fi
+  done <"$lst"
+  rm -f "$lst"
+  [ "$rc2" = 0 ] || return 1
 
   EXPECTED_TREE="$(index_git write-tree)" || { WHY="could not write the expected tree"; return 1; }
 }

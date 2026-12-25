@@ -1186,6 +1186,73 @@ expect_eq "a failed listing of the target's notes directory fails the forward" "
 expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
 expect_eq "nothing is pushed without the target's notes" "$(git -C "$fo" rev-parse --verify -q forward/pr-38-to-release-2.6.0 >/dev/null && echo pushed)" ""
 expect_eq "and no PR is opened without them" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+# Wave B of the forward tooling (#1694, #1695, #1696, #1697, #1628, #1629). Each case has its own repository.
+# #1694: the merge attribute is the target's (git merged with it), not the fix's post-pick one. The target's ADR is
+# merge=binary, so git keeps its bytes; the fix removes the attribute and edits the ADR. The forward must keep the
+# target's bytes, not a union of both (a union would also carry the fix's line).
+bt="$(new_repo)"; mkdir -p "$bt/scripts/release" "$bt/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$bt/scripts/release/"
+printf 'docs/adr/0040.md merge=binary\n' >"$bt/.gitattributes"; printf '<<<<<<< head\nbase\n' >"$bt/docs/adr/0040.md"
+git -C "$bt" add -A; commit "$bt" "chore: init"
+bto="$(mktemp -d)"; git -C "$bto" init -q --bare -b develop; git -C "$bt" remote add origin "$bto"; git -C "$bt" push -q origin develop
+git -C "$bt" switch -q -c hotfix/1.0.2 develop; git -C "$bt" rm -q .gitattributes; printf '<<<<<<< head\nfix\n' >"$bt/docs/adr/0040.md"
+git -C "$bt" add -A; commit "$bt" "fix: the ADR and its merge attribute"; BT_FIX="$(git -C "$bt" rev-parse HEAD)"
+git -C "$bt" switch -q develop; printf '<<<<<<< head\ntarget\n' >"$bt/docs/adr/0040.md"
+git -C "$bt" add -A; commit "$bt" "docs: the target's amendment"; git -C "$bt" push -q origin develop
+btf() { (cd "$bt" && PATH="$ffbin:$PATH" "$bt/scripts/release/forward-fix.sh" "$@"); }
+: >"$FAKE_GH_LOG"; btf forward 40 hotfix/1.0.2 "$BT_FIX" develop >/dev/null 2>&1
+expect_eq "a path git merged as binary (the target's attribute) keeps the target's bytes, not a union" \
+  "$(git -C "$bto" show forward/pr-40-to-develop:docs/adr/0040.md 2>/dev/null)" "$(printf '<<<<<<< head\ntarget')"
+expect_eq "and the fix's line is not in it" "$(git -C "$bto" show forward/pr-40-to-develop:docs/adr/0040.md 2>/dev/null | grep -c '^fix$')" "0"
+# #1695: the ADR union equals the target's version, so the pick has nothing to commit: no PR, and the owner is asked.
+eu="$(new_repo)"; mkdir -p "$eu/scripts/release" "$eu/docs/adr"; cp "$SCRIPTS/forward-fix.sh" "$eu/scripts/release/"
+printf 'A\nB\nC\n' >"$eu/docs/adr/0041.md"; git -C "$eu" add -A; commit "$eu" "chore: init"
+euo="$(mktemp -d)"; git -C "$euo" init -q --bare -b develop; git -C "$eu" remote add origin "$euo"; git -C "$eu" push -q origin develop
+git -C "$eu" switch -q -c hotfix/1.0.3 develop; printf 'A\nC\n' >"$eu/docs/adr/0041.md"; git -C "$eu" add -A; commit "$eu" "fix: drop line B"
+EU_FIX="$(git -C "$eu" rev-parse HEAD)"
+git -C "$eu" switch -q develop; printf 'A\nX\nC\n' >"$eu/docs/adr/0041.md"; git -C "$eu" add -A; commit "$eu" "docs: replace B with X"; git -C "$eu" push -q origin develop
+: >"$FAKE_GH_LOG"; eu_out="$(cd "$eu" && PATH="$ffbin:$PATH" "$eu/scripts/release/forward-fix.sh" forward 41 hotfix/1.0.3 "$EU_FIX" develop 2>&1)"; eu_rc=$?
+expect_eq "an ADR union equal to the target ends with an owner issue, not a silent failure" "$eu_rc" "0"
+expect_eq "and the run says no PR was opened and an issue asks the owner" "$(grep -c 'no PR, an issue asks the owner' <<<"$eu_out")" "1"
+expect_eq "no PR is opened for it" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+expect_eq "an owner issue is filed for it" "$(grep -c 'issue create' "$FAKE_GH_LOG")" "1"
+expect_eq "nothing is pushed for it" "$(git -C "$euo" rev-parse --verify -q forward/pr-41-to-develop >/dev/null && echo pushed)" ""
+# #1696: an applied-empty pick (the target has the change and a later edit) is skipped even with an untracked file.
+ae="$(new_repo)"; mkdir -p "$ae/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$ae/scripts/release/"
+printf 'a\nx\n' >"$ae/a.txt"; git -C "$ae" add -A; commit "$ae" "chore: init"
+aeo="$(mktemp -d)"; git -C "$aeo" init -q --bare -b develop; git -C "$ae" remote add origin "$aeo"; git -C "$ae" push -q origin develop
+git -C "$ae" switch -q -c hotfix/1.0.4 develop; printf 'fixed\nx\n' >"$ae/a.txt"; git -C "$ae" add -A; commit "$ae" "fix: a"; AE_FIX="$(git -C "$ae" rev-parse HEAD)"
+git -C "$ae" switch -q develop; printf 'fixed\nx\nlater\n' >"$ae/a.txt"; git -C "$ae" add -A; commit "$ae" "feat: later"; git -C "$ae" push -q origin develop
+printf 'unrelated\n' >"$ae/untracked.txt"
+: >"$FAKE_GH_LOG"; ae_out="$(cd "$ae" && PATH="$ffbin:$PATH" "$ae/scripts/release/forward-fix.sh" forward 42 hotfix/1.0.4 "$AE_FIX" develop 2>&1)"; ae_rc=$?
+expect_eq "an applied-empty pick with an untracked file is skipped, not refused" "$(tail -n 1 <<<"$ae_out")" "forward #42 to develop: already there, skipped"
+expect_eq "and it exits 0" "$ae_rc" "0"
+# #1697: the marker commit message percent-encodes a path, so no bracketed CI directive is in it. The PR body keeps it.
+cm="$(new_repo)"; mkdir -p "$cm/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$cm/scripts/release/"
+printf 'one\n' >"$cm/[skip ci].md"; git -C "$cm" add -A; commit "$cm" "chore: init"
+cmo="$(mktemp -d)"; git -C "$cmo" init -q --bare -b develop; git -C "$cm" remote add origin "$cmo"; git -C "$cm" push -q origin develop
+git -C "$cm" switch -q -c hotfix/1.0.5 develop; printf 'fix\n' >"$cm/[skip ci].md"; git -C "$cm" add -A; commit "$cm" "fix: a"; CM_FIX="$(git -C "$cm" rev-parse HEAD)"
+git -C "$cm" switch -q develop; printf 'target\n' >"$cm/[skip ci].md"; git -C "$cm" add -A; commit "$cm" "feat: target"; git -C "$cm" push -q origin develop
+: >"$FAKE_GH_LOG"; (cd "$cm" && PATH="$ffbin:$PATH" "$cm/scripts/release/forward-fix.sh" forward 43 hotfix/1.0.5 "$CM_FIX" develop >/dev/null 2>&1)
+expect_eq "the marker commit message has no bracketed CI directive" "$(git -C "$cmo" log -1 --format=%B forward/pr-43-to-develop | grep -c '\[skip ci\]')" "0"
+expect_eq "and names the path percent-encoded" "$(git -C "$cmo" log -1 --format=%B forward/pr-43-to-develop | grep -c '%5Bskip%20ci%5D.md')" "1"
+expect_eq "the PR body keeps the literal path" "$(grep -q -F '[skip ci].md' "$FAKE_GH_LOG" && echo yes)" "yes"
+# #1629: a failed diff of the fix's paths is a git error (status 1), not "no notes": nothing is pushed.
+FAIL_DIFF_NOTES='[[ " $* " == *" diff -z --no-renames --name-only "* ]] && exit 1'
+ff_failing "$FAIL_DIFF_NOTES" 44 "$NSHA"
+expect_eq "a failed diff while leaving out notes fails the forward" "$rc" "1"
+expect_eq "and says a git command failed" "$(grep -c 'a git command failed while leaving out' <<<"$out")" "1"
+expect_eq "nothing is pushed for it" "$(git -C "$fo" rev-parse --verify -q forward/pr-44-to-release-2.6.0 >/dev/null && echo pushed)" ""
+expect_eq "and no PR is opened" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+# #1628: a DU conflict on a quoted (double quote in the name) notes path is read NUL-separated, so it is settled.
+qd="$(new_repo)"; mkdir -p "$qd/scripts/release" "$qd/fastlane/release-notes/v1.0.0"; cp "$SCRIPTS/forward-fix.sh" "$qd/scripts/release/"
+printf 'x\n' >"$qd/code.txt"; printf 'old\n' >"$qd/fastlane/release-notes/v1.0.0/a\"b.txt"; git -C "$qd" add -A; commit "$qd" "chore: init"
+qdo="$(mktemp -d)"; git -C "$qdo" init -q --bare -b develop; git -C "$qd" remote add origin "$qdo"; git -C "$qd" push -q origin develop
+git -C "$qd" switch -q -c hotfix/1.0.6 develop; printf 'new\n' >"$qd/fastlane/release-notes/v1.0.0/a\"b.txt"; printf 'code\n' >"$qd/code.txt"
+git -C "$qd" add -A; commit "$qd" "fix: code and a quoted note"; QD_FIX="$(git -C "$qd" rev-parse HEAD)"
+git -C "$qd" switch -q develop; git -C "$qd" rm -q "fastlane/release-notes/v1.0.0/a\"b.txt"; commit "$qd" "chore: develop drops the note"; git -C "$qd" push -q origin develop
+: >"$FAKE_GH_LOG"; qd_out="$(cd "$qd" && PATH="$ffbin:$PATH" "$qd/scripts/release/forward-fix.sh" forward 45 hotfix/1.0.6 "$QD_FIX" develop 2>&1)"
+expect_eq "a quoted notes path in a DU conflict is settled and the forward opens clean" "$(tail -n 1 <<<"$qd_out")" "forward #45 to develop: opened (clean)"
+expect_eq "the quoted note takes the picked side" "$(git -C "$qdo" show 'forward/pr-45-to-develop:fastlane/release-notes/v1.0.0/a"b.txt' 2>/dev/null)" "new"
 # Review on #1558, round 28 (#1558 aborts this pick and requires the abort to succeed; here the conflict forward keeps
 # the pick instead, so there is no abort): a pick that conflicts only on another version's changelog (both sides add
 # 2.3.9.md) is settled by leaving that note out, and the next note (2.4.0.md, made a directory holding nested.md) is in
@@ -2532,6 +2599,10 @@ expect_eq "a failed read of a note's parent directory holds the forward" \
 nref release/1.1.0 "$RCD"
 expect_eq "a successful read with no retained entry still restores and merges" \
   "$(ndecide_failing ':' forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
+# #1629: a failed ls-tree listing of the notes is a hold, never a verdict on the wrong tree.
+expect_eq "a failed listing of the notes holds the forward (#1629)" \
+  "$(ndecide_failing '[[ " $* " == *" ls-tree -r -z "* ]] && exit 1' forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" \
+  "hold: could not list the notes of the merged tree or the parent"
 nref release/1.1.0 "$R1"
 rm -rf "$fdbin" "$nw"
 
