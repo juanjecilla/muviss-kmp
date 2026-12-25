@@ -17,6 +17,10 @@ skipped, and the preview screen shows it before you commit to anything.
 
 ## Supported formats
 
+A UTF-8 byte-order mark at the start of a file (Excel's "CSV UTF-8") is
+ignored. A rating outside 1-10, `0` included, is dropped and the rest of the
+row is imported.
+
 ### Trakt export (JSON)
 
 Targets the shape Trakt's own public sync API returns from
@@ -94,6 +98,11 @@ Poor Things,792307,tt14230458,8,2024-03-01
 
 `name` is accepted as an alias for `movie_name`.
 
+Every row in this file marks its movie watched, including a row with a
+`rating` and no `watched_at`: a rating alone counts as watched. TV Time's movies
+file lists the movies you have seen, so the rating is the only signal the
+file gives. The `watched_at` column is not needed.
+
 Column lookup is by header name (case-insensitive), not position, and the
 importer auto-detects episodes vs. movies files (and TV Time vs. the generic
 format below) from which columns are present — see `ImportFormatDetector`.
@@ -119,8 +128,8 @@ The Bear,tv,tt14452776,,,,1,2
   episode watched — one row per episode, repeating the same title/ids.
 - Without `season`/`episode`, the row is title-level: `rating` still
   applies, and for a movie, `watched` (`1`/`true`/`yes`/`y`,
-  case-insensitive; anything else, including blank, means not watched)
-  toggles the seen flag.
+  case-insensitive; anything else, including blank or a file with no
+  `watched` column, means not watched) toggles the seen flag.
 - A title-level TV row (no `season`/`episode`) only adds the show to the
   library — this format has no shorthand for "mark the whole show watched".
   That's deliberate: without fetching the show's full episode list first (a

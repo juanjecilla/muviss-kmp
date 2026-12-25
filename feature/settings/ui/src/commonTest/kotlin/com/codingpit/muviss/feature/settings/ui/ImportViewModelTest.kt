@@ -26,6 +26,7 @@ import com.codingpit.muviss.feature.settings.domain.ImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.domain.PreviewImportUseCase
 import com.codingpit.muviss.feature.settings.domain.RestoreResult
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
+import com.codingpit.muviss.feature.settings.ui.generated.resources.error_import_apply
 import com.codingpit.muviss.feature.settings.ui.generated.resources.import_file_unrecognized
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
@@ -58,10 +59,12 @@ internal class FakeDetailsSource : ImportMediaDetailsSource {
     override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = Result.success(MediaDetails(summary = MediaSummary(mediaId, "Title")))
 }
 
-internal class FakeCollectionApi : CollectionApi {
+internal class FakeCollectionApi(private val addFails: Boolean = false) : CollectionApi {
     override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = MutableStateFlow(null)
     override fun observeSummaries(): Flow<List<CollectionSummary>> = MutableStateFlow(emptyList())
-    override suspend fun add(details: MediaDetails) = Unit
+    override suspend fun add(details: MediaDetails) {
+        if (addFails) error("disk full")
+    }
     override suspend fun remove(mediaId: MediaId) = Unit
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit
     override suspend fun setNotificationsMuted(mediaId: MediaId, muted: Boolean) = Unit
@@ -132,10 +135,14 @@ class ImportViewModelTest {
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
 
-    private fun viewModel(clock: AppClock = FakeClock(0L), backups: BackupRestorer = restorer): ImportViewModel {
+    private fun viewModel(
+        clock: AppClock = FakeClock(0L),
+        backups: BackupRestorer = restorer,
+        collection: CollectionApi = FakeCollectionApi(),
+    ): ImportViewModel {
         val actions = ImportActions(
             PreviewImportUseCase(listOf(GenericCsvImportParser()), FakeResolver()),
-            ApplyImportUseCase(FakeDetailsSource(), FakeCollectionApi(), FakeProgressApi()),
+            ApplyImportUseCase(FakeDetailsSource(), collection, FakeProgressApi()),
             backups,
         )
         return ImportViewModel(actions, clock)
@@ -261,5 +268,31 @@ class ImportViewModelTest {
 
         assertEquals(backup, restorer.restored)
         assertEquals(ImportStep.Restored(RestoreResult(restored = 14, kept = 0)), vm.state.value.step)
+    }
+
+    @Test
+    fun a_failed_apply_is_shown_and_leaves_the_applying_step() = runTest {
+        val vm = viewModel(collection = FakeCollectionApi(addFails = true))
+        vm.onFilePicked("import.csv", "title,type,tmdb_id\nThe Matrix,movie,603\n")
+        advanceUntilIdle()
+
+        vm.confirmApply()
+        advanceUntilIdle()
+
+        assertIs<ImportStep.PickFile>(vm.state.value.step)
+        assertEquals(UiText.Resource(Res.string.error_import_apply), vm.state.value.error)
+    }
+
+    @Test
+    fun a_backup_with_a_byte_order_mark_is_restored_without_it() = runTest {
+        val vm = viewModel()
+        val backup = """{"formatVersion":2,"exportedAtEpochMs":0}"""
+
+        vm.onFilePicked("backup.json", "\uFEFF$backup")
+        advanceUntilIdle()
+        vm.confirmRestore()
+        advanceUntilIdle()
+
+        assertEquals(backup, restorer.restored)
     }
 }

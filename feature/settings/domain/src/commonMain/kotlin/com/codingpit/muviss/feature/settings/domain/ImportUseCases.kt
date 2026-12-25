@@ -174,8 +174,8 @@ class ImportActions(
     private val restorer: BackupRestorer,
 ) {
     fun isBackup(content: String): Boolean = ImportFormatDetector.isMuvissBackup(content)
-    suspend fun summarizeBackup(content: String): BackupSummary = restorer.summarize(content)
-    suspend fun restoreBackup(content: String): RestoreResult = restorer.restore(content)
+    suspend fun summarizeBackup(content: String): BackupSummary = restorer.summarize(content.withoutByteOrderMark())
+    suspend fun restoreBackup(content: String): RestoreResult = restorer.restore(content.withoutByteOrderMark())
 
     suspend fun preview(content: String, onProgress: ImportProgressListener = NO_PROGRESS): ImportPreview = previewImportUseCase(content, onProgress)
     suspend fun apply(preview: ImportPreview, onProgress: ImportProgressListener = NO_PROGRESS): ImportApplyResult = applyImportUseCase(preview, onProgress)

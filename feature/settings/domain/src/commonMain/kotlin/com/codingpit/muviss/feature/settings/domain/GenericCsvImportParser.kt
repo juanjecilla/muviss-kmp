@@ -25,8 +25,8 @@ import com.codingpit.muviss.models.MediaType
  *   episode watched — one row per episode, all sharing the same title/ids.
  * - Without `season`/`episode`, the row is title-level: `rating` still
  *   applies, and for a movie, `watched` (`1`/`true`/`yes`, case-insensitive;
- *   anything else — including blank — counts as not watched) toggles the
- *   seen flag. A title-level TV row only adds the show to the library; this
+ *   anything else — including blank, or no `watched` column at all — counts
+ *   as not watched) toggles the seen flag. A title-level TV row only adds the show to the library; this
  *   format has no shorthand for "mark the whole show watched" (see
  *   `docs/IMPORT.md` for why), so per-episode rows are required for TV
  *   progress.
@@ -61,7 +61,7 @@ class GenericCsvImportParser : ImportParser {
         val rating = table.value(row, "rating")?.toIntOrNull()
         val season = table.value(row, "season")?.toIntOrNull()
         val episode = table.value(row, "episode")?.toIntOrNull()
-        val watchedColumn = table.value(row, "watched")?.toLenientBoolean() ?: true
+        val watchedCell = table.value(row, "watched")?.toLenientBoolean()
 
         val imported = if (season != null && episode != null) {
             ImportedTitle(
@@ -69,7 +69,7 @@ class GenericCsvImportParser : ImportParser {
                 type = type,
                 displayTitle = displayTitle,
                 rating = rating,
-                episodes = if (watchedColumn) listOf(ImportedEpisode(season, episode)) else emptyList(),
+                episodes = if (watchedCell ?: true) listOf(ImportedEpisode(season, episode)) else emptyList(),
             )
         } else {
             ImportedTitle(
@@ -77,7 +77,7 @@ class GenericCsvImportParser : ImportParser {
                 type = type,
                 displayTitle = displayTitle,
                 rating = rating,
-                watched = type == MediaType.MOVIE && watchedColumn,
+                watched = type == MediaType.MOVIE && watchedCell == true,
             )
         }
 

@@ -1,6 +1,12 @@
 package com.codingpit.muviss.feature.settings.domain
 
 /**
+ * Excel's "CSV UTF-8", among others, starts a file with a byte-order mark. `trim()` keeps it, so it would
+ * hide a leading `[` or become part of the first column's name (#1671).
+ */
+internal fun String.withoutByteOrderMark(): String = removePrefix("\uFEFF")
+
+/**
  * Minimal hand-rolled CSV tokenizer (RFC 4180 subset: quoted fields, `""` as
  * an escaped quote, commas/newlines inside quotes, `\r\n` or `\n` line
  * endings) — EPIC 18 explicitly rules out a third-party CSV library, and the
@@ -76,7 +82,7 @@ internal class CsvTable private constructor(private val headerIndex: Map<String,
     companion object {
         /** Null when [content] has no rows at all (not even a header). */
         fun from(content: String): CsvTable? {
-            val raw = CsvParser.parse(content)
+            val raw = CsvParser.parse(content.withoutByteOrderMark())
             val header = raw.firstOrNull() ?: return null
             val index = header.withIndex().associate { (i, name) -> name.trim().lowercase() to i }
             return CsvTable(index, raw.drop(1))

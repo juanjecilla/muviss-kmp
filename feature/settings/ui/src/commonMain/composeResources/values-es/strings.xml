@@ -6,6 +6,7 @@
     <string name="action_close">Cerrar</string>
     <string name="error_generic">Algo ha ido mal</string>
     <string name="error_import">Algo ha ido mal al leer ese archivo</string>
+    <string name="error_import_apply">La importación se ha detenido antes de terminar. Los títulos ya importados se han conservado</string>
     <string name="settings_title">Ajustes</string>
     <string name="section_appearance">Apariencia</string>
     <string name="section_content">Contenido</string>

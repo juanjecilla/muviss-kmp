@@ -20,6 +20,7 @@ object ImportFormatDetector {
     )
 
     fun detect(content: String): ImportSource? {
+        val content = content.withoutByteOrderMark()
         if (isMuvissBackup(content)) return null
         val trimmed = content.trimStart()
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) return ImportSource.TRAKT
@@ -40,7 +41,7 @@ object ImportFormatDetector {
      * Trakt export does; it used to be read as Trakt and import nothing.
      */
     fun isMuvissBackup(content: String): Boolean {
-        val trimmed = content.trimStart()
+        val trimmed = content.withoutByteOrderMark().trimStart()
         return trimmed.startsWith("{") && BACKUP_MARKER.containsMatchIn(trimmed)
     }
 
