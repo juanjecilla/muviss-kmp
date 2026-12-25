@@ -136,9 +136,13 @@ UPDATE collectionEntry
 SET favorite = :favorite, updatedAtEpochMs = :now, isDirty = 1
 WHERE mediaId = :mediaId;
 
+-- The mute never leaves this device (ADR 0009), so it is not an edit: it must
+-- neither stamp the row nor queue it. When it did (#1678), muting a title on a
+-- stale device pushed that device's whole row as the newest one, which undid
+-- another device's rating or removal.
 setNotificationsMuted:
 UPDATE collectionEntry
-SET notificationsMuted = :muted, updatedAtEpochMs = :now, isDirty = 1
+SET notificationsMuted = :muted
 WHERE mediaId = :mediaId;
 
 -- [rating] is 1-10 or null to clear (validated by the domain use case, not
@@ -195,8 +199,8 @@ WHERE isDirty = 1;
 -- Conditional on `updatedAtEpochMs = :pushedAt` (EPIC 39): the push is an
 -- awaited network call, and the user can edit the same row while it is on the
 -- wire. Clearing by key alone marked that newer edit as sent, so it was never
--- pushed. Every write path bumps `updatedAtEpochMs`, so a row that changed
--- since it was read no longer matches and stays dirty for the next cycle.
+-- pushed. Every write to a synced column bumps `updatedAtEpochMs`, so a row that
+-- changed since it was read no longer matches and stays dirty for the next cycle.
 clearDirty:
 UPDATE collectionEntry
 SET isDirty = 0

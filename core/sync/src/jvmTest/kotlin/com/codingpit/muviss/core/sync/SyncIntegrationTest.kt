@@ -12,6 +12,7 @@ import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -167,6 +168,34 @@ class SyncIntegrationTest {
         assertEquals(10L, a.device.entry(movie.toString())!!.rating, "the refresh did not outrank B's rating")
         assertTrue(a.device.entry(second.toString())!!.deleted, "and did not undo B's removal")
         assertEquals("The Matrix (refreshed)", a.device.entry(movie.toString())!!.title, "while A's own snapshot stayed as refreshed as it was")
+    }
+
+    @Test
+    fun muting_on_a_stale_device_does_not_beat_another_devices_edit_or_undo_its_removal() = runTest {
+        val (_, a, b) = newSetup()
+        a.at(1_000)
+        a.collection.upsertSnapshot(MediaDetails(MediaSummary(movie, "The Matrix")))
+        a.collection.upsertSnapshot(MediaDetails(MediaSummary(second, "Reloaded")))
+        a.sync()
+        b.sync()
+
+        // B rates one title and removes the other. A, which has not synced since, mutes both (#1678).
+        b.at(5_000)
+        b.collection.setRating(movie, 10)
+        b.collection.remove(second)
+        a.at(9_000)
+        a.collection.setNotificationsMuted(movie, true)
+        a.collection.setNotificationsMuted(second, true)
+        a.sync()
+        b.sync()
+        a.sync()
+
+        listOf(a, b).forEach { device ->
+            assertEquals(10L, device.device.entry(movie.toString())!!.rating, "the mute did not outrank B's rating")
+            assertTrue(device.device.entry(second.toString())!!.deleted, "and did not undo B's removal")
+        }
+        assertTrue(a.device.entry(movie.toString())!!.notificationsMuted, "A keeps its own mute through the pull")
+        assertFalse(b.device.entry(movie.toString())!!.notificationsMuted, "which never reaches B")
     }
 
     // --- invariants the app throws on -------------------------------------------
