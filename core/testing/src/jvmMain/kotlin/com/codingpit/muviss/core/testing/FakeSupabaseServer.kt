@@ -84,6 +84,10 @@ import java.util.Base64
  * - **`functions/v1/delete-account`**: deletes the bearer's user and, by
  *   cascade, every row and the entitlement; their refresh tokens die with
  *   them. A push with the still-valid access token is then `409` / `23503`.
+ * - **Co-watch's addressed rows** (`cowatch_link`, `cowatch_pool_entry`, ADR 0022, #1243): a row is written only as its
+ *   author (`user_id`; anything else is `42501` / `403`) and read by its author and its `recipient_id`. Deleting an
+ *   account cascades to the rows it authored and to the rows addressed to it, with no tombstone, which is what a
+ *   complete pull has to reconcile (#1341). The same `sync_until` gate applies as to every synced table.
  * - **Injectable failures and latency**: [failWith], [dropConnection],
  *   [latencyMs] and the [onRequest] hook, which is how a test edits a local
  *   row *while* a push is in flight.
@@ -369,7 +373,11 @@ class FakeSupabaseServer(
             ?: return json("""{"error":"invalid session"}""", HttpStatusCode.Unauthorized)
         deletedUsers += userId
         entitlements.remove(userId)
-        stores.values.forEach { table -> table.keys.removeAll { it.startsWith("$userId|") } }
+        stores.forEach { (name, table) ->
+            table.keys.removeAll { it.startsWith("$userId|") }
+            // ON DELETE CASCADE on `recipient_id` as well: a row addressed to the deleted account goes too, with no tombstone (#1341).
+            if (SCHEMAS[name]?.addressed == true) table.entries.removeAll { it.value.textOf("recipient_id") == userId }
+        }
         refreshTokens.values.removeAll { it == userId }
         oauthCodes.values.removeAll { it == userId }
         return json("""{"deleted":"$userId"}""")
@@ -425,6 +433,12 @@ class FakeSupabaseServer(
         }
         if (userId in deletedUsers && request.method == "POST") {
             return json(pgError("23503", "insert or update on table \"$table\" violates foreign key constraint \"${table}_user_id_fkey\""), HttpStatusCode.Conflict)
+        }
+        if (schema.addressed && request.method == "POST") {
+            // `with check (auth.uid() = user_id)`: a row may only be written as its author. An absent user_id takes the
+            // column default, so only a row that names somebody else is refused.
+            val forged = (runCatching { request.rows }.getOrDefault(emptyList())).any { row -> row["user_id"]?.let { (it as? JsonPrimitive)?.contentOrNull != userId } == true }
+            if (forged) return json(pgError("42501", "new row violates row-level security policy for table \"$table\""), HttpStatusCode.Forbidden)
         }
         return when (request.method) {
             "POST" -> {
@@ -505,8 +519,18 @@ class FakeSupabaseServer(
 
     private fun Map<String, JsonElement>.updatedAt(): Long = (getValue(UPDATED_AT) as JsonPrimitive).longOrNull ?: error("$UPDATED_AT is not a number")
 
+    /**
+     * The rows [userId] may read. An owned table shows the account's own rows. An addressed table shows the rows
+     * the account wrote and the rows addressed to it: the read half of `using (auth.uid() = user_id or auth.uid() = recipient_id)`.
+     */
+    private fun visibleRows(schema: TableSchema, userId: String): List<Map<String, JsonElement>> = store(schema.name)
+        .filter { (key, row) -> if (schema.addressed) row.textOf("user_id") == userId || row.textOf("recipient_id") == userId else key.startsWith("$userId|") }
+        .toSortedMap().values.toList()
+
+    private fun Map<String, JsonElement>.textOf(column: String): String? = (this[column] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
     private fun select(schema: TableSchema, userId: String, query: Map<String, String>): JsonArray {
-        var rows: List<Map<String, JsonElement>> = store(schema.name).filterKeys { it.startsWith("$userId|") }.toSortedMap().values.toList()
+        var rows: List<Map<String, JsonElement>> = visibleRows(schema, userId)
         for ((name, expression) in query) {
             if (name in RESERVED_PARAMETERS) continue
             rows = rows.filter { row -> matches(row[name] ?: JsonNull, expression) }
@@ -570,7 +594,13 @@ class FakeSupabaseServer(
         }
     }
 
-    private class TableSchema(val name: String, val key: List<String>, val columns: Map<String, Column>) {
+    private class TableSchema(
+        val name: String,
+        val key: List<String>,
+        val columns: Map<String, Column>,
+        /** Co-watch's "author and addressee" policy: read by `user_id` or `recipient_id`, written by `user_id` alone. */
+        val addressed: Boolean = false,
+    ) {
         /** Every NOT NULL column must hold a value, and `user_id` and `server_seq` always do. */
         fun notNullViolation(row: Map<String, JsonElement>): String? = columns.entries
             .firstOrNull { (column, spec) -> !spec.nullable && (row[column] ?: JsonNull) is JsonNull }
@@ -743,6 +773,44 @@ class FakeSupabaseServer(
                     UPDATED_AT to integer,
                     "deleted" to booleanDefault(false),
                 ),
+            ),
+            // EPIC 41 (ADR 0022, #1243). Addressed rows: the author writes, and the author and the addressee read
+            // (`20261017000000_cowatch_addressee_reads_only.sql`). `user_id` is the author, `recipient_id` the addressee.
+            TableSchema(
+                "cowatch_link",
+                listOf("recipient_id"),
+                linkedMapOf(
+                    "user_id" to text,
+                    "recipient_id" to text,
+                    "state" to text,
+                    "nonce" to text,
+                    "created_at_epoch_ms" to integer,
+                    UPDATED_AT to integer,
+                    "deleted" to booleanDefault(false),
+                ),
+                addressed = true,
+            ),
+            TableSchema(
+                "cowatch_pool_entry",
+                listOf("recipient_id", "media_id"),
+                linkedMapOf(
+                    "user_id" to text,
+                    "recipient_id" to text,
+                    "media_id" to text,
+                    "media_type" to text,
+                    "title" to text,
+                    "poster_url" to nullableText,
+                    "genres" to textDefault(""),
+                    "runtime_minutes" to nullableInteger,
+                    "started" to booleanDefault(false),
+                    "seen" to booleanDefault(false),
+                    "pinned" to booleanDefault(false),
+                    UPDATED_AT to integer,
+                    "deleted" to booleanDefault(false),
+                    // Defaulted server-side (20260929000000), so a push from a build without the column is not refused.
+                    "flatrate_provider_ids" to textDefault(""),
+                ),
+                addressed = true,
             ),
         ).associateBy { it.name }
     }
