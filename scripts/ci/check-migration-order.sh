@@ -45,9 +45,15 @@ else
   BASE="${1:-origin/develop}"
 fi
 
+# The change is HEAD unless MIGRATION_HEAD names another commit: the promotion (fastlane/release_merge.rb,
+# migration_order) judges a release branch's head against main without checking it out (#1395).
+HEAD_REF="${MIGRATION_HEAD:-HEAD}"
+
 # A base that cannot be read fails the check: an empty listing would pass every file.
 git rev-parse --verify -q "$BASE^{commit}" >/dev/null \
   || { echo "::error::$BASE is not a commit in this checkout; fetch it (fetch-depth: 0)"; exit 1; }
+git rev-parse --verify -q "$HEAD_REF^{commit}" >/dev/null \
+  || { echo "::error::$HEAD_REF is not a commit in this checkout; fetch it (fetch-depth: 0)"; exit 1; }
 base_files="$(git ls-tree --name-only "$BASE" -- "$DIR/")"
 newest_name="$(sed -E 's#.*/##' <<<"$base_files" | grep -E '^[0-9]{14}_.*\.sql$' | sort | tail -1 || true)"
 newest_ts="${newest_name%%_*}"
@@ -56,7 +62,7 @@ newest_ts="${newest_name%%_*}"
 # same file since then (committed independently on both sides), and that file is not this change's
 # addition: it is already on the base, so it is not judged. For a push the base is an ancestor of
 # the pushed tip, so the diff is exactly the commits the push added.
-diff_files="$(git diff --name-only --diff-filter=A "$BASE...HEAD" -- "$DIR/")"
+diff_files="$(git diff --name-only --diff-filter=A "$BASE...$HEAD_REF" -- "$DIR/")"
 kept=""
 while IFS= read -r path; do
   [ -n "$path" ] || continue
