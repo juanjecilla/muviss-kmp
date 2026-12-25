@@ -96,6 +96,27 @@ class DiscoverOfflineViewModelTest {
         assertFalse(vm.state.value.discoverSaved, "a fresh copy is not a saved one")
     }
 
+    /** ADR 0031: a copy fetched before the mute still holds the title. One fetched after it does not, which is the accepted gap (#835). */
+    @Test
+    fun a_title_stored_before_its_genre_was_muted_comes_back_when_it_is_unmuted_offline() = runTest {
+        val cache = MemoryDiscoverCache()
+        storedDiscover(cache, now = 0L)
+        val settings = FakeMutingApi()
+        val vm = viewModel(offline(), cache, FakeClock(epochMs = 1_000L), settings = settings)
+        advanceUntilIdle()
+        assertEquals(listOf(talkShow, drama), vm.state.value.popularTv)
+
+        settings.configured.value = MutedGenres(setOf(talk))
+        advanceUntilIdle()
+        assertEquals(listOf(drama), vm.state.value.popularTv)
+
+        settings.configured.value = MutedGenres.NONE
+        advanceUntilIdle()
+
+        assertEquals(listOf(talkShow, drama), vm.state.value.popularTv)
+        assertNull(vm.state.value.error)
+    }
+
     @Test
     fun a_refresh_that_fails_over_a_stored_copy_keeps_it_and_says_so_once_it_is_past_its_ttl() = runTest {
         val cache = MemoryDiscoverCache()
