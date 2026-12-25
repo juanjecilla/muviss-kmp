@@ -144,7 +144,10 @@ copy is yours, not Muviss's.
    offline; **Delete all data** removes it. See
    [ConfigCat's privacy policy](https://configcat.com/privacy/).
 
-4. **GitHub (update notice, desktop only)** — optional, off by default. On the
+4. **GitHub (update notice, desktop only)** — planned, not in any release yet.
+   Until a release includes it, Muviss makes no such request and shows no such
+   switch; this item describes the design in ADR 0041 and will be confirmed when
+   it ships. Once it ships: it is optional and off by default. On the
    desktop app, **Settings → About → Check for updates** asks GitHub's Releases
    API for the latest stable release, at most once a day, and only while the
    switch is on. The check runs when the Settings screen opens and when you turn
