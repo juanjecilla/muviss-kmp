@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** The desktop update notice's row in Settings > About (#82, ADR 0041). Only composed where the platform offers it. */
 class UpdateNoticeViewModel(
@@ -21,6 +23,7 @@ class UpdateNoticeViewModel(
     private val check: CheckForUpdatesUseCase,
 ) : ViewModel() {
 
+    private val toggles = Mutex()
     private val _state = MutableStateFlow(UpdateNotice())
     val state: StateFlow<UpdateNotice> = _state.asStateFlow()
 
@@ -39,10 +42,14 @@ class UpdateNoticeViewModel(
         viewModelScope.launchReporting { check() }
     }
 
-    /** Turning the switch on checks straight away when a check is due; turning it off makes no request. */
+    /**
+     * Turning the switch on checks straight away when a check is due; turning it off makes no request. Taps are written
+     * one at a time in the order they were made, so the last tap is the value stored, even when two writes race on the
+     * io dispatcher. The check runs outside the lock: it is a network call, and the next tap must not wait for it.
+     */
     fun onToggled(enabled: Boolean) {
         viewModelScope.launchReporting {
-            setEnabled(enabled)
+            toggles.withLock { setEnabled(enabled) }
             if (enabled) check()
         }
     }

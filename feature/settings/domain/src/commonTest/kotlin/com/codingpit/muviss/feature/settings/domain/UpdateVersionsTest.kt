@@ -48,19 +48,22 @@ class UpdateVersionsTest {
     }
 
     @Test
-    fun normalise_keeps_the_tag_spelling_leading_zeros_included() {
-        assertEquals("1.01.0", UpdateVersions.normalise("v1.01.0"))
-        assertEquals("1.6", UpdateVersions.normalise("1.6"))
+    fun valid_tag_keeps_the_spelling_GitHub_used_including_leading_zeros() {
+        assertEquals("v1.01.0", UpdateVersions.validTag("v1.01.0"))
+        assertEquals("1.6", UpdateVersions.validTag("1.6"))
+        assertEquals("1.6.0", UpdateVersions.validTag("1.6.0"))
     }
 
     @Test
-    fun normalise_drops_the_v_and_refuses_what_it_cannot_compare() {
-        assertEquals("1.6.0", UpdateVersions.normalise("v1.6.0"))
-        assertNull(UpdateVersions.normalise("v1.6.0-rc2"))
+    fun valid_tag_refuses_what_it_cannot_compare() {
+        assertNull(UpdateVersions.validTag("v1.6.0-rc2"))
+        assertNull(UpdateVersions.validTag(null))
     }
 
     @Test
-    fun the_release_page_is_built_from_the_version_on_the_repository_releases_path() {
-        assertEquals("https://github.com/juanjecilla/muviss-kmp/releases/tag/v1.6.0", UpdateNoticeLinks.releasePage("1.6.0"))
+    fun the_release_page_links_the_tag_exactly_as_GitHub_spelled_it() {
+        assertEquals("https://github.com/juanjecilla/muviss-kmp/releases/tag/v1.6.0", UpdateNoticeLinks.releasePage("v1.6.0"))
+        assertEquals("https://github.com/juanjecilla/muviss-kmp/releases/tag/1.6.0", UpdateNoticeLinks.releasePage("1.6.0"))
+        assertEquals("https://github.com/juanjecilla/muviss-kmp/releases/tag/v1.01.0", UpdateNoticeLinks.releasePage("v1.01.0"))
     }
 }

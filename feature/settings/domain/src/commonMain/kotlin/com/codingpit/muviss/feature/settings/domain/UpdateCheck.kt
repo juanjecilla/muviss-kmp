@@ -7,15 +7,15 @@ object UpdateNoticeLinks {
     const val RELEASES_PAGE = "https://github.com/juanjecilla/muviss-kmp/releases"
     const val LATEST_RELEASE_API = "https://api.github.com/repos/juanjecilla/muviss-kmp/releases/latest"
 
-    /** The download page for one stable version. [version] must already be a validated [UpdateVersions] string. */
-    fun releasePage(version: String): String = "$RELEASES_PAGE/tag/v$version"
+    /** The download page for one release. [tag] must already be a validated [UpdateVersions.validTag], spelled as GitHub spelled it. */
+    fun releasePage(tag: String): String = "$RELEASES_PAGE/tag/$tag"
 }
 
 /** What the update check stores on this device (`appSettings`, per device, never synced or exported). */
 data class UpdateNoticeState(
     val enabled: Boolean = false,
     val checkedAtEpochMs: Long? = null,
-    /** The newest stable version GitHub answered with, validated by [UpdateVersions]; null until a check succeeds. */
+    /** The newest stable release tag GitHub answered with, validated by [UpdateVersions]; null until a check succeeds. */
     val latestVersion: String? = null,
 )
 
@@ -31,18 +31,17 @@ data class UpdateNotice(val enabled: Boolean = false, val availableVersion: Stri
 object UpdateVersions {
     private val STABLE = Regex("""v?\d+(\.\d+)*""")
 
-    /** The numeric parts of a stable version, or null when [raw] is not one. */
+    /** The numeric parts of a stable version, or null when [raw] is not one. Used for comparison only. */
     fun parse(raw: String?): List<Int>? {
         if (raw == null || !STABLE.matches(raw)) return null
         return raw.removePrefix("v").split('.').map { it.toIntOrNull() ?: return null }
     }
 
     /**
-     * The version without its leading `v`, when it is stable; the form [UpdateNoticeLinks.releasePage] takes. The digits
-     * keep the spelling GitHub tagged them with (`v1.01.0` stays `1.01.0`), so the link opens the release that was
-     * answered. Only [isNewer] compares numbers.
+     * The tag as GitHub spelled it, when it is a stable version (`v1.6.0` stays `v1.6.0`, `1.01.0` stays `1.01.0`), so the
+     * link opens the release that was answered. Only [isNewer] compares numbers.
      */
-    fun normalise(raw: String?): String? = if (parse(raw) == null) null else raw?.removePrefix("v")
+    fun validTag(raw: String?): String? = if (parse(raw) == null) null else raw
 
     /** True only when both sides parse and [latest] is strictly greater; missing parts count as zero (`1.6` equals `1.6.0`). */
     fun isNewer(latest: String?, current: String?): Boolean {
@@ -66,18 +65,20 @@ interface LatestReleaseSource {
 /** The on-device record of the check. Writes are per device and must not touch the synced library. */
 interface UpdateNoticeStore {
     fun observe(): Flow<UpdateNoticeState>
+
     suspend fun setEnabled(enabled: Boolean)
 
     /**
-     * Claims today's check in one atomic write: true only when the switch is on and the last check is missing, at or
-     * before [dueBefore], or stamped after [now]. A claim stamps [now] before the request, so a failure is not retried
-     * until the next day, and two overlapping checks cannot both claim.
+     * Claims today's check in one atomic write. It returns the switch generation the claim was made under, or null when
+     * nothing was claimed: the switch is off, or the last check is missing, at or before [dueBefore], or more than a day
+     * ahead of [futureAfter]. A claim stamps [now] before the request, so a failure is not retried until the next day,
+     * and two overlapping checks cannot both claim.
      */
-    suspend fun claimAttempt(now: Long, dueBefore: Long): Boolean
+    suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long?
 
     /**
-     * Stores [version] only if the check claimed at [claimedAt] is still the current one and the switch is still on.
-     * Returns false, and writes nothing, after an Off, a Delete all data, or a newer claim.
+     * Stores [version] only if the check claimed at [claimedAt] is still the current one, the switch has not been turned
+     * off since [generation] was read, and the switch is still on. Returns false, and writes nothing, otherwise.
      */
-    suspend fun recordLatestVersion(claimedAt: Long, version: String): Boolean
+    suspend fun recordLatestVersion(claimedAt: Long, generation: Long, version: String): Boolean
 }

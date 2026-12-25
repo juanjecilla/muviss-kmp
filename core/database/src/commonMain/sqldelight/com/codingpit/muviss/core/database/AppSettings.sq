@@ -290,12 +290,13 @@ UPDATE appSettings SET updateCheckEnabled = :enabled WHERE id = 0;
 
 -- The one claim on this device's daily check (#82, ADR 0041). A single UPDATE, so the switch, the once-a-day test and the
 -- stamp are judged together: two overlapping checks cannot both claim, and an Off or Delete all data (no row) claims
--- nothing. It never creates the row. Due = never checked, a day old or more (<= dueBefore), or stamped in the future.
--- Returns the affected row count: 1 when claimed, 0 otherwise.
+-- nothing. It never creates the row. Due = never checked, a day old or more (<= :dueBefore), or stamped more than a
+-- day ahead (> :futureAfter, a clock moved back). A stamp a moment ahead of :now is another check that claimed first
+-- and is refused, so a check that read its clock earlier cannot claim over it. Returns the affected row count.
 claimUpdateCheck:
 UPDATE appSettings SET updateCheckedAtEpochMs = :now
 WHERE id = 0 AND updateCheckEnabled = 1
-  AND (updateCheckedAtEpochMs IS NULL OR updateCheckedAtEpochMs <= :dueBefore OR updateCheckedAtEpochMs > :now);
+  AND (updateCheckedAtEpochMs IS NULL OR updateCheckedAtEpochMs <= :dueBefore OR updateCheckedAtEpochMs > :futureAfter);
 
 -- Stores the answer only for the check that claimed at :claimedAt, and only while the switch is still on. An Off, a
 -- Delete all data (no row) or a newer claim in the meantime leaves the row as it is. Returns the affected row count.

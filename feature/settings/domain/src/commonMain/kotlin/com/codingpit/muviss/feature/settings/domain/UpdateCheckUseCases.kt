@@ -43,11 +43,15 @@ class CheckForUpdatesUseCase(
     suspend operator fun invoke() {
         if (!supported) return
         val now = clock.nowEpochMs()
-        if (!store.claimAttempt(now = now, dueBefore = now - UPDATE_CHECK_INTERVAL_MS)) return
+        val generation = store.claimAttempt(
+            now = now,
+            dueBefore = now - UPDATE_CHECK_INTERVAL_MS,
+            futureAfter = now + UPDATE_CHECK_INTERVAL_MS,
+        ) ?: return
         // An Off that committed after the claim stops the request here. A request already on the wire cannot be
-        // recalled, and the write below is conditional on the switch again, so such an answer is not kept.
+        // recalled, and the write below is refused after any Off, so such an answer is not kept.
         if (!store.observe().first().enabled) return
-        val version = UpdateVersions.normalise(source.latestStableVersion()) ?: return
-        store.recordLatestVersion(claimedAt = now, version = version)
+        val tag = UpdateVersions.validTag(source.latestStableVersion()) ?: return
+        store.recordLatestVersion(claimedAt = now, generation = generation, version = tag)
     }
 }
