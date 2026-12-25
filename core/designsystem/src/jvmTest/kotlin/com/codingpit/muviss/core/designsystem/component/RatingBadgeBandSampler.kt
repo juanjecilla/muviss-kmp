@@ -45,7 +45,9 @@ internal const val PHOTO_DOMINANT_SHARE = 0.02
  * [windowLevels] of 1 is exact-colour dominance: a backdrop is a colour that covers the share.
  *
  * [ink] is the glyph colour. It defaults to the brightest pixel, which is the ink behind the scrim; a grid with no scrim
- * passes the ink it drew, because there a backdrop can be brighter than the ink.
+ * passes the ink it drew, because there a backdrop can be brighter than the ink. The default stays measured on purpose
+ * (#1310): the tests over a rendered badge then check the colour that was really drawn, not the token that should have
+ * been. It is only valid for a scrimmed band; any other caller must pass [ink].
  *
  * Cost is quadratic in the band (`band.size` candidates, each counting `band.size` pixels). It runs in tests only;
  * no app card samples. The per-call time is measured in the synthetic grid and recorded in docs/ACCESSIBILITY.md.

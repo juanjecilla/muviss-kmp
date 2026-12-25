@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toArgb
 import kotlin.random.Random
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -104,6 +105,31 @@ class RatingBadgeSamplingRuleTest {
             "darkest read ${level(sampled.darkest)}; the upward box at black holds 16 of $BAND_CELLS cells, so it is black",
         )
         assertTrue(level(sampled.lightest) == 40, "lightest read ${level(sampled.lightest)}, expected 40")
+    }
+
+    /**
+     * The sampler's default takes the brightest pixel as the ink, which holds only under the scrim (#1310). Without
+     * one, a patch brighter than the ink must still be counted as backdrop, so the caller passes the ink it drew.
+     */
+    @Test
+    fun a_patch_brighter_than_the_ink_is_counted_when_the_ink_is_passed() {
+        val cells = IntArray(BAND_WIDTH * BAND_HEIGHT) { Color.Black.toArgb() }
+        var next = 0
+        fun put(argb: Int, count: Int) = repeat(count) { cells[bandIndex(next++)] = argb }
+        put(BRIGHT_PATCH.toArgb(), 24)
+        put(Color(0xFF282828).toArgb(), 692)
+        put(INK.toArgb(), 84)
+        check(next == BAND_CELLS)
+        check(wcagRelativeLuminance(BRIGHT_PATCH) > wcagRelativeLuminance(INK))
+        val pixels = PixelMap(cells, width = BAND_WIDTH, height = BAND_HEIGHT, bufferOffset = 0, stride = BAND_WIDTH)
+
+        val told = sampleBadgeBand(pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE, ink = INK)
+        val measured = sampleBadgeBand(pixels, windowLevels = PHOTO_WINDOW_LEVELS, dominantShare = PHOTO_SHARE)
+
+        assertEquals(BRIGHT_PATCH, told.lightest)
+        // The default on the same band takes the patch for the ink, and then reads the real ink as backdrop.
+        assertEquals(BRIGHT_PATCH, measured.ink)
+        assertEquals(INK, measured.lightest)
     }
 
     /** The column-major index of the band's [n]th cell, so cells fill the band columns in order. */
@@ -215,6 +241,7 @@ class RatingBadgeSamplingRuleTest {
         val PATCH_TABLE = listOf(0.0, 0.01, 0.02, 0.03, 0.05)
         val WIDTH_TABLE = listOf(1, 4, 8, 16)
         val INK: Color = Color(0xFFFFCB6B)
+        val BRIGHT_PATCH: Color = Color(0xFFE6E6E6)
     }
 
     /**
