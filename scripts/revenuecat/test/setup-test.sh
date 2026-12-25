@@ -21,7 +21,7 @@ run() { # state file, then setup.sh arguments; sets $out, $code and the call log
   out="$(RC="$HERE/fake-rc.sh" "$SETUP" "$@" 2>&1)"; code=$?
 }
 count() { jq -r "$2 | length" "$1"; }
-writes() { grep -c -E ' (create|attach|set-current)( |$)' "$FAKE_RC_LOG" || true; }
+writes() { grep -c -E ' (create|attach|detach|set-current)( |$)' "$FAKE_RC_LOG" || true; }
 
 echo "first run on an empty project"
 s="$(new_project "$EMPTY")"
@@ -56,6 +56,19 @@ s="$(new_project '{"apps":[{"id":"app_test","type":"test_store"}],"entitlements"
 run "$s"
 expect_eq "attached once each" "$(jq -r '.entitlements[0].attached | sort | join(",")' "$s")" "products_1,products_2"
 
+echo "RevenueCat's template project: its packages end up holding our products only"
+# shellcheck disable=SC2016 # `$rc_*` below are literal package lookup keys inside JSON
+s="$(new_project '{"apps":[{"id":"app_test","type":"test_store"}],"entitlements":[{"id":"entl_pro","lookup_key":"pro","attached":[]}],"products":[{"id":"tpl_monthly","store_identifier":"monthly"},{"id":"tpl_yearly","store_identifier":"yearly"}],"offerings":[{"id":"ofr_1","lookup_key":"default","is_current":true}],"packages":[{"id":"pkg_m","lookup_key":"$rc_monthly","offering_id":"ofr_1","held":["tpl_monthly"]},{"id":"pkg_a","lookup_key":"$rc_annual","offering_id":"ofr_1","held":["tpl_yearly"]},{"id":"pkg_3","lookup_key":"$rc_three_month","offering_id":"ofr_1","held":["tpl_x"]}],"webhooks":[]}')"
+run "$s"
+expect_eq "exits 0" "$code" "0"
+expect_eq "monthly package holds only our monthly product" "$(jq -r '[.products[] | select(.store_identifier == "muviss_sync_monthly") | .id] as $m | .packages[] | select(.lookup_key == "$rc_monthly") | (.held == $m)' "$s")" "true"
+expect_eq "annual package holds only our yearly product" "$(jq -r '[.products[] | select(.store_identifier == "muviss_sync_yearly") | .id] as $m | .packages[] | select(.lookup_key == "$rc_annual") | (.held == $m)' "$s")" "true"
+expect_eq "other packages are left alone" "$(jq -r '.packages[] | select(.lookup_key == "$rc_three_month") | .held[0]' "$s")" "tpl_x"
+expect_eq "the template offering was not duplicated" "$(count "$s" .offerings)" "1"
+before="$(cat "$s")"; run "$s"
+expect_eq "second run is a no-op" "$(cat "$s")" "$before"
+expect_eq "and issues no write" "$(writes)" "0"
+
 echo "dry run"
 s="$(new_project "$EMPTY")"
 run "$s" --dry-run
@@ -71,6 +84,14 @@ expect_eq "created once" "$(count "$s" .webhooks)" "1"
 run "$s" --webhook-url https://dev.example.test/functions/v1/revenuecat-webhook
 expect_eq "not created twice" "$(count "$s" .webhooks)" "1"
 case "$out" in *Authorization*) pass "reminds about the Authorization header" ;; *) fail "reminds about the Authorization header: $out" ;; esac
+
+echo "the default binary name"
+# RC unset means plain `rc` on PATH: a shell function of that name once recursed into itself forever.
+bindir="$(mktemp -d)"; ln -s "$HERE/fake-rc.sh" "$bindir/rc"
+s="$(new_project "$EMPTY")"; export FAKE_RC_STATE="$s"; FAKE_RC_LOG="$(mktemp)"; export FAKE_RC_LOG
+out="$(env -u RC PATH="$bindir:$PATH" timeout 30 "$SETUP" 2>&1)"; code=$?
+expect_eq "runs with RC unset (no recursion)" "$code" "0"
+expect_eq "and sets the project up" "$(count "$s" .products)" "2"
 
 echo "error paths"
 s="$(new_project '{"apps":[],"entitlements":[],"products":[],"offerings":[],"packages":[],"webhooks":[]}')"

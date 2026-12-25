@@ -48,8 +48,15 @@ case "${args[0]} ${args[1]:-}" in
     jq --arg id "${args[2]}" '.offerings |= map(.is_current = (.id == $id))' "$state" > "$state.tmp" && mv "$state.tmp" "$state"
     reply '{}' ;;
   "packages list") list packages ;;
-  "packages create") add packages "$(jq -nc --arg l "$(flag --lookup-key)" --arg o "${args[2]}" '{lookup_key: $l, offering_id: $o}')" ;;
-  "packages attach") reply '{}' ;;
+  "packages create") add packages "$(jq -nc --arg l "$(flag --lookup-key)" --arg o "${args[2]}" '{lookup_key: $l, offering_id: $o, held: []}')" ;;
+  "packages products")
+    reply "$(jq -c --arg id "${args[2]}" '{items: ((.packages[] | select(.id == $id) | .held // []) | map({product: {id: .}}))}' "$state")" ;;
+  "packages attach")
+    jq --arg id "${args[2]}" --arg p "${args[3]}" '(.packages[] | select(.id == $id) | .held) += [$p]' "$state" > "$state.tmp" && mv "$state.tmp" "$state"
+    reply '{}' ;;
+  "packages detach")
+    jq --arg id "${args[2]}" --arg p "${args[3]}" '(.packages[] | select(.id == $id) | .held) -= [$p]' "$state" > "$state.tmp" && mv "$state.tmp" "$state"
+    reply '{}' ;;
   "webhooks list") list webhooks ;;
   "webhooks create") add webhooks "$(jq -nc --arg u "$(flag --url)" '{url: $u}')" ;;
   *) echo "fake rc: unhandled: $*" >&2; exit 64 ;;

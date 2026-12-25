@@ -44,7 +44,8 @@ command -v "$RC" >/dev/null || { echo "rc is not installed: brew install Revenue
 
 # Every call is non-interactive and machine-readable. The project goes in explicitly when given;
 # otherwise rc falls back to RC_PROJECT_ID, .revenuecat.json or the project chosen with `rc projects use`.
-rc() {
+# Named apart from the binary: a function called `rc` would be what `"$RC"` resolves to when RC is the default.
+rcx() {
   local extra=()
   [ -n "$project_id" ] && extra+=(--project-id "$project_id")
   # `${extra[@]+...}`: an empty array is an unbound variable under `set -u` in the bash 3.2 macOS ships.
@@ -52,25 +53,28 @@ rc() {
 }
 
 # Reads: always run, even in a dry run, because the plan depends on what already exists.
-items() { rc "$@" | jq -c '.data.items // .items // []'; }
+items() { rcx "$@" | jq -c '.data.items // .items // []'; }
 find_one() { jq -r --arg v "$2" "map(select($1 == \$v)) | .[0].id // empty"; }
 
 # Writes: a dry run prints the command instead. Creations print the new id so later steps can use it.
-changes=0
+changes_file="$(mktemp)"
+trap 'rm -f "$changes_file"' EXIT
+bump() { echo x >> "$changes_file"; }
+changes() { wc -l < "$changes_file" | tr -d ' '; }
 write() { # description, then the rc command; prints the created id (or a placeholder in a dry run)
   local what="$1"; shift
-  changes=$((changes + 1))
+  bump
   if [ "$dry_run" = 1 ]; then
     echo "would create: $what" >&2
     echo "<$what>"
   else
     echo "creating: $what" >&2
-    rc "$@" | jq -r '.data.id // .id // empty'
+    rcx "$@" | jq -r '.data.id // .id // empty'
   fi
 }
 attach() { # description, then the rc command; no id wanted
-  changes=$((changes + 1))
-  if [ "$dry_run" = 1 ]; then echo "would run: $1" >&2; else echo "running: $1" >&2; shift; rc "$@" >/dev/null; fi
+  bump
+  if [ "$dry_run" = 1 ]; then echo "would run: $1" >&2; else echo "running: $1" >&2; shift; rcx "$@" >/dev/null; fi
 }
 
 # --- the app the products live on: the project's Test Store app, unless --app-id names another -------------
@@ -104,7 +108,7 @@ yearly_id="$(ensure_product "$YEARLY_STORE_ID" P1Y "Muviss Sync (yearly)")"
 # `entitlements show` lists what is attached; attaching twice is what must not happen.
 attached="[]"
 if [[ "$entitlement_id" != \<* ]]; then
-  attached="$(rc entitlements products "$entitlement_id" 2>/dev/null | jq -c '[.data.items[]?.id] // []' || echo '[]')"
+  attached="$(rcx entitlements products "$entitlement_id" 2>/dev/null | jq -c '[.data.items[]?.id] // []' || echo '[]')"
 fi
 need_attach=()
 for p in "$monthly_id" "$yearly_id"; do
@@ -123,12 +127,21 @@ offering_id="$(printf '%s' "$offerings" | find_one .lookup_key "$OFFERING_KEY")"
 packages="[]"
 [[ "$offering_id" == \<* ]] || packages="$(items packages list | jq -c --arg o "$offering_id" 'map(select(.offering_id == $o))')"
 ensure_package() { # lookup key, display name, product id
-  local id
+  local id held extra=()
   id="$(printf '%s' "$packages" | find_one .lookup_key "$1")"
   if [ -z "$id" ]; then
     id="$(write "package $1" packages create "$offering_id" --lookup-key "$1" --display-name "$2")"
     attach "package $1 <- product" packages attach "$id" "$3"
+    return
   fi
+  # A project starts with RevenueCat's template: `$rc_monthly` already holds a generic product. The package
+  # must serve ours alone, so anything else on the same app is detached and ours attached if missing.
+  held="$(rcx packages products "$id" | jq -c '[.data.items[]?.product.id]')"
+  while IFS= read -r other; do
+    [ -n "$other" ] && extra+=("$other")
+  done < <(printf '%s' "$held" | jq -r --arg p "$3" '.[] | select(. != $p)')
+  [ ${#extra[@]} -eq 0 ] || attach "package $1 drops ${extra[*]}" packages detach "$id" "${extra[@]}"
+  printf '%s' "$held" | jq -e --arg p "$3" 'index($p) != null' >/dev/null || attach "package $1 <- product" packages attach "$id" "$3"
 }
 # shellcheck disable=SC2016 # `$rc_*` are RevenueCat's literal package lookup keys, not shell variables
 ensure_package '$rc_monthly' "Monthly" "$monthly_id"
@@ -147,10 +160,10 @@ fi
 
 # --- result ---------------------------------------------------------------------------------------------
 if [ "$dry_run" = 1 ]; then
-  echo "Dry run: $changes change(s) would be made."
+  echo "Dry run: $(changes) change(s) would be made."
   exit 0
 fi
-echo "Done: $changes change(s) made."
+echo "Done: $(changes) change(s) made."
 echo "Public SDK keys for local.properties (they ship in the binary, so they are not secrets):"
-rc apps keys "$app_id" | jq -r '.data.items[]? | "  \(.type // "key"): \(.key // .id)"' || echo "  run: rc apps keys $app_id"
+rcx apps keys "$app_id" | jq -r '.data.items[]? | "  \(.type // "key"): \(.key // .id)"' || echo "  run: rc apps keys $app_id"
 [ -z "$webhook_url" ] || echo "Remember: set the webhook's Authorization header in the dashboard to exactly REVENUECAT_WEBHOOK_SECRET."
