@@ -22,6 +22,14 @@ REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" && [
 DONE_FILE="$(git rev-parse --git-dir)/owner-setup.done"
 touch "$DONE_FILE"
 LIST_ONLY="${1:-}"
+# One wizard run at a time in this clone (#1654): every run reads and replaces the repair record, and two runs can lose
+# each other's marks. A run that cannot take the lock stops before any step. --list only reads, so it takes none.
+WIZARD_LOCK="$DONE_FILE.lock"
+if [ "$LIST_ONLY" != "--list" ]; then
+  mkdir "$WIZARD_LOCK" 2>/dev/null \
+    || { echo "another owner-setup run is active in this clone ($WIZARD_LOCK). If none is, remove that directory and run again."; exit 1; }
+  trap 'rmdir "$WIZARD_LOCK" 2>/dev/null' EXIT
+fi
 # A repair over a stored approver App ID is refused unless this flag is given (#1604): see do_approver.
 ALLOW_DIFFERENT_APP=0
 for arg in "$@"; do [ "$arg" = "--allow-different-app" ] && ALLOW_DIFFERENT_APP=1; done
@@ -74,7 +82,8 @@ do_develop() {
 }
 
 # --- 2. labels the workflows use --------------------------------------------
-check_labels() { gh label list --repo "$REPO" --limit 200 --json name --jq '.[].name' | grep -qx no-landing; }
+# GitHub label names are case-insensitive: a label created as No-Landing is the one the workflows use (#1649).
+check_labels() { gh label list --repo "$REPO" --limit 200 --json name --jq '.[].name' | grep -qixF no-landing; }
 do_labels() {
   gh label create no-landing --repo "$REPO" --color c5def5 \
     --description "feat PR with nothing for the landing (paid, invisible, not user-facing)" >/dev/null
