@@ -29,13 +29,13 @@ class SentryOptionsTest {
     @Test
     fun an_http_breadcrumb_is_dropped_and_a_screen_one_is_kept() {
         assertNull(afterBeforeBreadcrumb(httpCrumb()))
-        assertEquals("SearchRoute", afterBeforeBreadcrumb(Breadcrumb(type = "navigation", category = "navigation", message = "SearchRoute"))?.message)
+        assertEquals("SearchRoute", afterBeforeBreadcrumb(Breadcrumb(type = "navigation", category = NAVIGATION_CATEGORY, message = "SearchRoute"))?.message)
     }
 
     @Test
     fun an_event_that_already_holds_an_http_breadcrumb_loses_it() {
         val event = SentryEvent().apply {
-            breadcrumbs = mutableListOf(httpCrumb(), Breadcrumb(type = "navigation", category = "navigation", message = "SearchRoute"))
+            breadcrumbs = mutableListOf(httpCrumb(), Breadcrumb(type = "navigation", category = NAVIGATION_CATEGORY, message = "SearchRoute"))
         }
 
         val sent = assertNotNull(assertNotNull(options.beforeSend).invoke(event))

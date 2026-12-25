@@ -67,7 +67,7 @@ class SentryPlatformOptionsTest {
                     setMessage("request")
                 },
                 SentryBreadcrumb().apply {
-                    setCategory("navigation")
+                    setCategory(NAVIGATION_CATEGORY)
                     setMessage("SearchRoute")
                     setData(mapOf("detail" to text))
                 },

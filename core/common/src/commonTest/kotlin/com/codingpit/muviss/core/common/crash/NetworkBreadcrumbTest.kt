@@ -18,7 +18,7 @@ class NetworkBreadcrumbTest {
 
     @Test
     fun the_screen_breadcrumb_and_other_entries_are_kept() {
-        assertFalse(isNetworkBreadcrumb(type = "navigation", category = "navigation"))
+        assertFalse(isNetworkBreadcrumb(type = "navigation", category = NAVIGATION_CATEGORY))
         assertFalse(isNetworkBreadcrumb(type = "system", category = "device.event"))
         assertFalse(isNetworkBreadcrumb(type = null, category = null))
     }

@@ -66,7 +66,7 @@ class SentryForcedEventTest {
 
     @Test
     fun a_sent_report_carries_the_screen_but_no_request_url() {
-        Sentry.addBreadcrumb(Breadcrumb("SearchRoute").apply { category = "navigation" })
+        SentryBackend.addBreadcrumb(NAVIGATION_CATEGORY, "SearchRoute")
         Sentry.addBreadcrumb(Breadcrumb.http("https://api.themoviedb.org/3/search/multi?query=alien", "GET", 500))
         SentryBackend.capture(IllegalStateException("forced"))
 
@@ -79,7 +79,7 @@ class SentryForcedEventTest {
     fun a_sent_report_is_scrubbed_in_every_text_field() {
         val secret = "0123456789abcdef0123456789abcdef"
         val text = "x?api_key=$secret"
-        Sentry.addBreadcrumb(Breadcrumb("SearchRoute").apply { category = "navigation" })
+        SentryBackend.addBreadcrumb(NAVIGATION_CATEGORY, "SearchRoute")
         Sentry.addBreadcrumb(Breadcrumb("crumb $text").apply { setData("detail", text) })
         Sentry.configureScope { scope ->
             scope.setTag("tag", text)
