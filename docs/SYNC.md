@@ -127,9 +127,15 @@ row and a paywall. Those are deliberately opposite, see ADR 0018.
    SYNC_ENABLED=true
    SYNC_ENTITLEMENT_OVERRIDE=true
    SYNC_BACKGROUND_ENABLED=true   # optional: ships the "Sync automatically" switch (EPIC 40)
+   SYNC_FLAG_DEFAULT=true         # the remote switch's compiled default; off without it
+   COWATCH_FLAG_DEFAULT=true      # co-watch only; needs SYNC_FLAG_DEFAULT too
    SUPABASE_URL=https://your-project.supabase.co
    SUPABASE_ANON_KEY=your-anon-key
    ```
+
+   Without `SYNC_FLAG_DEFAULT` the build has sync but hides it (the remote
+   switch above). A fetched ConfigCat value overrides both defaults, so a build
+   with a `CONFIGCAT_SDK_KEY` follows what that environment serves.
 
    `SYNC_BACKGROUND_ENABLED` only means anything on top of `SYNC_ENABLED` and the
    keys. Leave it out and the Profile screen renders no switch and nothing ever
@@ -140,9 +146,10 @@ row and a paywall. Those are deliberately opposite, see ADR 0018.
    check the dashboard before debugging the client.
 
    Same generated-constant mechanism as `TMDB_API_KEY` and `SENTRY_DSN` (ADR
-   0007) — read by `core/sync/build.gradle.kts` at build time, baked into
-   `MuvissBuildConfig`, never committed. CI and any clone without these two
-   properties builds and runs exactly as before, with sync hidden.
+   0007) — read at build time (the sync values by `core/sync/build.gradle.kts`,
+   the two flag defaults by `core/remoteconfig/build.gradle.kts`), baked into
+   `MuvissBuildConfig`, never committed. CI and any clone without the Supabase
+   URL and key builds and runs exactly as before, with sync hidden.
 
 ## Dev and prod projects (EPIC 43)
 

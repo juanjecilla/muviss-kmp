@@ -137,7 +137,7 @@ The release notes are built from the same `feat`/`fix` subjects, so a `feat` wit
 ## Claim ADR and schema numbers when the branch opens, not when it merges
 
 Both of these are sequences that two parallel branches will silently pick the
-same value from, and neither collision is caught by anything:
+same value from:
 
 - **ADR numbers.** `0012-sync-is-gated-twice.md` and
   `0012-what-counts-as-a-rewatch.md` both merged as 0012 (issue #26), so every
@@ -146,13 +146,15 @@ same value from, and neither collision is caught by anything:
 - **Schema versions.** Two branches each wrote a `7.sqm` claiming v8, for the
   same reason. `verifyMigrations` **cannot see this**: it only checks that the
   `.sqm` chain reproduces the `.sq` files, so two branches each producing a
-  valid chain both pass in isolation and conflict only at merge — where the
-  person merging has to notice by hand.
+  valid chain both pass in isolation. CI's `sqm-collision` check
+  (`scripts/ci/check-sqm-collision.sh`) catches it between open PRs: the PR with
+  the higher number fails when another open PR adds the same `.sqm`. It does not
+  see a branch with no PR, and nothing checks ADR numbers.
 
 So: **the moment your branch knows it needs an ADR or a `.sqm`, write the
 number into `docs/EPICS.md` on that branch and push.** Check that line and the
 open PRs first, and take the next number nobody holds. A claim is a notice, not
-a lock: nothing enforces it, so check again before merging. **If your number is
+a lock: only `.sqm` numbers are checked (above), so check again before merging. **If your number is
 taken by then (merged by someone else, or claimed earlier), renumber yours** —
 it is a file rename and a `git grep`, and it is far cheaper than two documents
 sharing an identity on `main`.
@@ -172,24 +174,13 @@ stale copy.
   `no-landing` (above).
 
 - `./gradlew spotlessCheck detekt` — what the pre-commit hook runs.
-- `./gradlew build allMetadataJar` — every target, not only Android. Android-first
-  (ADR 0003) is a **verification order, not a scope limit**. If it dies with
-  `Java heap space` or an unexplained "Internal compiler error", that is **#49**,
-  not your change: the Kotlin compiler OOMs under concurrency, and every task
-  that failed this way has compiled fine on its own straight afterwards.
-  `--max-workers=3` is **not** enough on its own — the release iOS framework
-  link still OOMed the Gradle daemon at 4 GiB with it. Raise the heap for the
-  run instead, without committing it:
-
-  ```bash
-  ./gradlew build allMetadataJar \
-    -Dorg.gradle.jvmargs="-Xmx12288M -Dfile.encoding=UTF-8" --max-workers=4
-  ```
-
-  Physical memory is not the constraint — the machine this was measured on had
-  36 GB. `org.gradle.jvmargs=-Xmx4096M` and `kotlin.daemon.jvmargs=-Xmx6144M`
-  are, and they are not raised in `gradle.properties` because the same values
-  have to hold on CI runners with ~14-16 GB.
+- `scripts/build-all.sh` — every target's checks, not only Android. Android-first
+  (ADR 0003) is a **verification order, not a scope limit**. It runs the checks
+  CI's lanes run, one Gradle invocation per step (iOS only on macOS). **Don't run
+  `./gradlew build`**: it holds every task's heap in one daemon and ran out of
+  memory (#689). It is not full-build coverage: device-framework links and some
+  packaging and compile tasks are not in it (#1368). See `CLAUDE.md`
+  "Commands".
 - Run the thing if it can be run. `./gradlew :app:androidApp:installDebug` against
   an emulator costs minutes and catches what tests structurally cannot.
 - Re-run tests with `--rerun-tasks` after a rebase. Gradle will happily call a

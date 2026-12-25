@@ -34,12 +34,29 @@ copy is yours, not Muviss's.
 ## Network calls Muviss makes
 
 1. **TMDB (The Movie Database) API** — [themoviedb.org](https://www.themoviedb.org).
-   Used to search for titles and fetch metadata: poster art, synopsis,
-   seasons/episodes, release dates. Requests include only the search
-   query/title id you're looking up and Muviss's API key — never anything
-   that identifies you personally. See [TMDB's own privacy
-   policy](https://www.themoviedb.org/privacy-policy) for how they handle
-   that traffic.
+   Used to search for titles, fetch metadata (poster art, synopsis,
+   seasons/episodes, release dates) and get suggestions. With Muviss's API key,
+   requests carry no account or user identifier; with your own key (below), TMDB
+   can tie them to your TMDB account. They do carry what is needed to answer
+   them, and some of that comes from your library and your settings:
+
+   - what you type in search, a genre you pick to browse, and the ids of the
+     titles and people you open or that Muviss refreshes;
+   - your content language (the one chosen in Settings, or your device's);
+   - to build suggestions ("For you", "What's next?"), the ids of some titles in
+     your library, such as favorites, highly rated ones or the one you just
+     finished, to ask TMDB for recommendations and similar titles;
+   - your Muted Genres, so that Discover, triage and "What's next?" results
+     leave them out;
+   - for "What's next?", the filters your answers and Your taste give: genres
+     for a mood, running time, era and original language. For a family pick,
+     also your region (to filter by age rating), and with "only my services",
+     your region and the streaming services saved in Your taste;
+   - when you import a file, the IMDb ids in it, to match your titles.
+
+   TMDB also sees your **IP address**, as any server you connect to does. See
+   [TMDB's own privacy policy](https://www.themoviedb.org/privacy-policy) for how
+   they handle that traffic.
 
    This product uses the TMDB API but is not endorsed or certified by TMDB.
 
@@ -107,10 +124,11 @@ copy is yours, not Muviss's.
    Per platform:
    - **Android, iOS, desktop** — reporting starts as the app starts, before
      anything else, so a crash during launch or in a background job is covered.
-     Your choice is read from the local database at that moment. If the
-     database cannot be read at all (it is corrupt, say), Muviss falls back to
-     the default, **on**, for that launch — the one case where a crash could be
-     reported despite an opt-out.
+     It starts **on**, and your choice is then read from the local database in
+     the background and applied moments later. So after an opt-out there is
+     still a brief window at each start in which a crash could be reported. If
+     the database cannot be read at all (it is corrupt, say), reporting stays at
+     the default, **on**, for that launch.
    - **Web** — same toggle, same scrubbing, but a different SDK and a
      different starting point: the Kotlin Multiplatform SDK the other three
      platforms use ships no real web implementation, so the web build loads
@@ -123,12 +141,10 @@ copy is yours, not Muviss's.
      (Sentry/Fastly), separate from crash reporting itself, exposing your IP
      address to it the way any third-party script on a page would; turning
      the Settings toggle off stops reports from being *sent*, not that one
-     script load. Reporting is not covered by an equivalent to the other
-     platforms' "starts before anything else" — the web app has no pre-launch
-     hook to start it from, so your choice is read moments after the app
-     starts rather than before, during which a crash could in principle be
-     sent regardless of an opt-out (the same brief window the other platforms
-     accept while their own stored choice is still being read).
+     script load. The web app has no pre-launch hook, so it does not have the
+     other platforms' "starts before anything else": reporting starts **off** and
+     is turned on moments later, once your stored choice has been read and only
+     if it allows it. A crash before then is not reported.
 
 3. **ConfigCat (remote configuration)** — optional, and only on a build that
    has a ConfigCat key configured (on a build without one, such as every
@@ -205,9 +221,14 @@ the calling app's own privacy policy, which you can read in its app.
 **Settings → Data → Delete all data** deletes everything Muviss keeps on the
 device — your library, watch history, lists, triage decisions, profile and
 settings, Device Backup included (it goes back to off) — without uninstalling.
-Uninstalling removes the same, with one exception on iPhone: an Own TMDB Key
-you saved sits in the iOS Keychain, which can outlive the app, so use Delete
-all data first if you want the key gone too. Either way nothing is left on a Muviss server,
+On Android, uninstalling removes the same. On iPhone there is one exception: an
+Own TMDB Key you saved sits in the iOS Keychain, which can outlive the app. On
+desktop, uninstalling does **not** remove Muviss's data folder, which holds the
+database with your library (`~/Library/Application Support/Muviss` on macOS,
+`%APPDATA%\Muviss` on Windows, `$XDG_DATA_HOME/Muviss` or
+`~/.local/share/Muviss` on Linux), nor a saved Own TMDB Key. So use Delete all
+data before you uninstall on iPhone or desktop, and on desktop delete that folder
+too to remove the database file itself. Either way nothing is left on a Muviss server,
 because Muviss never sends what you enter to one. A copy your phone's own
 backup already holds is outside Muviss and is not touched by either; delete it
 where that backup lives (the phone's backup settings for iCloud or Google, or
