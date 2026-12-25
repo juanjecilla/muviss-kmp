@@ -2,31 +2,46 @@ package com.codingpit.muviss.widget
 
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
 import com.codingpit.muviss.models.EpisodeId
+import kotlin.math.ceil
 
-/** How many rows fit, decided from the widget's measured height. */
+/** How many rows fit whole, decided from the widget's measured height and the font scale. */
 enum class WidgetSize(val rows: Int) {
-    SMALL(1),
-    MEDIUM(3),
-    LARGE(5),
+    ONE(1),
+    TWO(2),
+    THREE(3),
+    FOUR(4),
+    FIVE(5),
     ;
 
     companion object {
         /**
-         * Android reports a widget's size in dp, not in cells. These bounds
-         * are the standard 1x1 / 2x2 / 4x4-ish heights on a default launcher
-         * grid; anything taller than [LARGE] still shows five rows, because a
-         * home screen full of one app's episodes stops being glanceable.
+         * Android reports a widget's size in dp, not in cells. A count is chosen only when that many rows,
+         * the gaps between them and the padding fit, so no row is cut off (#1718). Never more than five:
+         * a home screen full of one app's episodes stops being glanceable.
          */
-        fun forHeightDp(heightDp: Int): WidgetSize = when {
-            heightDp < MEDIUM_MIN_HEIGHT_DP -> SMALL
-            heightDp < LARGE_MIN_HEIGHT_DP -> MEDIUM
-            else -> LARGE
+        fun forHeightDp(heightDp: Int, fontScale: Float = 1f): WidgetSize {
+            val row = rowHeightDp(fontScale)
+            val fit = (heightDp - 2 * WIDGET_PADDING_DP + ROW_GAP_DP) / (row + ROW_GAP_DP)
+            return entries.lastOrNull { it.rows <= fit } ?: ONE
         }
-
-        private const val MEDIUM_MIN_HEIGHT_DP = 128
-        private const val LARGE_MIN_HEIGHT_DP = 220
     }
 }
+
+internal const val WIDGET_PADDING_DP = 12
+internal const val ROW_GAP_DP = 8
+
+/**
+ * A row is its 48 dp button and 4 dp above and below, until the two lines of text (34 dp at scale 1, measured)
+ * outgrow the button.
+ */
+private fun rowHeightDp(fontScale: Float): Int = maxOf(MIN_ROW_HEIGHT_DP, ceil(TEXT_HEIGHT_DP * fontScale).toInt() + 2 * ROW_PADDING_DP)
+
+private const val MIN_ROW_HEIGHT_DP = 56
+private const val TEXT_HEIGHT_DP = 34
+private const val ROW_PADDING_DP = 4
+
+/** The outer padding, shrunk when the widget is too short to hold it around one row. */
+internal fun widgetVerticalPaddingDp(heightDp: Int, fontScale: Float = 1f): Int = ((heightDp - rowHeightDp(fontScale)) / 2).coerceIn(0, WIDGET_PADDING_DP)
 
 /** One rendered line of the widget. */
 data class WidgetRow(

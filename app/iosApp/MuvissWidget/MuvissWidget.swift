@@ -62,11 +62,12 @@ struct WatchNextProvider: TimelineProvider {
         return WatchNextEntry(date: Date(), rows: rows, justTicked: WidgetUndoStore.justTicked())
     }
 
-    /// Mirrors Android's `WidgetSize`: one, three or five rows.
+    /// Rows that fit each family (#1718). Medium holds two: three rows clip
+    /// their first and third buttons at the medium widget's fixed height.
     private func rowLimit(for family: WidgetFamily) -> Int {
         switch family {
         case .systemSmall: return 1
-        case .systemMedium: return 3
+        case .systemMedium: return 2
         default: return 5
         }
     }

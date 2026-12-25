@@ -58,7 +58,7 @@ class WatchNextWidgetStateTest {
     fun `an empty library says nothing is in progress`() {
         assertEquals(
             WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS,
-            watchNextWidgetUi(emptyList(), WidgetSize.MEDIUM),
+            watchNextWidgetUi(emptyList(), WidgetSize.THREE),
         )
     }
 
@@ -72,7 +72,7 @@ class WatchNextWidgetStateTest {
     fun `rows with no episode and no loaded catalog mean the catalog has not arrived`() {
         val ui = watchNextWidgetUi(
             listOf(notArrived(got, "Game of Thrones")),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
         )
 
         assertEquals(WatchNextWidgetUi.Empty.NO_CATALOG_YET, ui)
@@ -86,7 +86,7 @@ class WatchNextWidgetStateTest {
     fun `aired episodes with no next one never read as a missing catalog`() {
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones", next = null, seen = 9, aired = 10)),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
         )
 
         assertEquals(1, (ui as WatchNextWidgetUi.Rows).rows.size)
@@ -96,7 +96,7 @@ class WatchNextWidgetStateTest {
     fun `one named episode is enough to render rows`() {
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones", next = null), item(firefly, "Firefly")),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
         )
 
         val rows = (ui as WatchNextWidgetUi.Rows).rows
@@ -107,7 +107,7 @@ class WatchNextWidgetStateTest {
 
     @Test
     fun `a row names its next episode`() {
-        val ui = watchNextWidgetUi(listOf(item(got, "Game of Thrones")), WidgetSize.SMALL)
+        val ui = watchNextWidgetUi(listOf(item(got, "Game of Thrones")), WidgetSize.ONE)
 
         val row = (ui as WatchNextWidgetUi.Rows).rows.single()
         assertEquals("S1 · E1", row.episodeLabel)
@@ -119,17 +119,9 @@ class WatchNextWidgetStateTest {
     fun `each size takes as many rows as it can show`() {
         val many = (1..8).map { item(MediaId.tmdbTv(it.toString()), "Show $it") }
 
-        assertEquals(1, (watchNextWidgetUi(many, WidgetSize.SMALL) as WatchNextWidgetUi.Rows).rows.size)
-        assertEquals(3, (watchNextWidgetUi(many, WidgetSize.MEDIUM) as WatchNextWidgetUi.Rows).rows.size)
-        assertEquals(5, (watchNextWidgetUi(many, WidgetSize.LARGE) as WatchNextWidgetUi.Rows).rows.size)
-    }
-
-    @Test
-    fun `size is chosen from the measured height`() {
-        assertEquals(WidgetSize.SMALL, WidgetSize.forHeightDp(60))
-        assertEquals(WidgetSize.MEDIUM, WidgetSize.forHeightDp(128))
-        assertEquals(WidgetSize.LARGE, WidgetSize.forHeightDp(220))
-        assertEquals(WidgetSize.LARGE, WidgetSize.forHeightDp(2000), "a very tall widget still stops at five")
+        assertEquals(1, (watchNextWidgetUi(many, WidgetSize.ONE) as WatchNextWidgetUi.Rows).rows.size)
+        assertEquals(3, (watchNextWidgetUi(many, WidgetSize.THREE) as WatchNextWidgetUi.Rows).rows.size)
+        assertEquals(5, (watchNextWidgetUi(many, WidgetSize.FIVE) as WatchNextWidgetUi.Rows).rows.size)
     }
 
     /**
@@ -143,7 +135,7 @@ class WatchNextWidgetStateTest {
         val ticked = EpisodeId(got, 1, 1)
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones", next = episode(got, 1, 2, "The Kingsroad")), item(firefly, "Firefly")),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
             justTicked = ticked,
         )
 
@@ -160,7 +152,7 @@ class WatchNextWidgetStateTest {
     fun `the just-ticked row names the episode it marked, not the next one`() {
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones", next = episode(got, 1, 2, "The Kingsroad"))),
-            WidgetSize.SMALL,
+            WidgetSize.ONE,
             justTicked = EpisodeId(got, 1, 1),
         )
 
@@ -173,7 +165,7 @@ class WatchNextWidgetStateTest {
     fun `only the just-ticked row carries a ticked label`() {
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones"), item(firefly, "Firefly")),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
             justTicked = EpisodeId(got, 1, 1),
         )
 
@@ -184,7 +176,7 @@ class WatchNextWidgetStateTest {
 
     @Test
     fun `a title with nothing aired has no progress bar`() {
-        val ui = watchNextWidgetUi(listOf(item(got, "Game of Thrones", aired = 0, seen = 0)), WidgetSize.SMALL)
+        val ui = watchNextWidgetUi(listOf(item(got, "Game of Thrones", aired = 0, seen = 0)), WidgetSize.ONE)
 
         assertNull((ui as WatchNextWidgetUi.Rows).rows.single().progress)
     }
@@ -198,7 +190,7 @@ class WatchNextWidgetStateTest {
     fun `an unnamed row still renders when it is the one just ticked`() {
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones", next = null)),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
             justTicked = EpisodeId(got, 1, 1),
         )
 
@@ -211,7 +203,7 @@ class WatchNextWidgetStateTest {
      */
     @Test
     fun `an empty library makes the empty state open the Pick Session`() {
-        val ui = watchNextWidgetUi(emptyList(), WidgetSize.MEDIUM)
+        val ui = watchNextWidgetUi(emptyList(), WidgetSize.THREE)
 
         assertEquals(EmptyAction.OPEN_NEXT_PICK, (ui as WatchNextWidgetUi.Empty).action)
     }
@@ -233,7 +225,7 @@ class WatchNextWidgetStateTest {
      */
     @Test
     fun `the catalog-not-arrived empty still opens the app rather than the Pick Session`() {
-        val ui = watchNextWidgetUi(listOf(notArrived(got, "Game of Thrones")), WidgetSize.MEDIUM)
+        val ui = watchNextWidgetUi(listOf(notArrived(got, "Game of Thrones")), WidgetSize.THREE)
 
         assertEquals(WatchNextWidgetUi.Empty.NO_CATALOG_YET, ui)
         assertEquals(EmptyAction.OPEN_APP, (ui as WatchNextWidgetUi.Empty).action)
@@ -248,7 +240,7 @@ class WatchNextWidgetStateTest {
         val ticked = EpisodeId(got, 1, 10)
         val ui = watchNextWidgetUi(
             listOf(item(firefly, "Firefly")),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
             justTicked = ticked,
             justTickedTitle = "Game of Thrones",
         )
@@ -270,7 +262,7 @@ class WatchNextWidgetStateTest {
         val ticked = EpisodeId(got, 8, 6)
         val ui = watchNextWidgetUi(
             emptyList(),
-            WidgetSize.SMALL,
+            WidgetSize.ONE,
             justTicked = ticked,
             justTickedTitle = "Game of Thrones",
         )
@@ -286,7 +278,7 @@ class WatchNextWidgetStateTest {
     fun `the kept row counts toward the widget's row budget`() {
         val ui = watchNextWidgetUi(
             listOf(item(firefly, "Firefly"), item(MediaId.tmdbTv("60625"), "Rick and Morty")),
-            WidgetSize.SMALL,
+            WidgetSize.ONE,
             justTicked = EpisodeId(got, 1, 10),
             justTickedTitle = "Game of Thrones",
         )
@@ -300,7 +292,7 @@ class WatchNextWidgetStateTest {
     fun `without a remembered title an emptied list still says nothing is in progress`() {
         val ui = watchNextWidgetUi(
             emptyList(),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
             justTicked = EpisodeId(got, 1, 10),
             justTickedTitle = null,
         )
@@ -314,7 +306,7 @@ class WatchNextWidgetStateTest {
         val ticked = EpisodeId(got, 1, 1)
         val ui = watchNextWidgetUi(
             listOf(item(got, "Game of Thrones", next = episode(got, 1, 2, "The Kingsroad")), item(firefly, "Firefly")),
-            WidgetSize.MEDIUM,
+            WidgetSize.THREE,
             justTicked = ticked,
             justTickedTitle = "Game of Thrones",
         )
@@ -322,5 +314,28 @@ class WatchNextWidgetStateTest {
         val rows = (ui as WatchNextWidgetUi.Rows).rows
         assertEquals(2, rows.size)
         assertEquals(1, rows.count { it.undoable != null })
+    }
+
+    @Test
+    fun `a height selects only as many rows as fit whole`() {
+        // n rows of 56 dp, 8 dp apart, inside 12 dp of padding top and bottom.
+        val rows = listOf(60, 143, 144, 207, 208, 224, 271, 272, 335, 336, 900).map { WidgetSize.forHeightDp(it).rows }
+
+        assertEquals(listOf(1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5), rows)
+    }
+
+    @Test
+    fun `a large font makes rows taller, so fewer fit`() {
+        // 1.3 still fits the 56 dp row; 2.0 needs 76 dp.
+        assertEquals(5, WidgetSize.forHeightDp(336, fontScale = 1.3f).rows)
+        assertEquals(1, WidgetSize.forHeightDp(183, fontScale = 2f).rows)
+        assertEquals(2, WidgetSize.forHeightDp(184, fontScale = 2f).rows)
+        assertEquals(4, WidgetSize.forHeightDp(435, fontScale = 2f).rows)
+        assertEquals(5, WidgetSize.forHeightDp(436, fontScale = 2f).rows)
+    }
+
+    @Test
+    fun `a widget too short for the padding gives it to its one row`() {
+        assertEquals(listOf(0, 2, 11, 12, 12), listOf(50, 60, 79, 80, 300).map { widgetVerticalPaddingDp(it) })
     }
 }
