@@ -35,6 +35,17 @@ interface MetadataProvider {
     suspend fun details(id: MediaId): MediaDetails
 
     /**
+     * The card for [id] (title, year, poster, overview, rating, genres) and nothing else: one request for
+     * the title, with no appended seasons, credits or external ids, so it costs the same for a show as for
+     * a film. [details] is the full page; this is what a stored snapshot needs to be brought up to date
+     * (EPIC 54's Lineup, #1137's due Snoozes).
+     *
+     * Only [MetadataError][com.codingpit.muviss.models.MetadataError] is thrown, as every other call on this
+     * interface does, so a caller can keep a stored copy on any failure without special-casing.
+     */
+    suspend fun summary(id: MediaId): MediaSummary
+
+    /**
      * Popularity-sorted browse for [type], optionally narrowed to one of [genres]' ids. [excludedGenreIds]
      * (this [type]'s ids only) are left out server-side, so a page is not thinned after the fact; an id
      * equal to [genreId] is ignored, because choosing a genre explicitly wins over muting it.
