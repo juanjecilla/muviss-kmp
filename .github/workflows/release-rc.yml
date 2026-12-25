@@ -369,6 +369,20 @@ jobs:
         if: steps.ready.outputs.ok == 'true' && steps.ready.outputs.sentry == 'true'
         run: command -v sentry-cli >/dev/null || brew install sentry-cli
 
+      # Sync state for the train check (#1397): says whether this build carries the
+      # Supabase values, so the log answers it without inferring from the secrets.
+      # Prints the word only, never a value.
+      - name: Note whether sync is configured
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+            echo "Sync: configured. This build carries the Supabase values; sync can be switched on remotely."
+          else
+            echo "Sync: unconfigured. This build has no Supabase values, so it shows no sync or co-watch UI whatever Remote Config says."
+          fi
+
       # Archive the RC (cloud-managed signing, App Store export) and upload it to
       # TestFlight. Nothing is submitted for review here.
       - name: Archive and upload to TestFlight (internal)
@@ -388,6 +402,11 @@ jobs:
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           CONFIGCAT_SDK_KEY: ${{ secrets.CONFIGCAT_SDK_KEY }}
+          # Feedback rows (#1176, ADR 0035). Blank keeps each row hidden, as unset locally does;
+          # a blank FEATURE_REQUEST_PROVIDER means the compiled default, tally.
+          FEATURE_REQUEST_URL: ${{ secrets.FEATURE_REQUEST_URL }}
+          FEATURE_REQUEST_PROVIDER: ${{ secrets.FEATURE_REQUEST_PROVIDER }}
+          BUG_REPORT_URL: ${{ secrets.BUG_REPORT_URL }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           SENTRY_ENVIRONMENT: production
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
