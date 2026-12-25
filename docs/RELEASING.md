@@ -456,6 +456,11 @@ an approval and a snapshot from different attempts ever reach it.
     even if its marker turns unreadable or its record cannot be confirmed (#1622);
   - for production: the version has not had its full week on beta. A held beta
     step pushes production back with it.
+- **A retirement is checked before the beta step too, and a Play change the marker does not record fails the run (#1642,
+  #1644).** The beta step asks the marker before it calls Play, as the production steps do. Where a marker save refuses
+  or cannot be confirmed after Play accepted a promotion, the outcome says so and the run exits non-zero, after every
+  other version has had its turn. A refusal before Play, or a merge record that could not be written, does not fail the
+  run: nothing changed on Play, and the next Sunday retries it.
 - **A beta step run by hand early in the week keeps the cadence.** Promoted on a
   Monday or Tuesday (a Sunday held on its gates, then dispatched), it is recorded
   as the Sunday before, so production stays due the Sunday a week later. Counted
