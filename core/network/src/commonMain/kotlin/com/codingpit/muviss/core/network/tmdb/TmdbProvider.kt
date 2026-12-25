@@ -59,6 +59,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
  * [client] is the app's shared client; this class derives its own policy layer
  * from it ([withTmdbPolicy]) and leaves the original untouched.
  */
+@Suppress("LongParameterList") // the seventh is the test-only base URL (#92); the public constructor still takes six
 class TmdbProvider internal constructor(
     client: HttpClient,
     private val credentialSource: TmdbCredentialSource,
@@ -66,6 +67,9 @@ class TmdbProvider internal constructor(
     retryPolicy: TmdbRetryPolicy,
     maxConcurrentRequests: Int,
     private val failureTrace: TmdbFailureTrace = TmdbFailureTrace.None,
+    // Test-only (#92): a fake server stands in for TMDB so the failure paths run through a real engine. The public
+    // constructor never passes it, so the app always talks to [BASE].
+    private val baseUrl: String = BASE,
 ) : MetadataProvider {
 
     constructor(
@@ -331,7 +335,7 @@ class TmdbProvider internal constructor(
         credentials: TmdbCredentials,
         configure: HttpRequestBuilder.() -> Unit,
     ): HttpResponse {
-        suspend fun HttpClient.fetch() = get("$BASE/$path") {
+        suspend fun HttpClient.fetch() = get("$baseUrl/$path") {
             authorize(credentials)
             configure()
         }
