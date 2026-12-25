@@ -27,14 +27,16 @@ class RetireReleaseWorkflowTest < Minitest::Test
     assert_equal %w[workflow_dispatch], trigger.keys
   end
 
-  def test_the_inputs_are_version_by_ios_never_built_and_dry_run
+  def test_the_inputs_are_version_by_ios_never_built_never_shipped_and_dry_run
     inputs = trigger.fetch("workflow_dispatch").fetch("inputs")
-    assert_equal %w[by dry_run ios_never_built version], inputs.keys.sort
+    assert_equal %w[by dry_run ios_never_built never_shipped version], inputs.keys.sort
     assert inputs["version"]["required"], "version is required"
     assert inputs["by"]["required"], "by is required"
     assert_equal "boolean", inputs["ios_never_built"]["type"]
     assert_equal false, inputs["ios_never_built"]["default"]
     assert_match(/truly lists no build/, inputs["ios_never_built"]["description"])
+    assert_equal "boolean", inputs["never_shipped"]["type"]
+    assert_equal false, inputs["never_shipped"]["default"], "an owner tick, never a default"
     assert_equal "boolean", inputs["dry_run"]["type"]
     assert_equal true, inputs["dry_run"]["default"], "a dispatch is a dry run until dry_run is unticked"
   end
@@ -123,6 +125,7 @@ class RetireReleaseWorkflowTest < Minitest::Test
     assert_match(/ruby fastlane\/release_promote\.rb "\$\{ARGS\[@\]\}"/, run)
     assert_match(/ARGS=\(retire "\$VERSION" "\$BY"\)/, run)
     assert_match(/--ios-never-built/, run)
+    assert_match(/--never-shipped/, run)
     assert_match(/GITHUB_STEP_SUMMARY/, run)
   end
 

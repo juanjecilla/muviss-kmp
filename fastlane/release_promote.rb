@@ -261,7 +261,7 @@ class ReleasePromotion
   # counting it (both read the live stages). The issue closes with what is true: it never shipped, and its changes ship
   # in `by`. Not record_superseded, whose message says the release was replaced in production. The release branch is
   # not deleted here: that is a push to a release branch, which the owner does by hand.
-  def retire(version, by, ios_never_built: false)
+  def retire(version, by, ios_never_built: false, never_shipped: false)
     return @out.puts("#{version} is #{by}'s own release; nothing to retire") if same_version?(version, by)
     raise ArgumentError, "#{by} must be a newer release than #{version}" unless Gem::Version.new(by) > Gem::Version.new(version)
 
@@ -290,7 +290,15 @@ class ReleasePromotion
       newest = @play.newest("production")
       floor = ReleasePromotion.version_code_floor(version)
       if newest >= floor
-        raise "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}): it has begun production, so it is superseded, not retired"
+        # Production having passed a version is not proof that it shipped: a newer hotfix can go straight to production
+        # over a candidate that never reached it (#1612). Only the owner can say so, so --never-shipped is the one way past
+        # this check; the marker checks above still refuse a version the marker records as having begun production.
+        unless never_shipped
+          raise "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}): it has begun production, so it is superseded, not retired. " \
+                "If it never reached production, run retire again with --never-shipped (#1612)"
+        end
+        @out.puts "#{version} (versionCode #{floor}+) is on production or behind it (newest #{newest}); --never-shipped was given, " \
+                  "so this retirement goes on. Production having passed it does not show it shipped: the owner says it never did."
       end
     end
 
@@ -643,6 +651,10 @@ class ReleasePromotion
       issue, state = find(current)
       raise "no release issue for #{current}; nothing was retired" unless issue
       raise "#{current}'s release marker cannot be read; nothing was retired" unless state
+      # Identity and stage come before retired_in is believed (#1645): a hand-edited marker that names another version, or
+      # has a stage that is not one of ReleaseStages::STAGES, is not this release's record, so the chain must not follow it.
+      raise "#{current}'s release marker names #{state['version'].inspect}, not #{current}; nothing was retired" unless state["version"] == current
+      raise "#{current}'s release marker has no known stage (#{state['stage'].inspect}); nothing was retired" unless ReleaseStages::STAGES.include?(state["stage"])
       return current unless state["stage"] == ReleaseStages::DONE && state["retired_in"]
 
       current = state["retired_in"]
@@ -1232,7 +1244,8 @@ if __FILE__ == $PROGRAM_NAME
     when "complete" then promotion.complete(args.fetch(0))
     when "record-production" then promotion.record_production(args.fetch(0))
     when "record-superseded" then promotion.record_superseded(args.fetch(0), args.fetch(1))
-    when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"))
+    when "retire" then promotion.retire(args.fetch(0), args.fetch(1), ios_never_built: args.include?("--ios-never-built"),
+                                        never_shipped: args.include?("--never-shipped"))
     when "ios-retired" then puts(promotion.ios_retired_answer(args.fetch(0)) ? "true" : "false")
     when "retired" then puts(promotion.retired?(args.fetch(0)) ? "true" : "false")
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
@@ -1243,7 +1256,7 @@ if __FILE__ == $PROGRAM_NAME
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] [--never-shipped] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end
