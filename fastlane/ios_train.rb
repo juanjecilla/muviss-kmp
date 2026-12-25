@@ -36,6 +36,9 @@ module IosTrain
 
   BETA_APPROVED = "APPROVED".freeze
 
+  # A read that failed, where nil already means App Store Connect has no such version (#1594).
+  UNREADABLE = :unreadable
+
   module_function
 
   # The iOS step due for a state today, or nil. Beta is due on the Sunday after
@@ -65,6 +68,9 @@ module IosTrain
   def supersede_plan(previous_status)
     status = previous_status.to_s
     return { action: :none, reason: nil } if previous_status.nil?
+    if previous_status == UNREADABLE
+      return { action: :hold, reason: "the previous iOS version's state could not be read; not submitting over it" }
+    end
     return { action: :none, reason: nil } if LIVE_STATES.include?(status) || IDLE_STATES.include?(status)
     return { action: :remove_from_review, reason: nil } if IN_REVIEW_STATES.include?(status)
     return { action: :record_superseded, reason: nil } if REJECTED_STATES.include?(status)
@@ -110,8 +116,10 @@ module IosTrain
     if facts[:ios_beta_rc] && facts[:ios_beta_rc] != facts[:rc_tag]
       reasons << "the iOS beta build is #{facts[:ios_beta_rc]}, but #{facts[:rc_tag]} is newer: App Store submits the build Beta App Review approved; cut a new iOS beta"
     end
-    unless facts[:merged] == true
-      reasons << "release/#{facts[:version]} is not merged into main yet: Play production merges it, or the iOS-only override does (ADR 0033)"
+    case facts[:merged]
+    when true then nil
+    when nil then reasons << "whether release/#{facts[:version]} is merged into main could not be read"
+    else reasons << "release/#{facts[:version]} is not merged into main yet: Play production merges it, or the iOS-only override does (ADR 0033)"
     end
     plan = supersede_plan(facts[:previous_status])
     reasons << "#{facts[:previous_version]} is in the way: #{plan[:reason]}" if plan[:action] == :hold && facts[:previous_version]
