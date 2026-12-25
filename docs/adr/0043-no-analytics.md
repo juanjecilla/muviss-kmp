@@ -16,7 +16,7 @@ owner decided on 2026-12-25 that Muviss collects no usage analytics.
 - **`docs/PRIVACY.md` stays as it is.** It already says so; this ADR records why it stays true.
 - **The seams stay no-op.** `TriageAnalytics` and the other analytics hooks in the code remain
   no-op trackers. No new event is added to them.
-- **Crash reporting is not analytics.** Sentry crash reports (ADR-era, opt-out in Settings) are
+- **Crash reporting is not analytics.** Sentry crash reports (opt-out in Settings) are
   governed by `docs/PRIVACY.md` and are unchanged by this decision.
 - **Store statistics are the only usage signal.** Play Console and App Store Connect aggregate
   figures (installs, crashes, retention by cohort) are read by the owner, with no code and no
