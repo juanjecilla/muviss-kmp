@@ -97,7 +97,13 @@ internal class SqlDelightCoWatchRepository(
     }
 
     override fun observeCompanionPool(companionUserId: String): Flow<List<PoolItem>> = whenAvailable {
-        pools.selectInForCompanion(companionUserId).asFlow().mapToList(dispatchers.io).map { rows -> rows.map { it.toPoolItem() } }
+        combine(
+            links.selectById(companionUserId).asFlow().mapToOneOrNull(dispatchers.io),
+            pools.selectInForCompanion(companionUserId).asFlow().mapToList(dispatchers.io),
+        ) { link, rows ->
+            // Kept while unlinked, for a later link with the same person, and never shown meanwhile (#1742).
+            if (link?.state() == CompanionState.ACTIVE) rows.map { it.toPoolItem() } else emptyList()
+        }
     }
 
     override fun observePoolSettings(): Flow<PoolSettings> = settings.selectSettings().asFlow().mapToOneOrNull(dispatchers.io).map { row ->
@@ -152,10 +158,11 @@ internal class SqlDelightCoWatchRepository(
             // this account no longer has a relationship with.
             links.softDelete(now = now, companionUserId = companionUserId)
             pools.softDeleteAllOutForCompanion(now = now, companionUserId = companionUserId)
-            // Their copy is cache and ours to drop immediately. What their own
-            // device already pulled is beyond reach until it next syncs — the
-            // UI says so rather than implying otherwise (ADR 0022).
-            pools.deleteInForCompanion(companionUserId)
+            // Their titles stay stored and stop being shown ([observeCompanionPool]).
+            // They do not republish what has not changed, so a new link would
+            // otherwise start empty (#1742). What their own device already
+            // pulled of ours is beyond reach until it next syncs — the UI says
+            // so rather than implying otherwise (ADR 0022).
         }
     }
 
@@ -219,9 +226,11 @@ internal class SqlDelightCoWatchRepository(
     private suspend fun CompanionLinkRow.toCompanion() = LinkedCompanion(
         userId = companionUserId,
         localName = localName,
-        state = stateOf(state, remoteState, deleted),
+        state = state(),
         poolPublishedAtEpochMs = pools.lastPublishedAt(companionUserId).awaitAsOneOrNull()?.lastPublishedAtEpochMs,
     )
+
+    private fun CompanionLinkRow.state(): CompanionState = stateOf(state, remoteState, deleted)
 
     private fun CompanionPoolInRow.toPoolItem() = PoolItem(
         mediaId = MediaId.parse(mediaId),

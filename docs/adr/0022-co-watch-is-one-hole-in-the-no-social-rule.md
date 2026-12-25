@@ -52,3 +52,11 @@ Co-watch's remote switch (`CoWatchSwitch`, #1158) turns the feature off without 
 The alternative, refusing writes with a `Disabled` result, was considered and not chosen: a person's edit would be lost or blocked by a switch they cannot see, where keeping it means it simply waits. Pinned by `CoWatchSwitchedOffLocalWritesTest`.
 
 Companion sync runs after any library cycle that passed the engine's gates, including one whose library part failed, and its failures never change the library's outcome (and the reverse). See #1437.
+
+## Amendment (2026-12-25): an unlinked Companion's titles are hidden, not deleted (#1742)
+
+Unlinking used to delete the titles a Companion had published here, and the next weekly full pull stored them again, because the server keeps their rows until their own device withdraws them. Now they **stay stored, and are shown only while the link is active on both sides**. A Companion publishes only what changed, so a new link with the same person would otherwise start empty. What this account published to them is still withdrawn on unlink, as before.
+
+The stored copy goes when they withdraw a title, when their account is deleted, or with "Delete all data".
+
+The alternative, skipping an unlinked Companion's rows on a pull, was not chosen: an incremental pull returns a row once, so a later link would have nothing until the next full pull.

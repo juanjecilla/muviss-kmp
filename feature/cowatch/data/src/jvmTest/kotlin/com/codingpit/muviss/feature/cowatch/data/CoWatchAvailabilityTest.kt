@@ -124,6 +124,35 @@ class CoWatchAvailabilityTest {
         assertEquals(emptyList(), repository.observeCompanionPool(FRIEND).first())
     }
 
+    /** #1742: they do not publish an unchanged title again, so what is stored is all a new link has to show. */
+    @Test
+    fun `linking again shows what an unlinked companion had shared`() = runTest {
+        database.libraryOwnedBy("me")
+        seedRows()
+        val shared = repository.observeCompanionPool(FRIEND).first()
+        assertEquals(listOf("Theirs"), shared.map { it.title })
+
+        repository.unlink(FRIEND)
+        assertEquals(emptyList(), repository.observeCompanionPool(FRIEND).first())
+
+        AcceptInviteUseCase(repository)("$FRIEND.$NONCE").getOrThrow()
+        assertEquals(shared, repository.observeCompanionPool(FRIEND).first())
+    }
+
+    @Test
+    fun `titles are shown only while both sides are linked`() = runTest {
+        database.libraryOwnedBy("me")
+        seedRows()
+        val links = database.companionLinkQueries
+
+        links.upsert(FRIEND, null, "nonce", "INVITED", "ACCEPTED", 1L, 100L, false, false)
+        assertEquals(emptyList(), repository.observeCompanionPool(FRIEND).first(), "not confirmed here")
+        links.upsert(FRIEND, null, "nonce", "ACCEPTED", "REVOKED", 1L, 100L, false, false)
+        assertEquals(emptyList(), repository.observeCompanionPool(FRIEND).first(), "they unlinked")
+        links.delete(FRIEND)
+        assertEquals(emptyList(), repository.observeCompanionPool(FRIEND).first(), "no link at all")
+    }
+
     @Test
     fun `a pool is published only for the account it was built for`() = runTest {
         database.libraryOwnedBy("me")
