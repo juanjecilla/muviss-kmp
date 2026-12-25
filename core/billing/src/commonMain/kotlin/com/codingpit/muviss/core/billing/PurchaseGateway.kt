@@ -1,6 +1,9 @@
 package com.codingpit.muviss.core.billing
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -24,6 +27,12 @@ interface PurchaseGateway {
     val isAvailable: Boolean
 
     /**
+     * Whether the SDK is started and holds a user. The store's own paywall may only be shown while this is
+     * true: it needs a configured SDK, and a purchase before there is an identity would belong to nobody.
+     */
+    val loggedIn: StateFlow<Boolean>
+
+    /**
      * Books purchases to [appUserId], the Supabase user id. Configures the SDK on first use, so a build
      * or a session that never signs in never starts it. A second call with the same id changes nothing.
      */
@@ -39,6 +48,8 @@ interface PurchaseGateway {
 /** Where there is nothing to sell: no key, or a platform without the SDK (desktop, web). */
 object NoPurchaseGateway : PurchaseGateway {
     override val isAvailable: Boolean = false
+
+    override val loggedIn: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 
     override suspend fun logIn(appUserId: String): Result<Unit> = Result.success(Unit)
 
@@ -74,8 +85,11 @@ class ConfiguredOncePurchaseGateway(
     private val lock = Mutex()
     private var configured = false
     private var currentUser: String? = null
+    private val loggedInState = MutableStateFlow(false)
 
     override val isAvailable: Boolean = apiKey.isNotBlank()
+
+    override val loggedIn: StateFlow<Boolean> = loggedInState.asStateFlow()
 
     override suspend fun logIn(appUserId: String): Result<Unit> = guarded {
         when {
@@ -89,6 +103,7 @@ class ConfiguredOncePurchaseGateway(
             else -> sdk.logIn(appUserId)
         }
         currentUser = appUserId
+        loggedInState.value = true
     }
 
     override suspend fun logOut(): Result<Unit> = if (!isAvailable) {
@@ -98,6 +113,7 @@ class ConfiguredOncePurchaseGateway(
             if (configured && currentUser != null) {
                 sdk.logOut()
                 currentUser = null
+                loggedInState.value = false
             }
         }
     }

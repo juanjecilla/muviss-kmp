@@ -132,6 +132,27 @@ class PurchaseGatewayTest {
     }
 
     @Test
+    fun logged_in_is_true_only_while_a_user_is_held() = runTest {
+        val gateway = ConfiguredOncePurchaseGateway("key", RecordingSdk())
+        assertFalse(gateway.loggedIn.value)
+
+        gateway.logIn("u1")
+        assertTrue(gateway.loggedIn.value)
+
+        gateway.logOut()
+        assertFalse(gateway.loggedIn.value)
+    }
+
+    @Test
+    fun a_failed_login_does_not_claim_a_user() = runTest {
+        val gateway = ConfiguredOncePurchaseGateway("key", RecordingSdk(failOn = "configure"))
+
+        gateway.logIn("u1")
+
+        assertFalse(gateway.loggedIn.value)
+    }
+
+    @Test
     fun no_gateway_sells_nothing() = runTest {
         assertFalse(NoPurchaseGateway.isAvailable)
         assertTrue(NoPurchaseGateway.logIn("u1").isSuccess)

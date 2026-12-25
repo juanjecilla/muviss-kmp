@@ -54,6 +54,9 @@
     <string name="sync_pitch">Ten tu biblioteca, tu progreso y tu historial de revisionados en todos tus dispositivos.</string>
     <string name="paywall_body">Tu biblioteca, tu progreso y tu historial de revisionados, al día en cada dispositivo donde inicies sesión.</string>
     <string name="paywall_unavailable">Las compras aún no están disponibles en esta versión.</string>
+    <string name="paywall_confirming">Confirmando tu compra…</string>
+    <string name="paywall_unlocked">La sincronización está activada. ¡Gracias!</string>
+    <string name="paywall_processing">Tu compra se ha realizado. Puede tardar un minuto en llegar a tu cuenta; la sincronización se activa sola.</string>
     <string name="sync_unlock">Desbloquear sincronización</string>
     <string name="sign_out">Cerrar sesión</string>
     <string name="account">Cuenta</string>
