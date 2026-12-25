@@ -16,6 +16,10 @@ plugins {
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_11
+        // Warnings are errors, as in muviss.kmp.library (#485, #1630). This covers every
+        // Kotlin compilation here, unit and instrumented test ones included.
+        // `-PallowWarnings` switches it off for a local experiment, never for CI.
+        allWarningsAsErrors = !providers.gradleProperty("allowWarnings").isPresent
     }
 }
 
