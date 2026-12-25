@@ -17,11 +17,12 @@ import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 /**
- * How far after a tap an erase stamp, or another tap's stamp, can be and still drop an On. A queued tap waits for earlier taps and SQLite's busy
- * timeout, milliseconds to seconds. A stamp further ahead than this is a clock that was wrong when Delete all data ran,
- * and honouring it would refuse every tap until the clock caught up.
+ * How far ahead of the moment of a write a stored erase or tap time may be and still count as real. A real write from
+ * another process is never ahead of now while the clock is stable; only a clock that was wrong when it was written puts
+ * a stamp in the future, and honouring it would refuse every On until the clock caught up. How long a tap waited plays
+ * no part: a pending On is refused by any erase or newer tap, however late it is written.
  */
-internal const val ERASE_FENCE_WINDOW_MS: Long = 5L * 60 * 1000
+internal const val CLOCK_SKEW_TOLERANCE_MS: Long = 5L * 60 * 1000
 
 /**
  * The desktop update notice's columns on the singleton `appSettings` row (#82, ADR 0041). Per device: it is never
@@ -29,7 +30,7 @@ internal const val ERASE_FENCE_WINDOW_MS: Long = 5L * 60 * 1000
  *
  * The database is the arbiter, because two desktop processes on one profile share nothing else:
  * - A switch tap stamps when it was made. An On is dropped when `localErase` says Delete all data ran at or after
- *   that, or another tap made after it has been written, in any process (both within [ERASE_FENCE_WINDOW_MS]). An Off
+ *   that, or another tap made after it has been written, in any process (see [CLOCK_SKEW_TOLERANCE_MS]). An Off
  *   is never dropped by the database: withdrawing consent must not depend on the clock. [erasures], the fence Device
  *   Backup's toggle uses, still orders taps against an erase in this process.
  * - Every claim stores a random token in the row. Off clears it, and an erase removes the row, so an answer is kept
@@ -63,15 +64,16 @@ class SqlDelightUpdateNoticeStore(
             erasures.write(request.erasures) {
                 // One transaction, so an erase in another process lands wholly before or wholly after this.
                 database.transaction {
+                    val now = clock.nowEpochMs()
                     if (enabled) {
                         // Only an On is fenced: an Off withdraws consent, and must apply whatever the clock says.
                         val lastErase = database.localEraseQueries.selectLastErase().awaitAsOneOrNull()
-                        if (lastErase != null && lastErase >= request.atEpochMs && lastErase - request.atEpochMs <= ERASE_FENCE_WINDOW_MS) return@transaction
+                        if (lastErase != null && lastErase >= request.atEpochMs && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS) return@transaction
                         settingsQueries.ensureRow()
-                        settingsQueries.enableUpdateCheck(tappedAt = request.atEpochMs, window = ERASE_FENCE_WINDOW_MS)
+                        settingsQueries.enableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
                     } else {
                         settingsQueries.ensureRow()
-                        settingsQueries.disableUpdateCheck(tappedAt = request.atEpochMs)
+                        settingsQueries.disableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
                     }
                 }
             }

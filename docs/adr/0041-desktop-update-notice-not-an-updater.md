@@ -31,13 +31,16 @@ It installs nothing.
   never waits on a clock. An On is dropped when a tap made after it has already been written,
   in any process, so a pending On cannot undo a newer Off. It is also dropped when Delete all
   data ran at or after it: the erase stamps a one-row `localErase` table that it keeps
-  rather than deletes, since it holds a time, not user data. Either stamp counts only within
-  five minutes after the tap, so a clock that was wrong when it was written cannot lock the
-  switch off. A refused On is visible: the switch stays Off and can be tapped again.
-  Three gaps remain (#1935). A clock moved back between an On tap and a later write in
-  another process (an erase or another tap) can let that On through. Off can commit in
+  rather than deletes, since it holds a time, not user data. How long a tap waited plays no
+  part. A stamp counts unless it is more than five minutes ahead of the moment of the write:
+  a real write from another process is never in the future while the clock is stable, so
+  only a clock that was wrong then can put it there, and it must not lock the switch off. A
+  late older Off keeps a newer tap's stamp rather than lowering it. A refused On is visible:
+  the switch stays Off and can be tapped again. These gaps remain (#1935). A clock moved back
+  by more than five minutes between a real write and a pending On can let that On through,
+  and a copy of the app older than this change erases without the stamp. Off can commit in
   another process between the last read and the request leaving the machine, and a request
-  already on the wire cannot be recalled. Closing those two would need a lock held across a
+  already on the wire cannot be recalled. Closing those would need a lock held across a
   network call, which would block the whole database file; in both, the answer is discarded.
 - **Stable releases only.** The endpoint `releases/latest` already skips pre-releases and
   drafts; the client checks the `prerelease` and `draft` flags anyway, so a pre-release

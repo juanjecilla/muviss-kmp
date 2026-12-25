@@ -196,7 +196,7 @@
     <string name="taste_company_partner">Pareja</string>
     <string name="taste_company_family">Familia</string>
     <string name="update_check">Buscar actualizaciones</string>
-    <string name="update_check_body">Como mucho una vez al día, pregunta a GitHub si hay una versión nueva. No se envía ningún identificador. Desactivado por defecto.</string>
+    <string name="update_check_body">Pregunta a GitHub si hay una versión nueva, como mucho una vez al día salvo que se atrase el reloj. No se envía ningún identificador. Desactivado por defecto.</string>
     <string name="update_available">Muviss %1$s está disponible</string>
     <!-- Licencias de código abierto (#1219): búsqueda, filtro por licencia y orden. -->
     <string name="licenses_search_label">Buscar bibliotecas</string>

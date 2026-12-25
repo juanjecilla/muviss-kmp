@@ -287,19 +287,26 @@ UPDATE appSettings SET deviceBackupEnabled = :deviceBackupEnabled WHERE id = 0;
 selectUpdateNotice:
 SELECT updateCheckEnabled, updateCheckedAtEpochMs, updateLatestVersion FROM appSettings WHERE id = 0;
 
--- On applies only if no tap made after it has been written, in any process: a pending On cannot undo a newer Off. A
--- stored tap time more than :window ahead is a clock that was wrong when it was written, not a newer tap, so it does not
--- lock the switch off. A refused On leaves the switch showing Off, and the person can tap again.
+-- On applies only if no tap made after it has been written, in any process: a pending On cannot undo a newer Off,
+-- however long it waited. A stored tap time more than :tolerance ahead of :now (the time of this write) cannot be a real
+-- earlier write, only a clock that was wrong then, so it does not lock the switch off. A refused On leaves the switch
+-- showing Off, and the person can tap again.
 enableUpdateCheck:
 UPDATE appSettings SET updateCheckEnabled = 1, updateCheckSwitchedAtEpochMs = :tappedAt
 WHERE id = 0
-  AND (updateCheckSwitchedAtEpochMs IS NULL OR updateCheckSwitchedAtEpochMs < :tappedAt OR updateCheckSwitchedAtEpochMs > :tappedAt + :window);
+  AND (updateCheckSwitchedAtEpochMs IS NULL OR updateCheckSwitchedAtEpochMs < :tappedAt OR updateCheckSwitchedAtEpochMs > :now + :tolerance);
 
 -- Off is always written: withdrawing consent never needs fencing. It also revokes the claim in flight, in whichever
--- process holds it: its answer cannot match a NULL claim. The check stamp stays, so Off then On inside the day does not
--- make a second request.
+-- process holds it: its answer cannot match a NULL claim. A newer real tap time is kept, so an older Off delivered late
+-- cannot lower the stamp a newer Off left and let a pending On through. The check stamp stays, so Off then On inside
+-- the day does not make a second request.
 disableUpdateCheck:
-UPDATE appSettings SET updateCheckEnabled = 0, updateCheckClaim = NULL, updateCheckSwitchedAtEpochMs = :tappedAt WHERE id = 0;
+UPDATE appSettings SET updateCheckEnabled = 0, updateCheckClaim = NULL,
+  updateCheckSwitchedAtEpochMs = CASE
+    WHEN updateCheckSwitchedAtEpochMs > :tappedAt AND updateCheckSwitchedAtEpochMs <= :now + :tolerance THEN updateCheckSwitchedAtEpochMs
+    ELSE :tappedAt
+  END
+WHERE id = 0;
 
 -- The one claim on this device's daily check (#82, ADR 0041). A single UPDATE, so the switch, the once-a-day test and the
 -- stamp are judged together: two overlapping checks cannot both claim, and an Off or Delete all data (no row) claims

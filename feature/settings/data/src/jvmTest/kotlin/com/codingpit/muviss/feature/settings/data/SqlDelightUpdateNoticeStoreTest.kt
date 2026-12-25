@@ -343,4 +343,48 @@ class SqlDelightUpdateNoticeStoreTest {
         assertFalse(store.observe().first().enabled)
         assertFalse(store.isClaimCurrent(claim))
     }
+
+    @Test
+    fun an_On_that_waited_longer_than_the_tolerance_still_loses_to_an_erase_in_another_process() = runTest {
+        val db = inMemoryDatabase()
+        val tapping = store(db)
+        clock.epochMs = 1_000L
+        val requested = tapping.switchRequest()
+        db.eraseElsewhere(at = 302_000L)
+        clock.epochMs = 302_500L
+        tapping.setEnabled(true, requested)
+        assertNull(db.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+    }
+
+    @Test
+    fun an_On_that_waited_longer_than_the_tolerance_still_loses_to_a_newer_Off_in_another_process() = runTest {
+        val db = inMemoryDatabase()
+        val slow = store(db)
+        val other = store(db)
+        clock.epochMs = 1_000L
+        val pending = slow.switchRequest()
+        clock.epochMs = 399_999L
+        other.toggle(false)
+        clock.epochMs = 400_001L
+        slow.setEnabled(true, pending)
+        assertFalse(other.observe().first().enabled)
+    }
+
+    @Test
+    fun a_late_older_Off_keeps_the_newer_Off_stamp_so_a_pending_On_stays_refused() = runTest {
+        val db = inMemoryDatabase()
+        val slow = store(db)
+        val other = store(db)
+        clock.epochMs = 1_000L
+        val pendingOff = slow.switchRequest()
+        clock.epochMs = 2_000L
+        val pendingOn = slow.switchRequest()
+        clock.epochMs = 3_000L
+        other.setEnabled(false, other.switchRequest())
+        clock.epochMs = 3_500L
+        slow.setEnabled(false, pendingOff)
+        slow.setEnabled(true, pendingOn)
+        assertFalse(other.observe().first().enabled)
+        assertEquals(3_000L, db.appSettingsQueries.selectSettings().awaitAsOneOrNull()?.updateCheckSwitchedAtEpochMs)
+    }
 }
