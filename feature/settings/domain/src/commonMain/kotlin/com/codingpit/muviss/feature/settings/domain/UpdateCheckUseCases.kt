@@ -4,7 +4,6 @@ import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /** At most one request per this many milliseconds (#82: "at most daily"). */
@@ -15,12 +14,14 @@ class ObserveUpdateNoticeUseCase(
     private val store: UpdateNoticeStore,
     private val appVersion: AppVersion,
 ) {
+    // No duplicate filter here: Settings also re-reads the row on open (another process's writes are not announced),
+    // so a filter on this flow could hold a value the screen no longer shows and drop the next real change (#82).
     operator fun invoke(): Flow<UpdateNotice> = store.observe().map { state ->
         UpdateNotice(
             enabled = state.enabled,
             availableVersion = state.latestVersion?.takeIf { UpdateVersions.isNewer(it, appVersion.versionName) },
         )
-    }.distinctUntilChanged()
+    }
 }
 
 class SetUpdateCheckEnabledUseCase(private val store: UpdateNoticeStore) {

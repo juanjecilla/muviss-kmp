@@ -13,7 +13,8 @@ import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
 import com.codingpit.muviss.feature.settings.domain.UpdateSwitchRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -30,10 +31,14 @@ class UpdateNoticeViewModelTest {
     /** Each collection reads the row once and is never told of a change, like a write made by another process. */
     private class OtherProcessStore : UpdateNoticeStore {
         var row = UpdateNoticeState()
-        override fun observe(): Flow<UpdateNoticeState> = flow { emit(row) }
+
+        // A local write is announced to the live collector; another process's write (assigning [row]) is not.
+        private val local = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+        override fun observe(): Flow<UpdateNoticeState> = local.map { row }
         override fun switchRequest() = UpdateSwitchRequest(erasures = 0L, atEpochMs = 0L)
         override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) {
             row = row.copy(enabled = enabled)
+            local.emit(Unit)
         }
         override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = null
         override suspend fun isClaimCurrent(claim: Long) = false
@@ -68,5 +73,18 @@ class UpdateNoticeViewModelTest {
         viewModel.onSettingsOpened()
         assertTrue(viewModel.state.value.enabled)
         assertEquals("1.7.0", viewModel.state.value.availableVersion)
+    }
+
+    @Test
+    fun turning_the_switch_on_after_a_re_read_showed_another_process_Off_shows_On() {
+        store.row = UpdateNoticeState(enabled = true)
+        val viewModel = viewModel()
+        assertTrue(viewModel.state.value.enabled)
+        // Another process turns it off; opening Settings shows that, while the live collector last saw On.
+        store.row = UpdateNoticeState(enabled = false)
+        viewModel.onSettingsOpened()
+        assertFalse(viewModel.state.value.enabled)
+        viewModel.onToggled(true)
+        assertTrue(viewModel.state.value.enabled)
     }
 }
