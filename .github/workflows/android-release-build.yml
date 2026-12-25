@@ -21,8 +21,11 @@ on:
         default: 'none'
     outputs:
       uploaded:
-        description: "'true' once the AAB is on the track named by upload_track"
+        description: "'true' once the AAB is on the track named by the track output"
         value: ${{ jobs.build.outputs.uploaded }}
+      track:
+        description: "The track the AAB reached: upload_track, or beta when the version moved there during the build (#1527)"
+        value: ${{ jobs.build.outputs.track }}
 
 permissions:
   contents: read
@@ -33,6 +36,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       uploaded: ${{ steps.play.outputs.uploaded }}
+      track: ${{ steps.play.outputs.track }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +146,8 @@ jobs:
           bundler-cache: true
 
       # The track is the one release_promote.rb rc-track chose (#1519); the lane checks
-      # it with PlayTarget before uploading. Listing and screenshots go only with the
+      # it with PlayTarget before uploading. That choice is as old as this build, so follow_stage makes the lane ask Play
+      # again: a version promoted to beta meanwhile gets this candidate on beta (#1527). Listing and screenshots go only with the
       # internal track, the one the store listing is read from.
       - name: Upload to Google Play (${{ inputs.upload_track }} track)
         id: play
@@ -151,6 +156,7 @@ jobs:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           TRACK: ${{ inputs.upload_track }}
+          UPLOADED_TRACK_FILE: ${{ runner.temp }}/uploaded-track
           # `draft` until the app's first production release exists; Play
           # refuses any other status on a never-published app. Set the repo
           # variable to `completed` after that.
@@ -164,5 +170,7 @@ jobs:
           [ "${#aabs[@]}" -eq 1 ] || { echo "::error::expected one release AAB, found ${#aabs[@]}"; exit 1; }
           listing=false
           [ "$TRACK" = internal ] && listing=true
-          bundle exec fastlane android upload track:"$TRACK" aab:"${aabs[0]}" listing:"$listing"
+          bundle exec fastlane android upload track:"$TRACK" follow_stage:true aab:"${aabs[0]}" listing:"$listing"
+          REACHED="$(cat "$UPLOADED_TRACK_FILE")"
           echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          echo "track=$REACHED" >> "$GITHUB_OUTPUT"

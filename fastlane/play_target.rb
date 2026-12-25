@@ -81,6 +81,18 @@ module PlayTarget
     result(track, :upload, reason, fraction)
   end
 
+  # The track a release candidate belongs on now (#1527). Its track was chosen from the version's stage when it was
+  # tagged, and the Sunday step can promote the version to beta while the candidate builds. Play itself says so: beta
+  # then carries a build of the same version, and a fix left on internal would miss the beta testers. Only internal
+  # follows; any other track stays as requested.
+  def track_now(requested:, candidate:, track_codes:)
+    return requested unless requested == "internal"
+
+    # A versionCode is major*1_000_000 + minor*10_000 + patch*100 + rc, so the hundreds name the version.
+    version = Integer(candidate) / 100
+    Array(track_codes["beta"]).any? { |c| Integer(c) / 100 == version } ? "beta" : requested
+  end
+
   # Whether the track already holds this exact code (#1520): a re-run or a second
   # promotion asks again, and must not upload or promote the same code twice.
   def already_on?(track_codes:, track:, code:)

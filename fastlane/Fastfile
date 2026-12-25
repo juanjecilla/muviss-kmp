@@ -283,6 +283,13 @@ platform :android do
                UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
              end]
     end
+    # The RC workflow asks for this (#1527): the track it passes was chosen before the build, and the version may have
+    # moved to beta since. An upload dispatched by hand names its track on purpose, so it does not.
+    follow_stage = options[:follow_stage].to_s == "true"
+    requested = track
+    track = PlayTarget.track_now(requested: track, candidate: code, track_codes: track_codes) if follow_stage
+    redirected = track != requested
+    UI.important("This version is on #{track} now: #{code} goes there, not to #{requested}") if redirected
     # Reconcile first: any supersede already confirmed on production is finished before production moves again.
     release_promote("finalize-superseded", track_codes["production"].join(",")) if track == "production" && !validate_only
     # Read here, in the same run as the change, and the caller holds the `play-promote` group for the whole run,
@@ -312,7 +319,7 @@ platform :android do
              else
                PlayRollout::COMPLETED
              end
-    listing = options[:listing].to_s == "true"
+    listing = options[:listing].to_s == "true" && !redirected
     case decision[:action]
     when :noop
       UI.important(decision[:reason])
@@ -349,6 +356,8 @@ platform :android do
         skip_upload_screenshots: !listing,
       )
     end
+    # The track the candidate is on, for the caller that records it (android-release-build.yml).
+    File.write(ENV["UPLOADED_TRACK_FILE"], track) if ENV["UPLOADED_TRACK_FILE"]
     # Finish the marks production now confirms. Read from Play after the change, not assumed from the candidate: a
     # change that did not publish leaves production without the code, and its mark stays pending.
     if track == "production" && !validate_only
