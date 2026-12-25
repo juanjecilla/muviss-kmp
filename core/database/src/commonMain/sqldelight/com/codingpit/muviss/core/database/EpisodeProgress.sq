@@ -67,7 +67,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?);
 
 setSeen:
 UPDATE episodeProgress
-SET seen = :seen, updatedAtEpochMs = :now, isDirty = 1
+SET seen = :seen, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE episodeId = :episodeId;
 
 -- Un-ticks every episode of one title in a single statement. Added for
@@ -78,7 +78,7 @@ WHERE episodeId = :episodeId;
 -- state change sync replays.
 clearForMedia:
 UPDATE episodeProgress
-SET seen = 0, updatedAtEpochMs = :now, isDirty = 1
+SET seen = 0, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 -- EPIC 9 (sync): episode ticks are idempotent booleans with no soft-delete

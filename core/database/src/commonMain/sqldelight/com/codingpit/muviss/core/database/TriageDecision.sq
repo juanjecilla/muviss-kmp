@@ -105,14 +105,14 @@ VALUES (
 
 markResolved:
 UPDATE triageDecision
-SET resolved = :resolved, updatedAtEpochMs = :now, isDirty = 1
+SET resolved = :resolved, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 -- Restoring a decision (undo, or the Skipped screen) soft-deletes the row so
 -- the title becomes deck-eligible again and the tombstone still propagates.
 softDelete:
 UPDATE triageDecision
-SET deleted = 1, updatedAtEpochMs = :now, isDirty = 1
+SET deleted = 1, updatedAtEpochMs = MAX(:now, updatedAtEpochMs + 1), isDirty = 1
 WHERE mediaId = :mediaId;
 
 selectDirty:

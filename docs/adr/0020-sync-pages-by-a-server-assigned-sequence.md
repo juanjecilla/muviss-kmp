@@ -39,7 +39,9 @@ and clients page by `order=server_seq.asc&limit=500&server_seq=gt.<n>`.
 
 `updated_at_epoch_ms` keeps its other job, the last-write-wins tiebreak between
 two devices' edits of one row. A device's clock still decides *who wins* a
-conflict; it no longer decides *what gets delivered*.
+conflict; it no longer decides *what gets delivered*. (Amended by #1681: only a
+real conflict. An edit made after pulling the other device's edit is not one; see
+"An edit is stamped after the row it edits".)
 
 **Why not fix the clocks instead.** NTP on the client, or trusting the server's
 clock for stamps, would each need every write path in the app to change and
@@ -142,6 +144,24 @@ older pulled one. That is a state the engine cannot reach (a row is clean
 because it was pushed or pulled), and they had only kept passing because the
 first sync now marks every row dirty. They now seed unsent edits, which is the
 case they meant.
+
+### An edit is stamped after the row it edits (#1681)
+
+An edit used to be stamped with the device's clock alone. On a device a few
+minutes slow, an edit to a row just pulled from another device carried an older
+stamp than the row, the trigger discarded it with a `2xx`, and the device marked
+it sent. It kept showing its own version until the weekly full pull reverted it.
+
+A local edit is now stamped `max(now, the row's stamp + 1)`. The person saw that
+version and changed it, so theirs is the later one whatever the clock says. The
+rule is in the update queries, and in `AppClock.stampAfter` for the writes that
+go through a shared `upsert`; a pull and a restore still write the stamp they were
+given. It needs no extra request: the row is the local one. Only the
+last-write-wins stamp moves. When something was watched or added stays the clock's.
+
+Two edits made without seeing each other are still decided by the clocks, so a slow
+device can still lose one of those. A row stamped far ahead stays ahead on the
+device that stamped it, and the server clamps each edit to it as before.
 
 ### User fields and snapshot fields
 

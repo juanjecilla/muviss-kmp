@@ -1,11 +1,13 @@
 package com.codingpit.muviss.feature.triage.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.stampAfter
 import com.codingpit.muviss.core.database.TriageSnoozeQueries
 import com.codingpit.muviss.feature.triage.domain.TriageSnooze
 import com.codingpit.muviss.feature.triage.domain.TriageSnoozeRepository
@@ -52,6 +54,8 @@ class SqlDelightTriageSnoozeRepository(
         .map { row -> row?.takeUnless { it.deleted }?.toDomain() }
 
     override suspend fun snooze(snooze: TriageSnooze) = withContext(dispatchers.io) {
+        // Read tombstones included: snoozing again after an unsnooze edits that row.
+        val held = queries.selectById(snooze.mediaId.toString()).awaitAsOneOrNull()
         queries.upsert(
             mediaId = snooze.mediaId.toString(),
             mediaType = snooze.mediaId.type.wireName,
@@ -61,7 +65,7 @@ class SqlDelightTriageSnoozeRepository(
             overview = snooze.overview,
             snoozedAtEpochMs = snooze.snoozedAtEpochMs,
             dueAtEpochDay = snooze.dueAtEpochDay,
-            updatedAtEpochMs = clock.nowEpochMs(),
+            updatedAtEpochMs = clock.stampAfter(held?.updatedAtEpochMs),
             isDirty = true,
             // Re-snoozing an unsnoozed title revives its row rather than
             // leaving a tombstone that would hide the new due date.

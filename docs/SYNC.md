@@ -465,6 +465,13 @@ a column. A chunk is marked clean only if the row is unchanged since it was
 read (`clearDirty ... AND updatedAtEpochMs = :pushedAt`), so an edit made while
 the request was on the wire is sent next time.
 
+**Stamps.** A local edit is stamped `max(now, the row's stamp + 1)`, so an edit made
+after seeing another device's is the later one even on a slow clock (#1681). A new
+query that edits a synced row must do the same (`MAX(:now, updatedAtEpochMs + 1)`, or
+`AppClock.stampAfter` before a shared `upsert`): the server discards an older write
+with a `2xx`, so nothing reports the loss. A viewing and its tick share one stamp, which is
+how a stand-in viewing is recognised when a push stops between the two (ADR 0013).
+
 **Pull.** Per table, `order=server_seq.asc&limit=500&server_seq=gt.<cursor>`,
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
 so a short page does not mean finished. Each page is applied in one
