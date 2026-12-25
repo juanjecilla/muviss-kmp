@@ -100,4 +100,19 @@ expect() {
 
 expect "an unlabelled ImageView fails lint" 1 ""
 expect "a labelled ImageView passes lint"    0 'android:contentDescription="Info"'
+
+# The baseline is read, not just present (#1307). The app's baseline does not list this finding, so the red case
+# above proves nothing about it. Remove the baseline and lint writes one that lists the finding; with that baseline
+# the same unlabelled ImageView must pass. A baseline that is ignored fails the last case, and one that masks every
+# issue would have passed the red case.
+rm -f "$proj/lint-baseline.xml"
+layout ""
+"$gradlew" -p "$proj" lintDebug --max-workers=2 -q >"$tmp/lint-write.log" 2>&1
+if [ -f "$proj/lint-baseline.xml" ] && grep -q 'id="ContentDescription"' "$proj/lint-baseline.xml"; then
+  echo "ok   lint wrote a baseline that lists the unlabelled ImageView"
+  expect "an unlabelled ImageView passes when a baseline lists it" 0 ""
+else
+  echo "FAIL fixture: lint did not write a baseline listing the ContentDescription finding"
+  tail -20 "$tmp/lint-write.log"; fail=1
+fi
 exit $fail
