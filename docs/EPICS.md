@@ -698,7 +698,7 @@ From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040
 
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First.
 - **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.
-- **EPIC 56 (#1134) — Personalization.** Settings submenu; synced shelf-category switches. After 54.
+- **EPIC 56 (#1134) — Personalization.** Settings submenu (built); synced shelf-category switches (open, after 54).
 - **EPIC 57 (#1135) — Criterion Collection.** Set generated from Wikidata spine numbers, plus a Criterion Channel shelf. After 54.
 
 **Follow-ups:** "On my services" (#1136), Snooze cards through `summary(id)` (#1137), a people shelf (#1138), studio and network pages (#1139), Supabase-hosted Lineup (#1140).

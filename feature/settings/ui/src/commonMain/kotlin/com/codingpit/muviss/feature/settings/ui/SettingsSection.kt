@@ -21,16 +21,23 @@ fun NavGraphBuilder.settingsSection(
             // Triage's route belongs to a peer feature's :ui, which settings
             // must not depend on (ADR 0004) — the app shell owns both graphs
             // and hands the navigation down, same as progressSection does.
-            onOpenMutedGenres = { navController.navigate(MutedGenresRoute) },
-            onOpenTasteProfile = { navController.navigate(TasteProfileRoute) },
+            onOpenPersonalization = { navController.navigate(PersonalizationRoute) },
             onOpenTriage = onOpenTriage,
             onReplayIntroduction = onReplayIntroduction,
             tmdbKey = koinViewModel<TmdbKeyViewModel>(),
-            nextPick = koinViewModel<NextPickSettingsViewModel>(),
         )
     }
     composable<LicensesRoute> {
         LicensesScreen(koinViewModel<LicensesViewModel>(), onBack = { navController.popBackStack() })
+    }
+    composable<PersonalizationRoute> {
+        PersonalizationScreen(
+            koinViewModel<PersonalizationViewModel>(),
+            nextPick = koinViewModel<NextPickSettingsViewModel>(),
+            onBack = { navController.popBackStack() },
+            onOpenMutedGenres = { navController.navigate(MutedGenresRoute) },
+            onOpenTasteProfile = { navController.navigate(TasteProfileRoute) },
+        )
     }
     composable<MutedGenresRoute> {
         MutedGenresScreen(koinViewModel<MutedGenresViewModel>(), onBack = { navController.popBackStack() })
