@@ -25,6 +25,9 @@ kotlin {
         androidMain.dependencies {
             implementation(libs.revenuecat.purchasesUi)
         }
+        iosMain.dependencies {
+            implementation(libs.revenuecat.purchasesUi)
+        }
         commonTest.dependencies {
             // `FakeClock` (the shared `AppClock` fake).
             implementation(projects.core.testing)

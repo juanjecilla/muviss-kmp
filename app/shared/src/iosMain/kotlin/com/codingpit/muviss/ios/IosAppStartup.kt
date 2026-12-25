@@ -1,6 +1,8 @@
 package com.codingpit.muviss.ios
 
 import com.codingpit.muviss.MuvissCrashReporting
+import com.codingpit.muviss.core.billing.PurchaseGateway
+import com.codingpit.muviss.core.billing.iosPurchaseGateway
 import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.erase.IosExportedFiles
 import com.codingpit.muviss.core.common.motion.SystemMotionPreference
@@ -59,6 +61,8 @@ object IosAppStartup {
                         single { DatabaseDriverFactory() }
                         // The share sheet's file, so Delete all data removes it (#1693).
                         single<ExportedFiles> { IosExportedFiles() }
+                        // The store SDK (ADR 0019) is dark: a blank REVENUECAT_IOS_KEY means it is never started.
+                        single<PurchaseGateway> { iosPurchaseGateway() }
                         single<NotificationPermissionRequester> { IosNotificationPermissionRequester }
                         single<SystemNotificationSettings> { IosNotificationSettings }
                         single<SystemMotionPreference> { IosSystemMotionPreference }
