@@ -29,11 +29,14 @@ It installs nothing.
   switch on. The request is sent only if that token is still current immediately before
   sending. A switch tap records when it was made. Delete all data stamps a one-row
   `localErase` table that it keeps rather than deletes: it holds a time, not user data. A
-  tap made at or before that stamp is dropped, even if a default settings row has come back
-  in the meantime. Two gaps remain (#1935). Off can commit in another process between that
-  last read and the request leaving the machine. A request already on the wire cannot be
-  recalled. Closing them would need a lock held across a network call, and that would block
-  the whole database file. In both cases the answer is discarded.
+  tap made at or before that stamp, and no more than five minutes before it, is dropped, even
+  if a default settings row has come back in the meantime. The bound keeps a clock that was
+  wrong when the erase ran from refusing every later tap. Three gaps remain (#1935). A clock
+  moved back between a tap and an erase in another process can let that tap through. Off can
+  commit in another process between the last read and the request leaving the machine, and a
+  request already on the wire cannot be recalled. Closing those two would need a lock held
+  across a network call, which would block the whole database file; in both, the answer is
+  discarded.
 - **Stable releases only.** The endpoint `releases/latest` already skips pre-releases and
   drafts; the client checks the `prerelease` and `draft` flags anyway, so a pre-release
   (`v1.8.0-rc1` is one today) can never raise the notice.

@@ -270,11 +270,24 @@ class SqlDelightUpdateNoticeStoreTest {
     }
 
     @Test
-    fun the_erase_stamp_never_moves_backwards() = runTest {
+    fun the_latest_erase_wins_so_a_corrected_clock_replaces_a_stamp_left_ahead() = runTest {
         val db = inMemoryDatabase()
         db.localEraseQueries.recordErase(500L)
         db.localEraseQueries.recordErase(200L)
-        assertEquals(500L, db.localEraseQueries.selectLastErase().awaitAsOneOrNull())
+        assertEquals(200L, db.localEraseQueries.selectLastErase().awaitAsOneOrNull())
+    }
+
+    @Test
+    fun an_erase_stamped_far_ahead_of_the_tap_by_a_wrong_clock_does_not_lock_the_switch() = runTest {
+        val db = inMemoryDatabase()
+        // Delete all data ran while the clock was a day ahead; the clock has since been corrected.
+        db.eraseElsewhere(at = 10 * day)
+        clock.epochMs = 9 * day
+        val store = store(db)
+        store.toggle(true)
+        assertTrue(store.observe().first().enabled)
+        store.toggle(false)
+        assertFalse(store.observe().first().enabled)
     }
 }
 
