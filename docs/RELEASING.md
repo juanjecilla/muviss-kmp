@@ -1285,10 +1285,25 @@ resume. The dry run takes no group: it only reads, and a preview queued in
 `play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
 names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
 named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.
-The workflow's only write is the release issue (`issues: write`). Two races remain between the retirement and the other
-writers, and neither is closed by that re-read: a Release RC upload decided on an earlier marker read (#1617), and a
-whole-body marker write from Release RC after the close (#1618). Until they are fixed, do not retire a version while a
-release candidate for it is being built.
+The workflow's only write is the release issue (`issues: write`).
+
+A candidate tagged while the retirement is being saved is caught (#1617). Release RC pushes the tag first and reads the
+marker after it, and `retire` saves the marker first and lists the tags again after it, so one of the two always sees the
+other. When `retire` finds a new tag it fails with the retirement recorded and the issue open. Wait for that Release
+candidate run to finish and dispatch the retirement again: it closes the issue and names any build that reached
+TestFlight, for you to expire in App Store Connect, or refuses while TestFlight lists no build for a candidate (set
+`ios_never_built` when the run skipped its iOS job). This also means that a rerun after a failed close needs
+`ios_never_built` again when the first attempt needed it.
+
+What stays open:
+
+- a release branch whose `release-rc.yml` predates the `ios-retired` check never reads the marker, so a candidate tagged
+  there after the retirement is still uploaded;
+- Release RC uploads when it cannot read the marker (`ios-retired` answers `false` then);
+- a rerun of only the failed jobs, when the tag job decided before the retirement, does not ask again;
+- a whole-body marker write from Release RC after the close can still overwrite the retirement (#1618).
+
+So still avoid retiring a version while a release candidate for it is being built.
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
