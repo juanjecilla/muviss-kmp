@@ -28,8 +28,14 @@ class UpdateNoticeViewModel(
         observe()
             .onEach { notice -> _state.update { notice } }
             .launchInReporting(viewModelScope)
-        // Opening Settings is the only moment a check can run (ADR 0041). The use case decides whether it is due,
-        // so a visit inside the day, or with the switch off, touches nothing.
+    }
+
+    /**
+     * Called each time the Settings screen is resumed, not only when this view model is created: a tab switch restores
+     * the back-stack entry without re-running `init`. Opening Settings is the only moment a check can run (ADR 0041).
+     * The use case decides whether it is due, so a visit inside the day, or with the switch off, touches nothing.
+     */
+    fun onSettingsOpened() {
         viewModelScope.launchReporting { check() }
     }
 

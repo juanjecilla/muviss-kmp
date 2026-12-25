@@ -158,6 +158,13 @@ fun SettingsScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val updateNotice: UpdateNotice? = updates?.state?.collectAsStateWithLifecycle()?.value
+    // Every resume, so a tab switch that restores this screen also runs a check that is due (#82, ADR 0041).
+    updates?.let { notice ->
+        LifecycleResumeEffect(notice) {
+            notice.onSettingsOpened()
+            onPauseOrDispose {}
+        }
+    }
     val exporter = rememberDataExporter()
     val uriHandler = LocalUriHandler.current
     val systemDefault = stringResource(Res.string.system_default)

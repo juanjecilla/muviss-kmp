@@ -37,8 +37,12 @@ object UpdateVersions {
         return raw.removePrefix("v").split('.').map { it.toIntOrNull() ?: return null }
     }
 
-    /** The version without its leading `v`, when it is stable; the form [UpdateNoticeLinks.releasePage] takes. */
-    fun normalise(raw: String?): String? = parse(raw)?.joinToString(".")
+    /**
+     * The version without its leading `v`, when it is stable; the form [UpdateNoticeLinks.releasePage] takes. The digits
+     * keep the spelling GitHub tagged them with (`v1.01.0` stays `1.01.0`), so the link opens the release that was
+     * answered. Only [isNewer] compares numbers.
+     */
+    fun normalise(raw: String?): String? = if (parse(raw) == null) null else raw?.removePrefix("v")
 
     /** True only when both sides parse and [latest] is strictly greater; missing parts count as zero (`1.6` equals `1.6.0`). */
     fun isNewer(latest: String?, current: String?): Boolean {

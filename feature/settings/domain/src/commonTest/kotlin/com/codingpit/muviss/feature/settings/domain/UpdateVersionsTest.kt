@@ -48,6 +48,12 @@ class UpdateVersionsTest {
     }
 
     @Test
+    fun normalise_keeps_the_tag_spelling_leading_zeros_included() {
+        assertEquals("1.01.0", UpdateVersions.normalise("v1.01.0"))
+        assertEquals("1.6", UpdateVersions.normalise("1.6"))
+    }
+
+    @Test
     fun normalise_drops_the_v_and_refuses_what_it_cannot_compare() {
         assertEquals("1.6.0", UpdateVersions.normalise("v1.6.0"))
         assertNull(UpdateVersions.normalise("v1.6.0-rc2"))
