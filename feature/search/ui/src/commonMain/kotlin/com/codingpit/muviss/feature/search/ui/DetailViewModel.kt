@@ -364,8 +364,10 @@ class DetailViewModel(
 
     private fun observeMembership() {
         membershipObservation?.cancel()
+        var reportedThisRun = false
         membershipObservation = collectionApi.observeMembership(mediaId)
             .onEach { membership ->
+                reportedThisRun = true
                 _state.update {
                     it.copy(
                         membershipLoaded = true,
@@ -384,7 +386,7 @@ class DetailViewModel(
                 }
             }
             .catch { e ->
-                failedBeforeReporting(e) { it.membershipLoaded }
+                failedBeforeReporting(e, reportedThisRun)
                 throw e
             }
             .launchInReporting(viewModelScope)
@@ -392,10 +394,14 @@ class DetailViewModel(
 
     private fun observeProgress() {
         progressObservation?.cancel()
+        var reportedThisRun = false
         progressObservation = progressApi.observeSeenEpisodes(mediaId)
-            .onEach { seen -> _state.update { it.copy(seenEpisodes = seen, progressLoaded = true) } }
+            .onEach { seen ->
+                reportedThisRun = true
+                _state.update { it.copy(seenEpisodes = seen, progressLoaded = true) }
+            }
             .catch { e ->
-                failedBeforeReporting(e) { it.progressLoaded }
+                failedBeforeReporting(e, reportedThisRun)
                 throw e
             }
             .launchInReporting(viewModelScope)
@@ -403,11 +409,13 @@ class DetailViewModel(
 
     /**
      * A read that dies before it has reported leaves its button on Loading for good, with nothing to retry from. So
-     * it shows the error page instead, and Retry re-subscribes through [load]. Once the read has reported, a later
-     * failure keeps the last answer: that is stale, not broken.
+     * it shows the error page instead, and Retry re-subscribes through [load]. Once this read has reported, a later
+     * failure keeps the last answer: that is stale, not broken. [reported] is per subscription, not per title: a
+     * restarted read that fails before its own first emission must not hide behind the previous subscription's answer.
      */
-    private fun failedBeforeReporting(e: Throwable, reported: (DetailUiState) -> Boolean) {
-        _state.update { if (reported(it)) it else it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
+    private fun failedBeforeReporting(e: Throwable, reported: Boolean) {
+        if (reported) return
+        _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
     }
 
     /** The snapshot of a removed title plus its stored catalog (#1256), or null when it is not removed. */
