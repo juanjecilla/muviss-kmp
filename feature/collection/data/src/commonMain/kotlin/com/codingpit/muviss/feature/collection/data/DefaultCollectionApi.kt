@@ -74,7 +74,7 @@ internal class DefaultCollectionApi(
 
     override suspend fun restore(mediaId: MediaId) = repository.restore(mediaId)
 
-    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean = repository.removeIfAddedAt(mediaId, addedAtEpochMs)
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long, unlessWatchedSinceEpochMs: Long): Boolean = repository.removeIfAddedAt(mediaId, addedAtEpochMs, unlessWatchedSinceEpochMs)
 
     override suspend fun removedDetails(mediaId: MediaId): MediaDetails? = repository.removedDetails(mediaId)
 
