@@ -202,5 +202,7 @@ private class CountingDeckSource(private val pages: List<List<MediaSummary>>) : 
         return Result.success(PagedResult(pages.getOrNull(page - 1).orEmpty(), page = page, totalPages = pages.size))
     }
 
+    override suspend fun summary(id: MediaId): Result<MediaSummary> = Result.failure(IllegalStateException("no TMDB in this test"))
+
     override suspend fun genres(type: MediaType): Result<List<Genre>> = Result.success(emptyList())
 }

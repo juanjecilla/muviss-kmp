@@ -18,8 +18,9 @@ import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
 /**
  * SQLDelight-backed snooze log over `TriageSnooze.sq` (ADR 0023).
  *
- * Mirrors [SqlDelightTriageDecisionRepository]'s discipline: every write
- * stamps `updatedAtEpochMs` and sets `isDirty` (ADR 0002), and [unsnooze]
+ * Mirrors [SqlDelightTriageDecisionRepository]'s discipline: every user write
+ * stamps `updatedAtEpochMs` and sets `isDirty` (ADR 0002), except [refreshCard],
+ * which is a snapshot refresh and is not a synced write. [unsnooze]
  * soft-deletes so the tombstone reaches other devices instead of their copy
  * being pushed back — the `episodePlay` lesson from ADR 0013. Every read
  * below therefore goes through a query that filters `deleted = 0`; the one
@@ -66,6 +67,17 @@ class SqlDelightTriageSnoozeRepository(
             // Re-snoozing an unsnoozed title revives its row rather than
             // leaving a tombstone that would hide the new due date.
             deleted = false,
+        )
+        Unit
+    }
+
+    override suspend fun refreshCard(snooze: TriageSnooze) = withContext(dispatchers.io) {
+        queries.refreshCard(
+            mediaId = snooze.mediaId.toString(),
+            title = snooze.title,
+            year = snooze.year?.toLong(),
+            posterUrl = snooze.posterUrl,
+            overview = snooze.overview,
         )
         Unit
     }

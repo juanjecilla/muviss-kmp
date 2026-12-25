@@ -7,6 +7,10 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PagedResult
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Which slice of the catalogue the deck is drawing from. */
 data class DeckFilter(
@@ -82,6 +86,9 @@ interface DeckSource {
 
     /** Genres to narrow the deck by. Failure is not fatal — the deck just offers no genre chips. */
     suspend fun genres(type: MediaType): Result<List<Genre>>
+
+    /** The current card for [id], for a due Snooze's refresh (#1137). Failure keeps the stored card. */
+    suspend fun summary(id: MediaId): Result<MediaSummary>
 }
 
 /**
@@ -205,6 +212,26 @@ class DeckLoader(private val source: DeckSource) {
         }
     }
 
+    /**
+     * The current card for the Snoozes at the head of [due] (#1137), keyed by id. Bounded like everything a due
+     * Snooze costs: at most [MAX_SNOOZES_PER_BATCH] lookups, all in flight together, under one [REFRESH_BUDGET_MS]
+     * budget. A lookup that fails, or has not answered when the budget ends, is simply absent, so the caller keeps
+     * the stored card and the deck never waits longer than the budget for TMDB. Snoozes past the head keep their
+     * stored cards until they reach it on a later refill.
+     */
+    suspend fun currentCards(due: List<TriageSnooze>): Map<MediaId, MediaSummary> {
+        val head = due.take(MAX_SNOOZES_PER_BATCH)
+        if (head.isEmpty()) return emptyMap()
+        return withTimeoutOrNull(REFRESH_BUDGET_MS) {
+            coroutineScope {
+                head.map { snooze -> async { source.summary(snooze.mediaId).getOrNull()?.let { snooze.mediaId to it } } }
+                    .awaitAll()
+                    .filterNotNull()
+                    .toMap()
+            }
+        }.orEmpty()
+    }
+
     private fun MediaSummary.matches(filter: DeckFilter): Boolean = filter.type == null || filter.type == type
 
     /**
@@ -243,5 +270,11 @@ class DeckLoader(private val source: DeckSource) {
          * like discovery rather than a replay of everything postponed.
          */
         const val MAX_SNOOZES_PER_BATCH = 2
+
+        /**
+         * How long a deck refill may wait on the card refresh of its due Snoozes (#1137). A slow or offline TMDB
+         * costs this much at most, then the stored cards are shown; the deck is never held for longer.
+         */
+        const val REFRESH_BUDGET_MS = 2_000L
     }
 }

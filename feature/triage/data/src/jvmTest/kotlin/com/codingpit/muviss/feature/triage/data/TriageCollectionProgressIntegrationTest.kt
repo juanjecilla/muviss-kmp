@@ -22,6 +22,7 @@ import com.codingpit.muviss.feature.triage.domain.UndoDecisionUseCase
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.MediaDetails
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.PagedResult
@@ -258,6 +259,8 @@ class TriageCollectionProgressIntegrationTest {
 /** Hands back one page of whatever it was given, for both media types. */
 private class FixedDeckSource(private val items: List<MediaSummary>) : DeckSource {
     override suspend fun page(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = Result.success(PagedResult(items.filter { it.type == type }, page = 1, totalPages = 1))
+
+    override suspend fun summary(id: MediaId): Result<MediaSummary> = Result.failure(IllegalStateException("no TMDB in this test"))
 
     override suspend fun genres(type: MediaType): Result<List<Genre>> = Result.success(emptyList())
 }

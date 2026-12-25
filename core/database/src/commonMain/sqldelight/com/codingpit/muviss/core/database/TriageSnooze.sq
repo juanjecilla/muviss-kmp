@@ -11,13 +11,10 @@
 -- exclude the title from its deck permanently with no screen able to show or
 -- undo it. A table an old build does not know about is simply not pulled.
 --
--- Carries a snapshot of the card (`title`/`year`/`posterUrl`/`overview`)
--- rather than re-fetching on the due date. `MetadataProvider` has no
--- `summary(id)`; only `details(id)`, which for a show costs
--- 1 + ceil(seasons / 20) requests and deliberately bypasses `HttpCache`, so
--- rehydrating a due batch would be the most expensive read in the app. Same
--- reasoning as `collectionEntry`'s snapshot. The cost is that `overview` is
--- frozen in whatever TMDB language was active when the title was snoozed.
+-- Carries a snapshot of the card (`title`/`year`/`posterUrl`/`overview`), so a
+-- Snooze renders offline. A due Snooze refreshes that card through
+-- `MetadataProvider.summary(id)` as it re-enters the deck (#1137, `refreshCard`
+-- below), and keeps the stored card when the lookup fails.
 --
 -- `dueAtEpochDay` is an epoch DAY, not a timestamp — it is compared against
 -- the same `today` that `markAllAiredSeen` already takes, so "comes back on
@@ -96,6 +93,16 @@ VALUES (
     :mediaId, :mediaType, :title, :year, :posterUrl, :overview,
     :snoozedAtEpochMs, :dueAtEpochDay, :updatedAtEpochMs, :isDirty, :deleted
 );
+
+-- A refreshed card for a Snooze that is still standing (#1137). Writes the
+-- card columns only, and neither stamps the row nor marks it dirty: a refreshed
+-- card is not an edit the user made, so it must not beat another device's
+-- newer copy in last-write-wins. `deleted = 0` keeps a refresh that lands after
+-- an unsnooze from resurrecting the row.
+refreshCard:
+UPDATE triageSnooze
+SET title = :title, year = :year, posterUrl = :posterUrl, overview = :overview
+WHERE mediaId = :mediaId AND deleted = 0;
 
 -- Unsnoozing (undo, the Snoozed screen, the Detail banner) and the deck
 -- dropping a due title that has since been decided or collected. Soft, so
