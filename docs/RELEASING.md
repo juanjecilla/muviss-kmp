@@ -371,6 +371,12 @@ before anything is changed, when, since that baseline:
   the staged one completed and left the track), or the newest versionCode on production
   differs.
 
+One changed state is accepted: an `upload` runs when production already holds exactly the
+build it was asked to upload (the newest versionCode, and the only one in the staged
+release if one is staged), at any fraction, halted or not (#1614). The lane then changes
+nothing on Play and only finishes the bookkeeping. Any other build, another rc of the same
+version included, is still refused, and `rollout` and `promote` never use this exception.
+
 A change of the fraction alone, from the daily ramp, is not a replacement. A refusal
 names the reason and exits non-zero; dispatch the action again to act on the current
 state. Halt and resume are not rechecked: they are not gated, and the work job holds the
@@ -380,14 +386,14 @@ check and the change.
 The snapshot is not in the `play-promote` group (#1563). It opens a Play edit, and Play
 invalidates an open edit of the same account when another opens, so it can make a halt's
 or the ramp's open edit fail. A halt that Play refuses this way is retried twice after a
-pause, by its own job; the ramp is not retried (#1635). The snapshot stays out of the group because one pending run per
+pause, by its own job, and so is the ramp (#1635). The snapshot stays out of the group because one pending run per
 group is replaced when another queues, and nothing reports a replaced halt: a snapshot
 there could cancel a halt waiting behind a running edit, and the rollout would continue.
 Its own group means only snapshots replace snapshots, which change nothing. The approver
 is asked only after the snapshot (`approve-production` needs it), and the approval records
 the snapshot attempt it was given against.
 
-Limits, stated as they are: a halt that is still refused after its retry fails visibly
+Limits, stated as they are: a halt that is still refused after its retries fails visibly
 and must be dispatched again. The baseline is the first successful read of the run, not
 the dispatch instant (#1620). A production change or resume queued in `play-promote` can
 still replace a pending halt (#1619).
@@ -399,7 +405,9 @@ neither produces an attempt mismatch:
 - **Only `promote-production` failed.** The rerun runs that job alone. The snapshot and
   approval outputs come from the first attempt, and their attempt numbers still match, so
   the work job accepts them and asks for no new approval. The recheck still compares
-  production with the first snapshot, and refuses if production has moved since (#1614).
+  production with the first snapshot, and refuses if production has moved since, unless
+  the run is an `upload` and production already holds its own build: then the rerun
+  finishes the displaced release's issue, with no new approval (#1614).
 - **`snapshot-production` failed.** The rerun runs the snapshot again, and
   `approve-production` with it, so the approver is asked afresh and the new approval names
   the new attempt.
