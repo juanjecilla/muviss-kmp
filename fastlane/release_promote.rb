@@ -320,7 +320,10 @@ class ReleasePromotion
     # A version with no iOS track (cut before ADR 0033) is checked too: the RC workflow's iOS job uploads its candidates
     # whether or not a track exists, and record-testflight writes nothing without one, so TestFlight is the only record
     # of such an upload (review on #1572). Only a version that has a track gets the track's marker written below.
-    confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) unless ios && ios["stage"] == ReleaseStages::DONE
+    # A rerun of a recorded retirement (the save landed, the close did not) skips the lookup: it passed before the marker was
+    # saved, and asking again would let an unavailable App Store Connect keep the issue open on a release already excluded
+    # (#1611). Only a new retirement is checked.
+    confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) unless recovering || (ios && ios["stage"] == ReleaseStages::DONE)
     state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
       if ios && ios["stage"] != ReleaseStages::DONE
     # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
