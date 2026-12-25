@@ -66,6 +66,8 @@ data class SearchUiState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val error: UiText? = null,
+    /** The next page failed (#1674). The loaded results stay, with this and a retry below them. */
+    val pageError: UiText? = null,
     // SEARCH_RESULTS
     val results: List<MediaSummary> = emptyList(),
     val resultsPage: Int = 1,
@@ -211,6 +213,12 @@ class SearchViewModel(
      */
     private var discoverStale = false
 
+    /**
+     * The latest Discover load has not put a page together: it is in flight, was cancelled by a query or a genre, or
+     * failed with nothing stored. Coming back to Discover then loads it again (#1673).
+     */
+    private var discoverUnfinished = false
+
     /** Bumped by every muting change, so a refresh that began before one never clears the newer mark. */
     private var staleMarks = 0
 
@@ -269,19 +277,19 @@ class SearchViewModel(
         connectivity.reconnections()
             .onEach {
                 reconnections++
-                if (showsFailure()) reload() else reconnectedBeforeFailure = true
+                if (!retryFailure()) reconnectedBeforeFailure = true
                 // A seed still owed (its request failed) is asked again now, whatever its copy's age (#924).
                 if (forYouOwed.isNotEmpty()) forYouAgain.update { it + 1 }
             }
             .launchInReporting(viewModelScope)
         // A reconnection can land while a request is still in flight and fail
         // after it: remembered, it buys that failure one retry, no more (#249).
-        _state.map { showsFailure() }
+        _state.map { showsFailure() || it.pageError != null }
             .distinctUntilChanged()
             .filter { showing -> showing && reconnectedBeforeFailure }
             .onEach {
                 reconnectedBeforeFailure = false
-                reload()
+                retryFailure()
             }
             .launchInReporting(viewModelScope)
     }
@@ -297,13 +305,23 @@ class SearchViewModel(
         return s.error != null || (discoverShowing && s.discoverSaved)
     }
 
+    /** Retries what a reconnection can fix: a failure on screen, or a next page that failed. False when neither. */
+    private fun retryFailure(): Boolean {
+        when {
+            showsFailure() -> reload()
+            _state.value.pageError != null -> retryNextPage()
+            else -> return false
+        }
+        return true
+    }
+
     fun onQueryChange(query: String) {
         _state.update { it.copy(query = query) }
         loadJob?.cancel()
         restartPaging()
         if (query.isBlank()) {
-            _state.update { it.copy(mode = SearchMode.DISCOVER, error = null, selectedGenre = null, selectedGenreType = null) }
-            reloadDiscoverIfStale()
+            _state.update { it.copy(mode = SearchMode.DISCOVER, loading = false, error = null, selectedGenre = null, selectedGenreType = null) }
+            reloadDiscoverIfNeeded()
             return
         }
         loadJob = viewModelScope.launchReporting {
@@ -356,21 +374,29 @@ class SearchViewModel(
                 genreResults = emptyList(),
                 genrePage = 1,
                 genreTotalPages = 1,
+                loading = false,
                 error = null,
             )
         }
-        reloadDiscoverIfStale()
+        reloadDiscoverIfNeeded()
     }
 
     /** Loads the next page for whichever paged mode is active; a no-op in [SearchMode.DISCOVER]. */
     fun loadMore() {
         val s = _state.value
-        if (s.loadingMore) return
+        // A failed page waits for the person (or a reconnection): the grid keeps asking as it is scrolled.
+        if (s.loadingMore || s.pageError != null) return
         when (s.mode) {
             SearchMode.SEARCH_RESULTS -> if (s.canLoadMoreResults) pageJob = viewModelScope.launchReporting { runSearch(s.query, s.resultsPage + 1) }
             SearchMode.GENRE_BROWSE -> if (s.canLoadMoreGenreResults) loadMoreGenreResults(s)
             SearchMode.DISCOVER -> Unit
         }
+    }
+
+    /** The retry below the results: asks again for the page that failed (#1674). */
+    fun retryNextPage() {
+        _state.update { it.copy(pageError = null) }
+        loadMore()
     }
 
     /**
@@ -450,8 +476,8 @@ class SearchViewModel(
         if (!searchPending) reload()
     }
 
-    private fun reloadDiscoverIfStale() {
-        if (discoverStale) loadDiscover(forced = true)
+    private fun reloadDiscoverIfNeeded() {
+        if (discoverStale || discoverUnfinished) loadDiscover(forced = discoverStale)
     }
 
     /**
@@ -463,6 +489,7 @@ class SearchViewModel(
         // A second load must not race the first: both read `muting` mid-flight, and whichever finishes
         // last wins, which could be the one that saw the older muting.
         loadJob?.cancel()
+        discoverUnfinished = true
         val marks = staleMarks
         loadJob = viewModelScope.launchReporting {
             discoverLoads++
@@ -492,6 +519,7 @@ class SearchViewModel(
         // A fresh copy answers without the network, so it does not pay off a muting mark: that needs a refresh.
         if (!forced && !discoverFeed.needsRefresh(snapshot, run)) {
             takeUserAskedDuringLoad(owner)
+            discoverUnfinished = false
             return
         }
 
@@ -504,6 +532,7 @@ class SearchViewModel(
         // screen, a failed section keeps its copy and the screen says so when that copy is past its TTL, or when
         // the person asked for the refresh: they are told it failed even inside the TTL (#974).
         if (snapshot.isEmpty) refresh.firstFailure?.let { return fail(it) }
+        discoverUnfinished = false
         val merged = refresh.mergedInto(snapshot)
         // The mark is written only here, once a refresh has answered: a held or cancelled one leaves it as it was. A refresh
         // that answers in full clears it. One that fails says so when the person asked or the copy is past its TTL; an
@@ -564,7 +593,7 @@ class SearchViewModel(
                         )
                     }
                 },
-                onFailure = { e -> _state.update { it.copy(loadingMore = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+                onFailure = { e -> _state.update { it.copy(loadingMore = false, pageError = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
             )
         }
     }
@@ -597,7 +626,9 @@ class SearchViewModel(
                     )
                 }
             },
-            onFailure = { e -> _state.update { it.copy(loading = false, loadingMore = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } },
+            onFailure = { e ->
+                if (page == 1) fail(e) else _state.update { it.copy(loadingMore = false, pageError = e.toUiText(UiText.Resource(Res.string.error_generic))) }
+            },
         )
     }
 
@@ -605,7 +636,7 @@ class SearchViewModel(
     private fun restartPaging() {
         pageJob?.cancel()
         pageJob = null
-        _state.update { it.copy(loadingMore = false) }
+        _state.update { it.copy(loadingMore = false, pageError = null) }
     }
 
     private fun fail(e: Throwable) {
