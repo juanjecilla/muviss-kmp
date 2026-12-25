@@ -114,7 +114,7 @@ internal fun SentryEvent.scrubbed(): SentryEvent {
     breadcrumbs = breadcrumbs.filterNot { it.isNetwork() }.onEach { it.scrubbed() }.toMutableList()
     // tags/contexts are exposed as immutable `Map`s with a setter, not a
     // mutable map to edit in place — reassign rather than mutate.
-    tags = tags.mapValues { (_, value) -> CrashScrubber.scrub(value) }.toMutableMap()
+    tags = tags.entries.associate { (key, value) -> CrashScrubber.scrub(key) to CrashScrubber.scrub(value) }.toMutableMap()
     contexts = CrashScrubber.scrubContexts(contexts)
     // `sendDefaultPii = false` is not enough for "no user identifier": the
     // Android SDK still stamps a per-install `user.id`, and the first real
@@ -125,6 +125,10 @@ internal fun SentryEvent.scrubbed(): SentryEvent {
 
 internal fun Breadcrumb.scrubbed(): Breadcrumb {
     message = CrashScrubber.scrubOrNull(message)
-    getData()?.toMap()?.forEach { (key, value) -> CrashScrubber.scrubValue(value)?.let { setData(key, it) } }
+    // Replaced whole: a scrubbed key is a new entry, and setting it one by one would leave the old one beside it.
+    getData()?.let { data ->
+        @Suppress("UNCHECKED_CAST") // The keys of a map of String keys are Strings, scrubbed as such.
+        setData((CrashScrubber.scrubValue(data.toMap()) as Map<String, Any>).toMutableMap())
+    }
     return this
 }

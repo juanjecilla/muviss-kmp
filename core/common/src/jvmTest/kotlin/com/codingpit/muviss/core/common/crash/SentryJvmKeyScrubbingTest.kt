@@ -1,0 +1,58 @@
+package com.codingpit.muviss.core.common.crash
+
+import io.sentry.Breadcrumb
+import io.sentry.Hint
+import io.sentry.SentryEvent
+import io.sentry.SentryOptions
+import io.sentry.protocol.Mechanism
+import io.sentry.protocol.SentryException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import io.sentry.kotlin.multiplatform.SentryOptions as KmpOptions
+
+/** Keys of the maps the Java SDK's event and breadcrumb carry are scrubbed as well as their values (#1865). */
+class SentryJvmKeyScrubbingTest {
+
+    private val secret = "0123456789abcdef0123456789abcdef"
+    private val options = SentryOptions().apply {
+        applyFrom(KmpOptions().apply { configure(CrashReportingConfig(dsn = "https://key@o1.ingest.sentry.io/1", environment = "test", release = "r", dist = "1"), CrashReportGate()) })
+    }
+
+    @Test
+    fun an_event_leaves_without_a_credential_in_the_keys_of_its_extras_mechanism_data_or_tags() {
+        val event = SentryEvent().apply {
+            setExtra(secret, "kept")
+            setTag("token=abc", "kept")
+            exceptions = listOf(
+                SentryException().apply {
+                    value = "boom"
+                    mechanism = Mechanism().apply { data = mutableMapOf<String, Any?>(secret to "kept") }
+                },
+            )
+        }
+
+        val sent = assertNotNull(assertNotNull(options.beforeSend).execute(event, Hint()))
+
+        assertEquals(mapOf<String, Any?>("[redacted]" to "kept"), sent.extras)
+        assertEquals(mapOf<String, Any?>("[redacted]" to "kept"), sent.exceptions!!.single().mechanism!!.data)
+        assertEquals(mapOf("token=[redacted]" to "kept"), sent.tags)
+    }
+
+    @Test
+    fun a_breadcrumb_leaves_without_a_credential_in_the_keys_of_its_data() {
+        val crumb = Breadcrumb().apply {
+            message = "m"
+            setData(secret, "kept")
+            setData("flag", true)
+        }
+
+        val sent = assertNotNull(assertNotNull(options.beforeBreadcrumb).execute(crumb, Hint()))
+
+        assertFalse(secret in sent.data.keys, "${sent.data}")
+        assertEquals(mapOf<String, Any?>("[redacted]" to "kept", "flag" to true), sent.data)
+        assertTrue(sent.data.size == 2)
+    }
+}

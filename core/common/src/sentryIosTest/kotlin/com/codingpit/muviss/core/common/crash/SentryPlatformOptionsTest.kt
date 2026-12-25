@@ -39,6 +39,9 @@ class SentryPlatformOptionsTest {
     private val secret = "0123456789abcdef0123456789abcdef"
     private val text = "x?api_key=$secret"
 
+    // Not the trace id the event carries on purpose.
+    private val keySecret = "fedcba9876543210fedcba9876543210"
+
     private fun event() = SentryEvent().apply {
         setMessage(
             SentryMessage(text).apply {
@@ -128,6 +131,39 @@ class SentryPlatformOptionsTest {
         assertTrue(NSJSONSerialization.isValidJSONObject(fields))
         val json = assertNotNull(NSJSONSerialization.dataWithJSONObject(fields, 0u, null)).let { NSString.create(it, NSUTF8StringEncoding) }.toString()
         listOf("\"flag\":true", "\"count\":3", "\"ratio\":0.5", "[redacted]").forEach { assertTrue(it in json, "$it is kept: $json") }
+    }
+
+    // Parsed, so that the values are Foundation's own: its booleans are what a Kotlin copy turns into numbers.
+    @Suppress("UNCHECKED_CAST") // Its keys are the JSON's, all strings.
+    private fun foundationMap(json: String): Map<Any?, Any?> = NSString.create(string = json)
+        .dataUsingEncoding(NSUTF8StringEncoding)
+        ?.let { NSJSONSerialization.JSONObjectWithData(it, 0u, null) } as Map<Any?, Any?>
+
+    @Test
+    fun a_changed_extra_dictionary_keeps_its_booleans_and_loses_a_credential_in_a_key() {
+        val dictionary = """{"flag":true,"count":3,"$keySecret":"kept","detail":"$text"}"""
+        val event = event().apply { setExtra(foundationMap(dictionary)) }
+
+        val fields = assertNotNull(assertNotNull(options.beforeSend()).invoke(event)).serialize()
+
+        assertTrue(NSJSONSerialization.isValidJSONObject(fields))
+        val json = assertNotNull(NSJSONSerialization.dataWithJSONObject(fields, 0u, null)).let { NSString.create(it, NSUTF8StringEncoding) }.toString()
+        assertFalse(keySecret in json, json)
+        listOf("\"flag\":true", "\"count\":3", "api_key=[redacted]").forEach { assertTrue(it in json, "$it is kept: $json") }
+    }
+
+    @Test
+    fun a_changed_breadcrumb_dictionary_keeps_its_booleans_and_loses_a_credential_in_a_key() {
+        val crumb = SentryBreadcrumb().apply {
+            setCategory("navigation")
+            setData(foundationMap("""{"flag":true,"nested":{"on":true,"$keySecret":"kept"},"detail":"$text"}"""))
+        }
+
+        val sent = assertNotNull(assertNotNull(options.beforeBreadcrumb()).invoke(crumb))
+
+        val json = assertNotNull(NSJSONSerialization.dataWithJSONObject(sent.serialize(), 0u, null)).let { NSString.create(it, NSUTF8StringEncoding) }.toString()
+        assertFalse(keySecret in json, json)
+        listOf("\"flag\":true", "\"on\":true", "api_key=[redacted]").forEach { assertTrue(it in json, "$it is kept: $json") }
     }
 
     @Test

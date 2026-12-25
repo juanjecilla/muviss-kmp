@@ -171,6 +171,13 @@ private fun sentryInit(
             if (event.exception && event.exception.values) {
                 event.exception.values.forEach(function (ex) {
                     if (ex.value) ex.value = scrubText(ex.value);
+                    if (ex.type) ex.type = scrubText(ex.type);
+                    if (ex.stacktrace && ex.stacktrace.frames) {
+                        ex.stacktrace.frames.forEach(function (f) {
+                            if (f.filename) f.filename = scrubText(f.filename);
+                            if (f.abs_path) f.abs_path = scrubText(f.abs_path);
+                        });
+                    }
                 });
             }
             delete event.request;

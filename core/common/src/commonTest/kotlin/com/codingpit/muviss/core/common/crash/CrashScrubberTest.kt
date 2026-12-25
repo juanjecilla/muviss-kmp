@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.common.crash
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class CrashScrubberTest {
 
@@ -86,6 +87,52 @@ class CrashScrubberTest {
         val value = mapOf("a" to listOf("token=x", 3), "b" to mapOf("c" to "token=y", "d" to null))
 
         assertEquals(mapOf("a" to listOf("token=[redacted]", 3), "b" to mapOf("c" to "token=[redacted]", "d" to null)), CrashScrubber.scrubValue(value))
+    }
+
+    @Test
+    fun a_key_that_looks_like_a_credential_is_scrubbed_at_any_depth() {
+        val key = "0123456789abcdef0123456789abcdef"
+        val value = mapOf(key to "kept", "outer" to listOf(mapOf("token=abc" to 1)))
+
+        assertEquals(mapOf("[redacted]" to "kept", "outer" to listOf(mapOf("token=[redacted]" to 1))), CrashScrubber.scrubValue(value))
+    }
+
+    @Test
+    fun a_map_with_nothing_to_scrub_is_returned_itself() {
+        val value = mapOf("flag" to true, "nested" to listOf(mapOf("n" to 1)))
+
+        assertTrue(CrashScrubber.scrubValue(value) === value)
+    }
+
+    @Test
+    fun a_map_that_contains_itself_is_scrubbed_without_overflowing_the_stack() {
+        val self = mutableMapOf<String, Any?>("t" to "token=x")
+        self["self"] = self
+
+        assertEquals(mapOf("t" to "token=[redacted]", "self" to CrashScrubber.CIRCULAR), CrashScrubber.scrubValue(self))
+    }
+
+    @Test
+    fun a_list_that_contains_itself_is_scrubbed_without_overflowing_the_stack() {
+        val self = mutableListOf<Any?>("token=x")
+        self.add(self)
+
+        assertEquals(listOf("token=[redacted]", CrashScrubber.CIRCULAR), CrashScrubber.scrubValue(self))
+    }
+
+    @Test
+    fun a_container_reached_twice_is_not_a_cycle() {
+        val shared = mapOf("t" to "token=x")
+
+        assertEquals(listOf(mapOf("t" to "token=[redacted]"), mapOf("t" to "token=[redacted]")), CrashScrubber.scrubValue(listOf(shared, shared)))
+    }
+
+    @Test
+    fun a_chain_deeper_than_the_cap_is_truncated() {
+        var chain: Any? = "token=x"
+        repeat(200) { chain = listOf(chain) }
+
+        assertTrue(CrashScrubber.scrubValue(chain).toString().contains(CrashScrubber.TRUNCATED))
     }
 
     @Test
