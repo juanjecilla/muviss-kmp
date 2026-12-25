@@ -146,8 +146,9 @@ copy is yours, not Muviss's.
 
 4. **GitHub (update notice, desktop only)** — optional and off by default.
    On the desktop app, **Settings → About → Check for updates** asks GitHub's
-   Releases API for the latest stable release, at most once a day (after a
-   device clock was set back by more than a day, one extra check can run), and
+   Releases API for the latest stable release, at most once a day (one extra
+   check can run after the device clock moves by a day or more, or after
+   **Delete all data** when you turn the switch back on), and
    only while the switch is on. The check runs when the Settings screen opens and
    when you turn the switch on; it never runs in the background or at launch.
    When a newer version exists, Settings shows a notice that links to its

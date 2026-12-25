@@ -11,6 +11,7 @@ import com.codingpit.muviss.feature.settings.domain.UpdateNotice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -18,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** The desktop update notice's row in Settings > About (#82, ADR 0041). Only composed where the platform offers it. */
 class UpdateNoticeViewModel(
-    observe: ObserveUpdateNoticeUseCase,
+    private val observe: ObserveUpdateNoticeUseCase,
     private val setEnabled: SetUpdateCheckEnabledUseCase,
     private val check: CheckForUpdatesUseCase,
 ) : ViewModel() {
@@ -37,9 +38,23 @@ class UpdateNoticeViewModel(
      * Called each time the Settings screen is resumed, not only when this view model is created: a tab switch restores
      * the back-stack entry without re-running `init`. Opening Settings is the only moment a check can run (ADR 0041).
      * The use case decides whether it is due, so a visit inside the day, or with the switch off, touches nothing.
+     *
+     * The row is read again first, and after the check: a write from another desktop process on the same profile
+     * notifies only that process's listeners, so without the re-read this screen could show Off (and offer On) while
+     * the check runs on consent the other process gave, or keep an answer the other process replaced.
      */
     fun onSettingsOpened() {
-        viewModelScope.launchReporting { check() }
+        viewModelScope.launchReporting {
+            refresh()
+            check()
+            refresh()
+        }
+    }
+
+    // A fresh query, not the observed one: `first()` runs the select again.
+    private suspend fun refresh() {
+        val notice = observe().first()
+        _state.update { notice }
     }
 
     /**

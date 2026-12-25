@@ -50,11 +50,13 @@ It installs nothing.
   that does not parse (a developer build's label) raises no notice.
 - **At most daily, including failures.** The attempt time is stored before the request is
   judged, so an offline or rate-limited machine is not asked again until the next day. A
-  failure is silent: no snackbar, no report, the notice just does not change. The one
-  exception is a clock set back by more than a day: a stored time that far ahead counts as
-  stale, so the check runs and the spacing starts again from it. Otherwise a bad clock could
-  silence the notice for as long as it stayed wrong. Only that case can send a second request
-  inside a day.
+  failure is silent: no snackbar, no report, the notice just does not change. Three cases
+  can send another request sooner. A clock set back by more than a day: a stored time that
+  far ahead counts as stale, so the check runs and the spacing starts again from it,
+  otherwise a bad clock could silence the notice for as long as it stayed wrong. A clock set
+  forward by a day or more, which makes the stored time look a day old. And Delete all data,
+  which removes the stored time with everything else, so turning the switch back on checks
+  again straight away.
 - **No identifiers.** The request sends a generic `Muviss` user agent and nothing else: no
   version, platform, locale, library or token. The IP address reaches GitHub as with any
   request, and `docs/PRIVACY.md` says so.

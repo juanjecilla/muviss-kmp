@@ -387,4 +387,19 @@ class SqlDelightUpdateNoticeStoreTest {
         assertFalse(other.observe().first().enabled)
         assertEquals(3_000L, db.appSettingsQueries.selectSettings().awaitAsOneOrNull()?.updateCheckSwitchedAtEpochMs)
     }
+
+    @Test
+    fun an_Off_tapped_before_a_Delete_all_data_that_failed_is_still_written() = runTest {
+        val db = inMemoryDatabase()
+        val erasures = DeviceBackupWrites()
+        val store = SqlDelightUpdateNoticeStore(db, dispatchers, erasures, clock)
+        store.toggle(true)
+        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        val off = store.switchRequest()
+        // The erase counts itself before its transaction, then fails: the row and the claim are still there.
+        runCatching { erasures.erase { error("disk full") } }
+        store.setEnabled(false, off)
+        assertFalse(store.observe().first().enabled)
+        assertFalse(store.isClaimCurrent(claim))
+    }
 }

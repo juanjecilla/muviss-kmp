@@ -11,7 +11,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Covers `34.sqm`: the desktop update notice's four per-device columns and the `localErase` marker (#82, ADR 0041).
+ * Covers `34.sqm`: the desktop update notice's five per-device columns and the `localErase` marker (#82, ADR 0041).
  *
  * What `verifyMigrations` cannot see: that an install which already has the app comes out with the check **off**
  * (no request is made until the person turns it on), with no stored check and no stored version, and that its

@@ -31,8 +31,8 @@ internal const val CLOCK_SKEW_TOLERANCE_MS: Long = 5L * 60 * 1000
  * The database is the arbiter, because two desktop processes on one profile share nothing else:
  * - A switch tap stamps when it was made. An On is dropped when `localErase` says Delete all data ran at or after
  *   that, or another tap made after it has been written, in any process (see [CLOCK_SKEW_TOLERANCE_MS]). An Off
- *   is never dropped by the database: withdrawing consent must not depend on the clock. [erasures], the fence Device
- *   Backup's toggle uses, still orders taps against an erase in this process.
+ *   is never dropped: withdrawing consent must not depend on the clock or on an erase that may yet fail. [erasures],
+ *   the fence Device Backup's toggle uses, still orders an On against an erase in this process.
  * - Every claim stores a random token in the row. Off clears it, and an erase removes the row, so an answer is kept
  *   only while its own token is still there with the switch on.
  */
@@ -61,23 +61,24 @@ class SqlDelightUpdateNoticeStore(
 
     override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) {
         withContext(dispatchers.io + NonCancellable) {
-            erasures.write(request.erasures) {
-                // One transaction, so an erase in another process lands wholly before or wholly after this.
-                database.transaction {
-                    val now = clock.nowEpochMs()
-                    if (enabled) {
-                        // Only an On is fenced: an Off withdraws consent, and must apply whatever the clock says.
-                        val lastErase = database.localEraseQueries.selectLastErase().awaitAsOneOrNull()
-                        if (lastErase != null && lastErase >= request.atEpochMs && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS) return@transaction
-                        settingsQueries.ensureRow()
-                        settingsQueries.enableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
-                    } else {
-                        settingsQueries.ensureRow()
-                        settingsQueries.disableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
-                    }
-                }
-            }
+            // Only an On is fenced. An Off withdraws consent and is always written, outside the in-process erase fence
+            // too: that fence counts an erase before it commits, so a failed Delete all data would otherwise drop it.
+            if (enabled) erasures.write(request.erasures) { writeOn(request) } else writeOff(request)
         }
+    }
+
+    // One transaction, so an erase or a tap in another process lands wholly before or wholly after this.
+    private suspend fun writeOn(request: UpdateSwitchRequest) = database.transaction {
+        val now = clock.nowEpochMs()
+        val lastErase = database.localEraseQueries.selectLastErase().awaitAsOneOrNull()
+        if (lastErase != null && lastErase >= request.atEpochMs && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS) return@transaction
+        settingsQueries.ensureRow()
+        settingsQueries.enableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
+    }
+
+    private suspend fun writeOff(request: UpdateSwitchRequest) = database.transaction {
+        settingsQueries.ensureRow()
+        settingsQueries.disableUpdateCheck(tappedAt = request.atEpochMs, now = clock.nowEpochMs(), tolerance = CLOCK_SKEW_TOLERANCE_MS)
     }
 
     // NonCancellable for the claim and the answer: a claim made before the request must stick even if the Settings
