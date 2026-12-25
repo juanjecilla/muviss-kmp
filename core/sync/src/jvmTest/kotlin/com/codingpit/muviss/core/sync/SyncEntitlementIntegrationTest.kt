@@ -274,7 +274,19 @@ class SyncEntitlementIntegrationTest {
 
         device.backend.refreshSession().getOrThrow()
 
-        assertEquals(253_402_300_799_000L, device.backend.syncGrantedUntil(), "9999-12-31T23:59:59Z, a grant with no end")
+        assertEquals(253_402_300_799_000L, device.backend.syncGrantedUntil(), "9999-12-31T23:59:59.000Z, a grant with no end")
+    }
+
+    /** #1232: the claim was cut to whole seconds, so it ended before the grant did. */
+    @Test
+    fun a_refreshed_session_is_granted_until_the_millisecond_the_grant_ends() = runTest {
+        val device = TestDevice(server, entitled = false)
+        val ends = 4_102_444_800_789L
+        server.grantEntitlement("alice", expiresAtEpochMs = ends)
+
+        device.backend.refreshSession().getOrThrow()
+
+        assertEquals(ends, device.backend.syncGrantedUntil())
     }
 
     private fun entryRow(mediaId: String) = kotlinx.serialization.json.buildJsonObject {

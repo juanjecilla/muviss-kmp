@@ -29,7 +29,6 @@ import java.io.IOException
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import java.util.Base64
 
 /**
@@ -353,7 +352,7 @@ class FakeSupabaseServer(
     private fun claimFor(userId: String): String? {
         val row = entitlements[userId]?.takeIf { it.active } ?: return null
         val expiresAt = row.expiresAtEpochMs ?: return SYNC_FOREVER
-        return if (expiresAt > serverClock()) Instant.ofEpochMilli(expiresAt).truncatedTo(ChronoUnit.SECONDS).toString() else null
+        return if (expiresAt > serverClock()) Instant.ofEpochMilli(expiresAt).toString() else null
     }
 
     /**
@@ -579,7 +578,7 @@ class FakeSupabaseServer(
 
     companion object {
         /** The claim the token hook stamps for an active grant with no end date. */
-        const val SYNC_FOREVER = "9999-12-31T23:59:59Z"
+        const val SYNC_FOREVER = "9999-12-31T23:59:59.000Z"
 
         /**
          * A JWT-shaped access token for [userId], carrying [syncUntil] as its

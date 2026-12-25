@@ -1,6 +1,7 @@
 -- pgTAP tests for EPIC 32 (#75, ADR 0019):
 --   supabase/migrations/20261126000000_entitlement.sql
 --   supabase/migrations/20261126000100_sync_requires_entitlement.sql
+--   supabase/migrations/20261224000000_sync_until_milliseconds.sql
 --
 -- Run with `supabase test db` against the local stack (`supabase start`).
 -- Everything runs inside one transaction that is rolled back.
@@ -24,7 +25,7 @@ values
 
 insert into public.entitlement (user_id, active, expires_at, source_event, source_event_at)
 values
-  ('00000000-0000-0000-0000-00000000000a', true, date_trunc('second', now()) + interval '30 days', 'RENEWAL:1', now()),
+  ('00000000-0000-0000-0000-00000000000a', true, date_trunc('second', now()) + interval '30 days 0.789 seconds', 'RENEWAL:1', now()),
   ('00000000-0000-0000-0000-00000000000b', false, now() - interval '1 day', 'EXPIRATION:2', now()),
   ('00000000-0000-0000-0000-00000000000d', true, null, 'INITIAL_PURCHASE:3', now()),
   ('00000000-0000-0000-0000-00000000000e', true, now() - interval '1 minute', 'RENEWAL:4', now());
@@ -130,8 +131,8 @@ select set_config('test.hook_e', public.custom_access_token_hook(
 
 select is(
   current_setting('test.hook_a')::jsonb->'claims'->>'sync_until',
-  to_char((select expires_at from public.entitlement where user_id = '00000000-0000-0000-0000-00000000000a') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-  'an active grant emits sync_until = expires_at, as an ISO-8601 UTC instant'
+  to_char((select expires_at from public.entitlement where user_id = '00000000-0000-0000-0000-00000000000a') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS".789Z"'),
+  'an active grant emits sync_until = expires_at to the millisecond, as an ISO-8601 UTC instant'
 );
 select ok(
   (current_setting('test.hook_a')::jsonb->'claims'->>'sync_until')::timestamptz > now(),
@@ -141,7 +142,7 @@ select is(current_setting('test.hook_a')::jsonb->'claims'->>'sub', '00000000-000
 select is(current_setting('test.hook_a')::jsonb->>'user_id', '00000000-0000-0000-0000-00000000000a', 'and returns the rest of the event');
 select ok(not (current_setting('test.hook_b')::jsonb->'claims' ? 'sync_until'), 'an inactive grant omits sync_until, even one sent in');
 select ok(not (current_setting('test.hook_c')::jsonb->'claims' ? 'sync_until'), 'no entitlement row omits sync_until');
-select is(current_setting('test.hook_d')::jsonb->'claims'->>'sync_until', '9999-12-31T23:59:59Z', 'an active grant with no end renders far in the future');
+select is(current_setting('test.hook_d')::jsonb->'claims'->>'sync_until', '9999-12-31T23:59:59.000Z', 'an active grant with no end renders far in the future');
 select ok(not (current_setting('test.hook_e')::jsonb->'claims' ? 'sync_until'), 'an active grant already past its end omits sync_until');
 
 -- ------------------------------------------------- client and entitlement ---
