@@ -35,7 +35,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-private class GateDispatchers(d: CoroutineDispatcher) : AppDispatchers {
+internal class GateDispatchers(d: CoroutineDispatcher) : AppDispatchers {
     override val default = d
     override val io = d
 }
@@ -44,7 +44,7 @@ private class GateDispatchers(d: CoroutineDispatcher) : AppDispatchers {
  * A signed-in session whose grant is [grantedUntil] (null: no `sync_until` claim); a renewal grants
  * [renewedGrant], and runs [onRefresh] first so a test can sign another account in during it.
  */
-private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant: Long? = null) : SyncBackend {
+internal class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant: Long? = null) : SyncBackend {
     val current = MutableStateFlow<SyncSession?>(
         SyncSession(SyncBackendId.SUPABASE, "me", null, "access", null, null),
     )
@@ -73,7 +73,7 @@ private class GateSyncBackend(var grantedUntil: Long?, private val renewedGrant:
 }
 
 /** The co-watch transport, scripted: [onPush] and [onPull] run first, so a test can make the grant lapse at that moment. */
-private class ScriptedCompanionBackend(
+internal class ScriptedCompanionBackend(
     var pushResult: Result<Unit> = Result.success(Unit),
     var onPush: () -> Unit = {},
     var onPull: () -> Unit = {},

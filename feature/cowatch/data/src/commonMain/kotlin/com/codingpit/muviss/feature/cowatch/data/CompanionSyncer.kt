@@ -49,8 +49,11 @@ internal class CompanionAccountChangedException : IllegalStateException("The sig
  * directions — the policy grants a read to the author and to the addressee — so
  * every inbound row is classified before anything is written:
  *
- * - **Authored by this account** (`user_id == me`): our own copy coming back.
- *   Nothing to do; the local row is the original.
+ * - **Authored by this account** (`user_id == me`): our own copy coming back. Usually the local
+ *   row is the original and there is nothing to do. The exception is a write the server discarded
+ *   as older than one it held (another device's, last-write-wins, answered `200`): that row comes
+ *   back newer than ours, and it replaces ours so the devices converge (#1823). A row we do not
+ *   hold at all is not created from it.
  * - **Addressed to this account** (`recipient_id == me`): a Companion's data. It
  *   lands in cache — `companionPoolIn`, or `companionLink.remoteState` — and
  *   never in anything this account owns.
@@ -208,7 +211,10 @@ internal class CompanionSyncer(
     }
 
     private suspend fun applyLink(change: CompanionLinkChange, me: String) {
-        if (change.userId == me) return // our own statement, coming back
+        if (change.userId == me) {
+            adoptOwnLink(change)
+            return
+        }
         if (change.recipientId != me) return // not ours to hold — see the class KDoc
         val companionUserId = change.userId
         val existing = links.selectById(companionUserId).awaitAsOneOrNull()
@@ -234,8 +240,49 @@ internal class CompanionSyncer(
         }
     }
 
+    /** Our own statement coming back newer than ours: the server kept another device's write, so take it. Equal or older: ours stands. */
+    private suspend fun adoptOwnLink(change: CompanionLinkChange) {
+        val local = links.selectById(change.recipientId).awaitAsOneOrNull() ?: return
+        if (change.updatedAtEpochMs <= local.updatedAtEpochMs) return
+        links.upsert(
+            companionUserId = local.companionUserId,
+            localName = local.localName, // per device, never synced
+            nonce = change.nonce,
+            state = change.state,
+            remoteState = local.remoteState,
+            createdAtEpochMs = local.createdAtEpochMs,
+            updatedAtEpochMs = change.updatedAtEpochMs,
+            isDirty = false, // the server already holds exactly this
+            deleted = change.deleted,
+        )
+    }
+
+    private suspend fun adoptOwnPoolEntry(change: CompanionPoolEntryChange) {
+        val local = pools.selectOutRow(companionUserId = change.recipientId, mediaId = change.mediaId).awaitAsOneOrNull() ?: return
+        if (change.updatedAtEpochMs <= local.updatedAtEpochMs) return
+        pools.upsertOut(
+            companionUserId = change.recipientId,
+            mediaId = change.mediaId,
+            mediaType = change.mediaType,
+            title = change.title,
+            posterUrl = change.posterUrl,
+            genres = change.genres,
+            runtimeMinutes = change.runtimeMinutes?.toLong(),
+            started = change.started,
+            seen = change.seen,
+            pinned = change.pinned,
+            updatedAtEpochMs = change.updatedAtEpochMs,
+            isDirty = false,
+            deleted = change.deleted,
+            flatrateProviderIds = change.flatrateProviderIds,
+        )
+    }
+
     private suspend fun applyPoolEntry(change: CompanionPoolEntryChange, me: String) {
-        if (change.userId == me) return
+        if (change.userId == me) {
+            adoptOwnPoolEntry(change)
+            return
+        }
         if (change.recipientId != me) return
         if (change.deleted) {
             // Cache has nothing to preserve, so a tombstone simply removes it.
