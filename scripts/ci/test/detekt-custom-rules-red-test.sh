@@ -15,7 +15,10 @@ catalog_version() { # <key>: the value of a [versions] key, or nothing
 kotlin_version="$(catalog_version kotlin)"
 detekt_version="$(catalog_version detekt)"
 detekt_compose_version="$(catalog_version detektCompose)"
-[ -n "$kotlin_version" ] && [ -n "$detekt_version" ] && [ -n "$detekt_compose_version" ] || { echo "FAIL fixture: no kotlin or detekt version in $catalog"; exit 1; }
+if [ -z "$kotlin_version" ] || [ -z "$detekt_version" ] || [ -z "$detekt_compose_version" ]; then
+  echo "FAIL fixture: no kotlin or detekt version in $catalog"
+  exit 1
+fi
 fail=0
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 

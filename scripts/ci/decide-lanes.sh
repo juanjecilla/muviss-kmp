@@ -36,7 +36,7 @@ if [ -z "$changed" ]; then
 fi
 
 echo "Changed files:"
-echo "$changed" | sed 's/^/  /'
+printf '%s\n' "$changed" | while IFS= read -r file; do printf '  %s\n' "$file"; done
 
 # Anything the shared Kotlin/Native framework or the Xcode project can
 # see. `core`, `feature`, `models` and `lib` (the standalone libraries, e.g. lib/shimmer, which
