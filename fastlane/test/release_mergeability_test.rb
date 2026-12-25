@@ -10,6 +10,8 @@ require_relative "../release_stages"
 # label and milestone make; comments are kept per issue, so a test can count them.
 class FakeIssues
   attr_reader :calls, :blockers, :comments_by
+  # The bare repository a sync PR's head is read from, as GitHub reports the branch tip as headRefOid.
+  attr_accessor :origin
 
   def initialize(versions: [])
     @release_issues = versions.each_with_index.map do |(version, stage), i|
@@ -24,7 +26,11 @@ class FakeIssues
   end
 
   def sync_pr(version)
-    @sync_prs[version]&.dup
+    pr = @sync_prs[version]&.dup
+    return pr unless pr && @origin
+
+    out, = Open3.capture3("git", "rev-parse", "refs/heads/#{pr['headRefName']}", chdir: @origin)
+    pr.merge("headRefOid" => out.strip)
   end
 
   def open_sync_pr(version, branch, _body)
@@ -114,8 +120,9 @@ class ReleaseMergeabilityTest < Minitest::Test
     FileUtils.remove_entry(@origin) if @origin && File.directory?(@origin)
   end
 
-  def checker(issues: @issues)
-    ReleaseMergeability::Checker.new(git: LocalRepo.new(dir: @dir), issues: issues, out: StringIO.new)
+  def checker(issues: @issues, out: StringIO.new, git: LocalRepo.new(dir: @dir))
+    issues.origin = @origin
+    ReleaseMergeability::Checker.new(git: git, issues: issues, out: out)
   end
 
   def verdicts(issues: @issues)
@@ -133,6 +140,13 @@ class ReleaseMergeabilityTest < Minitest::Test
     # The release branch lives on origin too, as on the runner: the nightly reads its head from there.
     git("push", "-q", "--force", "origin", "#{git('rev-parse', 'HEAD')}:refs/heads/release/#{version}")
     git("switch", "-q", "develop")
+  end
+
+  # A person merges main into the release by hand, on top of its head, keeping the release's text for the ADR conflict.
+  def person_merges_main_into(version)
+    merged = LocalRepo.new(dir: @dir).sync_merge("origin/release/#{version}", "origin/main", message: "by hand")[:commit]
+    git("push", "-q", "origin", "#{merged}:refs/heads/release/#{version}")
+    point("origin/release/#{version}", merged)
   end
 
   # Advances origin/main by one commit that changes `files`.
@@ -199,12 +213,13 @@ class ReleaseMergeabilityTest < Minitest::Test
 
   # The sync (#c): a conflict with main that the sync rules resolve opens one PR into release/X, from the
   # nightly's own merge; a conflict they do not resolve stays a blocker for a person.
-  def test_an_adr_conflict_with_main_opens_a_sync_pr_and_no_blocker
+  def test_an_adr_conflict_with_main_opens_a_sync_pr_and_holds_the_release
     main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
     assert_equal({ "1.3.0" => :sync }, verdicts)
-    assert_equal [[:open_sync_pr, "1.3.0", "sync/main-into-release-1.3.0"]], @issues.calls
-    assert_nil @issues.open_blocker("1.3.0")
+    assert_equal [[:create_blocker, "1.3.0"], [:comment, 500], [:open_sync_pr, "1.3.0", "sync/main-into-release-1.3.0"]],
+                 @issues.calls, "the hold is recorded before the PR exists"
+    assert_match(/merge the sync PR/, @issues.open_blocker("1.3.0")["body"])
     sha = git_remote_sha("sync/main-into-release-1.3.0")
     assert_equal [git("rev-parse", "origin/release/1.3.0"), git("rev-parse", "origin/main")],
                  git("rev-list", "--parents", "-n", "1", sha).split[1..]
@@ -256,7 +271,71 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert c.failed?(results), "a held dependent sync fails the run, as a blocked version does"
     assert_match(/depends on a sync not yet on main/, issues.open_blocker("1.4.0")["body"])
     assert_nil issues.sync_pr("1.4.0"), "a dependent sync is held before its branch is pushed or its PR opened"
-    assert_nil issues.open_blocker("1.3.0"), "the first sync is on main's chain, so it clears nothing and holds nothing"
+    assert_match(/merge the sync PR/, issues.open_blocker("1.3.0")["body"], "the first sync is published, and holds until it lands")
+  end
+
+  # #1877: a held dependent sync is not published, so the summary does not say a PR was opened. A published one does.
+  def test_the_summary_says_a_held_dependent_sync_is_deferred
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nother amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    out = StringIO.new
+    checker(issues: issues, out: out).run
+    first, second = %w[1.3.0 1.4.0].map { |v| out.string.lines.find { |l| l.start_with?("release #{v}:") } }
+    assert_match(/sync PR opened/, first)
+    assert_match(/publication deferred/, second)
+    refute_match(/PR opened/, second)
+  end
+
+  # #1748: closing the sync PR unmerged does not release the hold, and merging it does (on the next run).
+  def test_a_sync_pr_closed_unmerged_keeps_the_hold_until_the_release_merges
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    refute checker.failed?(checker.run), "a published sync is not a failed run"
+    @issues.close_sync_pr("1.3.0", 700)
+    refute_nil @issues.open_blocker("1.3.0"), "the operator closed the PR; the conflict is still there"
+    assert_equal({ "1.3.0" => :sync }, verdicts)
+    refute_nil @issues.open_blocker("1.3.0")
+    person_merges_main_into("1.3.0")
+    @issues.close_sync_pr("1.3.0", 700)
+    assert_equal({ "1.3.0" => :clean }, verdicts)
+    assert_nil @issues.open_blocker("1.3.0")
+  end
+
+  # #1748: the hold comes first, so when it cannot be recorded nothing is pushed or opened.
+  def test_a_hold_that_cannot_be_recorded_publishes_no_sync
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    @issues.define_singleton_method(:create_blocker) { |*| raise "gh issue create exited 1" }
+    c = checker
+    results = c.run
+    assert_equal :unknown, results.first.verdict
+    assert c.failed?(results)
+    assert_nil @issues.sync_pr("1.3.0")
+    assert_nil git_remote_sha("sync/main-into-release-1.3.0")
+  end
+
+  # #1876: 1.4.0 carries the same resolution as 1.3.0, so it is clean on the chain, but main alone still conflicts with
+  # it. Its sync PR stays open; the blocker policy for an ordinary predecessor does not change.
+  def test_a_release_clean_only_on_an_ordinary_chain_keeps_its_sync_pr
+    issues = FakeIssues.new(versions: [["1.4.0", "internal"]])
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.4.0" => :sync }, verdicts(issues: issues))
+    # 1.3.0 merged main in by hand and took 1.4.0's text, so on top of 1.3.0 the two sides agree.
+    git("switch", "-q", "--detach", "origin/main")
+    write(ADR, "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    git("commit", "-qam", "1.3.0 resolves by hand")
+    point("origin/release/1.3.0", git("rev-parse", "HEAD"))
+    git("switch", "-q", "develop")
+    both = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    both.open_sync_pr("1.4.0", "sync/main-into-release-1.4.0", "")
+    out = StringIO.new
+    results = checker(issues: both, out: out).run.to_h { |r| [r.version, r.verdict] }
+    assert_equal({ "1.3.0" => :clean, "1.4.0" => :clean }, results)
+    refute_nil both.sync_pr("1.4.0"), "main still conflicts with 1.4.0, so its proposal stays"
+    assert_match(/sync PR stays open/, out.string)
   end
 
   # Round 10 of #1577: a release that merges into main again closes its stale sync PR before it clears the hold.
@@ -266,7 +345,7 @@ class ReleaseMergeabilityTest < Minitest::Test
     main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
     assert_equal({ "1.3.0" => :sync }, verdicts(issues: issues))
     refute_nil issues.sync_pr("1.3.0")
-    release("1.3.0", "recut.txt" => "x\n")
+    person_merges_main_into("1.3.0")
     assert_equal({ "1.3.0" => :clean }, verdicts(issues: issues))
     assert_nil issues.sync_pr("1.3.0")
     assert_includes issues.calls, [:close_sync_pr, "1.3.0", 700]
@@ -279,11 +358,92 @@ class ReleaseMergeabilityTest < Minitest::Test
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
     main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
     verdicts(issues: issues)
-    release("1.3.0", "recut.txt" => "x\n")
-    issues.create_blocker("1.3.0", "an earlier hold")
+    person_merges_main_into("1.3.0")
     issues.define_singleton_method(:close_sync_pr) { |*| raise "gh pr close exited 1" }
     assert_equal({ "1.3.0" => :blocked }, verdicts(issues: issues))
-    assert_match(/could not close its stale sync PR/, issues.open_blocker("1.3.0")["body"])
+    body = issues.open_blocker("1.3.0")["body"]
+    assert_match(/could not close its stale sync PR/, body)
+    refute_match(/does not merge into main|Conflicting paths/, body, "nothing conflicts, so the hold does not say so")
+  end
+
+  # A clean release with an open sync PR, and what moved between the verdict and the close (#1878). Each is held, and
+  # the PR stays open for a person.
+  def assert_sync_pr_is_not_closed(reason, git: LocalRepo.new(dir: @dir))
+    c = checker(git: git)
+    results = c.run
+    assert_equal :blocked, results.first.verdict
+    assert c.failed?(results)
+    refute_nil @issues.sync_pr("1.3.0"), "the PR stays open"
+    assert_match(reason, @issues.open_blocker("1.3.0")["body"])
+  end
+
+  def clean_release_with_an_open_sync_pr
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.3.0" => :sync }, verdicts)
+    person_merges_main_into("1.3.0")
+  end
+
+  # A commit on top of `from`, pushed to origin's `branch`.
+  def push_commit(from, branch)
+    git("switch", "-q", "--detach", from)
+    write("pushed.txt", "pushed\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "a writer pushes")
+    git("push", "-q", "origin", "HEAD:refs/heads/#{branch}")
+    git("switch", "-q", "develop")
+  end
+
+  def test_a_sync_pr_a_writer_pushed_to_is_not_closed
+    clean_release_with_an_open_sync_pr
+    push_commit(git_remote_sha("sync/main-into-release-1.3.0"), "sync/main-into-release-1.3.0")
+    git("fetch", "-q", "origin")
+    assert_sync_pr_is_not_closed(/not the nightly's own merge/)
+  end
+
+  def test_a_sync_pr_is_not_closed_when_the_release_moved_after_the_verdict
+    clean_release_with_an_open_sync_pr
+    push_commit("origin/release/1.3.0", "release/1.3.0")
+    # The push updated the tracking ref; the check read the head before it.
+    point("origin/release/1.3.0", git("rev-parse", "origin/release/1.3.0~1"))
+    assert_sync_pr_is_not_closed(%r{release/1\.3\.0 moved during the check})
+  end
+
+  def test_a_sync_pr_is_not_closed_when_its_branch_moves_after_it_was_read
+    clean_release_with_an_open_sync_pr
+    read = @issues.method(:sync_pr).unbind.bind(@issues)
+    old = git_remote_sha("sync/main-into-release-1.3.0")
+    @issues.define_singleton_method(:sync_pr) { |version| read.call(version)&.merge("headRefOid" => old) }
+    push_commit(old, "sync/main-into-release-1.3.0")
+    assert_sync_pr_is_not_closed(%r{sync/main-into-release-1\.3\.0 moved during the check})
+  end
+
+  def test_a_sync_pr_is_not_closed_when_main_moved_after_the_verdict
+    clean_release_with_an_open_sync_pr
+    repo = LocalRepo.new(dir: @dir)
+    calls = 0
+    later = @base
+    repo.define_singleton_method(:main_sha) { (calls += 1) == 1 ? super() : later }
+    assert_sync_pr_is_not_closed(/main moved during the check/, git: repo)
+  end
+
+  # A recut release no longer descends from the head the sync was built on, so the PR is ambiguous and a person closes it.
+  def test_a_sync_pr_of_a_recut_release_is_not_closed
+    clean_release_with_an_open_sync_pr
+    release("1.3.0", "recut.txt" => "x\n")
+    assert_sync_pr_is_not_closed(/not the nightly's own merge/)
+  end
+
+  # #1735: heads with no common history are a reason on the hold, and the later versions are still judged.
+  def test_a_release_with_no_history_in_common_with_main_is_held_with_the_reason
+    git("switch", "-q", "--orphan", "unrelated")
+    write("root.txt", "another root\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "unrelated root")
+    point("origin/release/1.3.0", git("rev-parse", "HEAD"))
+    git("switch", "-q", "develop")
+    assert_equal({ "1.3.0" => :blocked }, verdicts)
+    assert_match(/no merge base/, @issues.open_blocker("1.3.0")["body"])
   end
 
   # Round 9 of #1577: a writer pushes to the sync branch after the push and the PR. The blocker is not cleared.
@@ -400,7 +560,7 @@ class ReleaseMergeabilityTest < Minitest::Test
     refute_nil git_remote_sha("sync/main-into-release-1.3.0"), "the pushed branch stays"
     assert_match(/PR could not be opened/, issues.open_blocker("1.3.0")["body"])
     assert_equal({ "1.3.0" => :sync }, verdicts(issues: issues))
-    assert_nil issues.open_blocker("1.3.0")
+    assert_match(/merge the sync PR/, issues.open_blocker("1.3.0")["body"], "published now, and held until it lands")
     refute_nil issues.sync_pr("1.3.0")
   end
 

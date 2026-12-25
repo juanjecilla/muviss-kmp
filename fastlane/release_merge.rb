@@ -30,6 +30,9 @@ module ReleaseMerge
   # The nightly's own sync branch for a release line: the only branch name push_sync writes to.
   SYNC_BRANCH = %r{\Async/main-into-release-(\d+\.\d+\.\d+)\z}.freeze
 
+  # git's empty tree, which every repository can read without storing it: the attribute source of merge_tree.
+  EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904".freeze
+
   # A conflict this module will not guess at. The message names what it is.
   class Unresolvable < StandardError; end
 
@@ -133,6 +136,8 @@ module ReleaseMerge
   def self.verified_union(git, main:, head:, message:)
     built = git.merge_commit(main, head, message: message)
     conflicts = built[:conflicts]
+    # Before :clean, which reads an empty conflict list: heads git refuses to merge conflict in no path either (#1735).
+    return { status: :unverified, conflicts: conflicts, reason: built[:reason] } if built[:reason]
     return { status: :clean, conflicts: conflicts } if conflicts.empty?
     return { status: :blocked, conflicts: conflicts } unless built[:commit]
 
@@ -161,7 +166,11 @@ module ReleaseMerge
     # tree is the clean merge, or, when every conflict is allow-listed, the same
     # tree with each conflicted file replaced by its resolution. It is nil when a
     # conflict is not allow-listed: nothing is guessed at for those. No ref moves.
+    # Heads with no common ancestor give a nil commit and a reason: as in sync_merge, merge-tree would exit 128 (#1735).
     def merge_commit(main, branch, message:)
+      unrelated = unrelated_reason(main, branch)
+      return { conflicts: [], commit: nil, reason: unrelated } if unrelated
+
       merged = merge_tree(main, branch)
       conflicts = merged[:conflicts]
       return { conflicts: conflicts, commit: nil } unless (conflicts - ALLOWED_CONFLICTS).empty?
@@ -232,6 +241,12 @@ module ReleaseMerge
     def merge_bases(a, b)
       out, _err, status = run("git", "merge-base", "--all", a, b)
       status.success? ? out.lines.map(&:strip).reject(&:empty?) : []
+    end
+
+    # Why two heads cannot be merged at all, or nil when they share an ancestor. More than one merge base is not refused
+    # here: the callers that need a unique one say so themselves.
+    def unrelated_reason(main, branch)
+      merge_bases(main, branch).empty? ? "main and the branch have no merge base, so they cannot be merged" : nil
     end
 
     # path => "MODE SHA" for every blob of a commit's tree (-r, no trees, no renames). Absent paths are absent keys.
@@ -386,8 +401,12 @@ module ReleaseMerge
     # `git merge-tree --write-tree` exits 0 when clean and 1 on conflicts. With -z the first record is the tree, then one
     # conflicted path per NUL-terminated record, and a path is never C-quoted (review on #1576: a quote in a name made
     # sync_rule refuse an allowed ADR path).
+    # The .gitattributes files are not read (--attr-source): a `merge=` attribute there would let git settle a conflict
+    # before the path rules see it, and `merge=union` needs no driver configured (#1726). It also makes the merge the
+    # same in every checkout, which the approver's recomputation relies on. A repository's own .git/info/attributes and
+    # a user's global attributes file still apply; a workflow checkout has neither.
     def merge_tree(main, branch)
-      out, _err, status = run("git", "merge-tree", "-z", "--write-tree", "--name-only", "--no-messages", main, branch)
+      out, _err, status = run("git", "--attr-source=#{EMPTY_TREE}", "merge-tree", "-z", "--write-tree", "--name-only", "--no-messages", main, branch)
       raise "git merge-tree exited #{status.exitstatus}" unless [0, 1].include?(status.exitstatus)
 
       records = out.split("\0", -1)
@@ -806,6 +825,9 @@ module ReleaseMerge
       main = repo.main_sha
       fetched = repo.fetch_branch(branch)
       return held(err, "#{branch} is at #{fetched}, not #{head} (approved and built), so nothing was pushed") unless fetched == head
+      unrelated = repo.unrelated_reason(main, head)
+      return held(err, "#{branch}: #{unrelated}; nothing was pushed") if unrelated
+
       # main carries a change the candidate was not built from (#1332): a union would ship it in a binary without it.
       # Judged here, before anything is pushed, so the manual path holds it too (the Sunday step judges it in gather).
       drift = repo.drift(main, head, BRANCH_NAME.match(branch)[1])
@@ -851,6 +873,10 @@ module ReleaseMerge
       built = repo.merge_commit(main, head, message: "Rehearsal: merge #{branch} into main")
       out.puts "main #{main}"
       out.puts "#{branch} #{head}"
+      if built[:reason]
+        out.puts "verdict: held, #{built[:reason]}"
+        return HELD
+      end
       blocked = built[:conflicts] - ALLOWED_CONFLICTS
       unless blocked.empty?
         out.puts "verdict: held, #{blocked.join(', ')} conflict and only #{ALLOWED_CONFLICTS.join(', ')} can be resolved"
