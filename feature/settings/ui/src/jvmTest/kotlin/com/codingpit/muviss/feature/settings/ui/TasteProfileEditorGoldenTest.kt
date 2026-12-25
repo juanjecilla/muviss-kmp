@@ -44,6 +44,7 @@ class TasteProfileEditorGoldenTest {
 
     private val profile = TasteProfileUiState(
         loading = false,
+        genresLoading = false,
         movieGenres = listOf(
             option(TasteKind.GENRE, "movie:28", "Action", liked = true),
             option(TasteKind.GENRE, "movie:35", "Comedy"),
