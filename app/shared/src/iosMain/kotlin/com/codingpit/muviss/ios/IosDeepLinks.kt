@@ -2,11 +2,13 @@ package com.codingpit.muviss.ios
 
 import com.codingpit.muviss.MuvissDeepLinks
 import com.codingpit.muviss.core.sync.OAUTH_REDIRECT_URI
+import com.codingpit.muviss.core.sync.SignInFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLComponents
+import platform.Foundation.NSURLQueryItem
 
 /**
  * The single place a `muviss://` URL enters the app.
@@ -95,7 +97,7 @@ object IosDeepLinks {
 
             HOST_AUTH_CALLBACK -> {
                 val code = components.queryItems
-                    ?.filterIsInstance<platform.Foundation.NSURLQueryItem>()
+                    ?.filterIsInstance<NSURLQueryItem>()
                     ?.firstOrNull { it.name == CODE_PARAM }
                     ?.value
                     ?.takeIf { it.isNotBlank() }
@@ -106,6 +108,20 @@ object IosDeepLinks {
 
             else -> false
         }
+    }
+
+    /**
+     * Why an OAuth redirect that [handle] refused carried no code: the provider's own reason when it sent
+     * one, as desktop's loopback listener reports it.
+     */
+    internal fun authFailure(url: String): SignInFailure {
+        val items = runCatching { NSURLComponents(uRL = NSURL(string = url), resolvingAgainstBaseURL = false) }
+            .getOrNull()?.queryItems?.filterIsInstance<NSURLQueryItem>().orEmpty()
+        val reason = listOf("error_description", "error").firstNotNullOfOrNull { name ->
+            // GoTrue form-encodes the text, and Foundation leaves "+" as it is.
+            items.firstOrNull { it.name == name }?.value?.replace('+', ' ')?.takeIf { it.isNotBlank() }
+        }
+        return if (reason != null) SignInFailure.Declined(reason) else SignInFailure.NoCode
     }
 
     /**

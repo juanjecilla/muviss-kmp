@@ -125,6 +125,7 @@
     <string name="sync_last_hours_ago">Sincronizado hace %1$d h</string>
     <string name="sync_last_days_ago">Sincronizado hace %1$d d</string>
     <string name="sign_in_failure_generic">No se pudo completar el inicio de sesión</string>
+    <string name="sign_in_failure_cancelled">Inicio de sesión cancelado</string>
     <string name="sign_in_failure_no_code">La redirección del inicio de sesión no incluía un código de autorización.</string>
     <plurals name="sign_in_failure_timed_out">
         <item quantity="one">El inicio de sesión caducó tras %1$d minuto. Inténtalo de nuevo.</item>

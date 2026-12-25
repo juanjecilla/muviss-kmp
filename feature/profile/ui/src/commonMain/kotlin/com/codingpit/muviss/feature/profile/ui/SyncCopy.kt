@@ -7,6 +7,7 @@ import com.codingpit.muviss.feature.profile.domain.SignInFailure
 import com.codingpit.muviss.feature.profile.domain.SyncFailureKind
 import com.codingpit.muviss.feature.profile.domain.SyncStatusDetail
 import com.codingpit.muviss.feature.profile.ui.generated.resources.Res
+import com.codingpit.muviss.feature.profile.ui.generated.resources.sign_in_failure_cancelled
 import com.codingpit.muviss.feature.profile.ui.generated.resources.sign_in_failure_generic
 import com.codingpit.muviss.feature.profile.ui.generated.resources.sign_in_failure_no_code
 import com.codingpit.muviss.feature.profile.ui.generated.resources.sign_in_failure_timed_out
@@ -70,6 +71,7 @@ internal fun LastSynced.toUiText(): UiText = when (this) {
 /** [SignInFailure.Declined.reason] is the identity provider's own text, already in its language, hence [UiText.Raw]. */
 internal fun SignInFailure.toUiText(): UiText = when (this) {
     SignInFailure.Generic -> UiText.Resource(Res.string.sign_in_failure_generic)
+    SignInFailure.Cancelled -> UiText.Resource(Res.string.sign_in_failure_cancelled)
     is SignInFailure.TimedOut -> UiText.Plural(Res.plurals.sign_in_failure_timed_out, minutes)
     SignInFailure.NoCode -> UiText.Resource(Res.string.sign_in_failure_no_code)
     is SignInFailure.Declined -> reason?.takeIf { it.isNotBlank() }?.let(UiText::Raw) ?: UiText.Resource(Res.string.sign_in_failure_generic)

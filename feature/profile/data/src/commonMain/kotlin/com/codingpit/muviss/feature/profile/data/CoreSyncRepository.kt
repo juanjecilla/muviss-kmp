@@ -171,6 +171,7 @@ class CoreSyncRepository(
 
     private fun com.codingpit.muviss.core.sync.SignInFailure.toDomain(): SignInFailure = when (this) {
         com.codingpit.muviss.core.sync.SignInFailure.Generic -> SignInFailure.Generic
+        com.codingpit.muviss.core.sync.SignInFailure.Cancelled -> SignInFailure.Cancelled
         is com.codingpit.muviss.core.sync.SignInFailure.TimedOut -> SignInFailure.TimedOut(minutes)
         com.codingpit.muviss.core.sync.SignInFailure.NoCode -> SignInFailure.NoCode
         is com.codingpit.muviss.core.sync.SignInFailure.Declined -> SignInFailure.Declined(reason)

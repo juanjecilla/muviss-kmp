@@ -51,6 +51,9 @@ sealed interface SignInFailure {
     /** Something went wrong and there is nothing of our own to add. */
     data object Generic : SignInFailure
 
+    /** The person closed the sign-in page before finishing (iOS's authentication sheet, #33). */
+    data object Cancelled : SignInFailure
+
     /** The browser round trip never came back within [minutes] (desktop's loopback listener). */
     data class TimedOut(val minutes: Int) : SignInFailure
 

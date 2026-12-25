@@ -103,6 +103,8 @@ enum class AccountChangeChoice {
 sealed interface SignInFailure {
     data object Generic : SignInFailure
 
+    data object Cancelled : SignInFailure
+
     data class TimedOut(val minutes: Int) : SignInFailure
 
     data object NoCode : SignInFailure
