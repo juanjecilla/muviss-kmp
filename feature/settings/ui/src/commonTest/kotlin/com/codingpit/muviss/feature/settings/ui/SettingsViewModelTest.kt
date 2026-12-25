@@ -43,6 +43,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -95,8 +96,11 @@ private class FakeEraser : LocalDataEraser {
     var calls = 0
         private set
 
+    var failure: Throwable? = null
+
     override suspend fun deleteAllData() {
         calls++
+        failure?.let { throw it }
     }
 }
 
@@ -401,6 +405,24 @@ class SettingsViewModelTest {
         vm.onDeleteAllConfirmed()
         advanceUntilIdle()
         assertEquals(1, eraser.calls)
+        assertTrue(vm.state.value.deletedAll)
+    }
+
+    @Test
+    fun an_incomplete_erase_is_shown_and_a_retry_that_works_clears_it() = runTest {
+        val vm = viewModel(FakeSettingsRepository())
+        advanceUntilIdle()
+
+        eraser.failure = IllegalStateException("export file still there")
+        vm.onDeleteAllConfirmed()
+        advanceUntilIdle()
+        assertNotNull(vm.state.value.deleteError)
+        assertEquals(false, vm.state.value.deletedAll)
+
+        eraser.failure = null
+        vm.onDeleteAllConfirmed()
+        advanceUntilIdle()
+        assertNull(vm.state.value.deleteError)
         assertTrue(vm.state.value.deletedAll)
     }
 

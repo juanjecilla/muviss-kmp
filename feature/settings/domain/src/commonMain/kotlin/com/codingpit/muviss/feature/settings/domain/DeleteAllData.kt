@@ -13,6 +13,7 @@ package com.codingpit.muviss.feature.settings.domain
  * it back. Sync is off in release builds (ADR 0018).
  */
 interface LocalDataEraser {
+    /** Returns only when everything went. Throws when a step failed, after the other steps have run. */
     suspend fun deleteAllData()
 }
 

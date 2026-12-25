@@ -21,6 +21,7 @@ import com.codingpit.muviss.feature.settings.domain.DeleteAllDataUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsActions
 import com.codingpit.muviss.feature.settings.domain.SettingsObservations
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
+import com.codingpit.muviss.feature.settings.ui.generated.resources.delete_all_incomplete
 import com.codingpit.muviss.feature.settings.ui.generated.resources.error_generic
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,8 @@ data class SettingsUiState(
     val confirmingDeleteAll: Boolean = false,
     /** Everything was just deleted on this screen; it says so under the row until the screen goes. */
     val deletedAll: Boolean = false,
+    /** Delete all data ran but a step of it failed, so something may still be on the device (#1769). */
+    val deleteError: UiText? = null,
     /** Which drag scheme the triage deck uses (ADR 0010) — a per-device input preference, not a library setting. */
     val triageControlScheme: TriageControlScheme = TriageControlScheme.DEFAULT,
     val snoozePeriod: SnoozePeriod = SnoozePeriod.DEFAULT,
@@ -228,10 +231,14 @@ class SettingsViewModel(
 
     /** The confirmation's own button. Every screen observes its tables, so the app empties itself as this commits. */
     fun onDeleteAllConfirmed() {
-        _state.update { it.copy(confirmingDeleteAll = false) }
+        // The last outcome goes first, so a retry never shows it while it runs.
+        _state.update { it.copy(confirmingDeleteAll = false, deletedAll = false, deleteError = null) }
         viewModelScope.launchReporting {
-            deleteAllData()
-            _state.update { it.copy(deletedAll = true) }
+            runCatching { deleteAllData() }.reportFailure().fold(
+                onSuccess = { _state.update { it.copy(deletedAll = true) } },
+                // Any step can be the one that failed, so the copy does not say which.
+                onFailure = { _state.update { it.copy(deleteError = UiText.Resource(Res.string.delete_all_incomplete)) } },
+            )
         }
     }
 }

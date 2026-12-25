@@ -112,6 +112,7 @@
     <string name="delete_all_body">Tu biblioteca, historial, listas, decisiones de triaje, perfil y ajustes se borran de este dispositivo. Si usas la sincronización, se cierra tu sesión aquí y la copia de tu cuenta se conserva: al volver a iniciar sesión, se recupera. No se puede deshacer, así que exporta antes una copia si quizá los quieras recuperar.</string>
     <string name="delete_all_confirm">Borrar todo</string>
     <string name="delete_all_done">Se ha borrado todo de este dispositivo.</string>
+    <string name="delete_all_incomplete">No se han podido borrar algunos datos y puede que sigan en este dispositivo. Vuelve a usar Borrar todos los datos.</string>
     <plurals name="backup_titles">
         <item quantity="one">%1$d título</item>
         <item quantity="other">%1$d títulos</item>

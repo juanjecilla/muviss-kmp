@@ -98,6 +98,24 @@ class CrashReportsSettingTest {
         onNodeWithTag(DELETE_ALL_DIALOG_TAG).assertDoesNotExist()
     }
 
+    /** #1769: an erase that left something behind says so, and never says everything went. */
+    @Test
+    fun an_incomplete_erase_shows_an_error_instead_of_the_confirmation() = runComposeUiTest {
+        val failing = settingsViewModel(FakeRepository(), onDeleteAll = { error("export file still there") })
+        setContent {
+            MuvissTheme(darkTheme = false) { SettingsScreen(failing, {}, {}, {}) }
+        }
+        waitForIdle()
+
+        onNodeWithTag(DELETE_ALL_ROW_TAG).performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithTag(DELETE_ALL_CONFIRM_TAG).performClick()
+        waitForIdle()
+
+        onNodeWithText("Some data could not be deleted", substring = true).performScrollTo().assertExists()
+        onNodeWithText("Everything was deleted", substring = true).assertDoesNotExist()
+    }
+
     @Test
     fun the_row_is_there_and_starts_on() = runComposeUiTest {
         val repository = FakeRepository()
