@@ -59,6 +59,7 @@ class FakeIssues
     @calls << [:create_blocker, version]
     @next += 1
     @blockers << { "number" => @next, "title" => ReleaseMergeability.blocker_title(version), "body" => body, "state" => "open" }
+    @next
   end
 
   def update_blocker_body(number, body)
@@ -301,6 +302,33 @@ class ReleaseMergeabilityTest < Minitest::Test
     @issues.close_sync_pr("1.3.0", 700)
     assert_equal({ "1.3.0" => :clean }, verdicts)
     assert_nil @issues.open_blocker("1.3.0")
+  end
+
+  # The blocker lookup is a GitHub search, whose index lags the write: an issue created a moment ago is not found yet.
+  class LaggingSearchIssues < FakeIssues
+    def open_blocker(_version) = nil
+
+    def open_sync_pr(*) = raise("gh pr create exited 1")
+  end
+
+  def test_a_failure_after_the_hold_updates_the_one_blocker_even_when_search_lags
+    issues = LaggingSearchIssues.new(versions: [["1.3.0", "internal"]])
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    assert_equal({ "1.3.0" => :blocked }, verdicts(issues: issues))
+    assert_equal 1, issues.blockers.size, "one blocker per version, not one per reason"
+    assert_match(/PR could not be opened/, issues.blockers.first["body"])
+  end
+
+  # A release whose only conflict is one the promotion resolves needs no change, so a cleanup hold does not ask for one.
+  def test_a_cleanup_hold_on_an_allowed_release_does_not_ask_for_a_change
+    log = ->(version, text) { "# Changelog\n\nHeader.\n\n## #{version} — 2026-10-19\n\n#{text}\n\n## 1.1.0 — 2026-10-05\n\nold\n" }
+    main_moves("CHANGELOG.md" => log.call("1.2.0", "main"))
+    release("1.3.0", "CHANGELOG.md" => log.call("1.3.0", "branch"))
+    @issues.open_sync_pr("1.3.0", "sync/main-into-release-1.3.0", "")
+    push_commit("origin/release/1.3.0", "sync/main-into-release-1.3.0")
+    assert_sync_pr_is_not_closed(/not the nightly's own merge/)
+    refute_match(/does not merge into main|Conflicting paths/, @issues.open_blocker("1.3.0")["body"])
   end
 
   # #1748: the hold comes first, so when it cannot be recorded nothing is pushed or opened.

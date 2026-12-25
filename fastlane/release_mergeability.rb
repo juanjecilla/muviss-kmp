@@ -15,9 +15,9 @@
 #   - a branch whose only conflicts with main are ones the sync rules resolve (docs/adr amendments, release notes,
 #     changelog; ReleaseMerge::SYNC_*) is :sync: the nightly pushes main's merge into it to sync/main-into-release-X
 #     and opens the PR into release/X. That PR is the one thing this check writes, and the approver recomputes
-#     the merge before it is approved (#c). The version keeps its blocker until the release merges into main, so a
-#     sync PR a person closes unmerged does not release the Sunday step (#1748). A sync branch holding anything but an earlier nightly merge is left
-#     alone and blocks for a person.
+#     the merge before it is approved (#c). The version keeps its blocker until the check finds the release merging,
+#     so a sync PR a person closes unmerged does not release the Sunday step (#1748). A sync branch holding
+#     anything but an earlier nightly merge is left alone and blocks for a person.
 #   - the run exits non-zero while any version is blocked, so it fails visibly.
 #
 # Nothing is pushed and no ref moves: the merges exist only as objects.
@@ -64,6 +64,8 @@ module ReleaseMergeability
       @git = git
       @issues = issues
       @out = out
+      # version => the blocker this run raised, as { "number", "body" }.
+      @raised = {}
     end
 
     # One Result per live version whose branch exists, in the order judged.
@@ -183,12 +185,17 @@ module ReleaseMergeability
         return nil
       end
       changed = changed_since_judged(result.version, head, pr.fetch("headRefOid"))
-      return held(result, "#{changed}; its sync PR was not closed") if changed
+      return cleanup_held(result, "#{changed}; its sync PR was not closed") if changed
 
       @issues.close_sync_pr(result.version, pr.fetch("number"))
       nil
     rescue StandardError
-      held(result, "could not close its stale sync PR; held until the next run closes it")
+      cleanup_held(result, "could not close its stale sync PR; held until the next run closes it")
+    end
+
+    # The release merges, so no path is named: an allowed CHANGELOG.md conflict needs no change on the branch.
+    def cleanup_held(result, reason)
+      held(Result.new(result.version, result.verdict, []), reason)
     end
 
     # What moved since the clean verdict, or nil when its sync PR may be closed. The PR's head must be the nightly's own
@@ -304,12 +311,16 @@ module ReleaseMergeability
 
     def raise_blocker(result)
       body = blocker_body(result)
-      existing = @issues.open_blocker(result.version)
+      # One version can be raised twice in a run (the sync's hold, then a publication failure), and open_blocker is a
+      # search whose index lags the write, so the run's own blocker is remembered rather than looked up.
+      existing = @raised[result.version] || @issues.open_blocker(result.version)
       if existing
         @issues.update_blocker_body(existing["number"], body) unless existing["body"] == body
+        number = existing["number"]
       else
-        @issues.create_blocker(result.version, body)
+        number = @issues.create_blocker(result.version, body)
       end
+      @raised[result.version] = { "number" => number, "body" => body }
       comment_once(result)
     end
 
@@ -412,6 +423,7 @@ module ReleaseMergeability
       found.find { |issue| issue["title"] == title }
     end
 
+    # The new issue's URL, as gh prints it: gh takes it wherever it takes a number.
     def create_blocker(version, body)
       gh("issue", "create", "--repo", @repo, "--title", ReleaseMergeability.blocker_title(version),
          "--label", BLOCKER_LABEL, "--milestone", version, "--body-file", "-", stdin: body)
