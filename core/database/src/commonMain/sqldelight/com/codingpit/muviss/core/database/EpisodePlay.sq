@@ -276,6 +276,31 @@ WHERE p.mediaId IN :mediaIds
         AND t.updatedAtEpochMs >= p.updatedAtEpochMs
   );
 
+latestStampForEpisode:
+SELECT MAX(updatedAtEpochMs) AS latestStamp
+FROM episodePlay
+WHERE episodeId = :episodeId AND deleted = 0;
+
+-- A tick that moved without a viewing (ticking an episode already seen, removing
+-- one of several) gives its stamp to a viewing that remains, so the rule in
+-- `tombstoneStandInPlays` still finds the pair (#1800). Only a viewing that was
+-- never sent: with one on the server, no device writes a stand-in. The one with the
+-- latest stamp, so the viewings keep the order they were recorded in.
+--
+-- `:tickStamp` is the one the stand-in would be dated at, which the caller works
+-- out from the tick and `latestStampForEpisode`.
+carryTickStamp:
+UPDATE episodePlay
+SET updatedAtEpochMs = :tickStamp
+WHERE isDirty = 1
+  AND updatedAtEpochMs < :tickStamp
+  AND id = (
+      SELECT id FROM episodePlay
+      WHERE episodeId = :episodeId AND deleted = 0
+      ORDER BY updatedAtEpochMs DESC, watchedAtEpochMs DESC, id DESC
+      LIMIT 1
+  );
+
 -- An un-tick wins: the viewings of an episode that ended up not seen are
 -- tombstoned. Otherwise `recordPlaysForUnseen` sees a live play, skips the
 -- episode, and the title can never reach Watched. The tombstone's stamp is the
