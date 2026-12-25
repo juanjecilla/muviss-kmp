@@ -66,7 +66,7 @@ enum class AccountChangeResolution {
     /** Delete this device's library and take the new account's. The safe default: nothing of the previous person survives on the device. */
     DiscardLocalData,
 
-    /** Keep this device's library and merge it into the new account, as if it had always been theirs. */
+    /** Keep this device's library and merge it into the new account, as if it had always been theirs. Co-watch links stay with the previous account. */
     MergeLocalDataIntoAccount,
 }
 
@@ -578,9 +578,14 @@ class SyncEngine(
 
     private suspend fun currentOwner(): String? = database.syncStateQueries.selectState().awaitAsOneOrNull()?.ownerAccountId
 
-    /** Makes [userId] the owner of whatever is on this device, and puts all of it on the change-log for the full reconcile that follows. */
+    /**
+     * Makes [userId] the owner of the library on this device, and puts all of it on the change-log for the full reconcile
+     * that follows. Co-watch is not part of the library: its rows are a previous account's links to other people, and are
+     * deleted rather than sent as [userId]'s (#1802).
+     */
     private suspend fun adoptAccount(userId: String) {
         database.transaction {
+            changeLog.deleteCompanionData()
             changeLog.markAllDirty()
             changeLog.resetCursors()
             database.syncStateQueries.setOwner(userId)

@@ -572,7 +572,10 @@ sign in again" when the session died. `AccountChanged` opens a blocking
 "Which library should this device keep?" dialog (#148, the ADR 0019 decision
 on #75): **Replace with <account>'s library** (`DiscardLocalData`, the default) or
 **Add this device's library to <account>** (`MergeLocalDataIntoAccount`). Both
-reset the cursors and make the signed-in account the owner. Replace runs inside
+reset the cursors and make the signed-in account the owner. Both also delete the
+previous account's co-watch links and pools from the device: the rows do not record
+who wrote them, so they would be sent as the new account's (#1802). An unlink that
+account had not sent yet is lost with them. Replace runs inside
 `DataEraseFence`, as Delete all data does, so a TMDB fetch already in flight
 cannot store its answer afterwards (#1774). "Decide later",
 Back or Escape choose nothing: the status line keeps saying why nothing syncs

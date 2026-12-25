@@ -68,14 +68,24 @@ class CompanionAfterAccountChoiceTest {
         assertEquals(listOf(CAROL), linksSentBy(ALICE))
     }
 
+    /** Adding keeps the library, not the previous person's Companions: the links are theirs, and stay out of the new account. */
     @Test
-    fun adding_the_library_to_the_account_sends_its_co_watch_rows() = runTest {
+    fun adding_the_library_to_the_account_sends_none_of_the_previous_accounts_co_watch_rows() = runTest {
         val app = aliceWithAnUnsentLink(UnconfinedTestDispatcher(testScheduler))
+        val pools = app.database.companionPoolQueries
+        pools.upsertOut(CAROL, "tmdb:movie:1", "movie", "Ours", null, "", null, false, false, false, now, true, false, "")
+        pools.upsertIn(CAROL, "tmdb:movie:2", "movie", "Theirs", null, "", null, false, false, false, now, "")
         app.signInBobWithTheChoicePending()
+        server.clearRecordedRequests()
 
         assertIs<SyncOutcome.Success>(app.engine.resolveAccountChange(AccountChangeResolution.MergeLocalDataIntoAccount))
 
-        assertEquals(listOf(CAROL), linksSentBy(BOB))
+        assertTrue(server.requests.any { it.table == "cowatch_link" && !it.isUpsert }, "co-watch was read")
+        assertEquals(emptyList(), linksSentBy(BOB))
+        assertEquals(0, server.rows("cowatch_pool_entry", BOB).size)
+        assertEquals(null, app.database.companionLinkQueries.selectById(CAROL).executeAsOneOrNull())
+        assertEquals(emptyList(), pools.selectOutForCompanion(CAROL).executeAsList())
+        assertEquals(emptyList(), pools.selectAllIn().executeAsList())
     }
 
     /** The rows are the previous person's: running co-watch straight after Replace must not send them as the new account's. */
