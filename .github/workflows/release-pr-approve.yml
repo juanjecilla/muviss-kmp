@@ -32,7 +32,7 @@ name: Approve a release PR
 # approval"), so this workflow does it. Before judging, every approval the approver holds on a release PR for an
 # earlier head is dismissed. A release-shaped head on a base this rule does not judge (a retargeted PR) is not judged,
 # but loses every approval its live target does not stand behind. A refused, held or moved head dismisses every approval the approver holds on the PR,
-# except forward-auto.yml's tree-verified one on a forward's live head and base when only its change was refused (#1626). A
+# except forward-auto.yml's tree-verified one on a forward's live head and base when only its change was refused or a check has not finished (#1626). A
 # dismissal that fails fails the job.
 on:
   workflow_run:
@@ -110,7 +110,7 @@ jobs:
           export APPROVAL_RETRY_DEADLINE
           # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head
           # itself: $2 is the head this run judged, $3 the base commit it judged, $4 the base branch it judged, and $5 is
-          # `refused`, `change-refused` or `clean`). A dismissal that fails fails the job: a stale approval must never be left standing
+          # `refused`, `refused-keep-verified` or `clean`). A dismissal that fails fails the job: a stale approval must never be left standing
           # silently (#1521).
           dismiss() {
             ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" "$5" >/dev/null || {
@@ -233,9 +233,9 @@ jobs:
               } >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
-            # Exit 8 is a refusal of a forward's change alone (#1626): reported as any refusal, with its own cleanup below.
-            change_only=no
-            if [ "$status" -eq 8 ]; then change_only=yes; status=1; fi
+            # Exit 8 is a refusal of a forward's change or of an unfinished check, and nothing else (#1626): reported as any refusal, with its own cleanup below.
+            keep_verified=no
+            if [ "$status" -eq 8 ]; then keep_verified=yes; status=1; fi
             if [ "$status" -gt 1 ]; then
               # The reason goes out before the cleanup, so a dismissal that fails cannot hide it. The rule's stderr names a
               # failed empty-forward notice or the error class only, never a URL or a response body (review on #1558, round 15).
@@ -263,10 +263,11 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             # A refusal (exit 1) dismisses the approval on the refused head and any approval judged against another base
             # (the rule in fastlane/release_approval.rb dismiss_approvals); an approval that still stands behind the live
-            # target is kept. When only a forward's change was refused, forward-auto.yml's tree-verified approval on this head and
-            # base is kept too; any other refusal (the original's approval withdrawn, a red check) dismisses it (#1626).
-            if [ "$change_only" = yes ]; then
-              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" change-refused
+            # target is kept. When only a forward's change was refused, or a check on it has not finished, forward-auto.yml's
+            # tree-verified approval on this head and base is kept too; any other refusal (the original's approval withdrawn, a
+            # red check) dismisses it (#1626).
+            if [ "$keep_verified" = yes ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused-keep-verified
               continue
             fi
             if [ "$status" -ne 0 ]; then

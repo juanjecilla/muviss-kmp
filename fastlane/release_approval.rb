@@ -27,9 +27,12 @@
 #       approved or refused (the caller dismisses clean, keeping an approval the live target stands behind; a rerun of the
 #       PR's checks once it is ready judges it). A draft that the PR object also refuses (a conflict, a wrong target)
 #       exits 1 (review on #1558, round 32).
-#     exit 8: a forward refused for its change alone, by this script's patch comparison (a binary change, other lines around an
-#       edit). The original's approval stands and the head is green, so the caller's cleanup keeps forward-auto.yml's
-#       tree-verified approval, and no other (dismiss ... change-refused, #1626).
+#     exit 8: a forward refused only for its change, by this script's patch comparison (a binary change, other lines around an
+#       edit), or only because a check or a commit status has not finished. The original's approval stands and nothing on the
+#       head is red, so the caller's cleanup keeps forward-auto.yml's tree-verified approval, and no other (dismiss ... refused-keep-verified, #1626).
+#   ruby fastlane/release_approval.rb red HEAD_SHA
+#     exit 0: no check or commit status on HEAD_SHA is red; exit 1: one is, named on stdout; exit 2: it could not be read.
+#     forward-auto.yml asks it, so it never approves a head this script's cleanup would dismiss for (#1971).
 #
 # Back-merges into develop and forward PRs are judged by their own rules, on the same pinned head.
 #
@@ -84,9 +87,10 @@ module ReleaseApproval
   # PR object refuses the PR, and Cli#check turns it into :draft (exit 7), whose cleanup is the clean one (review on #1558,
   # round 32).
   DRAFT = "the PR is a draft".freeze
-  # A refusal of a forward's change by the patch comparison, which the tree rule (forward-approve.sh) can disagree with. It reads
-  # as any other reason; its class tells Cli#check that nothing but the change was refused (#1626).
-  class ChangeRefusal < String; end
+  # A refusal that leaves forward-auto.yml's tree-verified approval standing (owner decision, #1626): the patch comparison
+  # refused the change, which the tree rule (forward-approve.sh) can disagree with, or a check has not finished. It reads as
+  # any other reason; its class tells Cli#check that nothing else was refused.
+  class KeepsVerified < String; end
   # The notes paths of each version, as forward-fix.sh's notes_version reads them (the capture is the version).
   NOTES_VERSION = [
     %r{\Afastlane/release-notes/v([^/]+)/},
@@ -125,7 +129,8 @@ module ReleaseApproval
   #   forward (Cli#forward_judgement)     the PR object (forward_shape, the conflict included)
   #                                       -> the pinned comparison (forward_eligibility)
   #                                       -> the original's PR object (original_metadata_refusals)
-  #                                       -> its reviews (original_refusals) -> the forward's checks -> its commit statuses
+  #                                       -> its reviews (original_refusals) -> the forward's checks (a red one) -> its commit statuses
+  #                                          (a red one) -> an unfinished check or status
   #                                       -> the original's merge and patch (original_change_refusals)
   #                                       -> the forward's diff (forward_change_refusals) -> a pending mergeability, last
   #
@@ -348,24 +353,54 @@ module ReleaseApproval
   end
 
   # Every check run on the head is complete and passing (success, neutral or skipped), and at least one ran. The
-  # approval workflow's own run is not counted.
+  # approval workflow's own run is not counted. A red one is named first: an unfinished check must not hide it.
   def checks_green?(checks)
-    runs = checks.reject { |c| OWN_CHECKS.include?(c[:name]) }
+    red_check(checks) || unfinished_check(checks)
+  end
+
+  def red_check(checks)
+    red = judged_checks(checks).find { |c| c[:status].to_s == "completed" && NOT_GREEN.include?(c[:conclusion].to_s) && !c[:never_started] }
+    red && "check #{red[:name]} is #{red[:conclusion]}"
+  end
+
+  # Neither green nor red. A job GitHub cancelled before it got a runner ran nothing, so it says nothing about the head: it
+  # still holds the approval, as a check that has not finished does (Cli#never_started?).
+  def unfinished_check(checks)
+    runs = judged_checks(checks)
     return "no checks have run on the head" if runs.empty?
 
     waiting = runs.find { |c| c[:status].to_s != "completed" }
     return "check #{waiting[:name]} has not finished" if waiting
 
-    red = runs.find { |c| NOT_GREEN.include?(c[:conclusion].to_s) }
-    red ? "check #{red[:name]} is #{red[:conclusion]}" : nil
+    never = runs.find { |c| c[:never_started] }
+    never && "check #{never[:name]} was cancelled before it got a runner"
+  end
+
+  def judged_checks(checks)
+    checks.reject { |c| OWN_CHECKS.include?(c[:name]) }
   end
 
   # The commit statuses on the head, the other way GitHub reports a result (#1586): each context must be success. A head with
   # no contexts passes, since most have none; the combined state is not read, because GitHub calls that head "pending".
   # Statuses never stand in for the check runs, of which at least one must have run (checks_green?).
   def status_refusals(statuses)
-    held = statuses.find { |status| status[:state].to_s != "success" }
-    held ? ["commit status #{held[:context]} is #{held[:state].to_s.empty? ? 'unknown' : held[:state]}"] : []
+    [red_status(statuses) || unfinished_status(statuses)].compact
+  end
+
+  # Any state but success and pending, one this rule does not know included.
+  def red_status(statuses)
+    red = statuses.find { |status| !%w[success pending].include?(status[:state].to_s) }
+    red && "commit status #{red[:context]} is #{red[:state].to_s.empty? ? 'unknown' : red[:state]}"
+  end
+
+  def unfinished_status(statuses)
+    waiting = statuses.find { |status| status[:state].to_s == "pending" }
+    waiting && "commit status #{waiting[:context]} is pending"
+  end
+
+  # The forward judge's last stage on the checks: nothing on the head is red by now, but something has not finished.
+  def unfinished_refusals(checks, statuses)
+    [unfinished_check(checks) || unfinished_status(statuses)].compact.map { |reason| KeepsVerified.new(reason) }
   end
 
   # --- Back-merges and forward PRs into develop (and release/*) -----------------------------------
@@ -623,8 +658,9 @@ module ReleaseApproval
     first_refusal(
       -> { forward_eligibility(pr, release_app_slug: release_app_slug) },
       -> { original_refusals(original, number) },
-      -> { green_refusals(checks) },
-      -> { status_refusals(statuses) },
+      -> { [red_check(checks)].compact },
+      -> { [red_status(statuses)].compact },
+      -> { unfinished_refusals(checks, statuses) },
       -> { original_change_refusals(original_patch, pr[:base_ref], number) },
       -> { forward_change_refusals(pr, forward_patch, original_patch) },
       -> { pending_refusals(pr) }
@@ -858,8 +894,8 @@ module ReleaseApproval
     # Judges the PR on expected_sha. Returns :stale, without judging, when the PR's head is not expected_sha, and again when
     # the head moved while its commits and checks were read and nothing refused the judged commit: only the head that was
     # judged is approved, and a head move alone is not a refusal of it.
-    # Returns true (approvable), false (refused, with the reasons on stderr), :change_refused (a forward refused for its change
-    # alone, #1626), :stale (the head or the base is not the judged
+    # Returns true (approvable), false (refused, with the reasons on stderr), :refused_keep_verified (a forward refused for its change
+    # or an unfinished check alone, #1626), :stale (the head or the base is not the judged
     # one: nothing is refused), :pending (GitHub has still not computed its mergeability on the final read: nothing is
     # approved or refused), :draft (a draft that nothing on the PR object refuses: nothing is judged, approved or refused),
     # or :not_mine (the back-merge workflow owns it: nothing is judged, refused or dismissed).
@@ -958,7 +994,7 @@ module ReleaseApproval
       reasons.each { |reason| warn "refused: #{reason}" }
       return true if reasons.empty?
 
-      reasons.all?(ReleaseApproval::ChangeRefusal) ? :change_refused : false
+      reasons.all?(ReleaseApproval::KeepsVerified) ? :refused_keep_verified : false
     end
 
     # Reads the PR again, a bounded number of times, while GitHub has not computed its mergeability (#1542): nothing starts a run
@@ -997,11 +1033,11 @@ module ReleaseApproval
     # Dismisses the approver App's APPROVED reviews that do not stand behind the PR as it is now. One rule for every
     # caller: an approval is current only when its commit is the live head AND its recorded base is the live base commit.
     # A run refusing the judged target itself also dismisses the approval on that target, except forward-auto.yml's
-    # tree-verified one when only the forward's change was refused (change_only, #1626; not said means another reason). The reviews are listed first,
+    # tree-verified one when the refusal leaves it standing (keep_verified, KeepsVerified, #1626; not said means it does not). The reviews are listed first,
     # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
     # kept. A PR the back-merge workflow owns on that live read is left alone. An unreadable target raises, and a dismissal
     # that fails raises, so the caller fails.
-    def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:, change_only: false)
+    def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:, keep_verified: false)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
@@ -1026,11 +1062,11 @@ module ReleaseApproval
         # keeps it (review on #1558, round 30). A draft alone is no refusal (it exits 7, round 32); this covers a PR refused
         # for another reason that is a draft when the cleanup reads it.
         own_refusal = refused && live["draft"] != true && judged_head == live_head && judged_base == live_base && judged_ref == live_ref
-        # forward-auto.yml's tree-verified approval of a forward outlives this judge's refusal of the change alone on that same
-        # target, so the two workflows do not undo each other. An original whose approval was withdrawn, a red check, any other
-        # refusal, a push and a retarget still dismiss it (owner decision of 2026-12-25, #1626).
+        # forward-auto.yml's tree-verified approval of a forward outlives this judge's refusal of that same target when only
+        # the change was refused or a check has not finished (KeepsVerified), so the two workflows do not undo each other. An
+        # original whose approval was withdrawn, a red check, any other refusal, a push and a retarget still dismiss it (owner decision of 2026-12-25, #1626).
         current = review["commit_id"] == live_head && approval_target(review) == [live_base, live_ref]
-        next if current && (!own_refusal || (change_only && tree_verified_forward?(live, review)))
+        next if current && (!own_refusal || (keep_verified && tree_verified_forward?(live, review)))
 
         dismissed << review.fetch("id") if dismiss_review(number, review.fetch("id"))
       end
@@ -1162,6 +1198,11 @@ module ReleaseApproval
       end
     end
 
+    # The first red check or commit status on sha, or nil: what the cleanup dismisses a tree-verified approval for.
+    def red_on(sha)
+      ReleaseApproval.red_check(head_checks(sha)) || ReleaseApproval.red_status(head_statuses(sha))
+    end
+
     private
 
     def release_pr?(pr)
@@ -1247,7 +1288,7 @@ module ReleaseApproval
     # refuses its change, the tree rule decides (tree_refusals, #1608): forward-auto.yml merges forwards the patch
     # rule cannot confirm (a binary change, other lines around the edit).
     def forward_judgement(number, pr, slug, sha, merged: false)
-      facts = original = original_patch = nil
+      facts = original = original_patch = checks = statuses = nil
       original_number = ReleaseApproval.original_number(pr.dig("head", "ref"))
       ReleaseApproval.first_refusal(
         -> { ReleaseApproval.forward_shape(pr_own_facts(number, pr), release_app_slug: slug) },
@@ -1263,8 +1304,17 @@ module ReleaseApproval
           original = original_reviews(original)
           ReleaseApproval.original_refusals(original, original_number)
         },
-        -> { ReleaseApproval.green_refusals(head_checks(sha)) },
-        -> { ReleaseApproval.status_refusals(head_statuses(sha)) },
+        # A red check is a refusal of its own, and an unfinished one is not (KeepsVerified), so the statuses are read before an
+        # unfinished check decides: a red status beside it must be seen.
+        lambda {
+          checks = head_checks(sha)
+          [ReleaseApproval.red_check(checks)].compact
+        },
+        lambda {
+          statuses = head_statuses(sha)
+          [ReleaseApproval.red_status(statuses)].compact
+        },
+        -> { ReleaseApproval.unfinished_refusals(checks, statuses) },
         lambda {
           refused = ReleaseApproval.first_refusal(
             lambda {
@@ -1276,7 +1326,7 @@ module ReleaseApproval
           next tree_refusals(original, facts[:base_ref], sha) if merged && refused.any?
 
           # Every stage before this one passed: the original's approval stands, and the checks and statuses are green.
-          refused.map { |reason| ReleaseApproval::ChangeRefusal.new(reason) }
+          refused.map { |reason| ReleaseApproval::KeepsVerified.new(reason) }
         },
         -> { ReleaseApproval.pending_refusals(facts) }
       )
@@ -1371,10 +1421,24 @@ module ReleaseApproval
     # Every page of the check runs on the head: the endpoint returns 30 by default.
     def head_checks(sha)
       pages = api("repos/#{@repo}/commits/#{sha}/check-runs?per_page=100", list: true)
-      pages.flat_map { |page| page.fetch("check_runs", []) }.map do |run|
-        { name: run["name"], status: run["status"], conclusion: run["conclusion"] }
-      end
+      runs = pages.flat_map { |page| page.fetch("check_runs", []) }
+      checks = runs.map { |run| { name: run["name"], status: run["status"], conclusion: run["conclusion"] } }
+      # A cancelled job's own record is read only when no other check is red: it could not change that verdict.
+      return checks if ReleaseApproval.red_check(checks.reject { |check| check[:conclusion] == "cancelled" })
+
+      checks.zip(runs).map { |check, run| check[:conclusion] == "cancelled" ? check.merge(never_started: never_started?(run)) : check }
     end
+
+    # Whether a cancelled check run is a GitHub Actions job that never got a runner. The check run does not say; its job does
+    # (one id for both): runner_id 0 and no steps. A job cancelled on its runner has both, and is red. So is a cancelled check of
+    # another app, and a job whose record does not say: only what is known to have run nothing is not red.
+    def never_started?(run)
+      return false unless run.dig("app", "slug") == "github-actions" && run["id"].is_a?(Integer)
+
+      job = api("repos/#{@repo}/actions/jobs/#{run['id']}")
+      job["runner_id"] == 0 && job["steps"] == []
+    end
+
 
     # Every page of the latest commit status of each context on the head. A page without the list raises, so an answer of another
     # shape is unjudged, never read as "no statuses".
@@ -1559,26 +1623,40 @@ if __FILE__ == $PROGRAM_NAME
   end
   command, number, expected = ARGV
   if command == "dismiss"
-    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|change-refused|clean`: see Cli#dismiss_approvals.
+    # `dismiss PR JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|refused-keep-verified|clean`: see Cli#dismiss_approvals.
     judged_base = ARGV[3].to_s
     judged_ref = ARGV[4].to_s
     mode = ARGV[5]
     unless number&.match?(/\A\d+\z/) && expected&.match?(SHA_PATTERN) && judged_base.match?(SHA_PATTERN) &&
-           ReleaseApproval.git_branch_name?(judged_ref) && %w[refused change-refused clean].include?(mode)
-      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|change-refused|clean"
+           ReleaseApproval.git_branch_name?(judged_ref) && %w[refused refused-keep-verified clean].include?(mode)
+      warn "usage: release_approval.rb dismiss PR_NUMBER JUDGED_HEAD JUDGED_BASE_SHA JUDGED_BASE_REF refused|refused-keep-verified|clean"
       exit 2
     end
     begin
       dismissed = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO"))
                                       .dismiss_approvals(number, approver: ENV.fetch("APPROVER_LOGIN"), judged_head: expected,
                                                          judged_base: judged_base, judged_ref: judged_ref,
-                                                         refused: mode != "clean", change_only: mode == "change-refused")
+                                                         refused: mode != "clean", keep_verified: mode == "refused-keep-verified")
     rescue StandardError => e
       report_failure.call("could not dismiss the approvals on ##{number}", e)
       exit 2
     end
     puts "dismissed #{dismissed.size} approval(s) on ##{number}"
     exit 0
+  end
+  if command == "red"
+    unless number&.match?(SHA_PATTERN)
+      warn "usage: release_approval.rb red HEAD_SHA"
+      exit 2
+    end
+    begin
+      red = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).red_on(number)
+    rescue StandardError => e
+      report_failure.call("could not read the checks of #{number[0, 12]}", e)
+      exit 2
+    end
+    puts red if red
+    exit(red ? 1 : 0)
   end
   if command == "owned"
     # `owned PR HEAD_SHA`: exit 0 when the back-merge workflow owns the PR (the judge and the cleanup both leave it alone),
@@ -1620,7 +1698,7 @@ if __FILE__ == $PROGRAM_NAME
     exit({ current: 0, head_moved: 1, base_moved: 3, not_open: 4 }.fetch(state))
   end
   unless command == "check" && number && expected&.match?(SHA_PATTERN) && ReleaseApproval.git_branch_name?(ARGV[3]) && ARGV[4].to_s.match?(SHA_PATTERN)
-    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF BASE_SHA | owned PR_NUMBER HEAD_SHA | still ... | dismiss ..."
+    warn "usage: release_approval.rb check PR_NUMBER HEAD_SHA BASE_REF BASE_SHA | owned PR_NUMBER HEAD_SHA | red HEAD_SHA | still ... | dismiss ..."
     exit 2
   end
   begin
@@ -1652,8 +1730,8 @@ if __FILE__ == $PROGRAM_NAME
     puts "pending: GitHub has not computed whether the PR merges cleanly; nothing was approved or refused"
     exit 6
   end
-  if ok == :change_refused
-    puts "not approvable: the forward's change is refused, and nothing else; a person judges it"
+  if ok == :refused_keep_verified
+    puts "not approvable: only the forward's change or an unfinished check is refused (see stderr)"
     exit 8
   end
   # Only true approves: a result this list does not know must never read as one.

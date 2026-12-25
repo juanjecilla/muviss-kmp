@@ -18,7 +18,8 @@ name: Forward auto-approve
 # It bypasses nothing. develop still asks for its approval and required checks;
 # a release/* branch asks for its status checks only. The approval waits on the
 # required checks of the forward PR's own head (the run that completes last is
-# the one that decides), and it is pinned to that commit (commit_id). The merge
+# the one that decides), no other check or commit status on it may be red
+# (#1971), and it is pinned to that commit (commit_id). The merge
 # is --match-head-commit on the same commit, so a head a person pushed to after
 # the approval is refused, and then the approval is dismissed. A later push
 # leaves the approval standing: develop does not dismiss stale approvals, the
@@ -156,6 +157,20 @@ jobs:
               echo "::error::could not read the required checks of #$number; rerun this workflow"
               exit 1 ;;
           esac
+          # The central cleanup dismisses this approval when any check or commit status on the head is red, required or not, so a
+          # red head is not approved here either (#1971). Same rule, same script. An unfinished check that is not required does
+          # not hold the forward, and neither does a job cancelled before it got a runner.
+          red_status=0
+          red="$(ruby fastlane/release_approval.rb red "$TESTED_SHA")" || red_status=$?
+          case "$red_status" in
+            0) ;;
+            1)
+              { echo "### Forward PR #$number is left open for a person"; echo "$red (it need not be a required check). Rerun it, or push a fix; a green run decides again."; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+            *)
+              echo "::error::could not read every check of #$number; rerun this workflow"
+              exit 1 ;;
+          esac
           # The lookup reads the checks of the PR's current head. A push after the
           # verdict would make them the newer commit's, so re-read the head.
           now="$(GH_REPO="$GH_REPO" gh pr view "$number" --json headRefOid,isDraft --jq '[.headRefOid, (.isDraft | tostring)] | join(" ")')"
@@ -202,7 +217,7 @@ jobs:
           # (fastlane/release_approval.rb BASE_MARKER, #1621). Without it the sweep reads this approval as stale and
           # dismisses it before the judge runs. The base is the PR's own base.sha, read by the decide step before its verdict.
           # The second marker says the forward was verified by its tree (forward-approve.sh decide). The sweep keeps such an
-          # approval while the head and the base are unchanged, when the judge's patch rule alone refuses the forward (#1626).
+          # approval while the head and the base are unchanged, when the judge's patch rule alone refuses the forward or a check has not finished (#1626).
           marker="<!-- release-approval: base=$BASE_SHA ref=$BASE --> <!-- release-approval:tree-verified -->"
           # An approval already on this commit, not dismissed, that names this base and is tree-verified, is enough. Its id still goes to
           # review_id, so the dismissal step can withdraw it if the merge is refused. An approval without both markers is
@@ -229,16 +244,35 @@ jobs:
           NUMBER: ${{ steps.decide.outputs.number }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           BASE_VERIFIED: ${{ steps.decide.outputs.base }}
+          APP_EMAIL: ${{ steps.identity.outputs.email }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          FORWARD_FETCH: "1"
         run: |
           set -euo pipefail
           # The base Decide verified. A retarget since then would send the merge to
           # another branch, and --match-head-commit does not bind the base. This
           # narrows that window to the re-read below; it cannot close it.
-          base_now="$(gh pr view "$NUMBER" --json baseRefName --jq .baseRefName)"
+          pr="$(gh pr view "$NUMBER" --json author,baseRefName,headRefName,headRefOid,isCrossRepository)"
+          base_now="$(jq -r .baseRefName <<<"$pr")"
           if [ "$base_now" != "$BASE_VERIFIED" ]; then
             echo "::error::#$NUMBER was retargeted to $base_now after it was verified for $BASE_VERIFIED; not merging"
             exit 1
           fi
+          # The original's approval can be withdrawn, and a check can turn red, after Decide read them. Both are asked again here;
+          # a failure stops the merge, and the next step dismisses this run's approval (#1971).
+          verdict="$(HEAD_REF="$(jq -r .headRefName <<<"$pr")" BASE_REF="$base_now" \
+            AUTHOR="$(jq -r .author.login <<<"$pr")" \
+            SAME_REPO="$(jq -r 'if .isCrossRepository then "false" else "true" end' <<<"$pr")" \
+            HEAD_SHA="$(jq -r .headRefOid <<<"$pr")" scripts/release/forward-approve.sh decide)"
+          if [ "$verdict" != merge ]; then
+            echo "::error::#$NUMBER no longer qualifies ($verdict); not merging"
+            exit 1
+          fi
+          red="$(ruby fastlane/release_approval.rb red "$TESTED_SHA")" || {
+            echo "::error::#$NUMBER has a red check, or its checks could not be read (${red:-no answer}); not merging"
+            exit 1
+          }
           # A merge commit keeps the verified commit in history; a squash would
           # replace it with a commit nobody checked. --match-head-commit refuses
           # if a person pushed since the approval.

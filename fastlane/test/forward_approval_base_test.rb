@@ -4,6 +4,8 @@
 # records the review it would post, so the test covers the script text and not a copy of it.
 #   ruby fastlane/test/forward_approval_base_test.rb
 require "minitest/autorun"
+require "fileutils"
+require "json"
 require "open3"
 require "tmpdir"
 require "yaml"
@@ -31,6 +33,72 @@ class ForwardApprovalBaseTest < Minitest::Test
     found = steps.select { |s| s["name"] == STEP }
     assert_equal 1, found.size, "the approve step exists once"
     found.first
+  end
+
+  # Runs a step in its own directory with fakes: the verdict of forward-approve.sh, the exit code of `release_approval.rb red`,
+  # and a gh that answers the PR reads and logs a merge. Returns [status, output, gh log, GITHUB_OUTPUT].
+  def run_step(name, verdict: "merge", red: 0)
+    step = steps.find { |s| s["name"] == name } or flunk "no step #{name}"
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p([File.join(dir, "bin"), File.join(dir, "scripts/release")])
+      pr = JSON.generate("number" => 7, "author" => { "login" => "app/rel" }, "baseRefName" => "develop",
+                         "headRefName" => "forward/pr-1-to-develop", "headRefOid" => TESTED_SHA, "isCrossRepository" => false, "isDraft" => false)
+      { "bin/gh" => <<~SH, "bin/ruby" => "#!/bin/sh\necho 'check lint is failure'\nexit #{red}\n",
+        #!/bin/sh
+        printf '%s\n' "$*" >> "#{dir}/gh.log"
+        case "$*" in
+          "pr checks"*) echo pass ;;
+          "pr merge"*) exit 0 ;;
+          *"headRefOid,isDraft"*) echo "#{TESTED_SHA} false" ;;
+          "pr list"*|"pr view"*) echo '#{pr}' ;;
+          *".base.sha"*) echo "#{BASE_SHA}" ;;
+          *) echo "unexpected gh call: $*" >&2; exit 9 ;;
+        esac
+      SH
+        "scripts/release/forward-approve.sh" => "#!/bin/sh\n[ \"$1 $HEAD_SHA $BASE_REF $SAME_REPO $AUTHOR\" = \"decide #{TESTED_SHA} develop true app/rel\" ] || exit 9\necho '#{verdict}'\n" }.each do |path, body|
+        File.write(File.join(dir, path), body)
+        File.chmod(0o755, File.join(dir, path))
+      end
+      out = File.join(dir, "output")
+      File.write(out, "")
+      env = { "PATH" => "#{dir}/bin:#{ENV['PATH']}", "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"),
+              "RUNNER_TEMP" => dir, "GH_REPO" => "o/r", "BRANCH" => "forward/pr-1-to-develop", "TESTED_SHA" => TESTED_SHA,
+              "NUMBER" => "7", "BASE_VERIFIED" => "develop" }
+      stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", step["run"], chdir: dir)
+      [status, stdout + stderr, File.read(File.join(dir, "gh.log")), File.read(out)]
+    end
+  end
+
+  # #1971: a head the central cleanup would dismiss for (a red check, required or not) is not approved, and neither is one whose
+  # original lost its approval (decide holds it). A check that cannot be read fails the run.
+  def test_decide_approves_only_a_head_the_judge_would_not_dismiss
+    status, output, _log, out = run_step("Decide")
+    assert status.success?, output
+    assert_includes out, "number=7"
+    [{ red: 1 }, { verdict: "hold: the original #1 has no standing approval" }].each do |bad|
+      status, output, _log, out = run_step("Decide", **bad)
+      assert status.success?, output
+      refute_includes out, "number=", "#{bad} must not be approved"
+    end
+    status, _output, _log, out = run_step("Decide", red: 2)
+    refute status.success?
+    refute_includes out, "number="
+  end
+
+  # Asked again right before the merge: an approval withdrawn, or a check that turned red, since Decide fails the step, and the
+  # job then dismisses its own approval.
+  def test_the_merge_asks_both_again
+    merge = "Merge with a merge commit, as the release App"
+    status, output, log, = run_step(merge)
+    assert status.success?, output
+    assert_match(/^pr merge 7 --merge --match-head-commit #{TESTED_SHA}$/, log)
+    [{ red: 1 }, { red: 2 }, { verdict: "hold: the original #1 has no standing approval" }].each do |bad|
+      status, _output, log, = run_step(merge, **bad)
+      refute status.success?, "#{bad} must not merge"
+      refute_match(/^pr merge/, log)
+    end
+    names = steps.map { |s| s["name"] }
+    assert_operator names.index(merge), :<, names.index("Dismiss the approval when the merge did not happen")
   end
 
   # Runs the approve step with `existing` (the reviews the fake gh lists) and returns [status, stdout, posted_args].

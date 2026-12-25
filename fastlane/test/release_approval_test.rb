@@ -1828,9 +1828,10 @@ class ReleaseApprovalTest < Minitest::Test
   end
 
   # An open forward is not approved on its tree here: forward-auto.yml does that. This judge holds it.
-  # #1626, owner decision (2026-12-25): the refusals that disagree with the tree rule about the change are told apart from every
-  # other refusal, because only they leave forward-auto.yml's approval standing.
-  def test_only_a_refusal_of_the_forwards_change_is_a_change_refusal
+  # #1626, owner decision (2026-12-25): a refusal that disagrees with the tree rule about the change, or that only waits for a
+  # check, leaves forward-auto.yml's approval standing. A withdrawn original approval and a red check do not, whatever else is
+  # still running: a red check beside an unfinished one is red.
+  def test_only_the_change_or_an_unfinished_check_keeps_a_tree_verified_approval
     approved = forward_answers(reviews: [review("muviss", "APPROVED")])
     forward_diff = "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"
     original_diff = "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}"
@@ -1838,10 +1839,27 @@ class ReleaseApprovalTest < Minitest::Test
     moved = diffs.merge(forward_diff => FORWARD_PATCH.sub("context before", "other context"))
     checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
     withdrawn = forward_answers(reviews: [review("muviss", "APPROVED"), review("muviss", "DISMISSED")])
+    running = { "name" => "ios", "status" => "queued", "conclusion" => nil }
+    cancelled = { "id" => 88, "name" => "ios", "status" => "completed", "conclusion" => "cancelled", "app" => { "slug" => "github-actions" } }
+    job = "repos/#{REPO}/actions/jobs/88"
+    with_checks = ->(*runs) { approved.merge(checks => [{ "check_runs" => runs }]) }
+    never_ran = with_checks.call(cancelled).merge(job => { "runner_id" => 0, "runner_name" => "", "steps" => [] })
     rows = [
-      ["other context", approved, moved, :change_refused],
-      ["another edit", approved, diffs.merge(forward_diff => FORWARD_PATCH.sub("+new line", "+newer line")), :change_refused],
-      ["a binary change", approved, diffs.merge(original_diff => BINARY_PATCH), :change_refused],
+      ["other context", approved, moved, :refused_keep_verified],
+      ["another edit", approved, diffs.merge(forward_diff => FORWARD_PATCH.sub("+new line", "+newer line")), :refused_keep_verified],
+      ["a binary change", approved, diffs.merge(original_diff => BINARY_PATCH), :refused_keep_verified],
+      ["an unfinished check", with_checks.call(running), diffs, :refused_keep_verified],
+      ["no check yet", with_checks.call, diffs, :refused_keep_verified],
+      ["a pending status", approved.merge(STATUS_READ => statuses("ci/x" => "pending")), diffs, :refused_keep_verified],
+      ["a red check beside an unfinished one", with_checks.call(running, *RED_CHECK), diffs, :refused],
+      ["a red status beside an unfinished check", with_checks.call(running).merge(STATUS_READ => statuses("a" => "pending", "b" => "error")), diffs, :refused],
+      ["an unfinished check, the original's approval withdrawn", withdrawn.merge(checks => [{ "check_runs" => [running] }]), diffs, :refused],
+      ["a job cancelled before it got a runner", never_ran, diffs, :refused_keep_verified],
+      ["a job cancelled on its runner", never_ran.merge(job => { "runner_id" => 9, "steps" => [{ "name" => "Set up job" }] }), diffs, :refused],
+      ["a cancelled job whose record does not say", never_ran.merge(job => {}), diffs, :refused],
+      ["a cancelled job that cannot be read", with_checks.call(cancelled), diffs, :unjudged],
+      ["a cancelled check of another app", with_checks.call(cancelled.merge("app" => { "slug" => "other" })), diffs, :refused],
+      ["an unreadable cancelled job beside a red check", with_checks.call(cancelled, *RED_CHECK), diffs, :refused],
       # The change is refused in each of these too, but the other reason is what decides.
       ["the original's approval withdrawn", withdrawn, moved, :refused],
       ["a red check", approved.merge(checks => [{ "check_runs" => RED_CHECK }]), moved, :refused],
@@ -1860,7 +1878,7 @@ class ReleaseApprovalTest < Minitest::Test
     answers = forward_answers(reviews: [review("muviss", "APPROVED")])
     diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH.sub("context before", "other context"),
               "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
-    assert_equal :change_refused, verdict_of("1535", answers, diffs)
+    assert_equal :refused_keep_verified, verdict_of("1535", answers, diffs)
   end
 
   def test_an_approval_on_an_older_forward_head_does_not_count
@@ -2140,7 +2158,7 @@ class ReleaseApprovalTest < Minitest::Test
     to_release = approved.merge(pr_read => forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" },
                                                                  "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA }))
     cross = diffs.merge(original_diff => ORIGINAL_PATCH + CROSS_RENAME)
-    assert_equal :change_refused, verdict_of("1535", to_release, cross)
+    assert_equal :refused_keep_verified, verdict_of("1535", to_release, cross)
     assert_read_order("1535", [
       ["the comparison of a conflicting forward", conflict, diffs, compare, :refused],
       ["the comparison of a draft forward", draft, diffs, compare, :draft],
@@ -2159,8 +2177,8 @@ class ReleaseApprovalTest < Minitest::Test
       ["the original's merge, with green checks", approved, diffs, merge, :unjudged],
       ["the original's diff, with a red check", red, diffs, original_diff, :refused],
       ["the original's diff, with green checks", approved, diffs, original_diff, :unjudged],
-      ["the forward's diff, the original's change binary", approved, binary, [:diff, forward_diff], :change_refused],
-      ["the forward's diff, the original renaming notes across versions", to_release, cross, [:diff, forward_diff], :change_refused],
+      ["the forward's diff, the original's change binary", approved, binary, [:diff, forward_diff], :refused_keep_verified],
+      ["the forward's diff, the original renaming notes across versions", to_release, cross, [:diff, forward_diff], :refused_keep_verified],
       ["the forward's diff, the original's change comparable", approved, diffs, [:diff, forward_diff], :unjudged],
     ])
   end
@@ -2649,14 +2667,14 @@ class ApprovalDismissalTest < Minitest::Test
     approval.merge("body" => "#{approval['body']} <!-- release-approval:tree-verified -->")
   end
 
-  def test_a_tree_verified_forward_approval_survives_a_refusal_of_its_change_only
+  def test_a_tree_verified_forward_approval_survives_only_a_refusal_that_keeps_it
     forward = "forward/pr-1534-to-develop"
     refusal = lambda do |approval, head_ref, change|
       dismiss(Gh.new(live: HEAD, head_ref: head_ref, reviews: [approval]), judged: HEAD, refused: true, **change).empty?
     end
-    kept = ->(approval, head_ref) { refusal.call(approval, head_ref, { change_only: true }) }
+    kept = ->(approval, head_ref) { refusal.call(approval, head_ref, { keep_verified: true }) }
     refute refusal.call(tree_verified, forward, {}), "any other refusal dismisses it, and a caller that does not say is one"
-    refute refusal.call(tree_verified, forward, { change_only: false })
+    refute refusal.call(tree_verified, forward, { keep_verified: false })
     assert kept.call(tree_verified, forward)
     refute kept.call(review(1, APPROVER, "APPROVED", HEAD), forward), "the judge's own approval goes with its refusal"
     refute kept.call(tree_verified(commit: OLD), forward), "a push dismisses it"
@@ -2718,7 +2736,7 @@ class ApprovalDismissalTest < Minitest::Test
   end
 
   # The CLI passes the mode on: a refusal of the change alone is the only one that keeps the tree-verified approval.
-  def test_the_cli_keeps_a_tree_verified_approval_on_a_change_refusal_only
+  def test_the_cli_keeps_a_tree_verified_approval_only_when_told_to
     stub = <<~RUBY
       #!/usr/bin/env ruby
       require "json"
@@ -2733,7 +2751,7 @@ class ApprovalDismissalTest < Minitest::Test
       File.write(File.join(dir, "gh"), stub)
       File.chmod(0o755, File.join(dir, "gh"))
       env = { "PATH" => "#{dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "APPROVER_LOGIN" => APPROVER }
-      counts = %w[change-refused refused clean].map do |mode|
+      counts = %w[refused-keep-verified refused clean].map do |mode|
         out, = Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "dismiss", "7", HEAD, BASE, BASE_REF, mode)
         out[/dismissed (\d+)/, 1]
       end
@@ -3435,8 +3453,8 @@ class ApproverRetargetOrderTest < Minitest::Test
 
   # #1626: each refusal reaches the cleanup as what it is, and neither is approved. An exit the step does not know fails the job
   # with the clean cleanup, as before.
-  def test_a_refusal_of_the_change_alone_reaches_the_cleanup_as_one
-    { 1 => "refused", 8 => "change-refused" }.each do |code, mode|
+  def test_each_kind_of_refusal_reaches_the_cleanup_as_itself
+    { 1 => "refused", 8 => "refused-keep-verified" }.each do |code, mode|
       status, calls, err = run_approve_step(still_codes: [0], check_code: code)
       assert status.success?, err
       assert_equal "ruby dismiss 7 head222 base111 develop #{mode}", calls.last
@@ -4143,5 +4161,44 @@ class MergedForwardTreeTest < Minitest::Test
   def test_a_commit_that_cannot_be_read_is_no_verdict
     git("cherry-pick", @fix)
     assert_raises(RuntimeError) { refusals(git("rev-parse", "HEAD"), merge: "f" * 40) }
+  end
+end
+
+# `red HEAD_SHA`: forward-auto.yml's question before it approves and before it merges (#1971), answered by the rule the
+# cleanup dismisses by. 0 none is red, 1 one is, 2 it cannot be read.
+class RedCommandTest < Minitest::Test
+  STUB = <<~RUBY
+    #!/usr/bin/env ruby
+    require "json"
+    case ARGV.last
+    when %r{/check-runs} then ENV["STUB_CHECKS"].empty? ? exit(1) : puts(JSON.generate([{ "check_runs" => JSON.parse(ENV["STUB_CHECKS"]) }]))
+    when %r{/status} then puts JSON.generate([{ "statuses" => JSON.parse(ENV["STUB_STATUSES"]) }])
+    when %r{/actions/jobs/88} then puts JSON.generate("runner_id" => 0, "steps" => [])
+    else exit 1
+    end
+  RUBY
+
+  def red(checks, statuses = [], sha: "a" * 40)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "gh"), STUB)
+      File.chmod(0o755, File.join(dir, "gh"))
+      env = { "PATH" => "#{dir}:#{ENV['PATH']}", "GH_REPO" => "o/r", "STUB_CHECKS" => checks && JSON.generate(checks), "STUB_STATUSES" => JSON.generate(statuses) }
+      env["STUB_CHECKS"] ||= ""
+      out, _err, status = Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "red", sha)
+      [status.exitstatus, out.strip]
+    end
+  end
+
+  def test_red_names_what_the_cleanup_would_dismiss_for
+    ok = { "name" => "build", "status" => "completed", "conclusion" => "success" }
+    waiting = { "name" => "ios", "status" => "queued" }
+    never_ran = { "id" => 88, "name" => "ios", "status" => "completed", "conclusion" => "cancelled", "app" => { "slug" => "github-actions" } }
+    assert_equal 0, red([ok]).first
+    assert_equal 0, red([ok, waiting], [{ "context" => "a", "state" => "pending" }]).first
+    assert_equal 0, red([ok, never_ran]).first
+    assert_equal [1, "check lint is failure"], red([ok, waiting, ok.merge("name" => "lint", "conclusion" => "failure")])
+    assert_equal [1, "commit status a is failure"], red([ok], [{ "context" => "a", "state" => "failure" }])
+    assert_equal 2, red(nil).first
+    assert_equal 2, red([ok], sha: "main").first
   end
 end
