@@ -50,7 +50,12 @@ actual fun LightStatusBarIcons() {
 private fun setDarkStatusIcons(window: Window, dark: Boolean): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val controller = window.insetsController ?: return false
-        val previous = (controller.systemBarsAppearance and WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != 0
+
+        // Android 11 and 12 can hold the light-status flag only in the legacy word, which systemBarsAppearance does
+        // not report. Reading the new API alone saved "light icons" and restored white ones on a light theme.
+        @Suppress("DEPRECATION")
+        val legacy = (window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0
+        val previous = legacy || (controller.systemBarsAppearance and WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != 0
         controller.setSystemBarsAppearance(
             if (dark) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0,
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
