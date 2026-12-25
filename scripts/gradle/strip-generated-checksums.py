@@ -38,7 +38,7 @@ DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>'
 
 
 def main(path):
-    # Keep the file's own line endings (the metadata is committed with CRLF) and its
+    # Keep the file's own line endings (LF in the repository, CRLF as the Windows leg writes it) and its
     # declaration: ElementTree would write LF and single quotes, a whole-file diff.
     with open(path, "rb") as f:
         raw = f.read()

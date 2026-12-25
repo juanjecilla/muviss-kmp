@@ -24,7 +24,9 @@ import com.codingpit.muviss.feature.search.ui.generated.resources.error_generic
 import com.codingpit.muviss.feature.search.ui.generated.resources.movie_marked_watched
 import com.codingpit.muviss.feature.search.ui.generated.resources.refresh_failed
 import com.codingpit.muviss.feature.search.ui.generated.resources.removed_from_library
+import com.codingpit.muviss.feature.search.ui.generated.resources.removed_offline
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_caught_up
+import com.codingpit.muviss.feature.search.ui.generated.resources.tick_needs_details
 import com.codingpit.muviss.feature.search.ui.generated.resources.tick_next_seen
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_caught_up_through
 import com.codingpit.muviss.feature.search.ui.generated.resources.undo_season_seen
@@ -68,6 +70,11 @@ data class DetailUiState(
      */
     val staleNotice: UiText? = null,
     val saved: Boolean = false,
+    /**
+     * Set when [details] is the snapshot of a title the person removed (#1256), shown because the network could not
+     * answer. Cleared by a network answer, or by the title being saved again (Add).
+     */
+    val removedSnapshot: Boolean = false,
     /** Whether the library has reported this title's membership at least once; until then [saved] is only a guess (#779). */
     val membershipLoaded: Boolean = false,
     /** Whether progress has reported this title's seen episodes at least once; until then [seenEpisodes] is empty, not "nothing seen" (#779). */
@@ -110,7 +117,12 @@ data class DetailUiState(
     val animateTicks: Boolean = true,
     /** Set by the tick that leaves nothing aired unseen, so the screen can burst once; cleared by `consumeCelebration()`. */
     val celebration: Celebration? = null,
+    /** Why a write did nothing, shown once and cleared by `consumeNotice()` (#1183). */
+    val notice: UiText? = null,
 ) {
+    /** A removed title shown from its snapshot (#1256): no progress or library write is offered until Add restores it. */
+    val readOnly: Boolean get() = removedSnapshot && !saved
+
     fun isSeen(episodeId: EpisodeId): Boolean = episodeId in seenEpisodes
 
     /**
@@ -147,6 +159,11 @@ data class BulkMarkUndo(
     val createdEntry: Boolean = false,
     /** This is the undo of a removal from the library (#721): Undo brings the entry back as it was. */
     val removedFromLibrary: Boolean = false,
+    /**
+     * Names this offer across the copies an ownership release makes of it (#1212). Undo acts on the offer still pending
+     * with the same id, so a tap queued behind an edit still takes back what it was offered for.
+     */
+    val id: Int = 0,
 )
 
 /**
@@ -188,9 +205,18 @@ class DetailViewModel(
      */
     private val writeLock = Mutex()
 
-    /** Runs [block] as a reporting coroutine, one write at a time (see [writeLock]). */
-    private fun launchWrite(block: suspend () -> Unit) {
-        viewModelScope.launchReporting { writeLock.withLock { block() } }
+    /**
+     * Runs [block] as a reporting coroutine, one write at a time (see [writeLock]). A read-only snapshot of a removed
+     * title (#1256) takes no write, except the Undo that [allowedWhenReadOnly] names: an Undo the person already holds
+     * must still be able to take its entry back.
+     */
+    private fun launchWrite(allowedWhenReadOnly: Boolean = false, block: suspend () -> Unit) {
+        viewModelScope.launchReporting {
+            writeLock.withLock {
+                if (!allowedWhenReadOnly && _state.value.readOnly) return@withLock
+                block()
+            }
+        }
     }
 
     /** A reconnection came while nothing was failing yet; see the init block. */
@@ -218,6 +244,35 @@ class DetailViewModel(
         val next = if (seasons.isEmpty()) NextEpisodes.NONE else progressApi.nextEpisodes(seasons, state.seenEpisodes, todayEpochDay)
         return primaryActionFor(state, next)
     }
+
+    /**
+     * The notice the latest refresh left, or null while no refresh is failing. It is kept whatever the screen shows, so
+     * the notice over a copy can be recomputed when membership changes (see [withNotice]) (#1256). Declared before [init]:
+     * the first load can fail synchronously there, and a later initializer would reset the value it stored.
+     */
+    private var refreshNotice: UiText? = null
+
+    /**
+     * Numbers each [load], so only the latest one started may write what a refresh decides (the copy, the removed
+     * snapshot, [refreshNotice], the error page). Refreshes overlap: Retry stays enabled over a copy, and a reconnection
+     * reloads while a request is in flight. An earlier load that answers after a later one started, in either order, is
+     * dropped, so no stale answer or failure lands on top of the latest one (#1256). Declared before [init] for the
+     * reason [refreshNotice] is.
+     */
+    private var loadGeneration = 0
+
+    /**
+     * The notice a state shows, derived from the state itself rather than accumulated: the removal notice while a
+     * removed snapshot is on screen, else the latest refresh failure over a copy, else none. Every write that changes
+     * the copy or membership runs through here, so no write can leave a notice from an earlier state (#1256).
+     */
+    private fun DetailUiState.withNotice(): DetailUiState = copy(
+        staleNotice = when {
+            removedSnapshot -> UiText.Resource(Res.string.removed_offline)
+            details != null -> refreshNotice
+            else -> null
+        },
+    )
 
     init {
         load()
@@ -261,27 +316,44 @@ class DetailViewModel(
      * not an error — only a title with nothing on the device shows the error page.
      */
     fun load() {
+        val generation = ++loadGeneration
         viewModelScope.launchReporting {
+            refreshNotice = null
             if (_state.value.details == null) {
                 val local = savedCopy()
-                _state.update { it.copy(loading = local == null, details = local, error = null, staleNotice = null) }
+                if (generation != loadGeneration) return@launchReporting
+                _state.update { it.copy(loading = local == null, details = local, error = null).withNotice() }
             } else {
-                _state.update { it.copy(error = null, staleNotice = null) }
+                _state.update { it.copy(error = null).withNotice() }
             }
             // The library and progress observers are restarted after the clearing above, never before it: a read
             // that fails before its first emission sets the error page, and that must not be wiped by this reload.
             // Without a restart, a read that failed before reporting leaves its button loading for good.
             observeMembership()
             observeProgress()
-            loadDetail(mediaId).fold(
-                onSuccess = { d -> _state.update { it.copy(loading = false, details = d, staleNotice = null) } },
+            val answer = loadDetail(mediaId)
+            if (generation != loadGeneration) return@launchReporting
+            answer.fold(
+                onSuccess = { d ->
+                    refreshNotice = null
+                    _state.update { it.copy(loading = false, details = d, removedSnapshot = false).withNotice() }
+                },
                 onFailure = { e ->
+                    // A removed title has no saved copy, so it would fall through to the error page. Its snapshot is
+                    // on the device: show it read-only instead, and say so (#1256). Every failure is recorded, not only
+                    // the first, so a Retry that fails differently is the notice a later Add shows.
+                    val removed = if (_state.value.details == null) removedCopy() else null
+                    if (generation != loadGeneration) return@launchReporting
+                    refreshNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed))
                     _state.update {
-                        if (it.details != null) {
-                            it.copy(loading = false, staleNotice = e.toUiText(UiText.Resource(Res.string.refresh_failed)))
-                        } else {
-                            it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic)))
-                        }
+                        // Decided from the current membership: a restore that landed while the copy was read is saved, so
+                        // it comes up as a saved title over its copy, never as a removed one.
+                        when {
+                            removed != null -> it.copy(loading = false, details = removed, removedSnapshot = !it.saved)
+                            it.removedSnapshot -> it.copy(loading = false)
+                            it.details != null -> it.copy(loading = false)
+                            else -> it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic)))
+                        }.withNotice()
                     }
                 },
             )
@@ -298,6 +370,8 @@ class DetailViewModel(
                     it.copy(
                         membershipLoaded = true,
                         saved = membership != null,
+                        // Saved again (Add): the snapshot is the library's now, and a later removal must not inherit it.
+                        removedSnapshot = it.removedSnapshot && membership == null,
                         favorite = membership?.favorite ?: false,
                         notificationsMuted = membership?.notificationsMuted ?: false,
                         rating = membership?.rating,
@@ -306,7 +380,7 @@ class DetailViewModel(
                         // Derived by the library for this one title (ADR 0005), in the same read as membership.
                         // Null for a title not in the library, so only a saved, completed title offers "What's next?".
                         watchStatus = membership?.status,
-                    )
+                    ).withNotice()
                 }
             }
             .catch { e ->
@@ -334,6 +408,13 @@ class DetailViewModel(
      */
     private fun failedBeforeReporting(e: Throwable, reported: (DetailUiState) -> Boolean) {
         _state.update { if (reported(it)) it else it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
+    }
+
+    /** The snapshot of a removed title plus its stored catalog (#1256), or null when it is not removed. */
+    private suspend fun removedCopy(): MediaDetails? {
+        val removed = runCatching { collectionApi.removedDetails(mediaId) }.getOrNull() ?: return null
+        val seasons = if (mediaId.type == MediaType.TV) runCatching { progressApi.storedSeasons(mediaId) }.getOrNull().orEmpty() else emptyList()
+        return removed.copy(seasons = seasons)
     }
 
     /** The library snapshot plus the stored episode catalog, or null for a title that is not saved. */
@@ -384,11 +465,30 @@ class DetailViewModel(
 
     /** Adds the loaded title to the library, or removes it if already saved. */
     fun toggleSaved() {
-        val details = _state.value.details ?: return
         viewModelScope.launchReporting {
-            if (_state.value.saved) collectionApi.remove(mediaId) else collectionApi.add(details)
+            if (_state.value.saved) collectionApi.remove(mediaId) else addIfAbsent()
         }
     }
+
+    /** Acknowledges [DetailUiState.notice] once it has been shown. */
+    fun consumeNotice() = _state.update { it.copy(notice = null) }
+
+    /**
+     * Runs [block] as a write that releases the Undo's entry afterwards (ADR 0037): a favorite, rating, note, mute,
+     * revisit answer or list edit made after a tick is one a removal Undo must not take back (#1212). Serialized with the
+     * ticks, so an edit cannot land between a tick's write and the Undo it publishes and be lost.
+     */
+    private fun launchEdit(block: suspend () -> Unit) = launchWrite {
+        block()
+        releaseEntry()
+    }
+
+    /**
+     * Runs a list write from the Add to list dialog as an edit (#1212): the write and the release that follows it are one
+     * step under [writeLock], so an Undo tapped while the write is in flight waits for both and keeps the entry. A write
+     * that fails releases nothing.
+     */
+    fun editLists(write: suspend () -> Unit) = launchEdit(write)
 
     /**
      * Removes the title from the library and offers an Undo that brings the entry back exactly as it was
@@ -400,34 +500,31 @@ class DetailViewModel(
         launchWrite {
             collectionApi.remove(mediaId)
             _state.update {
-                it.copy(pendingUndo = BulkMarkUndo(emptyList(), UiText.Resource(Res.string.removed_from_library), removedFromLibrary = true))
+                it.copy(pendingUndo = BulkMarkUndo(emptyList(), UiText.Resource(Res.string.removed_from_library), removedFromLibrary = true, id = ++undoOffers))
             }
         }
     }
 
     /**
-     * Applies [tick], adding the loaded title first when it is not saved, in one transaction (ADR 0037). Null when the
-     * details have not loaded, so there is nothing to add the title from.
+     * Applies [tick], bringing the title into the library first when it is absent, or back when it was removed, in one
+     * transaction (ADR 0037). The loaded details may be null: a saved or removed title has what the tick needs in its
+     * row, so a removed title restores offline (#1183). An absent title without details is refused, and says so.
      */
     private suspend fun tickAdding(tick: LibraryTick): LibraryTickResult? = membershipLock.withLock {
-        val details = _state.value.details ?: return@withLock null
-        progressApi.tickAddingToLibrary(details.summary.id, details, tick)
+        val result = progressApi.tickAddingToLibrary(mediaId, _state.value.details, tick)
+        if (result == null) _state.update { it.copy(notice = UiText.Resource(Res.string.tick_needs_details)) }
+        result
     }
 
     /**
      * Puts the loaded title in the library before a tick saves progress for it (ADR 0037): a tick the user
      * makes on an unsaved title must not leave progress the library cannot show. Returns true when this call
-     * created the entry, so the Undo that follows can take it back. Never adds a title already saved.
+     * created or restored the entry, so the Undo that follows can take it back. Never changes a title already saved.
      *
-     * The membership check and the add run under [membershipLock]: both suspend, so two taps in a row could
-     * otherwise both see "absent" and both claim the entry, and the second Undo would then remove it.
+     * Goes through the same add-or-restore as a tick, under [membershipLock]: the check and the write both suspend,
+     * so two taps in a row could otherwise both see "absent" and both claim the entry.
      */
-    private suspend fun addIfAbsent(): Boolean = membershipLock.withLock {
-        val details = _state.value.details ?: return@withLock false
-        if (collectionApi.observeMembership(mediaId).first() != null) return@withLock false
-        collectionApi.add(details)
-        true
-    }
+    private suspend fun addIfAbsent(): Boolean = tickAdding(LibraryTick.Add)?.addedEntry ?: false
 
     /** Adds the loaded title to the library without ever removing it: the Add button's action, safe to tap twice. */
     fun addToLibrary() {
@@ -460,28 +557,28 @@ class DetailViewModel(
     }
 
     fun toggleFavorite() {
-        viewModelScope.launchReporting { collectionApi.setFavorite(mediaId, !_state.value.favorite) }
+        launchEdit { collectionApi.setFavorite(mediaId, !_state.value.favorite) }
     }
 
     /** Mutes/un-mutes this show's new-episode notifications (EPIC 5), independent of the global Settings toggle. */
     fun toggleNotificationsMuted() {
-        viewModelScope.launchReporting { collectionApi.setNotificationsMuted(mediaId, !_state.value.notificationsMuted) }
+        launchEdit { collectionApi.setNotificationsMuted(mediaId, !_state.value.notificationsMuted) }
     }
 
     /** Sets the personal rating (1-10), or clears it (EPIC 15) if [rating] is the one already set — tapping the same star twice un-rates. */
     fun setRating(rating: Int) {
         val next = if (_state.value.rating == rating) null else rating
-        viewModelScope.launchReporting { collectionApi.setRating(mediaId, next) }
+        launchEdit { collectionApi.setRating(mediaId, next) }
     }
 
     /** Explicitly clears the personal rating (EPIC 15). */
     fun clearRating() {
-        viewModelScope.launchReporting { collectionApi.setRating(mediaId, null) }
+        launchEdit { collectionApi.setRating(mediaId, null) }
     }
 
     /** Persists the personal note (EPIC 15); collection's `:api` normalizes a blank note to null. */
     fun setNote(note: String) {
-        viewModelScope.launchReporting { collectionApi.setNote(mediaId, note) }
+        launchEdit { collectionApi.setNote(mediaId, note) }
     }
 
     /**
@@ -495,11 +592,14 @@ class DetailViewModel(
             true -> false
             false -> null
         }
-        viewModelScope.launchReporting { collectionApi.setRevisitWillingness(mediaId, next) }
+        launchEdit { collectionApi.setRevisitWillingness(mediaId, next) }
     }
 
     /** Numbers each [Celebration], so a second one with the same label still restarts the burst. */
     private var celebrations = 0
+
+    /** Numbers each [BulkMarkUndo] offer, see [BulkMarkUndo.id]. */
+    private var undoOffers = 0
 
     /**
      * Ticks a single episode's checkmark, and offers the same Undo a primary tick does (#751: a checkmark tap used
@@ -613,11 +713,14 @@ class DetailViewModel(
     fun undoBulkMark(shown: BulkMarkUndo) {
         // Bound to the Undo the person tapped, not whatever is pending once the lock is free: a write queued ahead
         // of this tap may have replaced it, and undoing that one would reverse an action this tap never saw.
-        launchWrite {
-            if (_state.value.pendingUndo !== shown) return@launchWrite
-            if (shown.episodeIds.isNotEmpty()) progressApi.undoBulkMark(shown.episodeIds)
-            if (shown.removedFromLibrary) collectionApi.restore(mediaId)
-            if (shown.createdEntry) collectionApi.remove(mediaId)
+        launchWrite(allowedWhenReadOnly = true) {
+            // The offer still pending, read under the lock: an edit that released its entry copied it, so its flags and
+            // ids are the latest. Matched by id, so a copy of the tapped offer still counts as the same one.
+            val pending = _state.value.pendingUndo ?: return@launchWrite
+            if (pending.id != shown.id) return@launchWrite
+            if (pending.episodeIds.isNotEmpty()) progressApi.undoBulkMark(pending.episodeIds)
+            if (pending.removedFromLibrary) collectionApi.restore(mediaId)
+            if (pending.createdEntry) collectionApi.remove(mediaId)
             _state.update { it.copy(pendingUndo = null) }
         }
     }
@@ -627,7 +730,7 @@ class DetailViewModel(
      * pending Undo: a snackbar that timed out after a newer Undo was offered must not clear that one.
      */
     fun dismissUndo(shown: BulkMarkUndo) {
-        _state.update { if (it.pendingUndo === shown) it.copy(pendingUndo = null) else it }
+        _state.update { if (it.pendingUndo?.id == shown.id) it.copy(pendingUndo = null) else it }
     }
 
     /** "I watched this again": records another viewing, leaving earlier ones intact. */
@@ -671,7 +774,7 @@ class DetailViewModel(
      */
     private fun offerUndo(written: List<EpisodeId>, message: UiText, createdEntry: Boolean = false) {
         if (written.isEmpty()) return releaseEntry()
-        _state.update { it.copy(pendingUndo = BulkMarkUndo(written, message, createdEntry = createdEntry)) }
+        _state.update { it.copy(pendingUndo = BulkMarkUndo(written, message, createdEntry = createdEntry, id = ++undoOffers)) }
     }
 
     /**

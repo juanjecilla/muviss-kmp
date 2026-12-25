@@ -50,15 +50,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-private class FakeResolver : ExternalIdResolver {
+internal class FakeResolver : ExternalIdResolver {
     override suspend fun resolve(ref: ExternalTitleRef, type: MediaType?): MediaId? = ref.tmdbId?.let { MediaId.tmdbMovie(it) }
 }
 
-private class FakeDetailsSource : ImportMediaDetailsSource {
+internal class FakeDetailsSource : ImportMediaDetailsSource {
     override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = Result.success(MediaDetails(summary = MediaSummary(mediaId, "Title")))
 }
 
-private class FakeCollectionApi : CollectionApi {
+internal class FakeCollectionApi : CollectionApi {
     override fun observeMembership(mediaId: MediaId): Flow<CollectionMembership?> = MutableStateFlow(null)
     override fun observeSummaries(): Flow<List<CollectionSummary>> = MutableStateFlow(emptyList())
     override suspend fun add(details: MediaDetails) = Unit
@@ -74,7 +74,7 @@ private class FakeCollectionApi : CollectionApi {
     override suspend fun refreshAndFindNewEpisodes(): List<NewEpisodesResult> = emptyList()
 }
 
-private class FakeProgressApi : ProgressApi {
+internal class FakeProgressApi : ProgressApi {
     override fun observeSeenEpisodes(mediaId: MediaId): Flow<Set<EpisodeId>> = MutableStateFlow(emptySet())
 
     // Watch-next (EPIC 22) — this fake's subject never asks for it.
@@ -107,7 +107,7 @@ private class FakeProgressApi : ProgressApi {
     override suspend fun setMovieWatched(mediaId: MediaId, watched: Boolean) = Unit
 }
 
-private class FakeRestorer(private val exportedAtEpochMs: Long = 0L) : BackupRestorer {
+internal class FakeRestorer(private val exportedAtEpochMs: Long = 0L) : BackupRestorer {
     var restored: String? = null
         private set
 

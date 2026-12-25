@@ -125,7 +125,7 @@ afterEvaluate {
 kotlin.targets.configureEach {
     compilations.configureEach {
         val klibSkewCompilation = target.platformType == KotlinPlatformType.common && name == "iosMain"
-        if (!klibSkewCompilation && !name.contains("test", ignoreCase = true)) {
+        if (!klibSkewCompilation) {
             compileTaskProvider.configure {
                 compilerOptions.allWarningsAsErrors.set(!providers.gradleProperty("allowWarnings").isPresent)
             }
