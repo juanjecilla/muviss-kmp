@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://muvissapp.com/lineup.schema.json",
+  "title": "Discover Lineup",
+  "description": "The shelves Discover shows, in order (EPIC 54, ADR 0040). scripts/lineup/validate.sh also checks what a schema cannot: real dates, unique ids, set files that exist.",
+  "type": "object",
+  "required": ["schemaVersion", "shelves"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "shelves": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/shelf" } }
+  },
+  "$defs": {
+    "id": { "type": "integer", "minimum": 1 },
+    "mediaType": { "enum": ["movie", "tv"] },
+    "date": { "type": "string", "pattern": "^([0-9]{4}-)?[0-9]{2}-[0-9]{2}$" },
+    "isoDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "shelf": {
+      "type": "object",
+      "required": ["id", "category", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "category": { "enum": ["seasonal", "editorial", "spotlight", "charts", "forYou", "genres", "popular"] },
+        "title": {
+          "description": "Per language, falling back to en. Every shelf but a builtin one needs it.",
+          "type": "object",
+          "required": ["en"],
+          "properties": { "en": { "type": "string", "minLength": 1 } },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "activeFrom": { "$ref": "#/$defs/date" },
+        "activeUntil": { "$ref": "#/$defs/date" },
+        "yearly": { "type": "boolean" },
+        "regions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z]{2}$" }
+        },
+        "source": { "$ref": "#/$defs/source" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["builtin", "titles", "discover", "person", "tmdbCollection", "tmdbList", "chart"] }
+      },
+      "allOf": [
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "builtin" } } }, "then": { "$ref": "#/$defs/builtin" } },
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "titles" } } }, "then": { "$ref": "#/$defs/titles" } },
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "discover" } } }, "then": { "$ref": "#/$defs/discover" } },
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "person" } } }, "then": { "$ref": "#/$defs/person" } },
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "tmdbCollection" } } }, "then": { "$ref": "#/$defs/byId" } },
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "tmdbList" } } }, "then": { "$ref": "#/$defs/byId" } },
+        { "if": { "required": ["kind"], "properties": { "kind": { "const": "chart" } } }, "then": { "$ref": "#/$defs/chart" } }
+      ]
+    },
+    "builtin": {
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {},
+        "name": { "enum": ["forYou", "movieGenres", "tvGenres", "popularMovies", "popularTv"] }
+      }
+    },
+    "titles": {
+      "description": "Either items or setRef, never both.",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {},
+        "items": { "$ref": "#/$defs/items" },
+        "setRef": { "type": "string", "pattern": "^sets/[a-z0-9]+(-[a-z0-9]+)*\\.json$" },
+        "sort": { "enum": ["spine"] }
+      }
+    },
+    "discover": {
+      "required": ["mediaType", "filters"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {},
+        "mediaType": { "$ref": "#/$defs/mediaType" },
+        "filters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "genreIds": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[0-9]+$" } },
+            "keywordIds": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } },
+            "watchProviderIds": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } },
+            "originalLanguage": { "type": "string", "pattern": "^[a-z]{2}$" },
+            "releasedOnOrAfter": { "$ref": "#/$defs/isoDate" },
+            "releasedOnOrBefore": { "$ref": "#/$defs/isoDate" },
+            "minVoteCount": { "$ref": "#/$defs/id" },
+            "sort": { "enum": ["popularity", "rating", "newest_first"] }
+          }
+        }
+      }
+    },
+    "person": {
+      "required": ["personId"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {},
+        "personId": { "$ref": "#/$defs/id" },
+        "department": { "enum": ["Acting", "Directing", "Writing"] }
+      }
+    },
+    "byId": {
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": { "kind": {}, "id": { "$ref": "#/$defs/id" } }
+    },
+    "chart": {
+      "required": ["chart", "mediaType"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {},
+        "chart": { "enum": ["trending_day", "trending_week", "top_rated", "upcoming", "now_playing", "airing_today", "on_the_air"] },
+        "mediaType": { "$ref": "#/$defs/mediaType" }
+      }
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["mediaType", "tmdbId"],
+        "additionalProperties": false,
+        "properties": {
+          "mediaType": { "$ref": "#/$defs/mediaType" },
+          "tmdbId": { "$ref": "#/$defs/id" },
+          "spine": { "$ref": "#/$defs/id" }
+        }
+      }
+    },
+    "set": {
+      "type": "object",
+      "required": ["schemaVersion", "items"],
+      "additionalProperties": false,
+      "properties": { "schemaVersion": { "const": 1 }, "items": { "$ref": "#/$defs/items" } }
+    }
+  }
+}

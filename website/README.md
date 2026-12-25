@@ -19,6 +19,9 @@ Node version is pinned in `.nvmrc`.
   `develop` goes live when its feature is released (ADR 0025). CI's
   `landing-guard` fails a `feat` PR that changes the app but not `website/`,
   unless it is labelled `no-landing`.
+- **`public/lineup/` is the exception: it is `develop`'s, always.** It holds
+  Discover's shelves (ADR 0040), and every deploy replaces it with `develop`'s
+  copy. See `docs/RELEASING.md` §14 for changing and publishing it.
 - **Free features only.** Sync and co-watch are paid (they need an Entitlement:
   ADR 0018, ADR 0022) and never appear here. Say "paid", never "premium":
   `CONTEXT.md` lists "premium/pro" under _Avoid_, because the app has paid
