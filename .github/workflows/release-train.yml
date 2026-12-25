@@ -58,12 +58,13 @@ jobs:
     steps:
       - name: Mint a release App token
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
-      # Every branch, for the release/* heads; the check never pushes.
+      # Every branch, for the release/* heads. The check pushes only its own sync/main-into-release-X branch and
+      # the PR into release/X that carries it (#c); nothing else is written.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -83,6 +84,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          # The sync PR is the App's own only: the lookup needs the App's login to tell it from a person's PR (#1577).
+          RELEASE_APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
           scripts/release/release-issue.sh labels
@@ -168,7 +171,7 @@ jobs:
       - name: Mint a release App token
         id: app
         if: steps.day.outputs.run == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -205,11 +208,14 @@ jobs:
           # cut is the answer, not a hold, and nothing is cut twice.
           SLOT_CUT="$(scripts/release/release-issue.sh cut-in-slot "$SCHED")"
           if [ -n "$SLOT_CUT" ]; then
+            # A retry after a failed issue creation (#1250) finds its own branch here with no issue: that issue is made
+            # now. ensure does nothing when the issue already exists.
+            scripts/release/release-issue.sh ensure "$SLOT_CUT" "$(scripts/release/release-issue.sh cut-date "$SLOT_CUT")" "$SCHED"
             echo "Release train $(date -u +%F): the $SCHED slot already cut release/$SLOT_CUT; nothing to do." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          # Adopt an open release branch that has no release issue yet, unless it
+          # Adopt an open release branch that has no release issue yet (its issue is marked adopted, #1178), unless it
           # was cut before staged releases: its RCs carry commit-count
           # versionCodes and its own release.yml promotes internal → production
           # behind the approval, so the Sunday step cannot walk it. It ships by
@@ -222,7 +228,7 @@ jobs:
               LEGACY="$LEGACY $v"
               continue
             fi
-            scripts/release/release-issue.sh ensure "$v" "$(scripts/release/release-issue.sh cut-date "$v")"
+            scripts/release/release-issue.sh adopt "$v"
           done
 
           # The stagger rule (ADR 0030): a version still in internal holds the cut.
@@ -254,8 +260,8 @@ jobs:
 
           # --stagger-checked: the hold above is the stagger rule; start-release.sh
           # would otherwise refuse while any release branch is open.
-          scripts/release/start-release.sh "$VERSION" --stagger-checked
-          scripts/release/release-issue.sh ensure "$VERSION"
+          scripts/release/start-release.sh "$VERSION" --stagger-checked --slot "$SCHED"
+          scripts/release/release-issue.sh ensure "$VERSION" "" "$SCHED"
           echo "Release train $(date -u +%F): cut \`release/$VERSION\`, milestone and issue created." >> "$GITHUB_STEP_SUMMARY"
 
           # A blocked-train issue is resolved once a train runs again.
