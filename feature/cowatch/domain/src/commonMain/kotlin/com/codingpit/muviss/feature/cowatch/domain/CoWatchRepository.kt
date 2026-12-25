@@ -25,7 +25,7 @@ interface CoWatchRepository {
 
     fun observeCompanions(): Flow<List<LinkedCompanion>>
 
-    /** What [companionUserId] last published to this account. Cache; empty until a pull brings some. */
+    /** What [companionUserId] last published to this account. Cache; empty until a pull brings some, and while the two are not linked. */
     fun observeCompanionPool(companionUserId: String): Flow<List<PoolItem>>
 
     fun observePoolSettings(): Flow<PoolSettings>
@@ -50,6 +50,9 @@ interface CoWatchRepository {
      * Both halves happen together: revoking the link while leaving the pool
      * rows behind would leave a readable copy on the server addressed to
      * someone this account no longer has a relationship with.
+     *
+     * What they published to this account stays stored but hidden, so linking
+     * with them again brings it back (#1742).
      */
     suspend fun unlink(companionUserId: String)
 

@@ -142,7 +142,8 @@ deleteIn:
 DELETE FROM companionPoolIn
 WHERE companionUserId = :companionUserId AND mediaId = :mediaId;
 
--- Unlinking, and account switch: their copy stops being ours to hold.
+-- Their account is gone, or the row is addressed to this account itself. Unlinking
+-- keeps the rows and hides them (#1742).
 deleteInForCompanion:
 DELETE FROM companionPoolIn
 WHERE companionUserId = :companionUserId;
