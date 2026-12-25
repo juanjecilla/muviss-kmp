@@ -6,7 +6,8 @@ name: Approve a release PR
 #   - back-merge/vX.Y.Z into develop: when it touches only the release notes of its own version and its checks
 #     are green (the develop merge that resolves it is judged by its diff, not its author);
 #   - forward/pr-N-to-TARGET into develop or release/*: when it is a clean cherry-pick of the merged PR #N (the
-#     same changed lines, in the same order, and the same file operations) and its checks are green. An empty
+#     same changed lines, in the same order, with the same lines around them, and the same file operations) and its
+#     checks are green. An empty
 #     forward is never approved; it is commented on.
 #   - sync/main-into-release-X into release/X: when the merge recomputes exactly from its two parents (the release
 #     head it is based on, and a commit on main), and its checks are green (fastlane/release_approval.rb).
@@ -30,7 +31,8 @@ name: Approve a release PR
 # Invalidation (#1521): main's ruleset does not dismiss stale approvals on a push (docs/RELEASING.md "Release PR
 # approval"), so this workflow does it. Before judging, every approval the approver holds on a release PR for an
 # earlier head is dismissed. A release-shaped head on a base this rule does not judge (a retargeted PR) is not judged,
-# but loses every approval its live target does not stand behind. A refused, held or moved head dismisses every approval the approver holds on the PR. A
+# but loses every approval its live target does not stand behind. A refused, held or moved head dismisses every approval the approver holds on the PR,
+# except forward-auto.yml's tree-verified one on a forward's live head and base when only its change was refused or a check has not finished (#1626). A
 # dismissal that fails fails the job.
 on:
   workflow_run:
@@ -102,9 +104,13 @@ jobs:
           GIT_COMMITTER_EMAIL: release-approver-judge@invalid
         run: |
           set -euo pipefail
+          # One deadline for every retry this step makes, in the rule's processes and in retry-read.sh (#1584): well inside the
+          # job's timeout, so a rate limit ends in a failed run with its summary, never in a killed one.
+          APPROVAL_RETRY_DEADLINE="$(($(date +%s) + 240))"
+          export APPROVAL_RETRY_DEADLINE
           # Dismisses the approver's approvals that the live head does not stand behind (the rule reads the live head
           # itself: $2 is the head this run judged, $3 the base commit it judged, $4 the base branch it judged, and $5 is
-          # `refused` or `clean`). A dismissal that fails fails the job: a stale approval must never be left standing
+          # `refused`, `refused-keep-verified` or `clean`). A dismissal that fails fails the job: a stale approval must never be left standing
           # silently (#1521).
           dismiss() {
             ruby fastlane/release_approval.rb dismiss "$1" "$2" "$3" "$4" "$5" >/dev/null || {
@@ -120,7 +126,7 @@ jobs:
           if [ -z "$RELEASE_APP_SLUG" ]; then
             echo "::notice title=Back-merge ownership::RELEASE_APP_SLUG is empty; no back-merge is recognised as owned by back-merge-auto, so each is judged as before, and an unmarked approval on a back-merge head at its release tag is kept."
           fi
-          prs="$(gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
+          prs="$(scripts/release/retry-read.sh gh api --paginate "repos/$GH_REPO/commits/$HEAD_SHA/pulls" \
             --jq '.[] | select(.state == "open" and .head.repo.full_name == env.GH_REPO and .head.sha == env.HEAD_SHA) | [.number, .head.ref, .base.ref, .base.sha, .draft] | @tsv')"
           if [ -z "$prs" ]; then
             echo "No open release PR has head $HEAD_SHA; nothing to judge." >> "$GITHUB_STEP_SUMMARY"
@@ -167,7 +173,7 @@ jobs:
                 exit 1 ;;
             esac
             # The head must still be this commit before judging. A push after this run is judged by its own run.
-            live="$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
+            live="$(scripts/release/retry-read.sh gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)"
             if [ "$live" != "$HEAD_SHA" ]; then
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" clean
               echo "- #$number: its head moved to \`$live\`; the run for that head judges it." >> "$GITHUB_STEP_SUMMARY"
@@ -227,6 +233,9 @@ jobs:
               } >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
+            # Exit 8 is a refusal of a forward's change or of an unfinished check, and nothing else (#1626): reported as any refusal, with its own cleanup below.
+            keep_verified=no
+            if [ "$status" -eq 8 ]; then keep_verified=yes; status=1; fi
             if [ "$status" -gt 1 ]; then
               # The reason goes out before the cleanup, so a dismissal that fails cannot hide it. The rule's stderr names a
               # failed empty-forward notice or the error class only, never a URL or a response body (review on #1558, round 15).
@@ -254,13 +263,19 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             # A refusal (exit 1) dismisses the approval on the refused head and any approval judged against another base
             # (the rule in fastlane/release_approval.rb dismiss_approvals); an approval that still stands behind the live
-            # target is kept.
+            # target is kept. When only a forward's change was refused, or a check on it has not finished, forward-auto.yml's
+            # tree-verified approval on this head and base is kept too; any other refusal (the original's approval withdrawn, a
+            # red check) dismisses it (#1626).
+            if [ "$keep_verified" = yes ]; then
+              dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused-keep-verified
+              continue
+            fi
             if [ "$status" -ne 0 ]; then
               dismiss "$number" "$HEAD_SHA" "$base_sha" "$base" refused
               continue
             fi
             # Read first: a failed read must fail the job, not look like "no approval yet" and approve again.
-            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
+            existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" scripts/release/retry-read.sh gh api --paginate "repos/$GH_REPO/pulls/$number/reviews" \
                  --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.HEAD_SHA and (.body | contains(env.BASE_MARKER))) | .id')"
             # The approval names only the head and the base commit that passed (#1558): a push or a retarget during the
             # judgement leaves it unapproved. A base change dismisses the approvals judged against a base other than the live
@@ -301,7 +316,7 @@ jobs:
               # pushes to its head, to have it judged again. The interval after this read remains (#1599, #1613).
               standing=""
               for id in $existing; do
-                state="$(gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state)" || {
+                state="$(scripts/release/retry-read.sh gh api "repos/$GH_REPO/pulls/$number/reviews/$id" --jq .state)" || {
                   echo "::error::Could not re-read the approval on #$number (review $id); nothing was approved for it."
                   exit 1
                 }
@@ -361,15 +376,49 @@ jobs:
                 echo "- #$number: its head or base moved while the approval was submitted; the approver's approvals the live target does not stand behind were dismissed." >> "$GITHUB_STEP_SUMMARY" ;;
               4)
                 # The clean cleanup keeps an approval whose head and base still match, so the review just posted is dismissed
-                # by its own id.
-                gh api -X PUT "repos/$GH_REPO/pulls/$number/reviews/$review_id/dismissals" \
-                  -f message="The PR was closed or made a draft while this approval was submitted." >/dev/null || {
-                  echo "::error::Could not dismiss the approval on #$number, which is closed or a draft now."
-                  exit 1
-                }
+                # by its own id. The gate above may have dismissed it already (a draft whose head or base moved too), and
+                # GitHub refuses a second dismissal: a review that reads DISMISSED is done, any other failure fails (#1585).
+                if ! gh api -X PUT "repos/$GH_REPO/pulls/$number/reviews/$review_id/dismissals" \
+                  -f message="The PR was closed or made a draft while this approval was submitted." >/dev/null; then
+                  state="$(scripts/release/retry-read.sh gh api "repos/$GH_REPO/pulls/$number/reviews/$review_id" --jq .state)" || state=""
+                  if [ "$state" != DISMISSED ]; then
+                    echo "::error::Could not dismiss the approval on #$number, which is closed or a draft now."
+                    exit 1
+                  fi
+                fi
                 echo "- #$number: it was closed or made a draft while the approval was submitted; the approval was dismissed." >> "$GITHUB_STEP_SUMMARY" ;;
               *)
                 echo "::error::Could not re-read #$number after approving it (exit $after)."
                 exit 1 ;;
             esac
           done <<<"$prs"
+
+      # A draft whose base moves gets no run for its head, and neither does a draft made ready (#1636), so every run of this
+      # workflow also looks at all the open release-shaped drafts, whatever commit it is for: a push to a base branch runs CI,
+      # which starts one. A draft gets the clean dismissal only, as in the step above. Ready PRs are not swept: nothing would
+      # judge them again after it. Its own step, so neither step's failure stops the other.
+      - name: Withdraw stale approvals on the open drafts
+        if: "!cancelled() && steps.ready.outputs.ok == 'true' && steps.approver.outputs.token != ''"
+        env:
+          GH_TOKEN: ${{ steps.approver.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+        run: |
+          set -euo pipefail
+          APPROVAL_RETRY_DEADLINE="$(($(date +%s) + 90))"
+          export APPROVAL_RETRY_DEADLINE
+          drafts="$(scripts/release/retry-read.sh gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.draft and .head.repo.full_name == env.GH_REPO) | [.number, .head.ref, .head.sha, .base.ref, .base.sha] | @tsv')"
+          failed=0
+          while IFS=$'\t' read -r number ref head base base_sha; do
+            case "$ref" in
+              release/*|hotfix/*|back-merge/*|forward/pr-*|sync/main-into-release-*) ;;
+              *) continue ;;
+            esac
+            ruby fastlane/release_approval.rb dismiss "$number" "$head" "$base_sha" "$base" clean || {
+              echo "::error::Could not dismiss the approver's stale approvals on the draft #$number."
+              failed=1
+            }
+          done <<<"$drafts"
+          exit "$failed"

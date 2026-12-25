@@ -269,7 +269,7 @@ class HotfixPathTest < Minitest::Test
     still_case = run[/^ *case "\$still" in\n.*?^ *esac/m] or flunk "no dispatch on the final read's exit"
     assert_match(/^ *4\)\n(?: *#.*\n)* *echo "- #\$number: it is closed or a draft now; not approved\." >> "\$GITHUB_STEP_SUMMARY"\n *continue ;;/, still_case)
     # A failed read of the existing approvals fails the job: it is captured before the decision, not piped into grep.
-    assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" gh api --paginate'
+    assert_includes run, 'existing="$(BASE_MARKER="<!-- release-approval: base=$base_sha ref=$base -->" scripts/release/retry-read.sh gh api --paginate'
   end
 
   # CodeRabbit round 4 (#1518): SUPPLY_VALIDATE_ONLY publishes nothing, so the lane must not record a supersede for
