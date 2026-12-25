@@ -48,3 +48,12 @@ The RC already carries the final `versionName`: the version pattern drops `-rcN`
 - The landing deploys from `main`, so website copy merged on `develop` goes live when its feature is released. A PR check (`landing-guard`) makes every `feat` PR that touches the app touch `website/` too, or carry the `no-landing` label.
 - Owner setup (the App, rulesets, environment, keystore, Play account) is `scripts/release/owner-setup.sh`.
 - iOS (TestFlight) and signed desktop installers are not in the train yet (#78, #79, #179). When they are, they join the RC and release jobs and keep the same version line.
+
+## Amendment, 2026-12-12: who approves
+
+The line above says the approval is CodeRabbit's alone. It was never that narrow. The rulesets on `develop` and `main` require one approving review from any reviewer, and `scripts/release/owner-setup.sh` configures them that way. CodeRabbit is the reviewer for ordinary PRs. It is not the only approver:
+
+- the approver App (ADR 0030, the 2026-11-16 and 2026-12-03 amendments) approves a back-merge PR, and a forward PR that is provably the same change, as a workflow;
+- any other reviewer with write access can give the approval.
+
+Admins can still bypass the rulesets, as the original line says. The rule the decision keeps is unchanged: nothing reaches `develop` or `main` without a PR, green CI and one approving review.
