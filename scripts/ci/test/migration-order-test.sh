@@ -143,8 +143,8 @@ WORKFLOW="$CI/../../.github/workflows/ci.yml"
 conc="$(ruby -ryaml -e 'c = YAML.load_file(ARGV[0])["concurrency"]; puts c["group"], c["cancel-in-progress"].to_s' "$WORKFLOW" 2>/dev/null)"
 expect_eq "cancel-in-progress is true only for pull requests" \
   "$(sed -n 2p <<<"$conc")" "\${{ github.event_name == 'pull_request' }}"
-expect_eq "a push gets its own group (its run_id), so no push run is cancelled or replaced" \
-  "$(sed -n 1p <<<"$conc")" "\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
+expect_eq "a push gets its own group (its run_id), so no push run is cancelled or replaced; so does a ready_for_review run (#1901)" \
+  "$(sed -n 1p <<<"$conc")" "\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' && github.ref || github.run_id }}"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

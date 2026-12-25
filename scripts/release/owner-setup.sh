@@ -406,7 +406,8 @@ do_rulesets() {
   say "Missing:$missing (existing ones are left unchanged)"
   confirm "Create the missing rulesets?" || return 1
   # `ios` is left out on purpose while its UI smoke step is unreliable (#1567, #784);
-  # it still runs on every PR. Put {"context":"ios"} back once it is green again.
+  # it runs on pushes and on PRs that are not drafts (#1901). Once it is green again, require
+  # {"context":"iOS gate"}, never "ios": a draft skips `ios`, and a skipped check passes.
   local c='{"context":"build"},{"context":"desktop"},{"context":"Release tooling tests"}'
   # Main dismisses a stale approval when its head moves (owner decision, 2026-12-15): the approver App re-approves each
   # safe head on the run for it (release-pr-approve.yml). Last-push approval stays off. Develop stays off (#986): turning

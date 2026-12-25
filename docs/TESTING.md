@@ -89,6 +89,7 @@ runs of `ci.yml` and `pr-guards.yml` on 2026-10-21 and re-checked step by step o
 | Release build with R8 (`assembleRelease`, `bundleRelease`) | Seen: [https://github.com/juanjecilla/muviss-kmp/actions/runs/37837578547](https://github.com/juanjecilla/muviss-kmp/actions/runs/37837578547) |
 | `landing-guard` | Seen: [https://github.com/juanjecilla/muviss-kmp/actions/runs/39390390579](https://github.com/juanjecilla/muviss-kmp/actions/runs/39390390579) |
 | `main-source-guard`, `release-notes-guard` | Seen: [https://github.com/juanjecilla/muviss-kmp/actions/runs/37538708054](https://github.com/juanjecilla/muviss-kmp/actions/runs/37538708054) |
+| `iOS gate` (not required yet, #1567) | Tested: `scripts/ci/test/ci_workflow_test.rb` |
 | `changes` (lane filter fails open) | Tested: `scripts/ci/test/decide-lanes-test.sh` |
 | `verifyReleaseExceptionClasses`, `verifyReleaseBundleComposeResources`, `verifyDebugApkComposeResources` | Tested: `build-logic/src/test/kotlin/ArtifactChecksTest.kt` (#516) |
 | `licenseeAndroidRelease` allow-list | Tested: `scripts/ci/test/licensee-allow-list-red-test.sh` in `red-fixtures.yml` (#1299). The fixture splices in the real `muviss.licensee` convention, so a GPL licence fails and a dropped Apache-2.0 or MIT fails a control |

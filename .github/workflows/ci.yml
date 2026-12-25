@@ -8,10 +8,15 @@ name: CI
 # a fix into `release/X.Y.Z` (ADR 0030), was otherwise never built, tested or
 # linted, and could look green with only CodeRabbit's check. Which base may be
 # merged into stays with the rulesets, not with this trigger.
+#
+# `ready_for_review` is there for the `ios` job, which a draft skips (#1901). Naming
+# `types` replaces the defaults, so the three defaults are listed too. The other lanes
+# run again on it: skipping them would put a newer, passing `build` on the same commit.
 on:
   push:
     branches: [ main, develop, 'release/**', 'hotfix/**' ]
   pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review ]
 
 # Least privilege (#482): the repository's default token is `read` today, but
 # that is a setting, not part of this file. No job here writes to the repo
@@ -23,8 +28,12 @@ permissions:
 # cancelled or replaced: its migration check judges the push against its own
 # `github.event.before`, and a later push that cancelled it before that step ran would
 # leave the earlier push's migrations unjudged (#1334). Each push gets its own group.
+#
+# So does a ready_for_review run (#1901). It is on the same commit as the draft's last run,
+# often started seconds after it, so cancelling either would leave CANCELLED twins of required
+# checks. The price: a push after it does not cancel it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -663,9 +672,14 @@ jobs:
   # No TMDB/Sentry/Supabase secrets: `MuvissBuildConfig` degrades to empty
   # strings exactly as it does for the Android job above, and this step is
   # about linking, not about talking to anything.
+  #
+  # Not on drafts (#1901): macOS runners are scarce, and on dozens of open drafts this job was
+  # cancelled before a runner took it. Marking the PR ready starts a run with this job in it.
+  # A skipped job counts as passing for a required check, so never require `ios`; require
+  # `iOS gate`, below.
   ios:
     needs: changes
-    if: needs.changes.outputs.ios == 'true'
+    if: needs.changes.outputs.ios == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: macos-15
     # Written when the repo was private and macOS billed at 10x, so the
     # default 360-minute ceiling was a month's allowance in one hung run. The
@@ -883,3 +897,34 @@ jobs:
       #
       # If the DMG ever needs a standing check, it belongs on the tag path in
       # release.yml — where the artifact is kept — and not here.
+
+  # The iOS result in a form a ruleset can require (#1901). On a draft it reports under another
+  # name, so a PR just marked ready has no `iOS gate` at all, and a missing required check blocks
+  # the merge, until the ready run's own gate has finished. `always()` and not `!cancelled()`: a
+  # skipped gate would pass. No ruleset requires it yet (#1567).
+  ios-gate:
+    name: ${{ github.event.pull_request.draft && 'iOS gate (draft, not run)' || 'iOS gate' }}
+    needs: [ changes, ios ]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: iOS passed, or this change cannot reach it
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          CHANGES: ${{ needs.changes.result }}
+          LANE: ${{ needs.changes.outputs.ios }}
+          IOS: ${{ needs.ios.result }}
+        run: |
+          echo "draft=$DRAFT changes=$CHANGES lane=$LANE ios=$IOS"
+          if [ "$DRAFT" = true ]; then
+            echo "A draft: the ios job runs when this PR is marked ready."
+            exit 0
+          fi
+          case "$CHANGES/$LANE/$IOS" in
+            success/true/success) echo "The ios job passed." ;;
+            success/false/skipped) echo "This change cannot reach the iOS app." ;;
+            *)
+              echo "::error::The ios job did not pass (result: '$IOS')."
+              exit 1 ;;
+          esac
