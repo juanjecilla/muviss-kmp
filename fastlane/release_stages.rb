@@ -329,6 +329,7 @@ module ReleaseStages
         unreadable << version
         next
       end
+      # Same read as develop's stage_of, kept as `state` so the date check below can read the marker.
       stage = state && state.fetch("stage", nil)
       states[version] = state
       # #1338: a hand-edited slot that is not a date reads as "no match" in cut_in_slot, so the slot would look uncut.
