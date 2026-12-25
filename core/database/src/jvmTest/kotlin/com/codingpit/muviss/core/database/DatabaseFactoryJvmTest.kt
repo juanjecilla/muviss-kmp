@@ -1,8 +1,10 @@
 package com.codingpit.muviss.core.database
 
 import app.cash.sqldelight.TransacterImpl
+import app.cash.sqldelight.db.AfterVersion
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlSchema
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.runBlocking
 import java.sql.DriverManager
@@ -11,6 +13,7 @@ import java.util.Properties
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
@@ -197,6 +200,88 @@ class DatabaseFactoryJvmTest {
         }
     }
 
+    /**
+     * Two app instances right after an update, or one and the scheduled check (ADR 0042). Each thread has its own
+     * connection, which is what two processes look like to SQLite. The first migration is held open until the
+     * second open has had time to read the old version, so a check outside the transaction would migrate twice.
+     */
+    @Test
+    fun `two processes opening an old database migrate it once`() {
+        val file = java.io.File(createTempDirectory("muviss-db-race").toFile(), "muviss.db")
+        openAndMigrate(file, SlowSchema(version = 1)).close()
+        val upgraded = SlowSchema(version = 2)
+
+        openTwice(file, upgraded)
+
+        assertEquals(1, upgraded.migrations.get())
+    }
+
+    @Test
+    fun `two processes opening a new database create it once`() {
+        val file = java.io.File(createTempDirectory("muviss-db-race").toFile(), "muviss.db")
+        val schema = SlowSchema(version = 2)
+
+        openTwice(file, schema)
+
+        assertEquals(1, schema.creations.get())
+        assertEquals(0, schema.migrations.get())
+    }
+
+    @Test
+    fun `the schema check never creates or migrates`() {
+        val directory = createTempDirectory("muviss-db-test").toFile()
+        val factory = DatabaseDriverFactory(directory)
+
+        assertFalse(factory.isSchemaCurrent())
+        assertFalse(java.io.File(directory, "muviss.db").exists())
+
+        createFileDriver(directory).also {
+            it.execute(identifier = null, sql = "PRAGMA user_version = 1;", parameters = 0, binders = null)
+            it.close()
+        }
+        assertFalse(factory.isSchemaCurrent())
+
+        val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${java.io.File(directory, "muviss.db").absolutePath}")
+        assertEquals(1L, driver.userVersion())
+        driver.execute(identifier = null, sql = "PRAGMA user_version = ${MuvissDatabase.Schema.version};", parameters = 0, binders = null)
+        assertTrue(factory.isSchemaCurrent())
+    }
+
+    private fun openTwice(file: java.io.File, schema: SlowSchema) {
+        val start = CountDownLatch(1)
+        val failures = CopyOnWriteArrayList<Throwable>()
+        val opens = List(2) {
+            thread {
+                start.await()
+                runCatching { openAndMigrate(file, schema).close() }.onFailure(failures::add)
+            }
+        }
+        start.countDown()
+        opens.forEach { it.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS)) }
+        assertTrue(failures.isEmpty(), "an open failed: $failures")
+        assertFalse(opens.any { it.isAlive })
+    }
+
+    private class SlowSchema(override val version: Long) : SqlSchema<QueryResult.Value<Unit>> {
+        val creations = AtomicInteger()
+        val migrations = AtomicInteger()
+
+        override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
+            creations.incrementAndGet()
+            driver.execute(null, "CREATE TABLE made (n INTEGER NOT NULL);", 0)
+            Thread.sleep(HOLD_MS)
+            return QueryResult.Unit
+        }
+
+        override fun migrate(driver: SqlDriver, oldVersion: Long, newVersion: Long, vararg callbacks: AfterVersion): QueryResult.Value<Unit> {
+            migrations.incrementAndGet()
+            // Fails on a second run, as a real `.sqm` does.
+            driver.execute(null, "CREATE TABLE added (n INTEGER NOT NULL);", 0)
+            Thread.sleep(HOLD_MS)
+            return QueryResult.Unit
+        }
+    }
+
     @Test
     fun `appDataDirectory always ends with the app name`() {
         assertEquals("Muviss", appDataDirectory().name)
@@ -230,5 +315,6 @@ class DatabaseFactoryJvmTest {
 
     private companion object {
         const val WAIT_SECONDS = 10L
+        const val HOLD_MS = 500L
     }
 }

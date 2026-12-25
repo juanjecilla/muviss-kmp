@@ -21,11 +21,9 @@ import kotlin.time.Duration.Companion.hours
  * [CollectionApi.refreshAndFindNewEpisodes]; the same is true here, which is
  * why this class holds no logic beyond the ordering and the gate.
  *
- * **What it cannot do:** Android has WorkManager and iOS has `BGTaskScheduler`,
- * so both notify with the app shut. A desktop app that is not running cannot,
- * and nothing here changes that — this ticks only while a window is open. The
- * Settings toggle's description says so; a login item / launchd / Task Scheduler
- * entry is the real fix and is filed separately.
+ * Android has WorkManager and iOS has `BGTaskScheduler`. Desktop runs this on a
+ * timer while a window is open. On macOS and Linux an OS schedule also starts the
+ * app with `--refresh-once` while it is closed (ADR 0042).
  */
 class DesktopEpisodeRefresh(
     private val collectionApi: CollectionApi,

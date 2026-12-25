@@ -19,25 +19,50 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
+import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
+import com.codingpit.muviss.core.secrets.desktopSecretStored
 import com.codingpit.muviss.core.sync.OAuthRedirectTarget
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.di.appModules
+import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.notifications.DesktopEpisodeRefresh
+import com.codingpit.muviss.notifications.SystemNotifier
 import com.codingpit.muviss.notifications.newEpisodesNotification
 import com.codingpit.muviss.oauth.LoopbackRedirectServer
+import com.codingpit.muviss.schedule.DesktopOs
+import com.codingpit.muviss.schedule.EpisodeCheckSchedule
+import com.codingpit.muviss.schedule.InstanceLock
+import com.codingpit.muviss.schedule.ProcessCommandRunner
+import com.codingpit.muviss.schedule.REFRESH_ONCE_ARGUMENT
+import com.codingpit.muviss.schedule.ScheduleLocations
+import com.codingpit.muviss.schedule.followNotificationsSetting
+import com.codingpit.muviss.schedule.headlessCheck
+import com.codingpit.muviss.schedule.headlessSecretsModule
+import com.codingpit.muviss.schedule.scheduleDefinition
+import com.codingpit.muviss.schedule.stableLauncher
+import com.codingpit.muviss.schedule.unlessOwnKey
 import com.codingpit.muviss.sync.DesktopAutoSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.skia.Image
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
+import org.koin.core.module.Module
 import org.koin.dsl.module
 import java.awt.Dimension
 import java.awt.SystemTray
+import java.io.File
+import java.nio.file.Files
+import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * Lives for the whole process, not for a composition: the loopback sign-in
@@ -46,6 +71,8 @@ import java.awt.SystemTray
  * moved it.
  */
 private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+private val SCHEDULED_CHECK_TIMEOUT = 5.minutes
 
 /**
  * Quit as soon as the app has drawn once. Set by CI's headless smoke step
@@ -65,42 +92,25 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  */
 private val exitAfterFirstFrame: Boolean = System.getenv("MUVISS_EXIT_AFTER_FIRST_FRAME") == "1"
 
-fun main() {
-    // Koin starts here rather than relying only on `MuvissApp()`'s
-    // `KoinApplication` composable, for the same reason Android's
-    // `MuvissApplication.onCreate` and iOS's `IosAppStartup.start` do it:
-    // something outside the composition needs the graph. Here it is the
-    // loopback OAuth server, which must be bound *into* the graph so
-    // CoreSyncRepository resolves it instead of the scheme-based default.
-    // Guarded by `getOrNull()` in case something started it first; `MuvissApp()`
-    // reuses a running global instance rather than starting a second one (see
-    // its doc comment), which is also why DatabaseDriverFactory has to be bound
-    // here — the composable's own platformDatabaseModule never applies once a
-    // global instance exists.
+fun main(args: Array<String>) {
+    if (REFRESH_ONCE_ARGUMENT in args) {
+        runCatching { runScheduledCheck() }.onFailure(CrashReporter::recordException)
+        // Explicit: the HTTP client and secret store can leave threads that would keep the process alive.
+        exitProcess(0)
+    }
     // Crash reporting first, before Koin and long before Compose (EPIC 26): a
     // failure while the graph is built is exactly what it is for. It reads the
     // stored opt-out through a short-lived driver of its own.
     MuvissCrashReporting.start(DatabaseDriverFactory())
-    if (GlobalContext.getOrNull() == null) {
-        startKoin {
-            modules(
-                appModules + module {
-                    single { DatabaseDriverFactory() }
-                    single { LoopbackRedirectServer(appScope, get()) }
-                    single { DesktopEpisodeRefresh(get(), get(), get()) }
-                    // Overrides syncModule's DeepLinkRedirectTarget. Koin's last
-                    // binding wins — the same mechanism BillingSyncBridge uses
-                    // for EntitlementGate, and the same ordering requirement.
-                    single<OAuthRedirectTarget> { get<LoopbackRedirectServer>() }
-                },
-            )
-        }
-    }
+    startDesktopKoin()
     MuvissCrashReporting.followSettings()
     val koin = GlobalContext.get()
     val loopback = koin.get<LoopbackRedirectServer>()
     val episodeRefresh = koin.get<DesktopEpisodeRefresh>()
     val syncCoordinator = koin.get<SyncCoordinator>()
+    holdInstanceLock()
+    // Not on CI's smoke launch, which must leave the machine's scheduler alone.
+    if (!exitAfterFirstFrame) followScheduleSetting(koin.get<SettingsApi>())
 
     application {
         // See DesktopWindowState.kt for why this is java.util.prefs rather than
@@ -200,6 +210,92 @@ fun main() {
                 onOAuthCodeConsumed = { oauthCode = null },
                 controller = appController,
             )
+        }
+    }
+}
+
+/**
+ * // Koin starts here rather than relying only on `MuvissApp()`'s
+ * `KoinApplication` composable, for the same reason Android's
+ * `MuvissApplication.onCreate` and iOS's `IosAppStartup.start` do it:
+ * something outside the composition needs the graph. Here it is the
+ * loopback OAuth server, which must be bound *into* the graph so
+ * CoreSyncRepository resolves it instead of the scheme-based default.
+ * Guarded by `getOrNull()` in case something started it first; `MuvissApp()`
+ * reuses a running global instance rather than starting a second one (see
+ * its doc comment), which is also why DatabaseDriverFactory has to be bound
+ * here — the composable's own platformDatabaseModule never applies once a
+ * global instance exists.
+ */
+private fun startDesktopKoin(vararg overrides: Module) {
+    if (GlobalContext.getOrNull() == null) {
+        startKoin { modules(desktopModules(DatabaseDriverFactory()) + overrides) }
+    }
+}
+
+/** The desktop graph, apart from [startDesktopKoin] so a test can assemble it over a temp database. */
+internal fun desktopModules(databaseFactory: DatabaseDriverFactory): List<Module> = appModules + module {
+    single { databaseFactory }
+    single { LoopbackRedirectServer(appScope, get()) }
+    single { DesktopEpisodeRefresh(get(), get(), get()) }
+    // Overrides syncModule's DeepLinkRedirectTarget. Koin's last
+    // binding wins — the same mechanism BillingSyncBridge uses
+    // for EntitlementGate, and the same ordering requirement.
+    single<OAuthRedirectTarget> { get<LoopbackRedirectServer>() }
+}
+
+private fun instanceLock(factory: DatabaseDriverFactory) = InstanceLock(File(factory.dataDirectory, "instance.lock"))
+
+/** Held for as long as the window's process lives, so the scheduled check stays out meanwhile (ADR 0042). */
+private fun holdInstanceLock() {
+    appScope.launch(Dispatchers.IO) { runCatching { windowLock = instanceLock(DatabaseDriverFactory()).holdForWindow() } }
+}
+
+/** Kept reachable on purpose: a lock whose file handle is collected is released. */
+@Volatile
+private var windowLock: AutoCloseable? = null
+
+/** Installs, repairs or removes the OS schedule as the notifications setting says (ADR 0042). */
+private fun followScheduleSetting(settingsApi: SettingsApi) {
+    val os = DesktopOs.current
+    val launcher = stableLauncher(System.getProperty("jpackage.app-path"), os) ?: return
+    appScope.launch {
+        val home = File(System.getProperty("user.home"))
+        val locations = ScheduleLocations(
+            userHome = home,
+            environment = System.getenv(),
+            userId = if (os == DesktopOs.MAC) Files.getAttribute(home.toPath(), "unix:uid") as Int else 0,
+        )
+        val definition = scheduleDefinition(os, launcher, locations) ?: return@launch
+        val schedule = EpisodeCheckSchedule(definition, ProcessCommandRunner)
+        followNotificationsSetting(settingsApi.observeNotificationsEnabled(), schedule)
+    }
+}
+
+/** What the OS scheduler runs: one episode check, no window, then exit. */
+private fun runScheduledCheck() {
+    // Before anything touches AWT: this process has no UI, and on macOS that also keeps it out of the Dock.
+    System.setProperty("java.awt.headless", "true")
+    val factory = DatabaseDriverFactory()
+    // Creating and migrating are the window's job. Checked before crash reporting, which opens the database.
+    if (!factory.isSchemaCurrent()) return
+    val lock = instanceLock(factory).tryHoldForCheck() ?: return
+    lock.use {
+        MuvissCrashReporting.start(DatabaseDriverFactory())
+        startDesktopKoin(headlessSecretsModule)
+        val koin = GlobalContext.get()
+        val refresh = koin.get<DesktopEpisodeRefresh>()
+        val notifier = SystemNotifier(DesktopOs.current, ProcessCommandRunner)
+        runBlocking {
+            withTimeoutOrNull(SCHEDULED_CHECK_TIMEOUT) {
+                headlessCheck(
+                    notificationsEnabled = koin.get<SettingsApi>().observeNotificationsEnabled()
+                        .unlessOwnKey { desktopSecretStored(OwnTmdbKey.STORE_NAME) },
+                    awaitLocale = ::awaitMetadataLocale,
+                    refresh = refresh::runOnce,
+                    notify = { notifier.send(it) },
+                )
+            }
         }
     }
 }

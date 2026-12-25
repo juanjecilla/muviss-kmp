@@ -50,8 +50,12 @@ dependencies {
     // :app:shared depends on these with `implementation`, so nothing leaks
     // transitively. Named here because this module starts Koin itself and binds
     // the loopback OAuth server into the graph (ADR 0017).
+    implementation(projects.core.common)
     implementation(projects.core.sync)
     implementation(projects.core.database)
+    // The scheduled run keeps out of the OS key store (ADR 0042).
+    implementation(projects.core.network)
+    implementation(projects.core.secrets)
     implementation(libs.koin.core)
 
     implementation(compose.desktop.currentOs)
