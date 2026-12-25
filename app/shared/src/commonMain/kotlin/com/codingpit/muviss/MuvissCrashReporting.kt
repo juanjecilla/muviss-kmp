@@ -1,9 +1,9 @@
 package com.codingpit.muviss
 
 import com.codingpit.muviss.core.common.AppVersion
-import com.codingpit.muviss.core.common.DefaultAppDispatchers
 import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.common.crash.CrashReportingConfig
+import com.codingpit.muviss.core.common.platformIoDispatcher
 import com.codingpit.muviss.core.database.CrashReportsConsent
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
 import com.codingpit.muviss.feature.settings.api.SettingsApi
@@ -35,7 +35,7 @@ import kotlin.concurrent.Volatile
 object MuvissCrashReporting {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val ioDispatcher: CoroutineDispatcher = DefaultAppDispatchers().io
+    private val ioDispatcher: CoroutineDispatcher = platformIoDispatcher()
 
     /**
      * Starts reporting, honouring the stored "Send crash reports" choice.
