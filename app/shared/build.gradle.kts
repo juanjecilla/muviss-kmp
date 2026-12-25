@@ -44,7 +44,7 @@ val sentryEnvironment: String = run {
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outDir = buildConfigDir
     val dsn = sentryDsn
     val environment = sentryEnvironment

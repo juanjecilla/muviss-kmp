@@ -1,5 +1,3 @@
-@file:OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
-
 import org.jetbrains.compose.ComposeExtension
 import org.jetbrains.compose.ComposePlugin
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
@@ -12,15 +10,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val compose = ComposePlugin.Dependencies(project)
+// Precompiled scripts get no `libs` accessor, hence the lookup by name.
+val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
+fun library(name: String) = catalog.findLibrary(name).get()
 
 // Every UI module owns its strings (`src/commonMain/composeResources/values*/strings.xml`)
 // and gets an internal `Res` in a package derived from its path, exactly like the
 // Android namespace — so `:feature:search:ui` reads
 // `com.codingpit.muviss.feature.search.ui.generated.resources.Res` and two modules'
 // generated classes never collide. Cross-module copy travels as `UiText`
-// (`:core:designsystem`), never as a peer's `Res`. (`configure<>` because the
-// `compose` val above shadows the extension accessor.)
+// (`:core:designsystem`), never as a peer's `Res`.
 configure<ComposeExtension> {
     resources {
         packageOfResClass = "com.codingpit.muviss." +
@@ -56,21 +55,21 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.material3)
-            implementation(compose.ui)
-            implementation(compose.components.resources)
+            implementation(library("compose-runtime"))
+            implementation(library("compose-foundation"))
+            implementation(library("compose-material3"))
+            implementation(library("compose-ui"))
+            implementation(library("compose-components-resources"))
         }
         // Every UI module can write Compose tests without restating the wiring.
         commonTest.dependencies {
-            implementation(compose.uiTest)
+            implementation(library("compose-uiTest"))
         }
         // `runComposeUiTest` renders through Skiko, whose native binary ships in
         // the desktop artifact rather than in `ui-test` — so the JVM run is
         // where Compose UI tests (and every golden-image test) execute.
         jvmTest.dependencies {
-            implementation(compose.desktop.currentOs)
+            implementation(ComposePlugin.Dependencies(project).desktop.currentOs)
         }
     }
 }

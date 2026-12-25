@@ -190,7 +190,7 @@ if (!webTestsEnabled) {
 // resolved only when [unzipSentryCocoa] actually runs, and that only happens as
 // a dependency of an Apple link task.
 
-val sentryCocoa: Configuration by configurations.creating {
+val sentryCocoa: Configuration = configurations.create("sentryCocoa") {
     isTransitive = false
     isCanBeConsumed = false
 }

@@ -106,7 +106,7 @@ dependencies {
 
     // Glance builds its ColorProviders from the app's own M3 schemes
     // (see widget/MuvissWidget.kt), so androidApp needs material3 directly.
-    implementation(compose.material3)
+    implementation(libs.compose.material3)
     implementation(libs.compose.uiToolingPreview)
     debugImplementation(libs.compose.uiTooling)
 

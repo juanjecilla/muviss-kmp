@@ -1,15 +1,6 @@
-@file:OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
-
-import org.jetbrains.compose.ComposePlugin
-
 plugins {
     id("muviss.kmp.compose")
 }
-
-// The `compose` type-safe accessor isn't generated here (the Compose plugin is
-// applied by the convention plugin, not this file's `plugins` block), so the
-// dependency helpers are constructed the same way `muviss.kmp.compose` does.
-val composeDeps = ComposePlugin.Dependencies(project)
 
 kotlin {
     sourceSets {
@@ -27,7 +18,7 @@ kotlin {
         // Golden capture needs Skia, so it is JVM-only. `api`, not
         // `implementation`: consumers write `ComposeUiTest` receivers.
         jvmMain.dependencies {
-            api(composeDeps.uiTest)
+            api(libs.compose.uiTest)
             // `FakeSupabaseServer` is a Ktor `MockEngine` handler that speaks
             // the wire format, so it needs the mock engine and a JSON tree —
             // and deliberately nothing from `:core:sync`: it is the *server*,
