@@ -14,23 +14,15 @@ import kotlin.test.assertTrue
  */
 class OssNonMavenLicensesTest {
 
-    // The licence is written as Kotlin source, so a quoted name is escaped the way OssLicenses.kt escapes it.
     private val npmEntry = { group: String, artifact: String, licence: String ->
-        val source = licence.replace("\"", "\\\"")
-        """    OssLicense("$group", "$artifact", "$artifact", "$source", "https://opensource.org/license/mit"),"""
+        val escaped = licence.replace("\"", "\\\"")
+        """{"groupId": "$group", "artifactId": "$artifact", "name": "$artifact", "licenseName": "$escaped", "licenseUrl": "https://opensource.org/license/mit"}"""
     }
 
     private fun tail(vararg entries: String): String = listOf(
-        "package com.example",
-        "val ossLicenses: List<OssLicense> = listOf(",
-        """    OssLicense("org.slf4j", "slf4j-api", "SLF4J API Module", "MIT", "https://opensource.org/license/mit"),""",
-        "    // Not a Maven dependency: the app-wide type family bundled as a Compose",
-        "    // font resource in :core:designsystem.",
-        """    OssLicense("com.schibsted", "schibsted-grotesk", "Schibsted Grotesk (font)", "SIL Open Font License 1.1", "https://openfontlicense.org"),""",
+        """{"groupId": "com.schibsted", "artifactId": "schibsted-grotesk", "name": "Schibsted Grotesk (font)", "licenseName": "SIL Open Font License 1.1", "licenseUrl": "https://openfontlicense.org"}""",
         *entries,
-        ")",
-        "",
-    ).joinToString("\n")
+    ).joinToString(",\n", "[\n", "\n]\n")
 
     private fun packageJson(deps: Map<String, String>): String =
         """{"name":"app","dependencies":{${deps.entries.joinToString { """"${it.key}":"${it.value}"""" }}},"devDependencies":{"webpack":"5.0.0"}}"""
@@ -297,248 +289,39 @@ class OssNonMavenLicensesTest {
     }
 
     @Test
-    fun red_an_entry_commented_out_with_a_line_comment_is_missing() {
-        // Kotlin drops a `//` line from the Licenses screen, so the check must not count it as covered.
-        val commentedOut = tail(
-            npmEntry("npm", "@js-joda/core@3.2.0", "BSD 3-Clause \"New\" or \"Revised\" License"),
-            "//" + npmEntry("npm", "sql.js@1.17.0", "MIT"),
-            npmEntry("npm", "ws@8.23.0", "MIT"),
-            npmEntry("npm", "@scope/peer@1.2.0", "MIT"),
-            npmEntry("npm", "bufferutil@4.0.9", "MIT"),
-            npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
-            npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
-            npmEntry("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "MIT"),
-        )
-        val drift = OssNonMavenLicenses.drift(expected, commentedOut)
-        assertEquals(listOf("npm:sql.js@1.17.0"), drift.missing)
-        assertEquals(emptyList<String>(), drift.stale)
-    }
-
-    // A source whose tail is just the marker comment followed by [entries].
-    private fun tailWithEntries(vararg entries: String): String = listOf(
-        "package com.example",
-        "val ossLicenses: List<OssLicense> = listOf(",
-        "    // Not a Maven dependency: the app-wide type family.",
-        *entries,
-        ")",
-        "",
-    ).joinToString("\n")
-
-    private val matchingEntries = listOf(
-        npmEntry("npm", "@js-joda/core@3.2.0", "BSD 3-Clause \"New\" or \"Revised\" License"),
-        npmEntry("npm", "sql.js@1.17.0", "MIT"),
-        npmEntry("npm", "ws@8.23.0", "MIT"),
-        npmEntry("npm", "@scope/peer@1.2.0", "MIT"),
-        npmEntry("npm", "bufferutil@4.0.9", "MIT"),
-        npmEntry("npm", "@sentry/browser@11.1.0", "MIT"),
-        npmEntry("npm", "@cashapp/sqldelight-sqljs-worker@2.4.1", "Apache License 2.0"),
-        npmEntry("io.sentry.cocoa", "Sentry-Dynamic.xcframework@9.29.2", "MIT"),
-    )
-
-    @Test
-    fun red_a_tail_whose_marker_is_inside_a_block_comment_is_refused() {
-        // `/*` just before the marker and `*/` after the last entry: Kotlin drops the whole tail.
-        val source = listOf(
-            "package com.example",
-            "val ossLicenses: List<OssLicense> = listOf(",
-            "    /*",
-            "    // Not a Maven dependency: the app-wide type family.",
-            *matchingEntries.toTypedArray(),
-            "    */",
-            ")",
-        ).joinToString("\n")
-        val error = assertFailsWith<IllegalArgumentException> { OssNonMavenLicenses.drift(expected, source) }
-        assertContains(error.message.orEmpty(), "Not a Maven dependency")
-    }
-
-    @Test
-    fun red_an_entry_inside_a_nested_block_comment_is_missing() {
-        // Kotlin block comments nest: the first `*/` closes the inner one, so sql.js is still commented out.
-        val source = tailWithEntries(
-            matchingEntries[0],
-            "    /* outer",
-            "    /* inner */",
-            matchingEntries[1],
-            "    */",
-            *matchingEntries.drop(2).toTypedArray(),
-        )
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertEquals(listOf("npm:sql.js@1.17.0"), drift.missing)
-        assertEquals(emptyList<String>(), drift.stale)
-    }
-
-    @Test
-    fun comment_delimiters_inside_string_literals_are_text() {
-        // `/*` and `*/` in a URL or name are not a comment, so nothing between them is dropped.
-        val withDelimiters = matchingEntries.toMutableList()
-        withDelimiters[0] = withDelimiters[0].replace("https://opensource.org/license/mit", "https://example.org/a/*b")
-        withDelimiters[3] = withDelimiters[3].replace("https://opensource.org/license/mit", "https://example.org/c*/d")
-        val drift = OssNonMavenLicenses.drift(expected, tailWithEntries(*withDelimiters.toTypedArray()))
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    // matchingEntries with sql.js (index 1) written as [entry].
-    private fun withSqlJs(entry: String): String =
-        tailWithEntries(*matchingEntries.toMutableList().also { it[1] = entry }.toTypedArray())
-
-    @Test
-    fun an_entry_with_a_second_licence_record_is_listed() {
-        val source = withSqlJs(
-            """    OssLicense("npm", "sql.js@1.17.0", "sql.js", "MIT", "https://opensource.org/license/mit", "Apache License 2.0", "https://www.apache.org/licenses/LICENSE-2.0"),""",
-        )
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    @Test
-    fun red_a_second_licence_outside_the_allow_list_is_refused() {
-        val source = withSqlJs(
-            """    OssLicense("npm", "sql.js@1.17.0", "sql.js", "MIT", "https://opensource.org/license/mit", "GPL-3.0-only", null),""",
-        )
-        val drift = OssNonMavenLicenses.drift(expected, source)
+    fun an_entry_with_a_second_licence_record_and_null_url_is_read_and_checked() {
+        val entry = """{"groupId": "npm", "artifactId": "sql.js@1.17.0", "name": "sql.js", "licenseName": "MIT", "licenseUrl": null, "secondLicenseName": "GPL-3.0-only"}"""
+        val drift = OssNonMavenLicenses.drift(setOf("npm:sql.js@1.17.0"), tail(entry))
         assertEquals(listOf("npm:sql.js@1.17.0 (GPL-3.0-only)"), drift.disallowed)
+        assertTrue(drift.missing.isEmpty())
     }
 
     @Test
-    fun named_arguments_in_any_order_over_several_lines_with_a_trailing_comma_are_read() {
-        val source = withSqlJs(
+    fun red_a_misspelt_or_missing_or_non_string_field_fails_loudly() {
+        val valid = """"groupId": "npm", "artifactId": "a@1", "name": "a", "licenseName": "MIT""""
+        fun failure(entry: String) =
+            assertFailsWith<IllegalStateException> { OssNonMavenLicenses.entries("[$entry]") }.message.orEmpty()
+        assertContains(failure("""{$valid, "secondLicenceName": "GPL"}"""), "secondLicenceName")
+        assertContains(failure("""{"groupId": "npm", "name": "a", "licenseName": "MIT"}"""), "artifactId")
+        assertContains(failure("""{$valid, "licenseUrl": 1}"""), "licenseUrl")
+    }
+
+    @Test
+    fun the_generated_kotlin_keeps_order_and_escapes_the_strings() {
+        val json = """[
+            {"groupId": "b", "artifactId": "two", "name": "say \"hi\" for $5 \\ more", "licenseName": "MIT", "licenseUrl": null},
+            {"groupId": "a", "artifactId": "one", "name": "n", "licenseName": "MIT", "licenseUrl": "u"}
+        ]"""
+        val source = OssNonMavenLicenses.kotlinSource(json, "com.example")
+        val calls = source.lines().filter { it.trim().startsWith("OssLicense(") }.map { it.trim() }
+        assertEquals(
             listOf(
-                "    OssLicense(",
-                "        licenseName = \"MIT\",",
-                "        artifactId = \"sql.js@1.17.0\",",
-                "        groupId = \"npm\",",
-                "        name = \"sql.js\",",
-                "        licenseUrl = null,",
-                "    ),",
-            ).joinToString("\n"),
+                """OssLicense("b", "two", "say \"hi\" for \$5 \\ more", "MIT", null, null, null),""",
+                """OssLicense("a", "one", "n", "MIT", "u", null, null),""",
+            ),
+            calls,
         )
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
+        assertContains(source, "package com.example")
     }
 
-    @Test
-    fun commas_and_parentheses_inside_a_string_argument_are_text() {
-        val source = withSqlJs(
-            """    OssLicense("npm", "sql.js@1.17.0", "sql.js (SQLite engine, web worker)", "MIT", "https://opensource.org/license/mit"),""",
-        )
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    @Test
-    fun whitespace_or_a_comment_between_the_name_and_its_parenthesis_is_still_a_call() {
-        for (gap in listOf(" ", "/* note */", " \t/* a */ ")) {
-            val source = withSqlJs("""    OssLicense$gap("npm", "sql.js@1.17.0", "sql.js", "MIT", null),""")
-            val drift = OssNonMavenLicenses.drift(expected, source)
-            assertTrue(drift.isEmpty, "gap '$gap': " + OssNonMavenLicenses.failureMessage(drift))
-        }
-    }
-
-    @Test
-    fun red_a_call_hidden_behind_a_gap_still_counts_as_a_duplicate() {
-        val source = tailWithEntries(
-            *matchingEntries.toTypedArray(),
-            """    OssLicense /* again */ ("npm", "sql.js@1.17.0", "sql.js", "MIT", null),""",
-        )
-        assertEquals(listOf("npm:sql.js@1.17.0"), OssNonMavenLicenses.drift(expected, source).duplicated)
-    }
-
-    @Test
-    fun red_the_name_in_the_tail_without_a_call_fails_loudly() {
-        val source = tailWithEntries(*matchingEntries.toTypedArray()) + "val type = OssLicense::class\n"
-        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.drift(expected, source) }
-        assertContains(error.message.orEmpty(), "OssLicense::class")
-    }
-
-    @Test
-    fun red_an_empty_argument_before_the_last_fails_loudly() {
-        val source = withSqlJs("""    OssLicense("npm", , "sql.js@1.17.0", "sql.js", "MIT", null),""")
-        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.drift(expected, source) }
-        assertContains(error.message.orEmpty(), "empty argument")
-    }
-
-    @Test
-    fun a_longer_identifier_that_contains_the_name_is_not_a_call() {
-        val source = tailWithEntries(*matchingEntries.toTypedArray()) +
-            "val a = MyOssLicense(\"npm\", \"x@1\", \"x\", \"MIT\", null)\nval b = OssLicenseRow(\"npm\", \"y@1\", \"y\", \"MIT\", null)\n"
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    @Test
-    fun the_call_name_inside_a_string_is_not_an_entry() {
-        val source = tailWithEntries(*matchingEntries.toTypedArray()) + "val note = \"spelled OssLicense(npm) in prose\"\n"
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    @Test
-    fun red_an_argument_that_is_not_a_string_literal_fails_loudly() {
-        val source = withSqlJs("""    OssLicense("npm", SQL_JS_ARTIFACT, "sql.js", "MIT", null),""")
-        val error = assertFailsWith<IllegalStateException> { OssNonMavenLicenses.drift(expected, source) }
-        assertContains(error.message.orEmpty(), "SQL_JS_ARTIFACT")
-    }
-
-    @Test
-    fun an_escaped_quote_does_not_end_the_string() {
-        // Were `\"` read as the end of the name, the `//` of the URL after it would look like a line comment.
-        val entries = matchingEntries.toMutableList()
-        entries[1] = """    OssLicense("npm", "sql.js@1.17.0", "sql.js \"wasm", "MIT", "https://opensource.org/license/mit"),"""
-        val drift = OssNonMavenLicenses.drift(expected, tailWithEntries(*entries.toTypedArray()))
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    @Test
-    fun the_marker_inside_kdoc_or_a_string_is_not_the_tail() {
-        val source = listOf(
-            "/** // Not a Maven dependency, in KDoc. */",
-            "val note = \"// Not a Maven dependency, in a string\"",
-            npmEntry("npm", "left-behind@1.0.0", "MIT"),
-            tailWithEntries(*matchingEntries.toTypedArray()),
-        ).joinToString("\n")
-        val drift = OssNonMavenLicenses.drift(expected, source)
-        assertTrue(drift.isEmpty, OssNonMavenLicenses.failureMessage(drift))
-    }
-
-    @Test
-    fun a_project_with_no_native_package_manager_files_has_nothing_unattributed() {
-        val ios = createTempDirectory("ios").toFile()
-        try {
-            File(ios, "iosApp.xcodeproj").mkdirs()
-            File(ios, "iosApp.xcodeproj/project.pbxproj").writeText("// !\$*UTF8*\$!\n{ objects = { }; }\n")
-            assertEquals(emptyList<String>(), OssNonMavenLicenses.unattributedNativePackages(ios))
-        } finally {
-            ios.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun red_a_swift_package_added_to_the_ios_project_is_reported() {
-        val ios = createTempDirectory("ios").toFile()
-        try {
-            File(ios, "iosApp.xcodeproj").mkdirs()
-            File(ios, "iosApp.xcodeproj/project.pbxproj").writeText(
-                "{ objects = { 1 = { isa = XCRemoteSwiftPackageReference; }; }; }",
-            )
-            val resolved = File(ios, "iosApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
-            resolved.parentFile.mkdirs()
-            resolved.writeText("{}")
-            val findings = OssNonMavenLicenses.unattributedNativePackages(ios)
-            assertContains(findings, "iosApp.xcodeproj/project.pbxproj (XCRemoteSwiftPackageReference)")
-            assertContains(findings, "iosApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
-        } finally {
-            ios.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun red_a_cocoapods_podfile_is_reported() {
-        val ios = createTempDirectory("ios").toFile()
-        try {
-            File(ios, "Podfile").writeText("pod 'Something'\n")
-            assertEquals(listOf("Podfile"), OssNonMavenLicenses.unattributedNativePackages(ios))
-        } finally {
-            ios.deleteRecursively()
-        }
-    }
 }

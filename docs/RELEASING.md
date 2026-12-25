@@ -2082,8 +2082,10 @@ artifact on some target), the file stays LF whatever host wrote it (`.gitattribu
 
 Commit the rewritten file with the dependency change. The generated entries
 come from the reports' names and licences exactly as licensee gives them; the
-hand-written tail at the bottom (the bundled Schibsted Grotesk font, which is
-not a Maven artifact) is kept. `verifyOssLicenses` runs in `check` and fails
+entries that are not Maven artifacts live in
+`feature/settings/domain/oss-non-maven.json` and are not touched (#1526): the
+build generates `nonMavenOssLicenses` from that file and `ossLicenses` appends
+it. `verifyOssLicenses` runs in `check` and fails
 when a report lists an artifact with no entry (missing; the failure names the
 target it is from), or when an entry names an artifact no report lists any
 more (stale), or lists one artifact twice (the Licenses screen keys its rows by
@@ -2111,7 +2113,10 @@ the range that names it. Sentry's browser SDK is the version in
 `SENTRY_BROWSER_SDK_VERSION` (the CDN bundle `WebCrashBackend` loads), and the
 iOS native SDK is `sentryCocoa` in `gradle/libs.versions.toml`. The app has no
 Swift Package Manager or CocoaPods dependencies. Their entries are hand-written
-in the tail of `OssLicenses.kt`, with the version in the artifact id
+in `feature/settings/domain/oss-non-maven.json`, a JSON array of objects with
+`OssLicense`'s parameter names (`groupId`, `artifactId`, `name`, `licenseName`,
+`licenseUrl`, and the optional `secondLicenseName` and `secondLicenseUrl`; an
+unknown field fails the build), with the version in the artifact id
 (`npm:sql.js@1.17.0`). A new or bumped package fails `verifyOssLicenses` until
 an entry says it, and an entry whose package no longer ships is stale. The
 check cannot fetch a licence, so read it from the package itself (its
