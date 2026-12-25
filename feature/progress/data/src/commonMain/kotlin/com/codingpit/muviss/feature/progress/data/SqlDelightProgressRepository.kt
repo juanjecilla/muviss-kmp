@@ -106,6 +106,8 @@ class SqlDelightProgressRepository(
         }
     }
 
+    override suspend fun hasPlay(episodeId: EpisodeId): Boolean = withContext(dispatchers.io) { playCountOf(episodeId) > 0L }
+
     override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {

@@ -57,7 +57,9 @@ internal class DefaultProgressApi(
 
     override fun observeRewatchTimestamps(sinceEpochMs: Long): Flow<List<Long>> = playObservers.rewatchTimestamps(sinceEpochMs)
 
-    override suspend fun recordPlay(episodeId: EpisodeId) = mutations.plays.recordPlay(episodeId)
+    override suspend fun recordPlay(episodeId: EpisodeId) {
+        mutations.plays.recordPlay(episodeId)
+    }
 
     override suspend fun removeLatestPlay(episodeId: EpisodeId) = mutations.plays.removeLatestPlay(episodeId)
 

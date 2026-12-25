@@ -15,6 +15,7 @@ import com.codingpit.muviss.feature.collection.api.LibraryPresence
 import com.codingpit.muviss.feature.collection.api.LibraryState
 import com.codingpit.muviss.feature.collection.api.NewEpisodesResult
 import com.codingpit.muviss.feature.progress.api.LibraryTick
+import com.codingpit.muviss.feature.progress.domain.CatalogAiredCoverage
 import com.codingpit.muviss.feature.progress.domain.CompletionDetector
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogSource
@@ -134,6 +135,7 @@ class TickAddingToLibraryCatalogTest {
         )
         val store = SqlDelightEpisodeCatalogStore(database.episodeQueries, TickImmediate(UnconfinedTestDispatcher()), clock)
         val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(source), if (saveFails) SaveFailsStore(store) else store, erasures)
+        val recordPlay = RecordPlayUseCase(repository, CatalogAiredCoverage(store, clock))
         val detector = CompletionDetector(TitleStatusSource { id -> status?.invoke(id) })
         val tick = TickAddingToLibraryUseCase(
             repository,
@@ -149,7 +151,7 @@ class TickAddingToLibraryCatalogTest {
                     MarkPreviousSeenUseCase(repository, clock),
                     MarkAllAiredSeenUseCase(repository),
                 ),
-                recordPlay = RecordPlayUseCase(repository),
+                recordPlay = recordPlay,
                 clock = clock,
             ),
             detector,
@@ -159,6 +161,124 @@ class TickAddingToLibraryCatalogTest {
 
     private object NoNetwork : EpisodeCatalogSource {
         override suspend fun fetch(mediaId: MediaId): Result<List<Season>> = Result.failure(IllegalStateException("no network in this test"))
+    }
+
+    private suspend fun Rig.playsOf(episodeId: EpisodeId) = repository.observePlays(episodeId).first().size
+
+    /** E1 aired yesterday, E2 airs tomorrow, E3 has no date. */
+    private val mixed = Season(
+        1,
+        "S1",
+        listOf(episode(1).copy(airDateEpochDay = today - 1), episode(2).copy(airDateEpochDay = today + 1), episode(3).copy(airDateEpochDay = null)),
+    )
+
+    private fun id(number: Int) = EpisodeId(show, 1, number)
+
+    @Test
+    fun a_play_of_an_episode_the_catalog_says_has_not_aired_is_refused() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        rig.store.save(show, listOf(mixed))
+
+        rig.recordPlay(id(2))
+        rig.recordPlay(id(3))
+
+        assertEquals(0, rig.playsOf(id(2)), "a future episode")
+        assertEquals(0, rig.playsOf(id(3)), "an undated episode")
+        assertTrue(rig.repository.observeForMedia(show).first().none { it.seen })
+    }
+
+    @Test
+    fun a_play_the_catalog_cannot_judge_is_written() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        val movie = EpisodeId.forMovie(MediaId.tmdbMovie("603"))
+
+        rig.recordPlay(id(2)) // Nothing stored: the catalog is a cache.
+        rig.recordPlay(movie)
+        rig.store.save(show, listOf(mixed))
+        rig.recordPlay(id(1)) // Aired.
+        rig.recordPlay(id(9)) // Not in the stored catalog.
+
+        assertEquals(listOf(1, 1, 1, 1), listOf(id(2), movie, id(1), id(9)).map { rig.playsOf(it) })
+    }
+
+    @Test
+    fun a_rewatch_of_an_unaired_episode_reports_nothing_written() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        rig.store.save(show, listOf(mixed))
+
+        val result = rig.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(2)))
+
+        assertEquals(emptyList(), checkNotNull(result).written)
+        assertEquals(0, rig.playsOf(id(2)))
+    }
+
+    @Test
+    fun a_refused_rewatch_neither_adds_nor_restores_the_title() = runTest {
+        for (state in listOf(LibraryState.ABSENT, LibraryState.REMOVED)) {
+            val library = StubLibrary(state)
+            val rig = Rig(library, NoNetwork)
+            rig.store.save(show, listOf(mixed))
+
+            val result = checkNotNull(rig.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(2))))
+
+            assertTrue(library.added.isEmpty(), "$state: added")
+            assertEquals(0, library.restores, "$state: restored")
+            assertEquals(state, library.state)
+            assertTrue(!result.addedEntry, "$state: reported as added")
+            assertEquals(emptyList(), result.written)
+            assertEquals(0, rig.playsOf(id(2)))
+        }
+    }
+
+    @Test
+    fun a_rewatch_that_is_written_still_adds_or_restores_the_title() = runTest {
+        val absent = StubLibrary(LibraryState.ABSENT)
+        val adding = Rig(absent, NoNetwork)
+        adding.store.save(show, listOf(mixed))
+
+        val added = checkNotNull(adding.tick(show, details(listOf(mixed)), LibraryTick.Rewatch(id(1))))
+
+        assertTrue(added.addedEntry)
+        assertEquals(listOf(show), absent.added)
+        assertEquals(listOf(id(1)), added.written)
+
+        // Already watched, so the stored date that says unaired does not refuse it.
+        val removed = StubLibrary(LibraryState.REMOVED)
+        val restoring = Rig(removed, NoNetwork)
+        restoring.recordPlay(id(3))
+        restoring.store.save(show, listOf(mixed))
+        clock.advanceBy(1)
+
+        val restored = checkNotNull(restoring.tick(show, null, LibraryTick.Rewatch(id(3))))
+
+        assertTrue(restored.addedEntry)
+        assertEquals(1, removed.restores)
+        assertEquals(2, restoring.playsOf(id(3)))
+    }
+
+    @Test
+    fun a_rewatch_the_screen_shows_as_aired_beats_an_older_stored_date() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        rig.store.save(show, listOf(mixed))
+
+        val result = rig.tick(show, details(listOf(season(3))), LibraryTick.Rewatch(id(3)))
+
+        assertEquals(listOf(id(3)), checkNotNull(result).written)
+        assertEquals(1, rig.playsOf(id(3)))
+    }
+
+    /** Episode Detail sends no show details for a saved show, so a stored date older than the screen's is all there is. */
+    @Test
+    fun a_rewatch_of_an_episode_already_watched_is_written_whatever_the_stored_date() = runTest {
+        val rig = Rig(StubLibrary(LibraryState.SAVED), NoNetwork)
+        rig.recordPlay(id(3))
+        rig.store.save(show, listOf(mixed))
+        clock.advanceBy(1)
+
+        val result = rig.tick(show, null, LibraryTick.Rewatch(id(3)))
+
+        assertEquals(listOf(id(3)), checkNotNull(result).written)
+        assertEquals(2, rig.playsOf(id(3)))
     }
 
     @Test
