@@ -56,7 +56,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- A refetch replaces a title's catalog wholesale rather than merging into it,
 -- so an episode the source has removed (a mis-numbered special, a season
--- restructured) disappears here too. Runs in the same transaction as the
+-- restructured) disappears here too. A season answered with 404 is the exception:
+-- the caller passes its stored episodes back (#1781). Runs in the same transaction as the
 -- `upsert` calls that follow it.
 deleteForMedia:
 DELETE FROM episode

@@ -29,6 +29,13 @@ fun MediaDetails.totalEpisodeCount(): Int = when (type) {
     MediaType.TV -> regularSeasons().sumOf { it.episodes.size }
 }
 
+/**
+ * False when a regular season the source could not serve (#1781) is also missing from [MediaDetails.seasons], so the
+ * counts would be short: they must then neither replace the stored ones nor be compared with them.
+ */
+val MediaDetails.countsAreComplete: Boolean
+    get() = unavailableSeasons.none { number -> number >= 1 && seasons.none { it.number == number } }
+
 /** Episodes with an air date on or before [todayEpochDay] (see [com.codingpit.muviss.core.common.todayEpochDay]), specials excluded. */
 fun MediaDetails.airedEpisodeCount(todayEpochDay: Long): Int = when (type) {
     MediaType.MOVIE -> 1

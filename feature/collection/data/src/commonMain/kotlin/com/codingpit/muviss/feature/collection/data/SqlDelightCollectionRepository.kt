@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.collection.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
@@ -19,12 +20,16 @@ import com.codingpit.muviss.feature.collection.domain.CollectionRepository
 import com.codingpit.muviss.feature.collection.domain.MembershipState
 import com.codingpit.muviss.feature.collection.domain.Presence
 import com.codingpit.muviss.feature.collection.domain.airedEpisodeCount
+import com.codingpit.muviss.feature.collection.domain.countsAreComplete
 import com.codingpit.muviss.feature.collection.domain.totalEpisodeCount
+import com.codingpit.muviss.models.Episode
+import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.ProductionStatus
+import com.codingpit.muviss.models.Season
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -33,6 +38,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import com.codingpit.muviss.core.database.CollectionEntry as StoredEntry
 
 /**
  * SQLDelight-backed [CollectionRepository] over `CollectionEntry.sq`.
@@ -116,6 +122,7 @@ class SqlDelightCollectionRepository(
         // `updateSnapshot` does: the provider can report fewer aired episodes than this device already
         // ticked (a stale or partial catalog), and seen > aired throws in WatchProgress.
         val ticked = queries.seenCountFor(id).awaitAsOne()
+        val counts = snapshotCounts(details, existing)
         queries.upsert(
             mediaId = id,
             mediaType = details.type.wireName,
@@ -123,8 +130,8 @@ class SqlDelightCollectionRepository(
             posterUrl = details.summary.posterUrl,
             releaseYear = details.summary.year?.toLong(),
             productionStatus = details.productionStatus.name,
-            totalEpisodes = maxOf(details.totalEpisodeCount().toLong(), ticked),
-            airedEpisodes = maxOf(details.airedEpisodeCount(clock.todayEpochDay()).toLong(), ticked),
+            totalEpisodes = maxOf(counts.total, ticked),
+            airedEpisodes = maxOf(counts.aired, ticked),
             favorite = existing?.favorite ?: false,
             genres = details.genres.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
@@ -159,17 +166,52 @@ class SqlDelightCollectionRepository(
      * with one in last-write-wins.
      */
     private suspend fun updateSnapshot(id: String, details: MediaDetails) {
+        val existing = if (details.unavailableSeasons.isEmpty()) null else queries.selectById(id).awaitAsOneOrNull()
+        val counts = snapshotCounts(details, existing)
         queries.updateSnapshot(
             title = details.summary.title,
             posterUrl = details.summary.posterUrl,
             releaseYear = details.summary.year?.toLong(),
             productionStatus = details.productionStatus.name,
-            totalEpisodes = details.totalEpisodeCount().toLong(),
-            airedEpisodes = details.airedEpisodeCount(clock.todayEpochDay()).toLong(),
+            totalEpisodes = counts.total,
+            airedEpisodes = counts.aired,
             genres = details.genres.joinToString(","),
             runtimeMinutes = details.estimatedRuntimeMinutes()?.toLong(),
             mediaId = id,
         )
+    }
+
+    private class SnapshotCounts(val total: Long, val aired: Long)
+
+    /**
+     * The counts to store for [details] over the [existing] row. A season the source could not serve (#1781) is counted
+     * from the stored catalog, and the stored counts are never lowered while one is out: a lower count would show the
+     * title as watched, and its old episodes would be reported as new when the season returns. When the catalog does not
+     * have the season, the stored counts stay as they are.
+     */
+    private suspend fun snapshotCounts(details: MediaDetails, existing: StoredEntry?): SnapshotCounts {
+        val full = withCachedSeasons(details)
+        val counted = SnapshotCounts(full.totalEpisodeCount().toLong(), full.airedEpisodeCount(clock.todayEpochDay()).toLong())
+        return when {
+            existing == null || details.unavailableSeasons.none { it >= 1 } -> counted
+            !full.countsAreComplete -> SnapshotCounts(existing.totalEpisodes, existing.airedEpisodes)
+            else -> SnapshotCounts(maxOf(counted.total, existing.totalEpisodes), maxOf(counted.aired, existing.airedEpisodes))
+        }
+    }
+
+    override suspend fun withCachedSeasons(details: MediaDetails): MediaDetails = withContext(dispatchers.io) {
+        val missing = details.unavailableSeasons - details.seasons.map { it.number }.toSet()
+        if (missing.isEmpty()) return@withContext details
+        val cached = queries.cachedSeasonEpisodes(details.id.toString(), missing.map { it.toLong() }).awaitAsList()
+            .groupBy { it.seasonNumber.toInt() }
+            .map { (number, rows) ->
+                Season(
+                    number = number,
+                    name = rows.first().seasonName,
+                    episodes = rows.map { Episode(EpisodeId.parse(it.episodeId), number, it.episodeNumber.toInt(), it.name, it.airDateEpochDay) },
+                )
+            }
+        details.copy(seasons = (details.seasons + cached).sortedBy { it.number })
     }
 
     override suspend fun remove(mediaId: MediaId) = mutate {

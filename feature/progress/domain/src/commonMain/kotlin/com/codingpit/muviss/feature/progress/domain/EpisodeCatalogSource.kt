@@ -14,4 +14,13 @@ import com.codingpit.muviss.models.Season
  */
 interface EpisodeCatalogSource {
     suspend fun fetch(mediaId: MediaId): Result<List<Season>>
+
+    /** [fetch], plus which seasons could not be served. What [EpisodeCatalogCache] writes from. */
+    suspend fun fetchCatalog(mediaId: MediaId): Result<FetchedCatalog> = fetch(mediaId).map { FetchedCatalog(it) }
 }
+
+/** A refetched catalog. [seasons] lacks [unavailableSeasons], whose stored episodes are kept (ADR 0015). */
+data class FetchedCatalog(
+    val seasons: List<Season>,
+    val unavailableSeasons: Set<Int> = emptySet(),
+)

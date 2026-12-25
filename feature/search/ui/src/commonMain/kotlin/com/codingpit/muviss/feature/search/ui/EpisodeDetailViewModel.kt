@@ -11,6 +11,7 @@ import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.collection.api.LibraryState
+import com.codingpit.muviss.feature.progress.api.CatalogToken
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
 import com.codingpit.muviss.feature.progress.api.LibraryTick
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -76,6 +77,9 @@ class EpisodeDetailViewModel(
     /** The show's details, when they have loaded. Needed only to add a show that is not in the library (ADR 0037). */
     private var showDetails: MediaDetails? = null
 
+    /** The catalog token taken before [showDetails] loaded, so a tick publishes under it (#1408, #1409). */
+    private var showDetailsToken: CatalogToken? = null
+
     /** Serializes the ticks, so a double tap cannot write two first plays or add the show twice (as Detail does). */
     private val writeLock = Mutex()
 
@@ -117,7 +121,10 @@ class EpisodeDetailViewModel(
     private suspend fun refreshLibrary() = refreshLock.withLock {
         val state = collectionApi.presence(episodeId.show).state
         if (state == LibraryState.ABSENT && showDetails == null) {
+            // Taken before the load suspends (see CatalogToken).
+            val token = progressApi.catalogToken(episodeId.show)
             showDetails = loadShow(episodeId.show).getOrNull()
+            showDetailsToken = token
         }
         _state.update { it.copy(canLog = state != LibraryState.ABSENT || showDetails != null) }
     }
@@ -138,7 +145,7 @@ class EpisodeDetailViewModel(
                 // choosing Single for an episode already seen would record no viewing at all.
                 val seen = progressApi.observePlays(episodeId).first().isNotEmpty()
                 val tick = if (seen) LibraryTick.Rewatch(episodeId) else LibraryTick.Single(episodeId)
-                progressApi.tickAddingToLibrary(episodeId.show, showDetails, tick)
+                progressApi.tickAddingToLibrary(episodeId.show, showDetails, tick, showDetailsToken)
                 refreshLibrary()
             }
         }
