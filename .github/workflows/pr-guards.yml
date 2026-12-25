@@ -244,6 +244,9 @@ jobs:
         run: ruby fastlane/test/release_stages_test.rb
       - name: Sunday promotion gates (ADR 0030)
         run: ruby fastlane/test/release_promote_test.rb && ruby fastlane/test/release_merge_test.rb && ruby fastlane/test/release_mergeability_test.rb
+      # The ramp finishes a pending supersede mark (#1544); its lane and step are pinned here.
+      - name: Ramp finishes a pending supersede mark (#1544)
+        run: ruby fastlane/test/supersede_finish_test.rb
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).
