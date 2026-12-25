@@ -27,16 +27,18 @@ It installs nothing.
   there. Each claim stores a random token in the row. Off clears it, and Delete all data
   removes the row, so an answer is stored only while its own token is still there with the
   switch on. The request is sent only if that token is still current immediately before
-  sending. A switch tap records when it was made. Delete all data stamps a one-row
-  `localErase` table that it keeps rather than deletes: it holds a time, not user data. A
-  tap made at or before that stamp, and no more than five minutes before it, is dropped, even
-  if a default settings row has come back in the meantime. The bound keeps a clock that was
-  wrong when the erase ran from refusing every later tap. Three gaps remain (#1935). A clock
-  moved back between a tap and an erase in another process can let that tap through. Off can
-  commit in another process between the last read and the request leaving the machine, and a
-  request already on the wire cannot be recalled. Closing those two would need a lock held
-  across a network call, which would block the whole database file; in both, the answer is
-  discarded.
+  sending. A switch tap records when it was made. Off is always written: withdrawing consent
+  never waits on a clock. An On is dropped when a tap made after it has already been written,
+  in any process, so a pending On cannot undo a newer Off. It is also dropped when Delete all
+  data ran at or after it: the erase stamps a one-row `localErase` table that it keeps
+  rather than deletes, since it holds a time, not user data. Either stamp counts only within
+  five minutes after the tap, so a clock that was wrong when it was written cannot lock the
+  switch off. A refused On is visible: the switch stays Off and can be tapped again.
+  Three gaps remain (#1935). A clock moved back between an On tap and a later write in
+  another process (an erase or another tap) can let that On through. Off can commit in
+  another process between the last read and the request leaving the machine, and a request
+  already on the wire cannot be recalled. Closing those two would need a lock held across a
+  network call, which would block the whole database file; in both, the answer is discarded.
 - **Stable releases only.** The endpoint `releases/latest` already skips pre-releases and
   drafts; the client checks the `prerelease` and `draft` flags anyway, so a pre-release
   (`v1.8.0-rc1` is one today) can never raise the notice.

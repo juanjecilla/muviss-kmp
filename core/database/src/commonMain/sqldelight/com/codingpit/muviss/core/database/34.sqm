@@ -15,8 +15,10 @@ ALTER TABLE appSettings ADD COLUMN updateLatestVersion TEXT;
 -- The claim in flight, named by a random value (null when none). Off clears it, so an answer from before an Off, in any
 -- process on this profile, cannot be stored.
 ALTER TABLE appSettings ADD COLUMN updateCheckClaim INTEGER;
+-- When the switch was last tapped (null: never). A pending On older than it, from any process, is not written.
+ALTER TABLE appSettings ADD COLUMN updateCheckSwitchedAtEpochMs INTEGER;
 
--- When Delete all data last ran (`LocalErase.sq`). It survives the erase, so a switch tap made before it, in any process,
+-- When Delete all data last ran (`LocalErase.sq`). It survives the erase, so an On tapped before it, in any process,
 -- cannot recreate the settings row after it.
 CREATE TABLE localErase (
     id INTEGER NOT NULL PRIMARY KEY,

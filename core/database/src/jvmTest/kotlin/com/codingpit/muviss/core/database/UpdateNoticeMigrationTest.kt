@@ -57,6 +57,7 @@ class UpdateNoticeMigrationTest {
         driver.close()
 
         assertNull(row.updateCheckClaim)
+        assertNull(row.updateCheckSwitchedAtEpochMs)
         assertNull(lastErase, "an upgraded install has never run Delete all data as far as the marker knows")
         assertFalse(row.updateCheckEnabled)
         assertNull(row.updateCheckedAtEpochMs)

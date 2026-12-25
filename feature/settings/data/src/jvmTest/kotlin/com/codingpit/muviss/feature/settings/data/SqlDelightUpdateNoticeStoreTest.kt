@@ -36,6 +36,12 @@ class SqlDelightUpdateNoticeStoreTest {
     // One store is one process: its own erase counter, the database shared.
     private fun store(db: MuvissDatabase = inMemoryDatabase()) = SqlDelightUpdateNoticeStore(db, dispatchers, DeviceBackupWrites(), clock)
 
+    /** A tap made now, written now: the common case. Each tap is a millisecond after the last, as a person's are. */
+    private suspend fun SqlDelightUpdateNoticeStore.toggle(enabled: Boolean) {
+        clock.epochMs++
+        setEnabled(enabled, switchRequest())
+    }
+
     // What Delete all data does to these tables in another process: its in-memory fence is not ours.
     private suspend fun MuvissDatabase.eraseElsewhere(at: Long) = transaction {
         appSettingsQueries.deleteRow()
@@ -289,7 +295,52 @@ class SqlDelightUpdateNoticeStoreTest {
         store.toggle(false)
         assertFalse(store.observe().first().enabled)
     }
-}
 
-/** A tap made now, written now: the common case. The queued-tap test reads its request itself. */
-private suspend fun SqlDelightUpdateNoticeStore.toggle(enabled: Boolean) = setEnabled(enabled, switchRequest())
+    @Test
+    fun a_pending_On_in_one_process_does_not_undo_a_newer_Off_in_another() = runTest {
+        val db = inMemoryDatabase()
+        val slow = store(db)
+        val other = store(db)
+        clock.epochMs = 1_000L
+        val pending = slow.switchRequest()
+        // The other process turns the switch on and off after the tap, before the slow tap is written.
+        other.toggle(true)
+        other.toggle(false)
+        slow.setEnabled(true, pending)
+        assertFalse(other.observe().first().enabled)
+    }
+
+    @Test
+    fun an_On_tapped_after_the_last_switch_write_in_another_process_is_written() = runTest {
+        val db = inMemoryDatabase()
+        store(db).toggle(false)
+        store(db).toggle(true)
+        assertTrue(store(db).observe().first().enabled)
+    }
+
+    @Test
+    fun a_switch_stamp_left_far_ahead_by_a_wrong_clock_does_not_lock_the_switch_off() = runTest {
+        val db = inMemoryDatabase()
+        val store = store(db)
+        clock.epochMs = 10 * day
+        store.toggle(false)
+        clock.epochMs = 9 * day
+        store.toggle(true)
+        assertTrue(store.observe().first().enabled)
+    }
+
+    @Test
+    fun a_fresh_Off_after_a_clock_correction_is_written_even_just_before_an_erase_stamp() = runTest {
+        val db = inMemoryDatabase()
+        val store = store(db)
+        db.eraseElsewhere(at = 10_000L)
+        clock.epochMs = 10_001L
+        store.toggle(true)
+        val claim = store.claimAttempt(now = 10_002L, dueBefore = 10_002L - day, futureAfter = 10_002L + day)!!
+        // The clock moves back a minute; the person turns the switch off.
+        clock.epochMs = 10_000L - 60_000L
+        store.toggle(false)
+        assertFalse(store.observe().first().enabled)
+        assertFalse(store.isClaimCurrent(claim))
+    }
+}
