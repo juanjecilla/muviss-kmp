@@ -72,8 +72,13 @@ interface SyncBackend {
      * [SyncEngine] hands over at most [PUSH_CHUNK_ROWS] rows per table per
      * call, and an implementation may split further; nothing may assume a call
      * is atomic across tables.
+     *
+     * [accountId] is the account the cycle is for. Once the credentials held
+     * no longer belong to it (a sign-in during the push), the implementation
+     * sends nothing further and fails with [SyncAccountChangedException]: the
+     * rows not yet sent stay dirty for their own account (#1313).
      */
-    suspend fun push(changes: SyncChangeSet): Result<Unit>
+    suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit>
 
     /**
      * Streams every remote row changed after [after], one page at a time, in
@@ -93,8 +98,11 @@ interface SyncBackend {
      * drain a table until it is *empty*, not until a page comes back short —
      * a server may cap a response below the page size it was asked for, and a
      * short page then means "capped", not "finished".
+     *
+     * [accountId] is the account the cycle is for; the same rule as [push]
+     * applies, so no page of another account's rows is delivered (#1313).
      */
-    suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit>
+    suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit>
 
     /**
      * Until when the grant carried by the current session's credentials runs,
@@ -183,3 +191,10 @@ data class SyncCursor(val position: Long)
 
 /** One page of remote changes for a single [table]: [changes] has only that table's list populated. [cursor] is where the feed stands after this page. */
 class SyncPage(val table: SyncTable, val changes: SyncChangeSet, val cursor: SyncCursor)
+
+/**
+ * The signed-in account stopped being [expectedAccountId] while a cycle for it
+ * was running (#1313). Raised by a backend in place of sending a request with
+ * another account's credentials. Carries account ids only, never a token.
+ */
+class SyncAccountChangedException(val expectedAccountId: String, val currentAccountId: String?) : RuntimeException("The signed-in account changed during a sync")

@@ -145,7 +145,7 @@ internal class FakeSyncBackend(
         sessionState.value = null
     }
 
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> {
+    override suspend fun push(changes: SyncChangeSet, accountId: String): Result<Unit> {
         pushes += changes
         pushGate?.await()
         pushFailure?.let { return Result.failure(it) }
@@ -161,7 +161,7 @@ internal class FakeSyncBackend(
         return Result.success(Unit)
     }
 
-    override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
+    override suspend fun pull(after: Map<SyncTable, SyncCursor>, accountId: String, onPage: suspend (SyncPage) -> Unit): Result<Unit> {
         pullRequests += after
         pullFailure?.let { return Result.failure(it) }
         var delivered = 0
