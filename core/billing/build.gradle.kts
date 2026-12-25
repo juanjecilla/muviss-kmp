@@ -79,6 +79,10 @@ kotlin {
             // Android + iOS only: purchases-kmp publishes no wasm-js artifact, so it can never be in commonMain.
             implementation(libs.revenuecat.purchasesCore)
         }
+        // iOS compiles the native SDK into the library: no CocoaPods, SPM or hand-linked framework (unlike Sentry Cocoa).
+        iosMain.dependencies {
+            implementation(libs.revenuecat.purchasesCore)
+        }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutinesTest)
             implementation(libs.turbine)

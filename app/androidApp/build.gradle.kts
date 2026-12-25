@@ -49,7 +49,7 @@ licensee {
     allowDependency("com.google.android.play", "core-common", "2.0.4") {
         because("Play Core common, a dependency of Play In-App Review (#410): Play Core SDK terms (developer.android.com/guide/playcore/license)")
     }
-    allowDependency("com.google.android.gms", "play-services-basement", "18.4.0") {
+    allowDependency("com.google.android.gms", "play-services-basement", "18.9.0") {
         because("Google Play services basement, a dependency of Play In-App Review (#410): Android SDK terms (developer.android.com/studio/terms)")
     }
     allowDependency("org.commonmark", "commonmark", "0.21.0") {
@@ -58,8 +58,11 @@ licensee {
     allowDependency("org.commonmark", "commonmark-ext-gfm-strikethrough", "0.21.0") {
         because("Markdown strikethrough extension behind the store SDK's paywall UI (#725): BSD-2-Clause, permissive but outside the Apache-2.0/MIT list")
     }
-    allowDependency("com.android.billingclient", "billing", "7.1.1") {
+    allowDependency("com.android.billingclient", "billing", "9.1.0") {
         because("Google Play Billing Library, which RevenueCat's SDK drives (#725): Android SDK terms (developer.android.com/studio/terms)")
+    }
+    allowDependency("com.google.android.gms", "play-services-auth-blockstore", "16.4.0") {
+        because("Google Play services Block Store, a dependency of RevenueCat's SDK (#725): Android SDK terms (developer.android.com/studio/terms)")
     }
     allowDependency("com.google.android.gms", "play-services-base", "18.5.0") {
         because("Google Play services base, a dependency of RevenueCat's SDK (#725): Android SDK terms (developer.android.com/studio/terms)")
