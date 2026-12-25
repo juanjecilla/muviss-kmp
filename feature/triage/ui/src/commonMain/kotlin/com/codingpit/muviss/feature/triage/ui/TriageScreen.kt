@@ -175,7 +175,8 @@ fun TriageScreen(
     }
 
     UndoSnackbarEffect(
-        undoable = state.undoable,
+        // Held back while a failure is showing, then offered again (#1676).
+        undoable = state.undoable.takeIf { state.failedCommit == null },
         snackbarHostState = snackbarHostState,
         onUndo = viewModel::onUndo,
         onDismissed = viewModel::onUndoDismissed,
