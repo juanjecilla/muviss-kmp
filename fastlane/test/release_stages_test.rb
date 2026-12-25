@@ -140,6 +140,22 @@ class ReleaseStagesTest < Minitest::Test
     assert_empty plan["adopt"], "an unreadable issue must not be adopted as a second one"
   end
 
+  # Stuck-train case (iv), P3: a version retired without reaching production is done, not in internal or beta, so it
+  # holds nothing. The cut that it was holding goes ahead on the next train run.
+  def test_a_retired_version_no_longer_holds_the_next_cut
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "done", "retired_in" => "1.2.0")
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: [], issues: issues)
+    assert_nil plan["hold"]
+  end
+
+  def test_a_retired_version_whose_branch_is_still_listed_does_not_hold_either
+    state = ReleaseStages.new_state("1.1.0", "2026-10-12").merge("stage" => "done", "retired_in" => "1.2.0")
+    issues = [{ "title" => "Release 1.1.0", "body" => ReleaseStages.render(state) }]
+    plan = ReleaseStages.plan(open: ["1.1.0"], issues: issues)
+    assert_nil plan["hold"]
+  end
+
   def test_no_open_release_means_no_hold
     plan = ReleaseStages.plan(open: [], issues: [])
     assert_nil plan["hold"]

@@ -119,6 +119,23 @@ class TmdbProvider internal constructor(
         MediaType.TV -> tvDetails(id.external)
     }
 
+    /**
+     * One request for the bare title. Cached like search and discover, not fresh like [details]: a summary
+     * is not read to detect that TMDB changed, so a copy `HttpCache` may still hold is an acceptable answer.
+     * Reuses the details mapping, so a summary carries exactly what the details page's header does.
+     */
+    override suspend fun summary(id: MediaId): MediaSummary = when (id.type) {
+        MediaType.MOVIE -> {
+            val dto: TmdbMovieDetailDto = get("movie/${id.external}") { parameter("language", locale.language) }
+            TmdbMapper.movieToDetails(dto).summary
+        }
+
+        MediaType.TV -> {
+            val dto: TmdbTvDetailDto = get("tv/${id.external}") { parameter("language", locale.language) }
+            TmdbMapper.tvToDetails(dto, seasons = emptyList()).summary
+        }
+    }
+
     override suspend fun discover(type: MediaType, page: Int, genreId: String?, excludedGenreIds: Set<String>, fresh: Boolean): PagedResult<MediaSummary> = discoverPage(type, page, DiscoverFilters(genreIds = setOfNotNull(genreId), excludedGenreIds = excludedGenreIds), fresh)
 
     override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = discoverPage(type, page, filters, fresh = false)

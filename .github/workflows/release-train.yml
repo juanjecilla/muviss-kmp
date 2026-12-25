@@ -63,7 +63,8 @@ jobs:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
-      # Every branch, for the release/* heads; the check never pushes.
+      # Every branch, for the release/* heads. The check pushes only its own sync/main-into-release-X branch and
+      # the PR into release/X that carries it (#c); nothing else is written.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -83,6 +84,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          # The sync PR is the App's own only: the lookup needs the App's login to tell it from a person's PR (#1577).
+          RELEASE_APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
           scripts/release/release-issue.sh labels
