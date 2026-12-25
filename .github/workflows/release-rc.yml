@@ -201,7 +201,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.tag.outputs.tag }}
           TRACK: ${{ needs.tag.outputs.track }}
-        run: ruby fastlane/release_promote.rb record-track "$TAG" "$TRACK"
+        # Guarded as release.yml's record-production steps are (#1539): a validate-only run published nothing, so nothing is recorded.
+        run: |
+          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so no track is recorded" ;; *) ruby fastlane/release_promote.rb record-track "$TAG" "$TRACK" ;; esac
 
   prerelease:
     needs: [tag, build]

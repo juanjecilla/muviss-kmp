@@ -126,7 +126,7 @@ class ReplacedRunsCliTest < Minitest::Test
         [runs.fetch(wf, []).map { |r| JSON.generate(r) }.join("\n"), 0]
       in ["api", "--paginate", %r{\Arepos/owner/repo/actions/runs/(\d+)/jobs}, *] then
         id = args[2][%r{runs/(\d+)/jobs}, 1].to_i
-        list = jobs.fetch(id) { started.include?(id) ? [{ "started_at" => NOW.iso8601, "conclusion" => "success" }] : [] }
+        list = jobs.fetch(id) { started.include?(id) ? [{ "started_at" => NOW.iso8601, "conclusion" => "success", "runner_id" => 1 }] : [] }
         # The `--jq` projection of Cli#jobs, applied to each raw job: a field it does not name never reaches the adapter.
         fields = args.last[/\{([\w,]+)\}/, 1]&.split(",")
         [list.map { |j| JSON.generate(fields ? j.slice(*fields) : j) }.join("\n"), 0]
@@ -222,7 +222,7 @@ class ReplacedRunsCliTest < Minitest::Test
 
   def test_a_job_that_ran_beside_a_skipped_one_still_counts_as_started
     skipped = { "started_at" => (NOW - 590).iso8601, "conclusion" => "skipped" }
-    ran = { "started_at" => (NOW - 580).iso8601, "conclusion" => "cancelled" }
+    ran = { "started_at" => (NOW - 580).iso8601, "conclusion" => "cancelled", "runner_id" => 7 }
     gh, posts = fake_gh(runs: { "release-promote.yml" => [cancelled(14)] }, jobs: { 14 => [skipped, ran] }, issues: [release(1)])
     run_cli(gh)
     assert_empty posts
@@ -375,8 +375,25 @@ class ReplacedRunsCliTest < Minitest::Test
     refute ReplacedRuns::Cli.promote_began?(job)
   end
 
-  def test_started_job_for_the_production_workflows_is_unchanged
-    queued = real_job("job_cancelled_while_queued.json", name: "rehearse")
-    assert ReplacedRuns::Cli.started_job?(queued), "release-promote and the ramp keep the timestamp rule"
+  # #1543: every production workflow reads a job by the runner rule, not the timestamp. A job cancelled while queued
+  # has a started_at (the API stamps it) and no runner, so it did not begin. Through the adapter output, as the ramp
+  # (play-rollout-ramp.yml) reports its replaced runs.
+  def test_a_ramp_run_whose_job_was_cancelled_while_queued_is_reported_as_replaced
+    queued = real_job("job_cancelled_while_queued.json", name: "build")
+    gh, posts = fake_gh(runs: { "play-rollout-ramp.yml" => [cancelled(40, event: "schedule", title: "Ramp")] }, jobs: { 40 => [queued] }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal 1, posts.size, "queued and cancelled: its job never reached a runner, so the ramp run did not start"
+  end
+
+  def test_a_ramp_run_whose_job_ran_on_a_runner_is_not_reported_as_replaced
+    begun = real_job("job_cancelled_after_start.json", name: "build")
+    gh, posts = fake_gh(runs: { "play-rollout-ramp.yml" => [cancelled(41, event: "schedule", title: "Ramp")] }, jobs: { 41 => [begun] }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts, "its runner took the job, so the run started and is not replaced"
+  end
+
+  def test_a_skipped_job_in_a_production_run_did_not_start
+    skipped = real_job("job_cancelled_after_start.json", name: "rehearse").merge("conclusion" => "skipped")
+    refute ReplacedRuns::Cli.started_job?(skipped)
   end
 end

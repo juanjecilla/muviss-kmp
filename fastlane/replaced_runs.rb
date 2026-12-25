@@ -177,15 +177,21 @@ module ReplacedRuns
             "--jq", ".jobs[]|{name,started_at,conclusion,runner_id}").map { |line| JSON.parse(line) }
     end
 
-    def started_job?(job)
-      !job["started_at"].nil? && job["conclusion"] != "skipped"
+    # Whether a job began executing, for every production workflow (#1543). The Jobs API gives a job a started_at even
+    # when it was cancelled while still queued (CodeRabbit round 4, #1518; checked against 40 real cancelled jobs:
+    # started_at set, runner_id null, no steps), so the timestamp alone cannot tell. A runner taking the job is what
+    # starts it. A skipped job never ran, whatever its timestamps say.
+    def began_job?(job)
+      !job["runner_id"].nil? && job["conclusion"] != "skipped"
     end
 
-    # Whether a release.yml promote job began executing. The Jobs API gives a job a started_at even when it was
-    # cancelled while still queued (CodeRabbit round 4, #1518; checked against 40 real cancelled jobs: started_at set,
-    # runner_id null, no steps), so the timestamp alone cannot tell. A runner taking the job is what starts it.
+    def started_job?(job)
+      began_job?(job)
+    end
+
+    # Whether a release.yml promote job began executing (see `began_job?`).
     def promote_began?(job)
-      job["name"] == "promote" && !job["runner_id"].nil? && job["conclusion"] != "skipped"
+      job["name"] == "promote" && began_job?(job)
     end
 
     # Numbers of the open issues labelled release whose title is "Release X.Y.Z".
