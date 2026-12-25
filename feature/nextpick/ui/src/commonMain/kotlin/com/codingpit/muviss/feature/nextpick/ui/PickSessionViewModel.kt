@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.nextpick.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.feature.nextpick.api.NextPickPreferences
 import com.codingpit.muviss.feature.nextpick.domain.NextPickActions
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 
 /** What the screen shows. A pick is never a status: the three outcomes only say what the person did with it. */
@@ -119,8 +121,36 @@ class PickSessionViewModel(
     private var pool: PickResult? = null
     private var poolLimit = 0
 
+    /** Titles ruled on in Triage, including in the Deck this session handed its picks to (#1892). */
+    private var decided: Set<MediaId> = emptySet()
+
     init {
         start()
+        actions.observeDecided()
+            .onEach { onDecided(it) }
+            .launchInReporting(viewModelScope)
+    }
+
+    /**
+     * The Deck takes the picks away and "Back to Next Pick" returns to this same session, so a title decided there
+     * would be listed again with "Add" (#1892). It is dropped from the result; a title decided *here* keeps its
+     * outcome, since the person just saw it. When nothing is left, the pool is asked for the next unseen picks.
+     */
+    private fun onDecided(ids: Set<MediaId>) {
+        decided = ids
+        val result = _state.value as? PickSessionUiState.Result ?: return
+        val kept = result.picks.filter { keeps(it, result) }
+        if (kept.size == result.picks.size) return
+        if (kept.isNotEmpty()) {
+            _state.value = result.copy(picks = kept)
+        } else {
+            launchGather { pickNext() }
+        }
+    }
+
+    private fun keeps(pick: RankedPick, result: PickSessionUiState.Result): Boolean {
+        val id = pick.candidate.id
+        return id !in decided || id in result.outcomes || id in result.failed || id in writing
     }
 
     /** Starts a fresh session, reading the context and the result mode again. Used on open and by "Start again". */
@@ -252,7 +282,7 @@ class PickSessionViewModel(
                 pool = result
                 poolLimit = limit
             }
-            val next = result.picks.filter { it.candidate.id !in shown }.take(count)
+            val next = result.picks.filter { it.candidate.id !in shown && it.candidate.id !in decided }.take(count)
             if (next.isEmpty()) {
                 _state.value = PickSessionUiState.NoPick(onlyMyServices = live.criteria.onlyMyServices)
             } else {

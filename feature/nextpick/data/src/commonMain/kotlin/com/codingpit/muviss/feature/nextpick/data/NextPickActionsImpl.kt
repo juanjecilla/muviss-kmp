@@ -8,7 +8,10 @@ import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.nextpick.domain.NextPickActions
 import com.codingpit.muviss.feature.triage.api.TriageApi
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 
 /**
@@ -31,6 +34,8 @@ internal class DefaultNextPickActions(
     override suspend fun notForMe(summary: MediaSummary) {
         triage().skip(summary)
     }
+
+    override fun observeDecided(): Flow<Set<MediaId>> = triage().let { api -> combine(api.observeDecidedIds(), api.observeSnoozedIds()) { decided, snoozed -> decided + snoozed } }
 
     override suspend fun snooze(summary: MediaSummary) {
         val period = flags.triageSnoozePeriod.first()

@@ -364,6 +364,50 @@ class PickSessionViewModelTest {
     }
 
     @Test
+    fun a_title_decided_in_the_deck_is_no_longer_listed_when_the_person_comes_back() {
+        // Given a Deck result, with more titles waiting in the pool
+        val actions = RecordingNextPickActions()
+        val pool = (1..8).map { candidate("$it", "Title $it") }
+        val viewModel = viewModel(pool, noQuestions, actions, mode = NextPickResultMode.DECK)
+        val before = assertIs<PickSessionUiState.Result>(viewModel.state.value).picks.map { it.candidate.id }
+        assertTrue(before.size >= 2)
+
+        // When the person decides on two of them in the Deck (Triage reports them as decided)
+        actions.decided.value = before.take(2).toSet()
+
+        // Then the result no longer lists them, and nothing is listed twice
+        val after = assertIs<PickSessionUiState.Result>(viewModel.state.value).picks.map { it.candidate.id }
+        assertTrue(after.none { it in before.take(2) })
+        assertEquals(before.size - 2, after.size)
+    }
+
+    @Test
+    fun a_title_refused_here_keeps_its_outcome_after_triage_reports_it_decided() {
+        // Not for me writes a Skip, which Triage reports as decided; the row must stay with its outcome, not vanish
+        val actions = RecordingNextPickActions()
+        val refused = candidate("1", "Refused here")
+        val viewModel = viewModel(listOf(refused, candidate("2")), noQuestions, actions, mode = NextPickResultMode.DECK)
+
+        viewModel.notForMe(refused.id)
+        actions.decided.value = setOf(refused.id)
+
+        val result = assertIs<PickSessionUiState.Result>(viewModel.state.value)
+        assertEquals(PickOutcome.NOT_FOR_ME, result.outcomes[refused.id])
+        assertTrue(result.picks.any { it.candidate.id == refused.id })
+    }
+
+    @Test
+    fun when_every_title_was_decided_in_the_deck_the_session_says_nothing_is_left() {
+        val actions = RecordingNextPickActions()
+        val pool = (1..3).map { candidate("$it") }
+        val viewModel = viewModel(pool, noQuestions, actions, mode = NextPickResultMode.DECK)
+
+        actions.decided.value = pool.map { it.id }.toSet()
+
+        assertIs<PickSessionUiState.NoPick>(viewModel.state.value)
+    }
+
+    @Test
     fun a_pick_whose_write_failed_is_not_handed_to_the_deck() {
         // Given a pick whose Add failed, so the person has ruled on it here and it must not come back as a card
         val actions = RecordingNextPickActions().apply { fail = true }
