@@ -83,6 +83,9 @@ class UpcomingViewModel(
 
     private var observation: Job? = null
 
+    /** The library's shows as last observed, whether or not their catalog loaded. */
+    private var showIds: List<MediaId> = emptyList()
+
     init {
         observe()
     }
@@ -92,7 +95,10 @@ class UpcomingViewModel(
         observation = collectionApi.observeSummaries()
             .onEach { all -> _state.update { it.copy(hasLibraryEntries = all.isNotEmpty()) } }
             .map { all -> all.filter { it.mediaId.type == MediaType.TV } }
-            .onEach { shows -> loadMissingCatalogs(shows.map { it.mediaId }) }
+            .onEach { shows ->
+                showIds = shows.map { it.mediaId }
+                loadMissingCatalogs(showIds)
+            }
             .flatMapLatest { shows -> upcomingGroups(shows) }
             .catch { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } }
             .onEach { groups -> _state.update { it.copy(loading = false, groups = groups, error = null) } }
@@ -100,8 +106,9 @@ class UpcomingViewModel(
     }
 
     /**
-     * Re-fetches every cached show's episode catalog; the pull-to-refresh
-     * action. The flag clears in a `finally` (a path that leaves it true is a
+     * Re-fetches every cached show's episode catalog, and that of every show in
+     * the library: one whose first fetch failed has none cached (#1672). The
+     * pull-to-refresh action. The flag clears in a `finally` (a path that leaves it true is a
      * spinner that never stops), and a refresh that could not fetch says so
      * through [UpcomingUiState.message] instead of finishing silently (#73).
      */
@@ -109,7 +116,7 @@ class UpcomingViewModel(
         viewModelScope.launchReporting {
             _state.update { it.copy(refreshing = true) }
             try {
-                val failures = runCatching { catalogCache.refresh() }.reportFailure().getOrElse { listOf(it) }
+                val failures = runCatching { catalogCache.refresh((catalogCache.catalogs.value.keys + showIds).toList()) }.reportFailure().getOrElse { listOf(it) }
                 failures.firstOrNull()?.let { e -> _state.update { it.copy(message = e.toUiText(UiText.Resource(Res.string.refresh_failed))) } }
             } finally {
                 _state.update { it.copy(refreshing = false) }

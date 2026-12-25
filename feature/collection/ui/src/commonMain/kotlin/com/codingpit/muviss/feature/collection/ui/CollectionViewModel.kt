@@ -156,20 +156,23 @@ class CollectionViewModel(
      * whole time — the spinner is reserved for a refresh the user actually
      * asked for.
      *
-     * [RefreshCollectionSnapshotsUseCase] already swallows a per-title
-     * network failure into `Result` internally (so one dead title doesn't
-     * abort the refresh) — nothing routine reaches here. Whatever does is
-     * unexpected (a repository/DB failure, a bug), so it is always reported,
-     * not filtered like the import-preview policy (#108).
+     * [RefreshCollectionSnapshotsUseCase] returns the per-title fetch failures
+     * (so one dead title doesn't abort the refresh). Those are routine: a pull
+     * says so through [CollectionUiState.message] (#1675), the automatic refresh
+     * stays quiet, and neither reports them. Whatever is thrown is unexpected
+     * (a repository/DB failure, a bug), so it is always reported, not filtered
+     * like the import-preview policy (#108).
      */
     fun refresh(automatic: Boolean = false) {
         if (!automatic) refreshThrottle.recordRefresh()
         viewModelScope.launchReporting {
             if (!automatic) _state.update { it.copy(refreshing = true) }
             try {
-                runCatching { refreshSnapshots() }
-                    .reportFailure()
-                    .onFailure { e -> _state.update { it.copy(message = e.toUiText(UiText.Resource(Res.string.refresh_failed))) } }
+                val failure = runCatching { refreshSnapshots() }.reportFailure().fold(
+                    onSuccess = { fetchFailures -> fetchFailures.firstOrNull()?.takeUnless { automatic } },
+                    onFailure = { it },
+                )
+                failure?.let { e -> _state.update { it.copy(message = e.toUiText(UiText.Resource(Res.string.refresh_failed))) } }
             } finally {
                 if (!automatic) _state.update { it.copy(refreshing = false) }
             }

@@ -16,6 +16,7 @@ import com.codingpit.muviss.feature.collection.domain.ToggleFavoriteUseCase
 import com.codingpit.muviss.models.MediaDetails
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
+import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.ProductionStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private fun entry(
@@ -90,6 +92,16 @@ internal class NoopSnapshotSource : MediaSnapshotSource {
 /** Fails the way a dead network does: by throwing out of the source, not by returning a failed Result. */
 private class ThrowingSnapshotSource : MediaSnapshotSource {
     override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = error("network down")
+}
+
+/** Fails the way the real source does offline: a failed Result, nothing thrown. */
+private class OfflineSnapshotSource : MediaSnapshotSource {
+    override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = Result.failure(MetadataError.Offline())
+}
+
+/** Fails each title with its own error, as [failures] says; the rest of the library is offline-free. */
+private class FailingSnapshotSource(private val failures: Map<MediaId, MetadataError>) : MediaSnapshotSource {
+    override suspend fun fetch(mediaId: MediaId): Result<MediaDetails> = failures[mediaId]?.let { Result.failure(it) } ?: NoopSnapshotSource().fetch(mediaId)
 }
 
 /** Suspends every fetch on [gate], so a test can inspect state while a refresh is still in flight. */
@@ -350,6 +362,44 @@ class CollectionViewModelTest {
         vm.selectFilter(CollectionFilter.WATCHING)
 
         assertEquals(listOf(watching), vm.state.value.visibleEntries)
+    }
+
+    @Test
+    fun a_pulled_refresh_that_could_not_fetch_says_so() = runTest {
+        val vm = viewModel(FakeCollectionRepository(listOf(notStarted)), OfflineSnapshotSource())
+        advanceUntilIdle()
+        assertNull(vm.state.value.message, "the automatic refresh stays quiet")
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertNotNull(vm.state.value.message)
+        assertFalse(vm.state.value.refreshing)
+    }
+
+    @Test
+    fun a_title_the_source_no_longer_has_is_not_a_failed_refresh() = runTest {
+        val source = FailingSnapshotSource(mapOf(notStarted.mediaId to MetadataError.NotFound()))
+        val vm = viewModel(FakeCollectionRepository(listOf(notStarted, watching)), source)
+        advanceUntilIdle()
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertNull(vm.state.value.message)
+        assertFalse(vm.state.value.refreshing)
+    }
+
+    @Test
+    fun a_missing_title_does_not_hide_another_titles_failure() = runTest {
+        val source = FailingSnapshotSource(mapOf(notStarted.mediaId to MetadataError.NotFound(), watching.mediaId to MetadataError.Offline()))
+        val vm = viewModel(FakeCollectionRepository(listOf(notStarted, watching)), source)
+        advanceUntilIdle()
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertEquals("You appear to be offline. Check your connection and try again.", assertNotNull(vm.state.value.message).text())
     }
 }
 

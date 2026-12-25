@@ -208,6 +208,21 @@ class UpcomingViewModelTest {
 
         assertEquals(null, vm.state.value.error.text())
     }
+
+    @Test
+    fun refresh_asks_again_for_a_show_whose_catalog_never_loaded() = runTest {
+        val seasons = listOf(Season(1, "Season 1", listOf(episode(1, 1, airDay = 107))))
+        val source = FakeUpcomingCatalogSource(mapOf(tvShow to seasons))
+        source.failure = MetadataError.Offline()
+        val vm = viewModel(FakeUpcomingCollectionApi(listOf(summary(tvShow))), source)
+        advanceUntilIdle()
+        source.failure = null
+
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertEquals(1, vm.state.value.groups.sumOf { it.rows.size })
+    }
 }
 
 /** What the user would read, in the test JVM's pinned en-US. */
