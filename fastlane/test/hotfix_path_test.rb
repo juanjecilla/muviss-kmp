@@ -817,10 +817,12 @@ class RetiredReleaseTest < Minitest::Test
     end
   end
 
-  def test_the_release_job_waits_for_the_promotion_and_gains_no_permission
+  # The owner decided (2026-12-23) that this job may read the release issues, and nothing more: the Sunday path has no
+  # promote job to ask, so the publish step asks the marker itself (#1607).
+  def test_the_release_job_waits_for_the_promotion_and_gains_only_issue_read
     release = job("release.yml", "github-release")
     assert_equal %w[desktop-release promote tag], release["needs"].sort
-    assert_equal({ "contents" => "write", "actions" => "read" }, release["permissions"])
+    assert_equal({ "contents" => "write", "actions" => "read", "issues" => "read" }, release["permissions"])
     assert_equal({ "contents" => "read", "issues" => "write" }, job("release.yml", "promote")["permissions"])
   end
 
@@ -883,6 +885,37 @@ class RetiredReleaseTest < Minitest::Test
     neutral = release_notes("")
     refute_match(/promoted/, neutral)
     assert_match(/is v1\.8\.0-rc2, the exact bundle built for this release/, neutral)
+  end
+
+  # The Sunday path skips promote, so nothing else asks the marker before the Release is published (#1607). The check runs
+  # from the merge commit's copy, not the tag's: the tag is a release-branch commit whose release_promote.rb may predate
+  # `retired`, and an unreadable answer refuses.
+  RELEASE_GUARD = "Refuse to publish a retired version (#1607)".freeze
+
+  def test_the_release_refuses_a_retired_version_before_it_creates_the_release
+    steps = job("release.yml", "github-release").fetch("steps")
+    checkout = steps.index { |s| s["uses"].to_s.start_with?("actions/checkout") && s.dig("with", "path") == "trusted" }
+    refute_nil checkout, "a second checkout holds the merge commit's scripts"
+    assert_equal "${{ github.event.pull_request.merge_commit_sha }}", steps[checkout].dig("with", "ref")
+    guard = steps.index { |s| s["name"] == RELEASE_GUARD }
+    refute_nil guard, "the publish step asks the marker itself"
+    assert_operator guard, :>, checkout
+    assert_operator guard, :<, steps.index { |s| s["name"] == "Create the GitHub Release" }, "before the release is created"
+    assert_equal "${{ github.token }}", steps[guard].dig("env", "GH_TOKEN")
+    assert_match(%r{\Atrusted/scripts/release/refuse-retired\.sh "\$VERSION" }, steps[guard]["run"].strip)
+  end
+
+  def test_the_release_refusal_stops_the_publish_step_and_passes_only_on_false
+    run = job("release.yml", "github-release").fetch("steps").find { |s| s["name"] == RELEASE_GUARD }.fetch("run")
+    { "true" => false, "" => false, "garbage" => false, "false" => true }.each do |answer, passes|
+      with_fake_ruby(answer: answer) do |dir, env|
+        FileUtils.mkdir_p("#{dir}/trusted/scripts/release")
+        FileUtils.cp(REFUSE, "#{dir}/trusted/scripts/release/refuse-retired.sh")
+        out, _err, status = Open3.capture3(env.merge("VERSION" => "1.8.0", "GH_REPO" => "o/r"), "bash", "-e", "-c", run, chdir: dir)
+        assert_equal passes, status.success?, "answer #{answer.inspect}: #{out}"
+        assert_match(/ retired 1\.8\.0$/, File.read("#{dir}/asked"))
+      end
+    end
   end
 
   # ---- ship-release.yml: before the PR, the union push and the merge (#1610) -----------------------------------------

@@ -1266,8 +1266,9 @@ tag job's check and its push.
 
 **A retirement after the tag stops the GitHub Release (#1607).** On a manual merge, `github-release` waits for the
 `promote` job, which refuses a retired version, so nothing is published unless the promotion passed. On the Sunday path
-that job is skipped and the Release is published from the tag; a version whose Play step failed after its merge, and that
-was retired before the installers finished building, is still published there.
+that job is skipped, so `github-release` asks the release marker itself just before it creates the Release. A version retired
+before that point is not published (the publish step is refused, and the merge and tag stand). The one remaining gap is a
+retirement that lands after the Release is created: nothing can retract the assets or the notes then.
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
