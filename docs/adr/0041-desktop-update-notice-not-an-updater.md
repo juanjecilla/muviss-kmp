@@ -22,6 +22,18 @@ It installs nothing.
   way to keep the request inside what the person is looking at.
 - **Off by default, no request when off.** The switch is a per-device `appSettings` column
   (migration `34.sqm`). With it off, nothing reaches the network, not even on launch.
+- **The database is the arbiter, across processes.** Two desktop processes can open one
+  profile, and they share only the database file, so every fence is a conditional write
+  there. Each claim stores a random token in the row. Off clears it, and Delete all data
+  removes the row, so an answer is stored only while its own token is still there with the
+  switch on. The request is sent only if that token is still current immediately before
+  sending. A switch tap records when it was made. Delete all data stamps a one-row
+  `localErase` table that it keeps rather than deletes: it holds a time, not user data. A
+  tap made at or before that stamp is dropped, even if a default settings row has come back
+  in the meantime. Two gaps remain (#1935). Off can commit in another process between that
+  last read and the request leaving the machine. A request already on the wire cannot be
+  recalled. Closing them would need a lock held across a network call, and that would block
+  the whole database file. In both cases the answer is discarded.
 - **Stable releases only.** The endpoint `releases/latest` already skips pre-releases and
   drafts; the client checks the `prerelease` and `draft` flags anyway, so a pre-release
   (`v1.8.0-rc1` is one today) can never raise the notice.

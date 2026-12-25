@@ -2,8 +2,10 @@
 
 package com.codingpit.muviss.feature.settings.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -29,7 +31,16 @@ class SqlDelightUpdateNoticeStoreTest {
     }
     private val day = 24L * 60 * 60 * 1000
 
-    private fun store(db: MuvissDatabase = inMemoryDatabase()) = SqlDelightUpdateNoticeStore(db.appSettingsQueries, dispatchers, DeviceBackupWrites())
+    private val clock = FakeClock(1L)
+
+    // One store is one process: its own erase counter, the database shared.
+    private fun store(db: MuvissDatabase = inMemoryDatabase()) = SqlDelightUpdateNoticeStore(db, dispatchers, DeviceBackupWrites(), clock)
+
+    // What Delete all data does to these tables in another process: its in-memory fence is not ours.
+    private suspend fun MuvissDatabase.eraseElsewhere(at: Long) = transaction {
+        appSettingsQueries.deleteRow()
+        localEraseQueries.recordErase(at)
+    }
 
     @Test
     fun a_fresh_install_has_the_notice_off_and_nothing_recorded() = runTest {
@@ -43,9 +54,9 @@ class SqlDelightUpdateNoticeStoreTest {
     fun the_switch_and_the_last_check_persist_on_the_device() = runTest {
         val store = store()
         store.toggle(true)
-        val generation = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
-        assertNotNull(generation)
-        assertTrue(store.recordLatestVersion(claimedAt = 1_000L, generation = generation, version = "v1.7.0"))
+        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        assertNotNull(claim)
+        assertTrue(store.recordLatestVersion(claim = claim, version = "v1.7.0"))
         val state = store.observe().first()
         assertTrue(state.enabled)
         assertEquals(1_000L, state.checkedAtEpochMs)
@@ -57,7 +68,7 @@ class SqlDelightUpdateNoticeStoreTest {
         val store = store()
         store.toggle(true)
         val first = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
-        store.recordLatestVersion(claimedAt = 1_000L, generation = first!!, version = "1.7.0")
+        store.recordLatestVersion(claim = first!!, version = "1.7.0")
         assertNotNull(store.claimAttempt(now = 2_000L, dueBefore = 1_000L, futureAfter = 2_000L + day))
         val state = store.observe().first()
         assertEquals(2_000L, state.checkedAtEpochMs)
@@ -106,9 +117,9 @@ class SqlDelightUpdateNoticeStoreTest {
     fun an_off_switch_during_the_request_discards_the_answer() = runTest {
         val store = store()
         store.toggle(true)
-        val generation = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
         store.toggle(false)
-        assertFalse(store.recordLatestVersion(claimedAt = 1_000L, generation = generation!!, version = "1.7.0"))
+        assertFalse(store.recordLatestVersion(claim = claim!!, version = "1.7.0"))
         assertNull(store.observe().first().latestVersion)
     }
 
@@ -116,11 +127,11 @@ class SqlDelightUpdateNoticeStoreTest {
     fun an_off_then_on_during_the_request_still_discards_the_answer() = runTest {
         val store = store()
         store.toggle(true)
-        val generation = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
         store.toggle(false)
         store.toggle(true)
         // The row says "on" and the stamp still matches, but the answer belongs to a switch that was turned off.
-        assertFalse(store.recordLatestVersion(claimedAt = 1_000L, generation = generation!!, version = "1.7.0"))
+        assertFalse(store.recordLatestVersion(claim = claim!!, version = "1.7.0"))
         assertNull(store.observe().first().latestVersion)
     }
 
@@ -129,9 +140,9 @@ class SqlDelightUpdateNoticeStoreTest {
         val db = inMemoryDatabase()
         val store = store(db)
         store.toggle(true)
-        val generation = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
         db.appSettingsQueries.deleteRow()
-        assertFalse(store.recordLatestVersion(claimedAt = 1_000L, generation = generation!!, version = "1.7.0"))
+        assertFalse(store.recordLatestVersion(claim = claim!!, version = "1.7.0"))
         assertNull(store.claimAttempt(now = 2_000L, dueBefore = 1_000L, futureAfter = 2_000L + day))
         val state = store.observe().first()
         assertFalse(state.enabled)
@@ -147,9 +158,9 @@ class SqlDelightUpdateNoticeStoreTest {
         val old = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
         db.appSettingsQueries.deleteRow()
         store.toggle(true)
-        // The clock repeats the same millisecond: the new claim has the same stamp, but its own generation.
+        // The clock repeats the same millisecond: the new claim has the same stamp, but a claim of its own.
         assertNotNull(store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day))
-        assertFalse(store.recordLatestVersion(claimedAt = 1_000L, generation = old!!, version = "1.7.0"))
+        assertFalse(store.recordLatestVersion(claim = old!!, version = "1.7.0"))
         assertNull(store.observe().first().latestVersion)
     }
 
@@ -160,12 +171,13 @@ class SqlDelightUpdateNoticeStoreTest {
         val db = inMemoryDatabase()
         val erasures = DeviceBackupWrites()
         val store = SqlDelightUpdateNoticeStore(
-            db.appSettingsQueries,
+            db,
             object : AppDispatchers {
                 override val default: CoroutineDispatcher = io
                 override val io: CoroutineDispatcher = io
             },
             erasures,
+            clock,
         )
         // The tap is read before the erase, then waits for its write; the erase runs while the write waits.
         val requested = store.switchRequest()
@@ -177,7 +189,94 @@ class SqlDelightUpdateNoticeStoreTest {
         assertFalse(state.enabled)
         assertNull(state.checkedAtEpochMs)
     }
+
+    @Test
+    fun a_switch_tapped_before_Delete_all_data_in_another_process_does_not_recreate_the_row() = runTest {
+        val db = inMemoryDatabase()
+        val tapping = store(db)
+        clock.epochMs = 100L
+        val requested = tapping.switchRequest()
+        // The other process erases, and something there reads its settings again, which puts a default row back.
+        db.eraseElsewhere(at = 200L)
+        db.appSettingsQueries.ensureRow()
+        clock.epochMs = 300L
+        tapping.setEnabled(true, requested)
+        assertFalse(tapping.observe().first().enabled)
+        assertNull(tapping.claimAttempt(now = 300L, dueBefore = 0L, futureAfter = 300L + day))
+    }
+
+    @Test
+    fun a_switch_tapped_before_Delete_all_data_in_another_process_does_not_recreate_a_missing_row() = runTest {
+        val db = inMemoryDatabase()
+        val tapping = store(db)
+        clock.epochMs = 100L
+        val requested = tapping.switchRequest()
+        db.eraseElsewhere(at = 100L)
+        tapping.setEnabled(true, requested)
+        assertNull(db.appSettingsQueries.selectSettings().awaitAsOneOrNull(), "a tap made in the same millisecond as the erase loses to it")
+    }
+
+    @Test
+    fun a_switch_tapped_after_Delete_all_data_in_another_process_is_written() = runTest {
+        val db = inMemoryDatabase()
+        val tapping = store(db)
+        db.eraseElsewhere(at = 200L)
+        clock.epochMs = 300L
+        tapping.toggle(true)
+        assertTrue(tapping.observe().first().enabled)
+    }
+
+    @Test
+    fun an_off_in_another_process_revokes_the_claim_before_the_request_and_refuses_the_answer() = runTest {
+        val db = inMemoryDatabase()
+        val checking = store(db)
+        val other = store(db)
+        checking.toggle(true)
+        val claim = checking.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        assertTrue(checking.isClaimCurrent(claim))
+        other.toggle(false)
+        assertFalse(checking.isClaimCurrent(claim))
+        assertFalse(checking.recordLatestVersion(claim = claim, version = "1.7.0"))
+        assertNull(other.observe().first().latestVersion)
+    }
+
+    @Test
+    fun an_off_then_on_in_another_process_still_revokes_the_claim_and_keeps_the_daily_bound() = runTest {
+        val db = inMemoryDatabase()
+        val checking = store(db)
+        val other = store(db)
+        checking.toggle(true)
+        val claim = checking.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        other.toggle(false)
+        other.toggle(true)
+        assertFalse(checking.isClaimCurrent(claim))
+        assertFalse(checking.recordLatestVersion(claim = claim, version = "1.7.0"))
+        assertNull(other.observe().first().latestVersion)
+        // Off kept the stamp: switching back on inside the day does not make a second request.
+        assertNull(other.claimAttempt(now = 2_000L, dueBefore = 2_000L - day, futureAfter = 2_000L + day))
+    }
+
+    @Test
+    fun Delete_all_data_in_another_process_revokes_the_claim_even_once_the_row_is_back() = runTest {
+        val db = inMemoryDatabase()
+        val checking = store(db)
+        checking.toggle(true)
+        val claim = checking.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        db.eraseElsewhere(at = 1_500L)
+        clock.epochMs = 2_000L
+        store(db).toggle(true)
+        assertFalse(checking.isClaimCurrent(claim))
+        assertFalse(checking.recordLatestVersion(claim = claim, version = "1.7.0"))
+    }
+
+    @Test
+    fun the_erase_stamp_never_moves_backwards() = runTest {
+        val db = inMemoryDatabase()
+        db.localEraseQueries.recordErase(500L)
+        db.localEraseQueries.recordErase(200L)
+        assertEquals(500L, db.localEraseQueries.selectLastErase().awaitAsOneOrNull())
+    }
 }
 
-/** A tap made now, written now: the common case. The queued-tap test reads its erase count itself. */
+/** A tap made now, written now: the common case. The queued-tap test reads its request itself. */
 private suspend fun SqlDelightUpdateNoticeStore.toggle(enabled: Boolean) = setEnabled(enabled, switchRequest())

@@ -11,7 +11,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Covers `34.sqm`: the desktop update notice's three per-device columns (#82, ADR 0041).
+ * Covers `34.sqm`: the desktop update notice's four per-device columns and the `localErase` marker (#82, ADR 0041).
  *
  * What `verifyMigrations` cannot see: that an install which already has the app comes out with the check **off**
  * (no request is made until the person turns it on), with no stored check and no stored version, and that its
@@ -51,9 +51,13 @@ class UpdateNoticeMigrationTest {
         }
         migrate(driver)
 
-        val row = MuvissDatabase(driver).appSettingsQueries.selectSettings().executeAsOne()
+        val database = MuvissDatabase(driver)
+        val row = database.appSettingsQueries.selectSettings().executeAsOne()
+        val lastErase = database.localEraseQueries.selectLastErase().executeAsOneOrNull()
         driver.close()
 
+        assertNull(row.updateCheckClaim)
+        assertNull(lastErase, "an upgraded install has never run Delete all data as far as the marker knows")
         assertFalse(row.updateCheckEnabled)
         assertNull(row.updateCheckedAtEpochMs)
         assertNull(row.updateLatestVersion)

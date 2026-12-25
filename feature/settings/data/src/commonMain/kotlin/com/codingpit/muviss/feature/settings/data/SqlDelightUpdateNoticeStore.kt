@@ -1,40 +1,40 @@
 package com.codingpit.muviss.feature.settings.data
 
+import app.cash.sqldelight.async.coroutines.awaitAsOne
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToOneOrNull
+import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
-import com.codingpit.muviss.core.database.AppSettingsQueries
+import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeState
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
+import com.codingpit.muviss.feature.settings.domain.UpdateSwitchRequest
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.concurrent.Volatile
+import kotlin.random.Random
 
 /**
  * The desktop update notice's columns on the singleton `appSettings` row (#82, ADR 0041). Per device: it is never
  * synced or exported, and Delete all data removes the row, so these defaults come back with it.
  *
- * The switch is written through [erasures], the same fence Device Backup's toggle uses, so a toggle tapped before
- * Delete all data cannot recreate the row after it. Every claim and every Off advances an in-memory generation, and an
- * answer is kept only if its claim is still the newest generation: an answer from before an Off, an On, an erase or a
- * repeated timestamp is refused. A request never outlives the process, so the generation does not need to survive a
- * restart.
+ * The database is the arbiter, because two desktop processes on one profile share nothing else:
+ * - A switch tap stamps when it was made, and its write is dropped when `localErase` says Delete all data ran at or
+ *   after that, in any process. [erasures], the fence Device Backup's toggle uses, still orders it in this process.
+ * - Every claim stores a random token in the row. Off clears it, and an erase removes the row, so an answer is kept
+ *   only while its own token is still there with the switch on.
  */
 class SqlDelightUpdateNoticeStore(
-    private val settingsQueries: AppSettingsQueries,
+    private val database: MuvissDatabase,
     private val dispatchers: AppDispatchers,
     private val erasures: DeviceBackupWrites,
+    private val clock: AppClock,
+    private val random: Random = Random.Default,
 ) : UpdateNoticeStore {
 
-    // Orders the generation's changes (a claim, an Off) against the answer write, so neither can interleave with them.
-    private val lock = Mutex()
-
-    @Volatile
-    private var generation = 0L
+    private val settingsQueries = database.appSettingsQueries
 
     override fun observe(): Flow<UpdateNoticeState> = settingsQueries.selectUpdateNotice()
         .asFlow()
@@ -47,15 +47,17 @@ class SqlDelightUpdateNoticeStore(
             )
         }
 
-    override fun switchRequest(): Long = erasures.request()
+    override fun switchRequest(): UpdateSwitchRequest = UpdateSwitchRequest(erasures = erasures.request(), atEpochMs = clock.nowEpochMs())
 
-    override suspend fun setEnabled(enabled: Boolean, requestedAt: Long) {
+    override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) {
         withContext(dispatchers.io + NonCancellable) {
-            erasures.write(requestedAt) {
-                lock.withLock {
+            erasures.write(request.erasures) {
+                // One transaction, so an erase in another process lands wholly before or wholly after this.
+                database.transaction {
+                    val lastErase = database.localEraseQueries.selectLastErase().awaitAsOneOrNull()
+                    if (lastErase != null && lastErase >= request.atEpochMs) return@transaction
                     settingsQueries.ensureRow()
-                    settingsQueries.updateUpdateCheckEnabled(enabled)
-                    if (!enabled) generation++
+                    if (enabled) settingsQueries.enableUpdateCheck() else settingsQueries.disableUpdateCheck()
                 }
             }
         }
@@ -64,16 +66,16 @@ class SqlDelightUpdateNoticeStore(
     // NonCancellable for the claim and the answer: a claim made before the request must stick even if the Settings
     // screen is left while it runs, so a closed window does not ask again within the day. Neither creates the row.
     override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = withContext(dispatchers.io + NonCancellable) {
-        lock.withLock {
-            val claimed = settingsQueries.claimUpdateCheck(now = now, dueBefore = dueBefore, futureAfter = futureAfter) > 0L
-            // Every claim owns a generation of its own, so a repeated timestamp after an erase cannot match an old claim.
-            if (claimed) ++generation else null
-        }
+        val claim = random.nextLong()
+        val claimed = settingsQueries.claimUpdateCheck(now = now, claim = claim, dueBefore = dueBefore, futureAfter = futureAfter) > 0L
+        if (claimed) claim else null
     }
 
-    override suspend fun recordLatestVersion(claimedAt: Long, generation: Long, version: String): Boolean = withContext(dispatchers.io + NonCancellable) {
-        lock.withLock {
-            generation == this@SqlDelightUpdateNoticeStore.generation && settingsQueries.recordUpdateLatestVersion(latestVersion = version, claimedAt = claimedAt) > 0L
-        }
+    override suspend fun isClaimCurrent(claim: Long): Boolean = withContext(dispatchers.io) {
+        settingsQueries.countCurrentUpdateClaim(claim).awaitAsOne() > 0L
+    }
+
+    override suspend fun recordLatestVersion(claim: Long, version: String): Boolean = withContext(dispatchers.io + NonCancellable) {
+        settingsQueries.recordUpdateLatestVersion(latestVersion = version, claim = claim) > 0L
     }
 }

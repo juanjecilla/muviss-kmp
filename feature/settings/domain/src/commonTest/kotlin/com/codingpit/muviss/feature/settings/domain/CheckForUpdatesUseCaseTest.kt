@@ -14,20 +14,18 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Mirrors the store's contract: a claim needs the switch on and a due stamp; the answer needs the same claim and no Off since. */
+/** Mirrors the store's contract: a claim needs the switch on and a due stamp, and names itself; Off and an erase drop the name. */
 private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : UpdateNoticeStore {
     private val state = MutableStateFlow(initial)
-    private var generation = 0L
+    private var claim: Long? = null
+    private var nextClaim = 0L
     val claims = mutableListOf<Long>()
 
     /** Runs right after a successful claim, before the caller's next step: lets a test change the switch in between. */
     var afterClaim: (() -> Unit)? = null
     override fun observe(): Flow<UpdateNoticeState> = state.asStateFlow()
-    override fun switchRequest(): Long = 0L
-    override suspend fun setEnabled(enabled: Boolean, requestedAt: Long) {
-        if (!enabled) generation++
-        state.update { it.copy(enabled = enabled) }
-    }
+    override fun switchRequest(): UpdateSwitchRequest = UpdateSwitchRequest(erasures = 0L, atEpochMs = 0L)
+    override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) = forceState(enabled)
     override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? {
         val current = state.value
         val checked = current.checkedAtEpochMs
@@ -35,21 +33,22 @@ private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : Upda
         if (!current.enabled || !due) return null
         claims += now
         state.update { it.copy(checkedAtEpochMs = now) }
-        val owned = ++generation
+        val owned = ++nextClaim
+        claim = owned
         afterClaim?.invoke()
         return owned
     }
-    override suspend fun recordLatestVersion(claimedAt: Long, generation: Long, version: String): Boolean {
-        val current = state.value
-        if (!current.enabled || current.checkedAtEpochMs != claimedAt || generation != this.generation) return false
+    override suspend fun isClaimCurrent(claim: Long): Boolean = state.value.enabled && this.claim == claim
+    override suspend fun recordLatestVersion(claim: Long, version: String): Boolean {
+        if (!isClaimCurrent(claim)) return false
         state.update { it.copy(latestVersion = version) }
         return true
     }
     fun snapshot(): UpdateNoticeState = state.value
 
-    /** What another screen or Delete all data does to the row while a check is in flight. */
+    /** What another screen, another process or Delete all data does to the row while a check is in flight. */
     fun forceState(enabled: Boolean, checkedAt: Long? = state.value.checkedAtEpochMs) {
-        if (!enabled) generation++
+        if (!enabled || checkedAt == null) claim = null
         state.update { it.copy(enabled = enabled, checkedAtEpochMs = checkedAt) }
     }
 }
@@ -171,6 +170,20 @@ class CheckForUpdatesUseCaseTest {
         val store = StoreFake(UpdateNoticeState(enabled = true))
         val source = SourceFake("1.7.0")
         store.afterClaim = { store.forceState(false) }
+        useCase(store, source).invoke()
+        assertEquals(0, source.requests)
+        assertNull(store.snapshot().latestVersion)
+    }
+
+    @Test
+    fun an_off_then_on_that_lands_after_the_claim_sends_no_request() = runTest {
+        // Another process turns the switch off and on again between the claim and the request: the claim is gone.
+        val store = StoreFake(UpdateNoticeState(enabled = true))
+        val source = SourceFake("1.7.0")
+        store.afterClaim = {
+            store.forceState(false)
+            store.forceState(true)
+        }
         useCase(store, source).invoke()
         assertEquals(0, source.requests)
         assertNull(store.snapshot().latestVersion)

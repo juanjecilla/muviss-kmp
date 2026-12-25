@@ -62,27 +62,37 @@ interface LatestReleaseSource {
     suspend fun latestStableVersion(): String?
 }
 
-/** The on-device record of the check. Writes are per device and must not touch the synced library. */
+/**
+ * When a switch tap was made, taken at the tap before it waits for an earlier tap to be written. [erasures] fences an
+ * erase in this process; [atEpochMs] is compared with the erase stamp in the database, which another process on the
+ * same profile also writes.
+ */
+data class UpdateSwitchRequest(val erasures: Long, val atEpochMs: Long)
+
+/**
+ * The on-device record of the check. Writes are per device and must not touch the synced library. The database is the
+ * arbiter: two desktop processes on one profile share nothing else, so every fence below is a conditional write.
+ */
 interface UpdateNoticeStore {
     fun observe(): Flow<UpdateNoticeState>
 
-    /** The erase count when a switch tap is made, read before the tap waits for its turn; the fence compares against it. */
-    fun switchRequest(): Long
+    /** Read at the tap, before the tap waits for its turn; the write compares against it. */
+    fun switchRequest(): UpdateSwitchRequest
 
-    /** Writes the switch; refused, and nothing is recreated, when Delete all data ran after [requestedAt]. */
-    suspend fun setEnabled(enabled: Boolean, requestedAt: Long)
+    /** Writes the switch; refused, and nothing is recreated, when Delete all data ran at or after [request]. Off revokes the claim in flight. */
+    suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest)
 
     /**
-     * Claims today's check in one atomic write, and returns the generation that claim owns, or null when nothing was
-     * claimed. A claim needs the switch on and one of these: no check yet (missing), a stamp at or before [dueBefore],
-     * or a stamp greater than [futureAfter] (a clock set back). A claim stamps [now] before the request, so a failure is
-     * not retried until the next day, and two overlapping checks cannot both claim.
+     * Claims today's check in one atomic write, and returns the claim's token, or null when nothing was claimed. A
+     * claim needs the switch on and one of these: no check yet (missing), a stamp at or before [dueBefore], or a stamp
+     * greater than [futureAfter] (a clock set back). A claim stamps [now] before the request, so a failure is not
+     * retried until the next day, and two overlapping checks cannot both claim.
      */
     suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long?
 
-    /**
-     * Stores [version] only if the check claimed at [claimedAt] is still the current one, the switch has not been turned
-     * off since [generation] was read, and the switch is still on. Returns false, and writes nothing, otherwise.
-     */
-    suspend fun recordLatestVersion(claimedAt: Long, generation: Long, version: String): Boolean
+    /** True while [claim] is still the stored claim and the switch is on: no Off, erase or newer claim since, in any process. */
+    suspend fun isClaimCurrent(claim: Long): Boolean
+
+    /** Stores [version] only while [claim] is still current (see [isClaimCurrent]). Returns false, and writes nothing, otherwise. */
+    suspend fun recordLatestVersion(claim: Long, version: String): Boolean
 }

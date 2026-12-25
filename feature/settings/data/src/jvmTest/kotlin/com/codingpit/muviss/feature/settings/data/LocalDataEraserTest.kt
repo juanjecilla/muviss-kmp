@@ -154,6 +154,8 @@ class LocalDataEraserTest {
         advanceUntilIdle()
 
         assertEquals(null, database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+        // The one row the erase writes: when it ran, so a tap in another process made before it is dropped (#82).
+        assertTrue(database.localEraseQueries.selectLastErase().awaitAsOneOrNull() != null, "Delete all data stamps localErase")
     }
 
     @Test

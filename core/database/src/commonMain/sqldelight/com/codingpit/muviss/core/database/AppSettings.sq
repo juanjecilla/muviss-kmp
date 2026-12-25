@@ -176,7 +176,8 @@ CREATE TABLE appSettings (
     countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
     updateCheckEnabled INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
     updateCheckedAtEpochMs INTEGER,
-    updateLatestVersion TEXT
+    updateLatestVersion TEXT,
+    updateCheckClaim INTEGER
 );
 
 selectSettings:
@@ -285,24 +286,35 @@ UPDATE appSettings SET deviceBackupEnabled = :deviceBackupEnabled WHERE id = 0;
 selectUpdateNotice:
 SELECT updateCheckEnabled, updateCheckedAtEpochMs, updateLatestVersion FROM appSettings WHERE id = 0;
 
-updateUpdateCheckEnabled:
-UPDATE appSettings SET updateCheckEnabled = :enabled WHERE id = 0;
+enableUpdateCheck:
+UPDATE appSettings SET updateCheckEnabled = 1 WHERE id = 0;
+
+-- Off also revokes the claim in flight, in whichever process holds it: its answer cannot match a NULL claim. The
+-- stamp stays, so Off then On inside the day does not make a second request.
+disableUpdateCheck:
+UPDATE appSettings SET updateCheckEnabled = 0, updateCheckClaim = NULL WHERE id = 0;
 
 -- The one claim on this device's daily check (#82, ADR 0041). A single UPDATE, so the switch, the once-a-day test and the
 -- stamp are judged together: two overlapping checks cannot both claim, and an Off or Delete all data (no row) claims
 -- nothing. It never creates the row. Due = never checked, a day old or more (<= :dueBefore), or stamped more than a
 -- day ahead (> :futureAfter, a clock moved back). A stamp a moment ahead of :now is another check that claimed first
--- and is refused, so a check that read its clock earlier cannot claim over it. Returns the affected row count.
+-- and is refused, so a check that read its clock earlier cannot claim over it. :claim is a random value that names
+-- this claim in the database, so every process sees an Off, an erase or a newer claim. Returns the affected row count.
 claimUpdateCheck:
-UPDATE appSettings SET updateCheckedAtEpochMs = :now
+UPDATE appSettings SET updateCheckedAtEpochMs = :now, updateCheckClaim = :claim
 WHERE id = 0 AND updateCheckEnabled = 1
   AND (updateCheckedAtEpochMs IS NULL OR updateCheckedAtEpochMs <= :dueBefore OR updateCheckedAtEpochMs > :futureAfter);
 
--- Stores the answer only for the check that claimed at :claimedAt, and only while the switch is still on. An Off, a
--- Delete all data (no row) or a newer claim in the meantime leaves the row as it is. Returns the affected row count.
+-- Whether :claim is still the live claim with the switch on: read just before the request is sent.
+countCurrentUpdateClaim:
+SELECT COUNT(*) FROM appSettings WHERE id = 0 AND updateCheckEnabled = 1 AND updateCheckClaim = :claim;
+
+-- Stores the answer only for the claim still named in the row, and only while the switch is on. An Off (which clears
+-- the claim), a Delete all data (no row, or a recreated row with no claim) or a newer claim in the meantime leaves the
+-- row as it is, whichever process made them. Returns the affected row count.
 recordUpdateLatestVersion:
 UPDATE appSettings SET updateLatestVersion = :latestVersion
-WHERE id = 0 AND updateCheckEnabled = 1 AND updateCheckedAtEpochMs = :claimedAt;
+WHERE id = 0 AND updateCheckEnabled = 1 AND updateCheckClaim = :claim;
 
 -- `completionPromptShownAtEpochMs` was added in `22.sqm` (Next Pick, EPIC 51 #400). The last time the
 -- "What's next?" sheet was shown on this device; null means never. Per device, not synced, not exported.

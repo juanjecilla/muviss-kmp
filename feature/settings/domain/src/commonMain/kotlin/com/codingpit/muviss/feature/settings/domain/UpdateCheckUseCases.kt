@@ -5,7 +5,6 @@ import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** At most one request per this many milliseconds (#82: "at most daily"). */
@@ -26,9 +25,9 @@ class ObserveUpdateNoticeUseCase(
 
 class SetUpdateCheckEnabledUseCase(private val store: UpdateNoticeStore) {
     /** Called when the tap happens, before it waits for any earlier tap to be written. */
-    fun request(): Long = store.switchRequest()
+    fun request(): UpdateSwitchRequest = store.switchRequest()
 
-    suspend operator fun invoke(enabled: Boolean, requestedAt: Long) = store.setEnabled(enabled, requestedAt)
+    suspend operator fun invoke(enabled: Boolean, request: UpdateSwitchRequest) = store.setEnabled(enabled, request)
 }
 
 /**
@@ -46,15 +45,16 @@ class CheckForUpdatesUseCase(
     suspend operator fun invoke() {
         if (!supported) return
         val now = clock.nowEpochMs()
-        val generation = store.claimAttempt(
+        val claim = store.claimAttempt(
             now = now,
             dueBefore = now - UPDATE_CHECK_INTERVAL_MS,
             futureAfter = now + UPDATE_CHECK_INTERVAL_MS,
         ) ?: return
-        // An Off that committed after the claim stops the request here. A request already on the wire cannot be
-        // recalled, and the write below is refused after any Off, so such an answer is not kept.
-        if (!store.observe().first().enabled) return
+        // An Off, an erase or a newer claim that committed after the claim, in any process, stops the request here. The
+        // gap between this read and the request leaving the machine cannot be closed (#1935), and a request already on
+        // the wire cannot be recalled; the write below is refused after any of them, so such an answer is not kept.
+        if (!store.isClaimCurrent(claim)) return
         val tag = UpdateVersions.validTag(source.latestStableVersion()) ?: return
-        store.recordLatestVersion(claimedAt = now, generation = generation, version = tag)
+        store.recordLatestVersion(claim = claim, version = tag)
     }
 }

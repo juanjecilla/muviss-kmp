@@ -102,7 +102,7 @@ val settingsDataModule: Module = module {
     }
     single { DeviceBackupWrites() }
     // The desktop update notice (#82, ADR 0041). Built everywhere, but only the desktop screen ever asks it anything.
-    single<UpdateNoticeStore> { SqlDelightUpdateNoticeStore(get(), get(), get()) }
+    single<UpdateNoticeStore> { SqlDelightUpdateNoticeStore(get(), get(), get(), get()) }
     // Its own client, derived from the shared one and never added to it (ADR 0041): GitHub's status is read by the caller.
     single<LatestReleaseSource> { GitHubLatestRelease(get<HttpClient>().config { expectSuccess = false }) }
     // The store-review counters (#410): per device, the same appSettings row as the switches above.
@@ -112,7 +112,7 @@ val settingsDataModule: Module = module {
     factory { LoadGenresUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
