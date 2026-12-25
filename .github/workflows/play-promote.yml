@@ -160,14 +160,24 @@ jobs:
 
       # After the approval: refuse the change if the staged release was halted, or production was replaced, since this
       # run's snapshot (#1562, the baseline the approver was shown). The check runs before anything is changed.
+      # An upload also names its own build, so a rerun is accepted when production already holds exactly that build and
+      # only the bookkeeping is left (#1614). Only an upload: with that build on production the upload lane changes
+      # nothing on Play, and a rollout or a promote would.
       - name: Recheck production since the snapshot
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           BEFORE: ${{ needs.snapshot-production.outputs.state }}
+          ACTION: ${{ inputs.action }}
+          TAG: ${{ inputs.tag }}
         run: |
+          own=()
+          if [ "$ACTION" = upload ]; then
+            code="$(scripts/release/version-code.sh "$TAG")"
+            own=(--own "$code")
+          fi
           printf '%s' "$BEFORE" > "$RUNNER_TEMP/before.json"
           bundle exec fastlane android production_state out:"$RUNNER_TEMP/after.json"
-          ruby fastlane/production_guard.rb check "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+          ruby fastlane/production_guard.rb check "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json" ${own[@]+"${own[@]}"}
 
       - name: Run fastlane
         env:
@@ -204,11 +214,10 @@ jobs:
               scripts/release/candidate-notes.sh "$TAG"
               # The lane records the release a production upload displaces before the upload, and
               # finalizes it after (#1521); the lane reconciles pending marks before it changes production.
-              # A rerun finishes that supersede only while production is the state this run
-              # snapshotted: once the upload has moved production, the recheck above refuses a rerun before the lane
-              # runs. The recheck introduced this limit (#1563): before it, a rerun reached the lane's reconciliation.
-              # The mark stays pending until a new run with a new approval reaches the lane. An interrupted
-              # production upload is #1614, which tracks letting the rerun accept its own upload.
+              # A rerun finishes that supersede when production is unchanged or already holds this same build
+              # (#1614): the recheck above accepts both, and the lane is a no-op on Play in the second. After any
+              # other change the recheck refuses the rerun, and the mark stays pending until a new run with a new
+              # approval reaches the lane.
               BY="${TAG%-rc*}"
               RELEASE_TAG="$TAG" bundle exec fastlane android upload "track:$TRACK" "aab:${aabs[0]}" "rollout:$FRACTION" "branch:$BRANCH" "by:${BY#v}" listing:false
               ;;

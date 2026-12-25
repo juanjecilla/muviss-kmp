@@ -5,6 +5,7 @@ require "json"
 require "open3"
 require "tmpdir"
 require_relative "../production_guard"
+require_relative "../play_target"
 
 class ProductionGuardTest < Minitest::Test
   def state(newest: 1_080_002, staged: nil)
@@ -75,6 +76,97 @@ class ProductionGuardTest < Minitest::Test
   def test_the_codes_compare_as_sets_not_in_their_order
     assert_nil refusal(state(staged: staged(codes: [1_070_102, 1_070_101])),
                        state(staged: staged(codes: [1_070_101, 1_070_102])))
+  end
+
+  # ---- a retry of a production upload accepts its own build (#1614) ----------------------------
+  OWN = 1_090_002
+
+  # What the first attempt of the upload saw: 1.7.1 staged over 1.8.0. The upload replaced it with OWN.
+  def before_upload
+    state(newest: 1_080_002, staged: staged(codes: [1_070_102]))
+  end
+
+  def own_refusal(after, own: OWN, before: before_upload)
+    ProductionGuard.refusal(before, after, own: own)
+  end
+
+  OWN_STATES = {
+    "staged" => { "newest" => OWN, "staged" => { "codes" => [OWN], "status" => "inProgress", "fraction" => 0.2 } },
+    "staged_and_ramped" => { "newest" => OWN, "staged" => { "codes" => [OWN], "status" => "inProgress", "fraction" => 0.5 } },
+    "completed" => { "newest" => OWN, "staged" => nil },
+    "halted" => { "newest" => OWN, "staged" => { "codes" => [OWN], "status" => "halted", "fraction" => 0.2 } },
+  }.freeze
+
+  OWN_STATES.each do |name, after|
+    define_method("test_an_upload_accepts_its_own_build_#{name}") do
+      assert_nil own_refusal(after)
+    end
+
+    define_method("test_the_same_state_is_refused_without_the_own_build_#{name}") do
+      assert_match(/production changed after the snapshot/, own_refusal(after, own: nil))
+    end
+
+    # Why accepting is safe: the upload lane does nothing on Play when production already holds the code.
+    define_method("test_the_upload_lane_changes_nothing_on_an_accepted_state_#{name}") do
+      codes = [after["newest"], *after.dig("staged", "codes")].uniq
+      %w[release hotfix].each do |branch|
+        decision = PlayTarget.decide(candidate: OWN, branch: branch, override: "production", fraction: 1.0,
+                                     track_codes: { "beta" => [OWN], "production" => codes },
+                                     production_staged: after.dig("staged", "fraction"))
+        assert_equal :noop, decision[:action]
+      end
+    end
+  end
+
+  {
+    "another_release" => { "newest" => 1_100_001, "staged" => { "codes" => [1_100_001], "status" => "inProgress" } },
+    "another_rc_of_the_same_version" => { "newest" => OWN + 1, "staged" => { "codes" => [OWN + 1], "status" => "inProgress" } },
+    "another_release_completed" => { "newest" => 1_100_001, "staged" => nil },
+    "the_own_build_staged_under_a_newer_one" => { "newest" => 1_100_001, "staged" => { "codes" => [OWN], "status" => "inProgress" } },
+    "the_own_build_newest_with_another_staged" => { "newest" => OWN, "staged" => { "codes" => [1_080_002], "status" => "inProgress" } },
+    "the_own_build_staged_with_another_code" => { "newest" => OWN, "staged" => { "codes" => [1_080_002, OWN], "status" => "inProgress" } },
+    "the_staged_release_gone" => { "newest" => 1_080_002, "staged" => nil },
+    "an_emptied_track" => { "newest" => nil, "staged" => nil },
+  }.each do |name, after|
+    define_method("test_an_upload_still_refuses_#{name}") do
+      assert_match(/production changed after the snapshot/, own_refusal(after))
+    end
+  end
+
+  def test_an_upload_still_refuses_the_snapshotted_release_halted_since
+    after = state(newest: 1_080_002, staged: staged(codes: [1_070_102], status: "halted"))
+    assert_match(/halted after the snapshot/, own_refusal(after))
+  end
+
+  def test_an_upload_still_runs_on_an_unchanged_production
+    assert_nil own_refusal(before_upload)
+  end
+
+  def test_the_command_accepts_the_own_build_and_says_so
+    with_files(before_upload, OWN_STATES["staged"]) do |b, a|
+      out, _err, status = run_guard("check", b, a, "--own", OWN.to_s)
+      assert_equal 0, status.exitstatus
+      assert_includes out, "production already holds #{OWN}"
+      refute_includes out, "unchanged"
+      _out, err, status = run_guard("check", b, a, "--own", (OWN + 1).to_s)
+      assert_equal 1, status.exitstatus
+      assert_includes err, "production changed after the snapshot"
+    end
+  end
+
+  # A bad own code never reaches the comparison, and an unreadable state stays unreadable with one.
+  def test_the_command_refuses_a_bad_own_code_with_exit_two
+    with_files(before_upload, OWN_STATES["staged"]) do |b, a|
+      [["--own"], ["--own", ""], ["--own", "v1.9.0-rc2"], ["--own", "1090002.0"], ["--own", "-1"], ["--other", OWN.to_s],
+       ["--own", OWN.to_s, "extra"]].each do |extra|
+        _out, err, status = run_guard("check", b, a, *extra)
+        assert_equal 2, status.exitstatus, extra.inspect
+        assert_includes err, "usage:"
+      end
+      File.write(a, '{"newest": 1090002}')
+      _out, _err, status = run_guard("check", b, a, "--own", OWN.to_s)
+      assert_equal 2, status.exitstatus
+    end
   end
 
   # The command the workflow runs: exit 0 may run, 1 refused with the reason, 2 unreadable or usage.

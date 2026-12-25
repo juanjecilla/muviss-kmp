@@ -532,6 +532,59 @@ class HotfixPathTest < Minitest::Test
     assert_includes step["run"], "production_state out:"
   end
 
+  # Runs the recheck step's own shell, with production read by a stub, and returns [output, succeeded].
+  def run_recheck(action:, tag:, before:, after:)
+    step = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-production")), "Recheck production")
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "after"), after)
+      File.write(File.join(dir, "bundle"), "#!/bin/bash\ncp \"$AFTER_FIXTURE\" \"${5#out:}\"\n")
+      File.chmod(0o755, File.join(dir, "bundle"))
+      env = { "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir, "AFTER_FIXTURE" => File.join(dir, "after"),
+              "BEFORE" => before, "ACTION" => action, "TAG" => tag }
+      out, status = Open3.capture2e(env, "bash", "-e", "-c", step["run"], chdir: REPO)
+      [out, status.success?]
+    end
+  end
+
+  RECHECK_BEFORE = '{"newest":1080002,"staged":{"codes":[1080002],"status":"inProgress","fraction":0.2}}'.freeze
+  RECHECK_OWN = '{"newest":1090002,"staged":{"codes":[1090002],"status":"inProgress","fraction":0.2}}'.freeze
+
+  def test_a_retried_upload_passes_the_recheck_when_production_holds_its_own_build
+    out, ok = run_recheck(action: "upload", tag: "v1.9.0-rc2", before: RECHECK_BEFORE, after: RECHECK_OWN)
+    assert ok, out
+    assert_includes out, "production already holds 1090002"
+  end
+
+  def test_a_retried_upload_of_another_build_is_refused
+    %w[v1.9.0-rc1 v1.9.0-rc3 v1.8.0-rc2].each do |tag|
+      out, ok = run_recheck(action: "upload", tag: tag, before: RECHECK_BEFORE, after: RECHECK_OWN)
+      refute ok, tag
+      assert_includes out, "production changed after the snapshot"
+    end
+  end
+
+  # rollout and promote change production even when it holds that build, so a tag given with them opens nothing.
+  def test_a_rollout_or_promote_never_passes_the_recheck_by_naming_a_build
+    %w[rollout promote].each do |action|
+      out, ok = run_recheck(action: action, tag: "v1.9.0-rc2", before: RECHECK_BEFORE, after: RECHECK_OWN)
+      refute ok, action
+      assert_includes out, "production changed after the snapshot"
+      out, ok = run_recheck(action: action, tag: "", before: RECHECK_BEFORE, after: RECHECK_BEFORE)
+      assert ok, out
+    end
+  end
+
+  def test_an_upload_with_an_unreadable_tag_fails_the_recheck
+    _out, ok = run_recheck(action: "upload", tag: "nope", before: RECHECK_BEFORE, after: RECHECK_BEFORE)
+    refute ok
+  end
+
+  def test_the_recheck_takes_the_action_and_the_tag_from_the_dispatch
+    step = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-production")), "Recheck production")
+    assert_equal "${{ inputs.action }}", step.dig("env", "ACTION")
+    assert_equal "${{ inputs.tag }}", step.dig("env", "TAG")
+  end
+
   def test_the_ungated_job_has_no_recheck_and_no_snapshot
     ungated = workflow("play-promote.yml").dig("jobs", "promote-ungated")
     refute_match(/production_guard|production_state/, YAML.dump(ungated), "halt and resume are not rechecked")
@@ -588,14 +641,12 @@ class HotfixPathTest < Minitest::Test
     assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, wf["jobs"].fetch("ramp")["concurrency"])
   end
 
-  # The promote-production rerun promise was false once the recheck refused a rerun after the upload moved production
-  # (#1614). The comment says what the rerun does, and points at the open issue.
-  def test_the_upload_comment_does_not_promise_a_rerun_always_finishes_the_supersede
+  # What a rerun of promote-production can finish (#1614): its own upload's supersede, and nothing after another change.
+  def test_the_upload_comment_says_which_rerun_finishes_the_supersede
     text = step_named(steps(workflow("play-promote.yml").dig("jobs", "promote-production")), "Run fastlane")["run"]
     refute_includes text, "a rerun from any point finishes the supersede",
-                    "the promote-production comment must not promise what the recheck refuses (#1614)"
-    assert_includes text, "A rerun finishes that supersede only while production is the state this run"
-    assert_includes text, "production upload is #1614"
+                    "the recheck still refuses a rerun after any other change"
+    assert_includes text, "A rerun finishes that supersede when production is unchanged or already holds this same build"
   end
 
   # ---- the manual production gate (#1545) -----------------------------------------------------

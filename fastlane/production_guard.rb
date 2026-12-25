@@ -12,10 +12,16 @@
 # A change made between the dispatch and the baseline read is part of the baseline: this check cannot see it, and
 # it does not refuse on it. A change of the staged fraction alone (the daily ramp moving it) is not a replacement and
 # does not refuse. A release already halted in the baseline is not a halt since it: the change runs as dispatched.
+# An upload names the versionCode it was asked to put on production (--own). When production already holds exactly
+# that build, as its newest code and as the only code of the staged release if one is staged, the change is accepted
+# whatever the baseline was (#1614, the owner's decision): it is a retry of an upload that reached Play and was
+# interrupted before its bookkeeping. The upload lane does nothing on Play then and finishes the pending supersede
+# marks. A versionCode is one build on Play, so no other build matches; its fraction and a halt since do not matter,
+# because the lane changes neither. Only an upload may pass it: a rollout or a promote does change Play in that state.
 # Halt and resume are not gated and never reach this check. The work job holds the play-promote group for its whole
 # run, so no halt can land between this check and the change.
 #
-#   ruby fastlane/production_guard.rb check BEFORE.json AFTER.json
+#   ruby fastlane/production_guard.rb check BEFORE.json AFTER.json [--own VERSION_CODE]
 #     exit 0: the change may run; exit 1: refused (the reason is on stderr); exit 2: usage or an unreadable state.
 #
 # A state file is {"newest": <versionCode or null>, "staged": null | {"codes": [..], "status": "...", "fraction": x}}.
@@ -44,8 +50,17 @@ module ProductionGuard
     value.is_a?(Array) && value.all? { |code| code.is_a?(Integer) }
   end
 
-  # The reasons the change must not run, joined; nil when it may run.
-  def refusal(before, after)
+  # Whether production already is the build this upload was asked for: own is its newest code, and nothing else is staged.
+  def holds_own?(state, own)
+    return false if own.nil? || state["newest"] != own
+
+    state["staged"].nil? || codes(state["staged"]) == [own]
+  end
+
+  # The reasons the change must not run, joined; nil when it may run. own is the versionCode an upload ships, or nil.
+  def refusal(before, after, own: nil)
+    return nil if holds_own?(after, own)
+
     reasons = []
     before_staged = before["staged"]
     after_staged = after["staged"]
@@ -72,9 +87,10 @@ module ProductionGuard
 end
 
 if __FILE__ == $PROGRAM_NAME
-  command, before_path, after_path = ARGV
-  unless command == "check" && before_path && after_path
-    warn "usage: production_guard.rb check BEFORE.json AFTER.json"
+  command, before_path, after_path, flag, own_text, *rest = ARGV
+  own_valid = flag.nil? || (flag == "--own" && own_text.to_s.match?(/\A[1-9]\d*\z/))
+  unless command == "check" && before_path && after_path && own_valid && rest.empty?
+    warn "usage: production_guard.rb check BEFORE.json AFTER.json [--own VERSION_CODE]"
     exit 2
   end
   begin
@@ -89,10 +105,15 @@ if __FILE__ == $PROGRAM_NAME
          "integer codes and a string status); the change is not run"
     exit 2
   end
-  reason = ProductionGuard.refusal(before, after)
+  own = own_text && Integer(own_text, 10)
+  reason = ProductionGuard.refusal(before, after, own: own)
   if reason
     warn "refused: #{reason}. Dispatch the action again to act on the current state."
     exit 1
   end
-  puts "production is unchanged since the snapshot"
+  if ProductionGuard.holds_own?(after, own)
+    puts "production already holds #{own}, the build this upload was asked for; only its bookkeeping is left"
+  else
+    puts "production is unchanged since the snapshot"
+  end
 end
