@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.cowatch.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.CoWatchSwitch
@@ -18,10 +19,14 @@ import com.codingpit.muviss.core.sync.SyncTable
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.sync.companion.CompanionBackend
 import com.codingpit.muviss.core.sync.companion.CompanionChangeSet
+import com.codingpit.muviss.core.sync.companion.CompanionLinkChange
 import com.codingpit.muviss.core.sync.companion.CompanionPage
 import com.codingpit.muviss.core.sync.companion.CompanionTable
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import com.codingpit.muviss.feature.cowatch.domain.PoolItem
+import com.codingpit.muviss.models.MediaId
+import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
@@ -364,5 +369,37 @@ class CompanionSyncerGateTest {
         assertEquals(CompanionSyncResult.Disabled, syncer(backend, companion, offOnceRenewed).syncNow().getOrThrow())
         assertEquals(0, companion.pushes + companion.pulls)
         assertEquals(1, database.companionLinkQueries.selectDirty().awaitAsList().size)
+    }
+
+    /**
+     * #1887: an incoming link row is not checked against a code this account issued (ADR 0022's 2026-12 amendment).
+     * What bounds it is this: an unsolicited row is only ever an invitation, and nothing is published to its author
+     * until this account confirms.
+     */
+    @Test
+    fun `an unsolicited link addressed to me is only an invitation and nothing is published to its author`() = runTest {
+        val backend = GateSyncBackend(grantedUntil = live)
+        val stranger = "00000000-0000-4000-8000-000000000001"
+        val unsolicited = CompanionLinkChange(
+            userId = stranger,
+            recipientId = "me",
+            state = SqlDelightCoWatchRepository.STATE_ACCEPTED,
+            nonce = "0000000000000000",
+            createdAtEpochMs = 500L,
+            updatedAtEpochMs = 600L,
+            deleted = false,
+        )
+        val companion = ScriptedCompanionBackend(pages = listOf(CompanionPage(CompanionTable.LINK, CompanionChangeSet(links = listOf(unsolicited)), SyncCursor(1L))))
+
+        syncer(backend, companion).syncNow().getOrThrow()
+        val repository = SqlDelightCoWatchRepository(database, backend, clock, GateDispatchers(UnconfinedTestDispatcher()))
+        repository.publishPool(
+            listOf(PoolItem(MediaId.tmdbMovie("1"), MediaType.MOVIE, "A film", null, emptyList(), null, started = false, seen = false, pinned = true)),
+        )
+
+        val link = database.companionLinkQueries.selectById(stranger).awaitAsOneOrNull()
+        assertEquals(SqlDelightCoWatchRepository.STATE_INVITED, link?.state, "our own half stays un-accepted until the person confirms")
+        assertEquals(emptyList(), database.companionPoolQueries.selectDirtyOut().awaitAsList(), "no pool row is published to someone we have not confirmed")
+        assertEquals(emptyList(), database.companionLinkQueries.selectDirty().awaitAsList(), "nothing is pushed back at them either")
     }
 }

@@ -27,9 +27,6 @@ interface CoWatchRepository {
     /** This account's own id, or null when signed out. Needed because every co-watch row is addressed. */
     suspend fun currentUserId(): String?
 
-    /** Records an invite this account issued, so a later acceptance can be matched against its nonce. */
-    suspend fun recordIssuedInvite(code: InviteCode)
-
     /** Answers someone's invite by writing this side's link statement, addressed to them. */
     suspend fun acceptInvite(code: InviteCode): Result<Unit>
 

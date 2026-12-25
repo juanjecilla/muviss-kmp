@@ -35,14 +35,15 @@ interface CoWatchApi {
      * The code carries this account's user id plus a fresh nonce. RLS cannot
      * express "readable if you know the secret" without a `security definer`
      * RPC this project has never had, so the code carries what a lookup would
-     * otherwise have returned (ADR 0022).
+     * otherwise have returned (ADR 0022). The nonce is random but not remembered, so an
+     * incoming row is not matched against it; mutual confirmation is what bounds one.
      */
     suspend fun createInvite(): Result<String>
 
     /** Answers someone else's invite code. Both sides must accept before a link is usable. */
     suspend fun acceptInvite(code: String): Result<Unit>
 
-    /** Confirms an acceptance that came back for a code this account issued. */
+    /** Confirms an invitation or acceptance that arrived: until then nothing is published to that account. */
     suspend fun confirmCompanion(companionUserId: String): Result<Unit>
 
     /** Names a Companion, on this device only. Null clears it back to the default label. */

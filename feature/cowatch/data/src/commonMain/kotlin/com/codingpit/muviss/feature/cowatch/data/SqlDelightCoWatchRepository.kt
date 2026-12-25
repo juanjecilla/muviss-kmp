@@ -66,13 +66,6 @@ internal class SqlDelightCoWatchRepository(
 
     override suspend fun currentUserId(): String? = backend.session.first()?.userId
 
-    override suspend fun recordIssuedInvite(code: InviteCode) = withContext(dispatchers.io) {
-        // Nothing is addressed yet: this row only remembers the nonce, so an
-        // acceptance that comes back can be matched against a code this account
-        // actually issued. It is not pushed until somebody answers.
-        Unit
-    }
-
     override suspend fun acceptInvite(code: InviteCode): Result<Unit> = withContext(dispatchers.io) {
         runCatching<Unit> {
             val now = clock.nowEpochMs()

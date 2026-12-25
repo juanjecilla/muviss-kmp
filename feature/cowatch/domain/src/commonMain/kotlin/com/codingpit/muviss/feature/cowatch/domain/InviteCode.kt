@@ -15,9 +15,11 @@ package com.codingpit.muviss.feature.cowatch.domain
  *
  * - **A user id is in every code you send.** It is a uuid, so it is not
  *   guessable, but anyone holding one could write a row addressed at you.
- * - **The nonce is what makes that harmless.** An unsolicited row is not an
- *   invitation: the app only surfaces an acceptance whose nonce matches a code
- *   this account actually issued, and both sides must still confirm.
+ * - **Mutual confirmation is what bounds it.** The nonce is random but nothing
+ *   remembers the codes this account issued, so an incoming row is not matched
+ *   against one (#1887; ADR 0022's 2026-12 amendment). An unsolicited row arrives
+ *   as an invitation, nothing is published to its author, and nothing is shared
+ *   until this account confirms.
  *
  * Deliberately plain text rather than base64: it is short enough to paste,
  * carries nothing secret that encoding would protect, and a reader can see
