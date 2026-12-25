@@ -66,13 +66,17 @@ interface LatestReleaseSource {
 interface UpdateNoticeStore {
     fun observe(): Flow<UpdateNoticeState>
 
-    suspend fun setEnabled(enabled: Boolean)
+    /** The erase count when a switch tap is made, read before the tap waits for its turn; the fence compares against it. */
+    fun switchRequest(): Long
+
+    /** Writes the switch; refused, and nothing is recreated, when Delete all data ran after [requestedAt]. */
+    suspend fun setEnabled(enabled: Boolean, requestedAt: Long)
 
     /**
-     * Claims today's check in one atomic write. It returns the switch generation the claim was made under, or null when
-     * nothing was claimed: the switch is off, or the last check is missing, at or before [dueBefore], or more than a day
-     * ahead of [futureAfter]. A claim stamps [now] before the request, so a failure is not retried until the next day,
-     * and two overlapping checks cannot both claim.
+     * Claims today's check in one atomic write, and returns the generation that claim owns, or null when nothing was
+     * claimed. A claim needs the switch on and one of these: no check yet (missing), a stamp at or before [dueBefore],
+     * or a stamp greater than [futureAfter] (a clock set back). A claim stamps [now] before the request, so a failure is
+     * not retried until the next day, and two overlapping checks cannot both claim.
      */
     suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long?
 

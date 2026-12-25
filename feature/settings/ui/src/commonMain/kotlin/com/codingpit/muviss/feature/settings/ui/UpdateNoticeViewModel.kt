@@ -43,13 +43,15 @@ class UpdateNoticeViewModel(
     }
 
     /**
-     * Turning the switch on checks straight away when a check is due; turning it off makes no request. Taps are written
-     * one at a time in the order they were made, so the last tap is the value stored, even when two writes race on the
-     * io dispatcher. The check runs outside the lock: it is a network call, and the next tap must not wait for it.
+     * Turning the switch on checks straight away when a check is due; turning it off makes no request. The erase count
+     * is read here, at the tap, so a tap queued behind a slower write still loses to a Delete all data that ran after
+     * it. Taps are written one at a time in the order they were made, so the last tap is the value stored. The check
+     * runs outside the lock: it is a network call, and the next tap must not wait for it.
      */
     fun onToggled(enabled: Boolean) {
+        val requestedAt = setEnabled.request()
         viewModelScope.launchReporting {
-            toggles.withLock { setEnabled(enabled) }
+            toggles.withLock { setEnabled(enabled, requestedAt) }
             if (enabled) check()
         }
     }

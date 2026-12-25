@@ -19,9 +19,10 @@ import kotlin.concurrent.Volatile
  * synced or exported, and Delete all data removes the row, so these defaults come back with it.
  *
  * The switch is written through [erasures], the same fence Device Backup's toggle uses, so a toggle tapped before
- * Delete all data cannot recreate the row after it. Turning the switch off advances [switchGeneration] in memory, so
- * an answer requested before the Off, or before an Off and an On, is refused even though the row says "on" again. A
- * request never outlives the process, so nothing needs to survive a restart.
+ * Delete all data cannot recreate the row after it. Every claim and every Off advances an in-memory generation, and an
+ * answer is kept only if its claim is still the newest generation: an answer from before an Off, an On, an erase or a
+ * repeated timestamp is refused. A request never outlives the process, so the generation does not need to survive a
+ * restart.
  */
 class SqlDelightUpdateNoticeStore(
     private val settingsQueries: AppSettingsQueries,
@@ -29,11 +30,11 @@ class SqlDelightUpdateNoticeStore(
     private val erasures: DeviceBackupWrites,
 ) : UpdateNoticeStore {
 
-    // Orders an Off's generation bump against the claim and the answer write, so neither can interleave with it.
+    // Orders the generation's changes (a claim, an Off) against the answer write, so neither can interleave with them.
     private val lock = Mutex()
 
     @Volatile
-    private var offs = 0L
+    private var generation = 0L
 
     override fun observe(): Flow<UpdateNoticeState> = settingsQueries.selectUpdateNotice()
         .asFlow()
@@ -46,15 +47,15 @@ class SqlDelightUpdateNoticeStore(
             )
         }
 
-    override suspend fun setEnabled(enabled: Boolean) {
-        // Captured before any dispatcher hop: a toggle tapped before an erase is refused by the fence, not applied after it.
-        val requestedAt = erasures.request()
+    override fun switchRequest(): Long = erasures.request()
+
+    override suspend fun setEnabled(enabled: Boolean, requestedAt: Long) {
         withContext(dispatchers.io + NonCancellable) {
             erasures.write(requestedAt) {
                 lock.withLock {
                     settingsQueries.ensureRow()
                     settingsQueries.updateUpdateCheckEnabled(enabled)
-                    if (!enabled) offs++
+                    if (!enabled) generation++
                 }
             }
         }
@@ -64,15 +65,15 @@ class SqlDelightUpdateNoticeStore(
     // screen is left while it runs, so a closed window does not ask again within the day. Neither creates the row.
     override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = withContext(dispatchers.io + NonCancellable) {
         lock.withLock {
-            val generation = offs
             val claimed = settingsQueries.claimUpdateCheck(now = now, dueBefore = dueBefore, futureAfter = futureAfter) > 0L
-            if (claimed) generation else null
+            // Every claim owns a generation of its own, so a repeated timestamp after an erase cannot match an old claim.
+            if (claimed) ++generation else null
         }
     }
 
     override suspend fun recordLatestVersion(claimedAt: Long, generation: Long, version: String): Boolean = withContext(dispatchers.io + NonCancellable) {
         lock.withLock {
-            generation == offs && settingsQueries.recordUpdateLatestVersion(latestVersion = version, claimedAt = claimedAt) > 0L
+            generation == this@SqlDelightUpdateNoticeStore.generation && settingsQueries.recordUpdateLatestVersion(latestVersion = version, claimedAt = claimedAt) > 0L
         }
     }
 }

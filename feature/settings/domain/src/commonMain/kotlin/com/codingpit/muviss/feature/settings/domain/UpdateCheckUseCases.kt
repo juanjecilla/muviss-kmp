@@ -25,7 +25,10 @@ class ObserveUpdateNoticeUseCase(
 }
 
 class SetUpdateCheckEnabledUseCase(private val store: UpdateNoticeStore) {
-    suspend operator fun invoke(enabled: Boolean) = store.setEnabled(enabled)
+    /** Called when the tap happens, before it waits for any earlier tap to be written. */
+    fun request(): Long = store.switchRequest()
+
+    suspend operator fun invoke(enabled: Boolean, requestedAt: Long) = store.setEnabled(enabled, requestedAt)
 }
 
 /**
