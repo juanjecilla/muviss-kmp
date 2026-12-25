@@ -345,7 +345,8 @@ class ReleaseMergeabilityTest < Minitest::Test
   end
 
   # #1876: 1.4.0 carries the same resolution as 1.3.0, so it is clean on the chain, but main alone still conflicts with
-  # it. Its sync PR stays open; the blocker policy for an ordinary predecessor does not change.
+  # it. Its sync PR stays open, and so does the blocker while that PR is open: a person can close the PR unmerged, and
+  # nothing else would hold the release (owner decision, 2026-12-25). Both chain and run read it as clean.
   def test_a_release_clean_only_on_an_ordinary_chain_keeps_its_sync_pr
     issues = FakeIssues.new(versions: [["1.4.0", "internal"]])
     release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
@@ -360,10 +361,37 @@ class ReleaseMergeabilityTest < Minitest::Test
     both = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
     both.open_sync_pr("1.4.0", "sync/main-into-release-1.4.0", "")
     out = StringIO.new
-    results = checker(issues: both, out: out).run.to_h { |r| [r.version, r.verdict] }
-    assert_equal({ "1.3.0" => :clean, "1.4.0" => :clean }, results)
+    both.create_blocker("1.4.0", "the hold its sync raised")
+    c = checker(issues: both, out: out)
+    results = c.run
+    assert_equal({ "1.3.0" => :clean, "1.4.0" => :clean }, results.to_h { |r| [r.version, r.verdict] })
+    refute c.failed?(results), "it waits for a person, as a published sync does"
+    assert_match(/only on top of an earlier version.*sync PR/, both.open_blocker("1.4.0")["body"])
+    assert_includes both.open_blocker("1.4.0")["body"], ADR
     refute_nil both.sync_pr("1.4.0"), "main still conflicts with 1.4.0, so its proposal stays"
     assert_match(/sync PR stays open/, out.string)
+
+    # With no sync PR there is nothing to decline: an ordinary predecessor does not hold a later version.
+    both.close_sync_pr("1.4.0", 700)
+    assert_equal :clean, verdicts(issues: both)["1.4.0"]
+    assert_nil both.open_blocker("1.4.0")
+  end
+
+  # The hold is raised even when an earlier run already cleared it.
+  def test_a_sync_pr_that_is_the_only_hold_gets_a_blocker
+    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+    git("switch", "-q", "--detach", "origin/main")
+    write(ADR, "# ADR\n\nThe decision.\n\nbranch amendment\n")
+    git("commit", "-qam", "1.3.0 resolves by hand")
+    point("origin/release/1.3.0", git("rev-parse", "HEAD"))
+    git("switch", "-q", "develop")
+    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+    issues.open_sync_pr("1.4.0", "sync/main-into-release-1.4.0", "")
+    verdicts(issues: issues)
+    refute_nil issues.open_blocker("1.4.0")
+    refute_nil issues.sync_pr("1.4.0")
   end
 
   # Round 10 of #1577: a release that merges into main again closes its stale sync PR before it clears the hold.

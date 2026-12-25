@@ -161,8 +161,8 @@ module ReleaseMergeability
         raise_blocker(result)
         result
       when :clean, :allowed
-        failed = close_stale_sync(result, head)
-        return failed if failed
+        waiting = close_stale_sync(result, head)
+        return waiting if waiting
 
         clear_blocker(result.version)
         result
@@ -175,14 +175,19 @@ module ReleaseMergeability
     # A sync PR left from an earlier conflict is stale once the release merges into main again. It would hold promotion as
     # a fix in flight, so it is closed first. If it cannot be closed the blocker stays (review on #1577).
     # Stale means clean against main itself: a release that is clean only on top of an earlier one still conflicts with
-    # main, so its PR is left open (#1876). A PR or a head that is no longer the one judged is held for a person (#1878).
+    # main, so its PR is left open (#1876) and the blocker stays with it, or closing the PR unmerged would release the
+    # version (owner decision, 2026-12-25). The verdict stays clean, so the chain still carries it.
+    # Returns nil when nothing is left to hold, else the result to report. A PR or a head that is no longer the one judged is held for a person (#1878).
     def close_stale_sync(result, head)
       pr = @issues.sync_pr(result.version)
       return nil unless pr
 
-      unless %i[clean allowed].include?(judge(result.version, @main, head).first.verdict)
-        @out.puts "release #{result.version}: its sync PR stays open, main alone does not merge with it yet"
-        return nil
+      on_main = judge(result.version, @main, head).first
+      unless %i[clean allowed].include?(on_main.verdict)
+        @out.puts "release #{result.version}: its sync PR stays open and holds it, main alone does not merge with it yet"
+        raise_blocker(Result.new(result.version, :blocked, on_main.paths,
+                                 "It merges only on top of an earlier version, not with main alone. The hold stays while its sync PR is open: merge it, or let the earlier version ship first"))
+        return result
       end
       changed = changed_since_judged(result.version, head, pr.fetch("headRefOid"))
       return cleanup_held(result, "#{changed}; its sync PR was not closed") if changed
