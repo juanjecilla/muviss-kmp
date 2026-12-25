@@ -259,34 +259,59 @@ class ReleaseMergeabilityTest < Minitest::Test
     assert_equal({ "1.3.0" => :clean, "1.4.0" => :sync }, verdicts(issues: issues))
   end
 
-  # Round 8 of #1577: a sync built on a chain with an unlanded sync records its own hold, though it is published.
-  def test_a_dependent_sync_records_its_own_hold
-    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
+  # 1.3.0 and 1.4.0 both amend the ADR main amended, so each needs its own sync.
+  def two_versions_that_need_a_sync
+    @issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
     release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
     release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nother amendment\n")
     main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
-    c = checker(issues: issues)
-    results = c.run
-    assert_equal({ "1.3.0" => :sync, "1.4.0" => :sync }, results.to_h { |r| [r.version, r.verdict] })
-    assert results.last.held, "the dependent sync is held in the result, not only on its issue"
-    assert c.failed?(results), "a held dependent sync fails the run, as a blocked version does"
-    assert_match(/depends on a sync not yet on main/, issues.open_blocker("1.4.0")["body"])
-    assert_nil issues.sync_pr("1.4.0"), "a dependent sync is held before its branch is pushed or its PR opened"
-    assert_match(/merge the sync PR/, issues.open_blocker("1.3.0")["body"], "the first sync is published, and holds until it lands")
   end
 
-  # #1877: a held dependent sync is not published, so the summary does not say a PR was opened. A published one does.
-  def test_the_summary_says_a_held_dependent_sync_is_deferred
-    issues = FakeIssues.new(versions: [["1.3.0", "internal"], ["1.4.0", "internal"]])
-    release("1.3.0", ADR => "# ADR\n\nThe decision.\n\nbranch amendment\n")
-    release("1.4.0", ADR => "# ADR\n\nThe decision.\n\nother amendment\n")
-    main_moves(ADR => "# ADR\n\nThe decision.\n\nmain amendment\n")
+  # #1873: a sync is published while an earlier version's sync is still pending, and each keeps its own hold.
+  def test_a_sync_is_published_while_an_earlier_sync_is_pending
+    two_versions_that_need_a_sync
     out = StringIO.new
-    checker(issues: issues, out: out).run
-    first, second = %w[1.3.0 1.4.0].map { |v| out.string.lines.find { |l| l.start_with?("release #{v}:") } }
-    assert_match(/sync PR opened/, first)
-    assert_match(/publication deferred/, second)
-    refute_match(/PR opened/, second)
+    c = checker(out: out)
+    results = c.run
+    assert_equal({ "1.3.0" => :sync, "1.4.0" => :sync }, results.to_h { |r| [r.version, r.verdict] })
+    refute c.failed?(results), "both wait in their PRs"
+    %w[1.3.0 1.4.0].each do |version|
+      refute_nil @issues.sync_pr(version)
+      assert_match(/merge the sync PR/, @issues.open_blocker(version)["body"])
+      assert_match(/sync PR opened/, out.string.lines.find { |l| l.start_with?("release #{version}:") })
+    end
+  end
+
+  # #1873: what is published is the version's own release and main, never the earlier version's unlanded text.
+  def test_a_sync_published_behind_another_carries_only_its_own_release_and_main
+    two_versions_that_need_a_sync
+    checker.run
+    sha = git_remote_sha("sync/main-into-release-1.4.0")
+    assert_equal [git("rev-parse", "origin/release/1.4.0"), git("rev-parse", "origin/main")],
+                 git("rev-list", "--parents", "-n", "1", sha).split[1..]
+    text = git("show", "#{sha}:#{ADR}")
+    assert_includes text, "other amendment"
+    assert_includes text, "main amendment"
+    refute_includes text, "branch amendment"
+  end
+
+  # #1873: merging the later version's sync first does not release it. It still collides with the earlier version, so it
+  # is held until that one is on main, and then it needs main once more.
+  def test_a_later_sync_that_lands_first_is_still_held_behind_the_earlier_version
+    two_versions_that_need_a_sync
+    checker.run
+    person_merges_main_into("1.4.0")
+    @issues.close_sync_pr("1.4.0", 701)
+    assert_equal({ "1.3.0" => :sync, "1.4.0" => :blocked }, verdicts)
+    refute_nil @issues.open_blocker("1.4.0")
+
+    # 1.3.0's sync lands and 1.3.0 ships.
+    person_merges_main_into("1.3.0")
+    point("origin/main", git("rev-parse", "origin/release/1.3.0"))
+    @issues.close_sync_pr("1.3.0", 700)
+    assert_equal({ "1.3.0" => :clean, "1.4.0" => :sync }, verdicts)
+    refute_nil @issues.sync_pr("1.4.0")
+    refute_nil @issues.open_blocker("1.4.0")
   end
 
   # #1748: closing the sync PR unmerged does not release the hold, and merging it does (on the next run).

@@ -33,9 +33,7 @@ module ReleaseMergeability
   # commit is set only for :sync, the nightly's merge of main into release/X, pushed to its sync branch. chain is the
   # merge the next version is judged onto: the same sync carried over the chain base it was checked against (review on
   # #1577). The published commit stays on its own release and main.
-  # held: a :sync that is not published because it depends on another (a dependent sync). The verdict stays :sync so the chain
-  # still carries; failed? and the summary read held.
-  Result = Struct.new(:version, :verdict, :paths, :reason, :commit, :chain, :held)
+  Result = Struct.new(:version, :verdict, :paths, :reason, :commit, :chain)
 
   def self.blocker_title(version)
     "Release #{version} does not merge into main"
@@ -94,7 +92,7 @@ module ReleaseMergeability
           end
         end
         result = begin
-          apply(judged, head: head, dependent: carried_sync && judged.verdict == :sync)
+          apply(judged, head: head)
         rescue StandardError
           # Contained per release: the run goes on with the later versions and fails visibly. Nothing is cleared (review on #1577).
           Result.new(version, :unknown, judged.paths, "could not be published this run; the next run judges it again")
@@ -111,7 +109,7 @@ module ReleaseMergeability
     end
 
     def failed?(results)
-      results.any? { |r| %i[blocked unknown].include?(r.verdict) || r.held }
+      results.any? { |r| %i[blocked unknown].include?(r.verdict) }
     end
 
     private
@@ -156,10 +154,8 @@ module ReleaseMergeability
     end
 
     # The result that was acted on: a sync that cannot be pushed becomes a blocker, and is reported as one.
-    # dependent: the sync was built on a chain that carries a sync not yet on main, so it never clears a hold here; the
-    # hold stays until that predecessor lands (review on #1577).
     # head: the release head the verdict was judged on.
-    def apply(result, head:, dependent: false)
+    def apply(result, head:)
       case result.verdict
       when :blocked
         raise_blocker(result)
@@ -170,7 +166,7 @@ module ReleaseMergeability
 
         clear_blocker(result.version)
         result
-      when :sync then publish_sync(result, dependent: dependent)
+      when :sync then publish_sync(result)
       # Unknown is reported and the run fails, but it clears nothing and raises no blocker: the check could not judge it.
       when :unknown then result
       end
@@ -230,8 +226,8 @@ module ReleaseMergeability
 
     # Any failure to publish a sync holds its release: the conflict with main is still there, so the release keeps its
     # blocker and the next run tries again (review on #1577).
-    def publish_sync(result, dependent: false)
-      apply_sync(result, dependent: dependent)
+    def publish_sync(result)
+      apply_sync(result)
     rescue StandardError
       held(result, "could not be published this run; held until the next run publishes it")
     end
@@ -247,16 +243,11 @@ module ReleaseMergeability
     # pushed there is left alone and the blocker says so. The PR, once open, follows the branch.
     # The blocker stays while the sync is only proposed: the open PR also holds promotion, but a person can close it
     # unmerged. The run that finds the release merging into main clears it (#1748).
-    def apply_sync(result, dependent: false)
+    # A sync is published even while an earlier version's sync is pending (#1873): its commit is built from its own
+    # release and main alone, so nothing of the earlier one lands through it, and its own hold stays either way.
+    def apply_sync(result)
       branch = "sync/main-into-release-#{result.version}"
       release_branch = "release/#{result.version}"
-      # A dependent sync is held before anything is pushed or opened: the predecessor's sync is not on main, so this
-      # one waits for it. The verdict stays :sync so the chain still carries (review on #1577).
-      if dependent
-        reason = "depends on a sync not yet on main; held until that sync lands"
-        raise_blocker(Result.new(result.version, :blocked, result.paths, reason))
-        return result.dup.tap { |r| r.reason = reason; r.held = true }
-      end
       # The merge's first parent is the release head the check read. A head that moved since is not published on it:
       # held, and the next run judges the new head (review on #1577).
       unless @git.fetched_branch_sha(release_branch) == @git.parents_of(result.commit).first
@@ -393,8 +384,6 @@ module ReleaseMergeability
       when :clean then "release #{result.version}: merges into main"
       when :allowed then "release #{result.version}: merges, resolving #{result.paths.join(', ')}"
       when :sync
-        return "release #{result.version}: held, #{result.reason}; publication deferred" if result.held
-
         "release #{result.version}: needs main merged in; sync PR opened (#{result.paths.join(', ')})"
       when :blocked then "release #{result.version}: does NOT merge: #{result.reason}"
       when :unknown then "release #{result.version}: #{result.reason}"
