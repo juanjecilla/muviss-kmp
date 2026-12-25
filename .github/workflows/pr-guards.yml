@@ -215,6 +215,9 @@ jobs:
       # session or cleanup fails closed; stubs stand in for adb, supabase and curl (#940, #936).
       - name: Sync scripts test
         run: scripts/sync/test/sync-scripts-test.sh
+      # The RevenueCat setup script is idempotent and dry-runnable; a fake `rc` stands in for the CLI.
+      - name: RevenueCat setup script
+        run: scripts/revenuecat/test/setup-test.sh
       # The worktree setup script copies local.properties without overwriting it (#857).
       - name: Worktree setup script
         run: scripts/dev/test/worktree-setup-test.sh
