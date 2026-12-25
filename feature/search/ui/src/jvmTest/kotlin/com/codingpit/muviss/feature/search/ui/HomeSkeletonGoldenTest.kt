@@ -88,9 +88,12 @@ private fun LoadingHomeUnderTest(darkTheme: Boolean, animate: Boolean, rtl: Bool
         animateSkeleton = animate,
     )
     val direction = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-    GoldenSurface {
-        CompositionLocalProvider(LocalLayoutDirection provides direction) {
-            MuvissTheme(darkTheme = darkTheme) {
+    // The theme wraps the frame, not the other way round: GoldenSurface reads
+    // MaterialTheme.colorScheme for its background, so a theme nested inside it
+    // paints the dark golden on the default light background.
+    MuvissTheme(darkTheme = darkTheme) {
+        GoldenSurface {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
                 SkeletonHost(animate = animate) {
                     DiscoverBrowse(
                         state,
