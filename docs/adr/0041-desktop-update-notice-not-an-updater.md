@@ -16,12 +16,33 @@ It installs nothing.
 - **Desktop only.** Android, iOS and web bind a platform flag that is false, so they show no
   row and make no request. Android and iOS have their own store update paths; web is the
   latest version by definition.
-- **Checked when Settings opens, and nowhere else.** There is no launch-time or background
-  request: the check runs when the Settings screen's view model is created, and when the switch
-  is turned on. A desktop user who never opens Settings is never asked, which is the cheapest
-  way to keep the request inside what the person is looking at.
+- **Started when Settings opens, and nowhere else.** Nothing schedules a check at launch or
+  periodically: one starts each time the Settings screen is resumed, and when the switch is
+  turned on. A check that has started can finish after the person leaves Settings. A desktop
+  user who never opens Settings is never asked, which is the cheapest way to keep the request
+  close to what the person is looking at.
 - **Off by default, no request when off.** The switch is a per-device `appSettings` column
   (migration `34.sqm`). With it off, nothing reaches the network, not even on launch.
+- **The database is the arbiter, across processes.** Two desktop processes can open one
+  profile, and they share only the database file, so every fence is a conditional write
+  there. Each claim stores a random token in the row. Off clears it, and Delete all data
+  removes the row, so an answer is stored only while its own token is still there with the
+  switch on. The request is sent only if that token is still current immediately before
+  sending. A switch tap records when it was made. Off is always written: withdrawing consent
+  never waits on a clock. An On is dropped when a tap made after it has already been written,
+  in any process, so a pending On cannot undo a newer Off. It is also dropped when Delete all
+  data ran at or after it: the erase stamps a one-row `localErase` table that it keeps
+  rather than deletes, since it holds a time, not user data. How long a tap waited plays no
+  part. A stamp counts unless it is more than five minutes ahead of the moment of the write:
+  a real write from another process is never in the future while the clock is stable, so
+  only a clock that was wrong then can put it there, and it must not lock the switch off. A
+  late older Off keeps a newer tap's stamp rather than lowering it. A refused On is visible:
+  the switch stays Off and can be tapped again. These gaps remain (#1935). A clock moved back
+  by more than five minutes between a real write and a pending On can let that On through,
+  and a copy of the app older than this change erases without the stamp. Off can commit in
+  another process between the last read and the request leaving the machine, and a request
+  already on the wire cannot be recalled. Closing those would need a lock held across a
+  network call, which would block the whole database file; in both, the answer is discarded.
 - **Stable releases only.** The endpoint `releases/latest` already skips pre-releases and
   drafts; the client checks the `prerelease` and `draft` flags anyway, so a pre-release
   (`v1.8.0-rc1` is one today) can never raise the notice.
@@ -30,7 +51,13 @@ It installs nothing.
   that does not parse (a developer build's label) raises no notice.
 - **At most daily, including failures.** The attempt time is stored before the request is
   judged, so an offline or rate-limited machine is not asked again until the next day. A
-  failure is silent: no snackbar, no report, the notice just does not change.
+  failure is silent: no snackbar, no report, the notice just does not change. Three cases
+  can send another request sooner. A clock set back by more than a day: a stored time that
+  far ahead counts as stale, so the check runs and the spacing starts again from it,
+  otherwise a bad clock could silence the notice for as long as it stayed wrong. A clock set
+  forward by a day or more, which makes the stored time look a day old. And Delete all data,
+  which removes the stored time with everything else, so turning the switch back on checks
+  again straight away.
 - **No identifiers.** The request sends a generic `Muviss` user agent and nothing else: no
   version, platform, locale, library or token. The IP address reaches GitHub as with any
   request, and `docs/PRIVACY.md` says so.

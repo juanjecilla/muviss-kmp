@@ -173,7 +173,12 @@ CREATE TABLE appSettings (
     reviewLastAskedVersion TEXT,
     displayPreferencesUpdatedAtEpochMs INTEGER,
     displayPreferencesDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
-    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    countSpecialsTowardProgress INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    updateCheckEnabled INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    updateCheckedAtEpochMs INTEGER,
+    updateLatestVersion TEXT,
+    updateCheckClaim INTEGER,
+    updateCheckSwitchedAtEpochMs INTEGER
 );
 
 selectSettings:
@@ -276,6 +281,54 @@ UPDATE appSettings SET countSpecialsTowardProgress = :countSpecialsTowardProgres
 
 updateDeviceBackupEnabled:
 UPDATE appSettings SET deviceBackupEnabled = :deviceBackupEnabled WHERE id = 0;
+
+-- The desktop update notice (#82, ADR 0041), `34.sqm`. Per device, not synced, not exported; Delete all data drops the row,
+-- so the defaults (off, never checked, no version) come back with it.
+selectUpdateNotice:
+SELECT updateCheckEnabled, updateCheckedAtEpochMs, updateLatestVersion FROM appSettings WHERE id = 0;
+
+-- On applies only if no tap made after it has been written, in any process: a pending On cannot undo a newer Off,
+-- however long it waited. A stored tap time more than :tolerance ahead of :now (the time of this write) cannot be a real
+-- earlier write, only a clock that was wrong then, so it does not lock the switch off. A refused On leaves the switch
+-- showing Off, and the person can tap again.
+enableUpdateCheck:
+UPDATE appSettings SET updateCheckEnabled = 1, updateCheckSwitchedAtEpochMs = :tappedAt
+WHERE id = 0
+  AND (updateCheckSwitchedAtEpochMs IS NULL OR updateCheckSwitchedAtEpochMs < :tappedAt OR updateCheckSwitchedAtEpochMs > :now + :tolerance);
+
+-- Off is always written: withdrawing consent never needs fencing. It also revokes the claim in flight, in whichever
+-- process holds it: its answer cannot match a NULL claim. A newer real tap time is kept, so an older Off delivered late
+-- cannot lower the stamp a newer Off left and let a pending On through. The check stamp stays, so Off then On inside
+-- the day does not make a second request.
+disableUpdateCheck:
+UPDATE appSettings SET updateCheckEnabled = 0, updateCheckClaim = NULL,
+  updateCheckSwitchedAtEpochMs = CASE
+    WHEN updateCheckSwitchedAtEpochMs > :tappedAt AND updateCheckSwitchedAtEpochMs <= :now + :tolerance THEN updateCheckSwitchedAtEpochMs
+    ELSE :tappedAt
+  END
+WHERE id = 0;
+
+-- The one claim on this device's daily check (#82, ADR 0041). A single UPDATE, so the switch, the once-a-day test and the
+-- stamp are judged together: two overlapping checks cannot both claim, and an Off or Delete all data (no row) claims
+-- nothing. It never creates the row. Due = never checked, a day old or more (<= :dueBefore), or stamped more than a
+-- day ahead (> :futureAfter, a clock moved back). A stamp a moment ahead of :now is another check that claimed first
+-- and is refused, so a check that read its clock earlier cannot claim over it. :claim is a random value that names
+-- this claim in the database, so every process sees an Off, an erase or a newer claim. Returns the affected row count.
+claimUpdateCheck:
+UPDATE appSettings SET updateCheckedAtEpochMs = :now, updateCheckClaim = :claim
+WHERE id = 0 AND updateCheckEnabled = 1
+  AND (updateCheckedAtEpochMs IS NULL OR updateCheckedAtEpochMs <= :dueBefore OR updateCheckedAtEpochMs > :futureAfter);
+
+-- Whether :claim is still the live claim with the switch on: read just before the request is sent.
+countCurrentUpdateClaim:
+SELECT COUNT(*) FROM appSettings WHERE id = 0 AND updateCheckEnabled = 1 AND updateCheckClaim = :claim;
+
+-- Stores the answer only for the claim still named in the row, and only while the switch is on. An Off (which clears
+-- the claim), a Delete all data (no row, or a recreated row with no claim) or a newer claim in the meantime leaves the
+-- row as it is, whichever process made them. Returns the affected row count.
+recordUpdateLatestVersion:
+UPDATE appSettings SET updateLatestVersion = :latestVersion
+WHERE id = 0 AND updateCheckEnabled = 1 AND updateCheckClaim = :claim;
 
 -- `completionPromptShownAtEpochMs` was added in `22.sqm` (Next Pick, EPIC 51 #400). The last time the
 -- "What's next?" sheet was shown on this device; null means never. Per device, not synced, not exported.
