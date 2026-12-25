@@ -114,6 +114,7 @@ internal class ConfigCatRemoteConfig(
                 lineupUrl = servedLineupUrl(config.getValue(KEY_LINEUP_URL, ""), defaults.lineupUrl),
                 syncEnabled = config.getValue(KEY_SYNC_ENABLED, defaults.syncEnabled),
                 coWatchEnabled = config.getValue(KEY_COWATCH_ENABLED, defaults.coWatchEnabled),
+                paywallEnabled = config.getValue(KEY_PAYWALL_ENABLED, defaults.paywallEnabled),
             )
         } ?: defaults
         state.value = next
@@ -183,6 +184,7 @@ internal class ConfigCatRemoteConfig(
         const val KEY_NEXT_PICK_DEFAULT_RESULT_MODE = "nextPickDefaultResultMode"
         const val KEY_LINEUP_URL = "lineupUrl"
         const val KEY_SYNC_ENABLED = "syncEnabled"
+        const val KEY_PAYWALL_ENABLED = "paywallEnabled"
         const val KEY_COWATCH_ENABLED = "coWatchEnabled"
 
         /** One fetch per hour per active device is the budget ADR 0026 sets against the free tier. */

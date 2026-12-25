@@ -165,3 +165,11 @@ switch and no longer on the build. Until a store SDK exists, access is a manual
 `entitlement` row; there is no second allow-list. Serve `syncEnabled` only to builds that include the account-deletion UI
 (step 5 of `docs/proposals/sync-launch-readiness.md`); a configured build
 without it must never receive the switch on.
+
+**Amended 2026-12-25 (#725).** The client side of the store SDK, decided before it was written:
+
+- **The SDK sells; the server decides.** `purchases-kmp` is used for the paywall, purchase, restore and identity only. `EntitlementProvider` stays the server mirror, so phones, desktop and web read one truth; a purchase reaches it through the webhook, the `entitlement` row and a fresh token (`refreshAfterPurchase`). Reading `CustomerInfo` on a phone would have been a second path that could disagree with what the server accepts.
+- **Identity is the signed-in user, from the first call.** The SDK is configured on the first `logIn(auth.uid)` and logged out on sign-out, never started anonymously at launch: an anonymous purchase has no row the server could attach to an account. Paywall reachable only signed in.
+- **Dark twice.** A blank store key keeps the SDK out of the build; Remote Config's `paywallEnabled` (default off) keeps it unstarted in a build that carries a key. Neither says anything about what the server accepts.
+- **Dev has a Test Store.** The RevenueCat Test Store lets the purchase, webhook and token round trip run against the dev Supabase before any Play or App Store product exists; the real store apps are added to the same project later (`scripts/revenuecat/setup.sh`).
+- **Cost:** the SDK's dependency tree carries Google's Play Billing and Play services artifacts (allow-listed by exact coordinates) and the Amazon Appstore SDK (excluded; Google Play only). The merged release manifest gains `com.android.vending.BILLING` and nothing else.

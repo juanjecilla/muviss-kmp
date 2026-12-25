@@ -52,6 +52,21 @@ licensee {
     allowDependency("com.google.android.gms", "play-services-basement", "18.4.0") {
         because("Google Play services basement, a dependency of Play In-App Review (#410): Android SDK terms (developer.android.com/studio/terms)")
     }
+    allowDependency("com.android.billingclient", "billing", "7.1.1") {
+        because("Google Play Billing Library, which RevenueCat's SDK drives (#725): Android SDK terms (developer.android.com/studio/terms)")
+    }
+    allowDependency("com.google.android.gms", "play-services-base", "18.5.0") {
+        because("Google Play services base, a dependency of RevenueCat's SDK (#725): Android SDK terms (developer.android.com/studio/terms)")
+    }
+    allowDependency("com.google.android.gms", "play-services-ads-identifier", "17.0.1") {
+        because("Google Play services ads identifier, a dependency of RevenueCat's SDK (#725): Android SDK terms (developer.android.com/studio/terms)")
+    }
+    allowDependency("com.google.android.gms", "play-services-location", "19.0.0") {
+        because("Google Play services location, a dependency of RevenueCat's SDK (#725): Android SDK terms (developer.android.com/studio/terms)")
+    }
+    allowDependency("com.google.android.gms", "play-services-places-placereport", "17.0.0") {
+        because("Google Play services place report, a dependency of RevenueCat's SDK (#725): Android SDK terms (developer.android.com/studio/terms)")
+    }
     allowDependency("com.google.android.gms", "play-services-tasks", "18.2.0") {
         because("Google Play services tasks, a dependency of Play In-App Review (#410): Android SDK terms (developer.android.com/studio/terms)")
     }
@@ -75,6 +90,7 @@ dependencies {
     implementation(projects.feature.collection.api)
     implementation(projects.feature.settings.api)
     implementation(projects.feature.progress.api)
+    implementation(projects.core.billing)
     implementation(projects.core.common)
     implementation(projects.core.designsystem)
     implementation(projects.models)

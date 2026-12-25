@@ -3,6 +3,8 @@ package com.codingpit.muviss
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import com.codingpit.muviss.core.billing.PurchaseGateway
+import com.codingpit.muviss.core.billing.androidPurchaseGateway
 import com.codingpit.muviss.core.common.connectivity.AndroidConnectivityMonitor
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
@@ -79,6 +81,8 @@ class MuvissApplication : Application() {
                             // The Own TMDB Key lives in the Android Keystore (EPIC 46); KSafe needs a
                             // Context, so this replaces secretsModule's default.
                             single<SecretStore> { androidSecretStore(this@MuvissApplication) }
+                            // The store SDK (ADR 0019) is dark: blank REVENUECAT_ANDROID_KEY means it is never started.
+                            single<PurchaseGateway> { androidPurchaseGateway() }
                             // One requester for both: it knows whether the prompt was ever shown here (#326).
                             val permissions = AndroidNotificationPermissionRequester(this@MuvissApplication)
                             // Settings explains a blocked notification switch (EPIC 30, #73).
