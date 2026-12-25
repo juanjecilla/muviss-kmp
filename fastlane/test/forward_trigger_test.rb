@@ -177,6 +177,13 @@ class ForwardTriggerTest < Minitest::Test
     assert_equal "true", decide(base: "main", head: "release/1.8.0")
   end
 
+  # #1559: the main trigger is the only one that sees a fork's release or hotfix merged into main (the guard reads the
+  # head's name only), so it must forward, not skip, what the same-repository skip above does not cover.
+  def test_a_fork_release_merged_into_main_is_forwarded_not_skipped
+    assert_equal "false", decide(base: "main", head: "release/1.8.0", head_repo: "someone/fork")
+    assert_equal "false", decide(base: "main", head: "hotfix/1.7.1", head_repo: "someone/fork")
+  end
+
   def test_a_hotfix_merged_into_its_line_is_still_forwarded
     assert_equal "false", decide(base: "hotfix/1.7.1", head: "fix/x")
   end

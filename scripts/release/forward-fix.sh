@@ -297,55 +297,75 @@ restore_note_dir() { # TARGET PATH WANT
   return "$rc"
 }
 
+# Leaves one other version's note out of the pick (skip_other_version_notes' loop body). PATH is a note of another
+# version than WANT. Returns 2 with NOTES_COLLISION set when it cannot be put back without dropping a change of the fix,
+# 1 when a git command fails, 0 when it is left out (or was already not there).
+skip_one_note() { # TARGET PATH WANT
+  local target="$1" path="$2" want="$3" version collided kind has
+  version="$NOTES_VERSION"
+  collided=0
+  notes_collision "$target" "$path" "$want" || collided=$?
+  case "$collided" in
+    0)
+      echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
+      return 2 ;;
+    1) ;;
+    *) return 1 ;;
+  esac
+  kind="$(note_entry_type "$target" "$path")" || return 1
+  if [ "$kind" = tree ]; then
+    restore_note_dir "$target" "$path" "$want" || return 1
+  elif [ -n "$kind" ]; then
+    drop_descendants "$path" || return 1
+    git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
+    git --literal-pathspecs add -- "$path" || return 1
+  else
+    # Only an entry at PATH itself: where the pick made PATH a directory, its
+    # files are not notes (or are listed on their own) and stay.
+    has=0
+    index_has "$path" || has=$?
+    [ "$has" != 2 ] || return 1
+    if [ "$has" = 0 ]; then
+      drop_entry "$path" || return 1
+    fi
+  fi
+  if ! skipped_already "$version"; then
+    echo "skipped v$version notes for $target" >&2
+    SKIPPED_NOTES+=("$version")
+  fi
+  return 0
+}
+
 # Returns 2, with NOTES_COLLISION set, when a note cannot be put back without
 # dropping a change of the fix (notes_collision); 1 when a git command fails.
 skip_other_version_notes() {
-  local target="$1" sha="$2" path version want collided has kind
+  local target="$1" sha="$2" want a b list path rc=0
   want="${target#release/}"
   NOTES_COLLISION=""
   [ "$target" = develop ] && return 0
-  while IFS= read -r -d '' path; do
-    [ -n "$path" ] || continue
-    is_other_version_note "$path" "$want" || continue
-    version="$NOTES_VERSION"
-    collided=0
-    notes_collision "$target" "$path" "$want" || collided=$?
-    case "$collided" in
-      0)
-        echo "could not leave out v$version notes for $target: $path would drop $NOTES_COLLISION" >&2
-        return 2 ;;
-      1) ;;
-      *) return 1 ;;
-    esac
-    kind="$(note_entry_type "$target" "$path")" || return 1
-    if [ "$kind" = tree ]; then
-      restore_note_dir "$target" "$path" "$want" || return 1
-    elif [ -n "$kind" ]; then
-      drop_descendants "$path" || return 1
-      git --literal-pathspecs checkout -q "origin/$target" -- "$path" || return 1
-      git --literal-pathspecs add -- "$path" || return 1
-    else
-      # Only an entry at PATH itself: where the pick made PATH a directory, its
-      # files are not notes (or are listed on their own) and stay.
-      has=0
-      index_has "$path" || has=$?
-      [ "$has" != 2 ] || return 1
-      if [ "$has" = 0 ]; then
-        drop_entry "$path" || return 1
-      fi
-    fi
-    if ! skipped_already "$version"; then
-      echo "skipped v$version notes for $target" >&2
-      SKIPPED_NOTES+=("$version")
-    fi
   # The source commit's paths, plus what the pick changed against the target: git can carry
   # an edit onto a file the target renamed, which the source commit never names. No rename
   # detection, so both sides of a rename are listed and put back. NUL-separated: a path with a
-  # quote or a non-ASCII byte is C-quoted in a line list, which the filter above would miss
-  # (review on #1558, round 17).
-  done < <({ git diff -z --no-renames --name-only "$sha^1" "$sha"; git diff -z --no-renames --name-only "origin/$target"; } \
-    | sort -zu)
-  return 0
+  # quote or a non-ASCII byte is C-quoted in a line list (review on #1558, round 17).
+  # Each listing goes to a file and its status is checked before the loop (review on #1558, round 24; #1629): a failed
+  # diff must not read as "no notes", which would publish the other version's notes.
+  a="$(mktemp)" || return 1
+  b="$(mktemp)" || { rm -f "$a"; return 1; }
+  list="$(mktemp)" || { rm -f "$a" "$b"; return 1; }
+  if ! git diff -z --no-renames --name-only "$sha^1" "$sha" >"$a" \
+    || ! git diff -z --no-renames --name-only "origin/$target" >"$b" \
+    || ! sort -zu -o "$list" "$a" "$b"; then
+    rm -f "$a" "$b" "$list"
+    return 1
+  fi
+  rm -f "$a" "$b"
+  while IFS= read -r -d '' path; do
+    [ -n "$path" ] || continue
+    is_other_version_note "$path" "$want" || continue
+    skip_one_note "$target" "$path" "$want" || { rc=$?; break; }
+  done <"$list"
+  rm -f "$list"
+  return "$rc"
 }
 
 # The unmerged entries of the index, as NUL-separated `git status --porcelain -z`
@@ -373,13 +393,16 @@ unmerged_records() {
   echo "$f"
 }
 
+# The attributes git merged the pick with: the target's tree (HEAD while the pick is applied), not the worktree, where
+# the fix's own .gitattributes may already be (#1694). A fix that changes a path's merge attribute would otherwise be
+# classified by the post-pick value, while git kept the target's bytes under the old one.
 # 0 when git merges the content conflict at PATH as text: the file is not `-merge` (unset) or `merge=binary`, holds no
 # NUL byte, and holds a conflict marker. A binary file can hold a line that looks like a marker, so the marker alone
 # is not the test (review on #1575).
 is_text_conflict() {
   local attr stage size marker
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
-  attr="$(git check-attr merge -- "$1")" || return 1
+  attr="$(git --attr-source=HEAD check-attr merge -- "$1")" || return 1
   attr="${attr##*: }"
   case "$attr" in unset|binary) return 1 ;; esac
   # Git calls a file binary when its first 8000 bytes (xdiff's FIRST_FEW_BYTES) hold a NUL, and it checks every stage
@@ -390,12 +413,36 @@ is_text_conflict() {
   done
   [ "$(head -c 8000 <"$1" | tr -dc '\000' | wc -c)" -eq 0 ] || return 1
   # The marker is as long as the conflict-marker-size attribute says (7 by default), so `>>>` is read too.
-  size="$(git check-attr conflict-marker-size -- "$1")" || size=""
+  size="$(git --attr-source=HEAD check-attr conflict-marker-size -- "$1")" || size=""
   size="${size##*: }"
   # Only the attribute sets it: git 2.56 ignores conflict.marker-size for cherry-pick markers (review on #1575).
   [[ "$size" =~ ^[0-9]+$ ]] || size=7
   marker="$(printf '%*s' "$size" '' | tr ' ' '<')"
   grep -q "^$marker" -- "$1" 2>/dev/null
+}
+
+# 0 when the pick applied and left nothing to commit: git wrote CHERRY_PICK_HEAD for the empty result (a refused pick
+# writes none), nothing is unmerged, and the tracked files match HEAD. An untracked file does not count, so an applied-
+# empty pick is not mistaken for a refusal (#1696).
+pick_applied_empty() {
+  [ -f "$(git rev-parse --git-path CHERRY_PICK_HEAD)" ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet \
+    && git diff --quiet
+}
+
+# A path as the marker commit message names it: each byte outside [A-Za-z0-9._/-] is %XX, so no bracketed CI directive
+# such as [skip ci] can appear in the message (AGENTS.md; #1697). Every path stays identifiable. The PR body keeps the
+# literal paths.
+encode_path() {
+  local s="$1" out="" i c hex
+  local LC_ALL=C
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9._/-]) out+="$c" ;;
+      *) printf -v hex '%%%02X' "'$c"; out+="$hex" ;;
+    esac
+  done
+  printf '%s' "$out"
 }
 
 # Ends a forward that cannot be committed for a person, with no PR and nothing pushed: the pick is aborted and a
@@ -738,9 +785,17 @@ forward() {
     finish_pick "$pr" "$target"
     notes="yes"
   elif [ "$skip_rc" != 2 ] && resolve_docs_union; then
+    # The union can equal the target's ADR (the fix deleted a line the target replaced): nothing is staged, no commit is
+    # possible, and an empty PR is never pushed. The owner is asked, not left with a run that stopped silently (#1695).
+    if git diff --cached --quiet; then
+      owner_issue_no_pr "$pr" "$target" "$sha" "The union of both sides' ADR lines equals the version on \`$target\`, so the pick leaves no change to commit." \
+        "the ADR union leaves nothing to commit"
+      return 0
+    fi
     finish_pick "$pr" "$target"
     docs_union="yes"
-  elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && [ -n "$(git status --porcelain)" ]; then
+  elif [ "$skip_rc" != 2 ] && [ -z "$(git ls-files -u)" ] && git diff --cached --quiet && ! pick_applied_empty \
+    && [ -n "$(git status --porcelain)" ]; then
     # Nothing conflicts and nothing is staged, yet the checkout is not clean: git refused the pick (an untracked file it
     # would overwrite, say). That is not "already there": the fix was not applied, so the run fails and pushes nothing
     # (review on #1575).
@@ -778,14 +833,20 @@ forward() {
     # Classified by the conflict's kind, not by what the file looks like: UU/AA is a content conflict, text with
     # markers or binary without (`grep -I` reads a binary file as no match, so marker-like bytes do not make it text).
     # Any other unmerged kind is a modify/delete: git keeps the side that still has the file, with no markers.
-    text_paths="" binary_paths="" one_side_paths=""
+    # The *_msg lists are the same paths encoded for the commit message (encode_path); the *_paths lists are the literal
+    # ones the PR body names.
+    text_paths="" binary_paths="" one_side_paths="" text_msg="" binary_msg="" one_side_msg=""
     classes="$(unmerged_records)" || { git cherry-pick --abort >/dev/null 2>&1 || true; exit 1; }
     while IFS= read -r -d '' rec; do
       code="${rec:0:2}"; p="${rec:3}"
       case "$code" in
         UU|AA)
-          if is_text_conflict "$p"; then text_paths="$text_paths $p"; else binary_paths="$binary_paths $p"; fi ;;
-        *) one_side_paths="$one_side_paths $p" ;;
+          if is_text_conflict "$p"; then
+            text_paths="$text_paths $p"; text_msg="$text_msg $(encode_path "$p")"
+          else
+            binary_paths="$binary_paths $p"; binary_msg="$binary_msg $(encode_path "$p")"
+          fi ;;
+        *) one_side_paths="$one_side_paths $p"; one_side_msg="$one_side_msg $(encode_path "$p")" ;;
       esac
     done <"$classes"
     rm -f "$classes"
@@ -811,7 +872,7 @@ forward() {
       return 0
     fi
     git commit -q --no-verify -m "chore(release): forward #$pr to $target needs a person" \
-      -m "The cherry-pick of $sha does not apply cleanly to $target. Each conflict is committed as it is: markers in${text_paths:- (none)}; binary, with the target's bytes and no markers${binary_paths:- (none)}; changed on one side only, with the side that has the file${one_side_paths:- (none)}. Resolve them on this branch."
+      -m "The cherry-pick of $sha does not apply cleanly to $target. Each conflict is committed as it is: markers in${text_msg:- (none)}; binary, with the target's bytes and no markers${binary_msg:- (none)}; changed on one side only, with the side that has the file${one_side_msg:- (none)}. Paths are percent-encoded here (the PR body lists them as they are). Resolve them on this branch."
     status="conflict"
   fi
   if [ "$status" = clean ] && git diff --quiet "origin/$target" HEAD; then

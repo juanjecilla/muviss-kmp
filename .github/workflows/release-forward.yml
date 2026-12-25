@@ -6,10 +6,13 @@ name: Forward a fix
 # release. A line that already has the fix gets no PR and no RC. A forward PR
 # whose cherry-pick conflicts is still opened, empty, and stays open for a person
 # (scripts/release/forward-fix.sh). main accepts only release/* and hotfix/* heads
-# (pr-guards.yml's main-source-guard), so a PR merged into main is always one of
-# those; it is skipped, its own merge forwarded. The main entry below is therefore
-# only reached to skip it. A release or hotfix branch from a fork is forwarded like
-# any other fix, since it is not this repository's branch.
+# (pr-guards.yml's main-source-guard). The guard reads only the head branch's name,
+# so a fork can open a release/* or hotfix/* head into main too. This repository's
+# own release or hotfix merged into main is skipped: its own merge already forwarded
+# the fix. The main entry is NOT dead: it is the only trigger that sees a FORK's
+# release or hotfix merged into main, which is forwarded like any other fix (held
+# for a person by forward-approve.sh, #1559). Removing it would drop those forwards
+# silently. The guard stays as it is (owner decision, #1559).
 #
 # The App, not GITHUB_TOKEN: it pushes the forward branches, and the PRs it opens
 # need CI runs and must start release-milestone.yml. A forward PR is not
