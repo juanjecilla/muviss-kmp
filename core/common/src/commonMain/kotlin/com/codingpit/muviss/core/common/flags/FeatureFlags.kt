@@ -169,6 +169,19 @@ interface FeatureFlags {
     val countSpecialsTowardProgress: Flow<Boolean>
 
     /**
+     * Whether a title whose only unseen aired episodes are specials keeps its Watch Next row in the app and both widgets
+     * (#842). On by default, which is what that row has always done. Per device and never synced: it decides what this
+     * device shows, not what the library holds. Read at render time, so the filtering stays in one place per surface.
+     */
+    val showSpecialsLeft: Flow<Boolean>
+
+    /**
+     * Whether the assistant's Watch Next list (AppFunctions, #1459) includes those same titles. Off by default, which is
+     * what the list has always done: an entry with no next episode reads as caught up to an agent. Per device, not synced.
+     */
+    val specialsLeftInAssistant: Flow<Boolean>
+
+    /**
      * Whether the app *offers* to take an Own TMDB Key (EPIC 46). Served by
      * Remote Config, so there is no setter, and it governs the entry UI only: a
      * stored key keeps being used when this turns off (ADR 0027).
@@ -192,6 +205,10 @@ interface FeatureFlags {
     suspend fun setCompletionPromptEnabled(enabled: Boolean)
 
     suspend fun setCountSpecialsTowardProgress(enabled: Boolean)
+
+    suspend fun setShowSpecialsLeft(enabled: Boolean)
+
+    suspend fun setSpecialsLeftInAssistant(enabled: Boolean)
 }
 
 /** [FeatureFlags.tickAnimations] narrowed by the master [FeatureFlags.animationsEnabled]: the value readers act on. */

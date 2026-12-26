@@ -160,4 +160,41 @@ class AppSettingsFeatureFlagsTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    /** #842 and #1459: both Watch Next switches default to what shipped, and round-trip independently. */
+    @Test
+    fun the_specials_left_switches_default_to_what_shipped_and_round_trip_independently() = runTest {
+        assertEquals(true, flags.showSpecialsLeft.first())
+        assertEquals(false, flags.specialsLeftInAssistant.first())
+
+        flags.setSpecialsLeftInAssistant(true)
+        assertEquals(true, flags.specialsLeftInAssistant.first())
+        assertEquals(true, flags.showSpecialsLeft.first())
+
+        flags.setShowSpecialsLeft(false)
+        assertEquals(false, flags.showSpecialsLeft.first())
+        assertEquals(true, flags.specialsLeftInAssistant.first())
+    }
+
+    /** Changing what the widgets show wakes them, so a live widget and a stopped one both show the new answer. */
+    @Test
+    fun setShowSpecialsLeft_wakes_the_widgets() = runTest {
+        var refreshes = 0
+        val dispatcher = UnconfinedTestDispatcher()
+        val woken = AppSettingsFeatureFlags(
+            inMemoryDatabase().appSettingsQueries,
+            object : AppDispatchers {
+                override val default: CoroutineDispatcher = dispatcher
+                override val io: CoroutineDispatcher = dispatcher
+            },
+            DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
+            FakeClock(epochMs = 1_000L),
+            widgets = { refreshes++ },
+        )
+
+        woken.setShowSpecialsLeft(false)
+        assertEquals(1, refreshes)
+        woken.setSpecialsLeftInAssistant(true)
+        assertEquals(1, refreshes)
+    }
 }

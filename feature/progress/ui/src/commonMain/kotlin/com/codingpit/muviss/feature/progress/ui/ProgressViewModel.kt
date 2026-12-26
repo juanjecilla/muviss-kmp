@@ -10,6 +10,7 @@ import com.codingpit.muviss.core.common.flags.tickAnimationsActive
 import com.codingpit.muviss.core.designsystem.text.UiText
 import com.codingpit.muviss.core.designsystem.text.toUiText
 import com.codingpit.muviss.feature.progress.api.WatchNextItem
+import com.codingpit.muviss.feature.progress.api.withSpecialsLeft
 import com.codingpit.muviss.feature.progress.domain.EpisodeCatalogCache
 import com.codingpit.muviss.feature.progress.domain.TickEpisodeUseCase
 import com.codingpit.muviss.feature.progress.domain.WatchNextUseCase
@@ -18,10 +19,12 @@ import com.codingpit.muviss.feature.progress.ui.generated.resources.error_generi
 import com.codingpit.muviss.feature.progress.ui.generated.resources.refresh_failed
 import com.codingpit.muviss.models.EpisodeId
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -72,6 +75,10 @@ class ProgressViewModel(
     private val _state = MutableStateFlow(ProgressUiState())
     val state: StateFlow<ProgressUiState> = _state.asStateFlow()
 
+    // Read before init: observe() runs there. A title hidden here is gone from the list, so the tick outcome below
+    // treats it the same way it did before the switch existed (#842).
+    private val showSpecialsLeft: Flow<Boolean> = featureFlags.showSpecialsLeft
+
     private var observation: Job? = null
 
     init {
@@ -83,7 +90,7 @@ class ProgressViewModel(
 
     private fun observe() {
         observation?.cancel()
-        observation = watchNext()
+        observation = combine(watchNext(), showSpecialsLeft) { items, show -> items.withSpecialsLeft(show) }
             .catch { e -> _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) } }
             .onEach { items -> _state.update { it.copy(loading = false, items = items, error = null) } }
             .launchInReporting(viewModelScope)

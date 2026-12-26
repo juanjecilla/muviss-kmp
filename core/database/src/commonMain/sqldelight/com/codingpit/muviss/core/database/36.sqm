@@ -1,0 +1,14 @@
+-- Specials-left Watch Next switches (#842, #1459). The filename is the version this migrates FROM:
+-- 36.sqm takes a v36 database to v37 (fixture 37.db).
+--
+-- NUMBERING: 34.sqm (#82, update notice) and 35.sqm (#565, genre ids) are drafts that do not land on this branch's chain
+-- yet, so this stacks on schema 34 and takes 36 by the number the draft plan gives it. Re-check before merging.
+--
+-- Two per-device preferences on the singleton row, appended last. Neither syncs nor is exported: they decide what this
+-- device shows and what the assistant is offered, not what the library holds. Each DEFAULT is the answer for a fresh
+-- install and for every existing one, so no UPDATE is needed:
+--   showSpecialsLeft:          whether a title whose only unseen aired episodes are specials keeps its Watch Next row (on,
+--                              which is what #842 shipped with).
+--   specialsLeftInAssistant:   whether the AppFunctions watchNext list includes those titles (off, which is what it did).
+ALTER TABLE appSettings ADD COLUMN showSpecialsLeft INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN specialsLeftInAssistant INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;

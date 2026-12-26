@@ -40,6 +40,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.codingpit.muviss.MainActivity
 import com.codingpit.muviss.R
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.designsystem.theme.muvissColorScheme
 import com.codingpit.muviss.feature.progress.api.ProgressApi
 import com.codingpit.muviss.models.EpisodeId
@@ -65,6 +66,7 @@ class MuvissWidget :
     KoinComponent {
 
     private val progressApi: ProgressApi by inject()
+    private val featureFlags: FeatureFlags by inject()
 
     override val stateDefinition = PreferencesGlanceStateDefinition
 
@@ -92,13 +94,15 @@ class MuvissWidget :
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             val items by progressApi.observeWatchNext().collectAsState(initial = emptyList())
+            // Read in composition like the list, so a switch reaches a live widget without a new session (#842).
+            val showSpecialsLeft by featureFlags.showSpecialsLeft.collectAsState(initial = true)
             val marker = currentState<Preferences>()
             val justTicked = parseEpisodeId(marker[JustTickedKey])
             val justTickedTitle = marker[JustTickedTitleKey]
 
             GlanceTheme(colors = MuvissGlanceColors) {
                 val size = WidgetSize.forHeightDp(LocalSize.current.height.value.toInt())
-                WidgetBody(watchNextWidgetUi(items, size, justTicked, justTickedTitle))
+                WidgetBody(watchNextWidgetUi(items, size, justTicked, justTickedTitle, showSpecialsLeft))
             }
         }
     }
