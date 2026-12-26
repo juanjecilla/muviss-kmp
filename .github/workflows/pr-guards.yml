@@ -260,6 +260,9 @@ jobs:
       # keeps that true on the PRs that now reach it (#522).
       - name: PR guards run on the bases they are for (#522)
         run: ruby scripts/ci/test/pr_guards_test.rb
+      # A draft skips ci.yml's `ios` job, and that skip must never stand in for a result (#1901).
+      - name: A draft's skipped iOS job never passes for a ready PR (#1901)
+        run: ruby scripts/ci/test/ci_workflow_test.rb
       # The Dependabot lock job (#638) keeps the PR-code job secret-free and the
       # token job free of repository code. That split is the workflow's shape.
       - name: Dependabot worker-lock workflow keeps its secret split (#638)
