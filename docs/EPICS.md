@@ -692,7 +692,7 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 **Migration claim (#842, PR #1487).** `36.sqm` (schema v37, fixture `37.db`), taking a v36 database to v37: `appSettings.showSpecialsLeft` and `appSettings.specialsLeftInAssistant` (two `appSettings` columns with defaults). Device Backup restores both with the database; whether a restore should reset the assistant switch is #1977. `34.sqm` and `35.sqm` are on develop (#1350, #1354), so `36` was the next free number when the branch was rebuilt on develop. Re-check it before merging.
 
-**#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list still leaves those titles out (its own follow-up issue). Device checks of the three renderings are tracked in the follow-up issue.
+**#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list leaves those titles out by default; with the assistant switch on (Android 16 and later) it includes them, with `specialsLeft` set (ADR 0039, #1459). Device checks of the three renderings are tracked in the follow-up issue.
 
 ## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
 
