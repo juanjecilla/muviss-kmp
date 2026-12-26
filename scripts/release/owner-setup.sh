@@ -228,6 +228,27 @@ check_approver() {
   [ "$ALLOW_DIFFERENT_APP" -eq 1 ] && [ "$APPROVER_REPAIR_RAN" -eq 0 ] && return 1
   for env in "${APPROVER_ENVS[@]}"; do approver_env_ready "$env" || return 1; done
 }
+# Proves that the key authenticates as the App it is given with, before anything is stored (#1648), the same check
+# rotate-approver-key.sh makes: a JWT signed by the key is sent to GET /app, and the App it names must be the given ID.
+# The JWT goes to curl on stdin as a Bearer header, never in an argument. Prints the App's slug; nothing else is printed.
+approver_key_proof() {
+  local app_id="$1" pem="$2" now header payload signature jwt app
+  b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  now="$(date +%s)"
+  header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)" || return 1
+  payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)" || return 1
+  signature="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$pem" | b64url)" || return 1
+  jwt="$header.$payload.$signature"
+  app="$(
+    {
+      printf 'url = "https://api.github.com/app"\n'
+      printf 'header = "Accept: application/vnd.github+json"\n'
+      printf 'header = "Authorization: Bearer %s"\n' "$jwt"
+    } | curl -fsS --config - | ruby -rjson -e 'a = JSON.parse(STDIN.read); exit 1 unless a.fetch("id").to_s == ARGV[0]; puts a.fetch("slug")' "$app_id"
+  )" || return 1
+  [ -n "$app" ] || return 1
+  printf '%s\n' "$app"
+}
 do_approver() {
   # An unreadable record cannot rule out an unfinished repair: refuse before any prompt (#1574 round 8).
   approver_repair_pending; [ $? -eq 2 ] \
@@ -267,6 +288,12 @@ do_approver() {
   fi
   openssl rsa -in "$pem" -passin pass: -noout >/dev/null 2>&1 \
     || { say "the .pem does not parse as an unencrypted RSA private key; nothing was stored"; return 1; }
+  # Proven before anything is written (#1648): a key that does not authenticate as this App is refused here, so a wrong,
+  # revoked or foreign key is never stored as the approver's. The same proof rotate-approver-key.sh makes.
+  local app
+  app="$(approver_key_proof "$app_id" "$pem")" \
+    || { say "the key could not be proven as app $app_id on GitHub (rejected, or no connection); nothing was stored. Check the App ID and the .pem, then run the wizard again."; return 1; }
+  say "proof: the key authenticates as $app"
   # Refuse extra deployment rules before any environment is changed: the mode write below would otherwise
   # leave the environment in custom mode with the extra rule still present.
   local policies prior name rc

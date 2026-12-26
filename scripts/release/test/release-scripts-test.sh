@@ -1541,6 +1541,15 @@ esac
 exit 0
 STUB
   must chmod +x "$ap/bin/gh"
+  # Stub curl for the key proof (GET /app): the config arrives on stdin, so the Bearer header is checked there, not in argv.
+  cat >"$ap/bin/curl" <<'STUB'
+#!/bin/bash
+# Stub curl for do_approver's key proof: records the config it was given on stdin; curl.fail makes the request fail.
+cat >"$AP_STATE/curl.config"
+[ -e "$AP_STATE/curl.fail" ] && exit 22
+echo '{"slug":"muviss-approver","id":42}'
+STUB
+  must chmod +x "$ap/bin/curl"
   {
     echo 'REPO=muviss/app'
     echo 'APPROVER_ENVS=(back-merge release-approval)'; echo 'set -o pipefail'
@@ -1550,6 +1559,7 @@ STUB
     sed -n '/^approver_secret_names()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_ready()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_env_diagnosis()/,/^}/p' "$SCRIPTS/owner-setup.sh"
+    sed -n '/^approver_key_proof()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^marked()/p;/^mark()/,/^}/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^approver_repair_pending()/p;/^approver_repair_clear()/p;/^approver_repair_begin()/p' "$SCRIPTS/owner-setup.sh"
     sed -n '/^record_clear()/,/^}/p;/^approver_repair_end()/p' "$SCRIPTS/owner-setup.sh"
@@ -1736,9 +1746,82 @@ INPUT
   rm -f "$ap/state/envs"
   out="$(run_approver 0)"
   expect_eq "a rerun after a failed first install proceeds" "$(grep -c 'exit=0' <<<"$out")" "1"
+  # the key is proven against GET /app before anything is stored (#1648): a key GitHub does not accept writes nothing,
+  # and the request carries the JWT as a Bearer header on stdin, never in an argument
+  rm -f "$ap/state"/set.* "$ap/state/deleted" "$ap/state/put.log" "$ap/state"/names.*
+  printf 'back-merge\nrelease-approval\n' >"$ap/state/envs"
+  touch "$ap/state/curl.fail"
+  out="$(run_approver 0)"
+  expect_eq "a key GitHub does not authenticate refuses the wizard" "$(grep -c 'exit=1' <<<"$out")" "1"
+  expect_eq "and says the key was not proven" "$(grep -c 'could not be proven as app 42' <<<"$out")" "1"
+  expect_eq "and no secret is written" "$(ls "$ap/state" | grep -c '^set\.')" "0"
+  expect_eq "and no environment is changed" "$(cat "$ap/state/put.log" 2>/dev/null | grep -c put)" "0"
+  rm -f "$ap/state/curl.fail"
+  out="$(run_approver 0)"
+  expect_eq "the same key, proven, is stored" "$(grep -c 'exit=0' <<<"$out")" "1"
+  expect_eq "and the proof sends the App JWT as a Bearer header on stdin" "$(grep -c '^header = "Authorization: Bearer ey' "$ap/state/curl.config")" "1"
   rm -rf "$ap"
 fi
 
+
+# rotate-approver-key.sh (#1650): a rotation records an unfinished run before its first write, in the same record the wizard
+# keeps (.git/owner-setup.done), so a failed second write leaves the approver not ready until a rerun finishes both environments.
+# The script runs from a scratch checkout, with a gh stub; state/failkey.ENV makes that environment's private-key write fail.
+if command -v openssl >/dev/null && command -v git >/dev/null; then
+  rt="$(mktemp -d)"
+  mkdir -p "$rt/bin" "$rt/state" "$rt/repo/scripts/release"
+  git -C "$rt/repo" init -q
+  cp "$SCRIPTS/rotate-approver-key.sh" "$rt/repo/scripts/release/"
+  openssl genrsa -out "$rt/key.pem" 2048 2>/dev/null
+  cat >"$rt/bin/gh" <<'STUB'
+#!/bin/bash
+# Stub gh for rotate-approver-key.sh: names come from state/names.ENV; key writes are recorded in state/keys.
+S="$RT_STATE"; env=""; prev=""
+for a in "$@"; do case "$prev" in --env) env="$a" ;; esac; prev="$a"; done
+all="$*"
+path_env=""
+case "$all" in *"environments/"*) path_env="${all##*environments/}"; path_env="${path_env%%\?*}"; path_env="${path_env%%/*}"; path_env="${path_env%% *}" ;; esac
+env="${env:-$path_env}"
+case "$all" in
+  "auth status"*) exit 0 ;;
+  "repo view"*) echo muviss/app; exit 0 ;;
+  *"secret list"*) cat "$S/names.$env" 2>/dev/null; exit 0 ;;
+  *"secret set APPROVER_APP_PRIVATE_KEY"*) cat >/dev/null; if [ -e "$S/failkey.$env" ]; then exit 1; fi; echo "$env" >>"$S/keys"; exit 0 ;;
+  *"secret set APPROVER_APP_ID"*) cat >/dev/null; exit 0 ;;
+  *"deployment-branch-policies"*) echo "branch:develop"; exit 0 ;;
+  *"environments/"*) echo "false true"; exit 0 ;;
+esac
+exit 0
+STUB
+  chmod +x "$rt/bin/gh"
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$rt/state/names.back-merge"
+  printf 'APPROVER_APP_ID\nAPPROVER_APP_PRIVATE_KEY\n' >"$rt/state/names.release-approval"
+  rot() { # arguments go to the script; its exit status is the result
+    # GH_REPO is unset: the suite exports it, and the script refuses to run with it set (it names another repository).
+    (cd "$rt/repo" && env -u GH_REPO PATH="$rt/bin:$PATH" RT_STATE="$rt/state" bash scripts/release/rotate-approver-key.sh "$@" 2>&1)
+  }
+  record="$rt/repo/.git/owner-setup.done"
+  out="$(rot --pem "$rt/key.pem" --check-only)"; rc=$?
+  expect_eq "a ready approver with no record passes the rotation's check" "$rc" "0"
+  printf 'UNPROVEN\n' | rot --pem "$rt/key.pem" --unproven >/dev/null 2>&1
+  expect_eq "a complete rotation leaves no record" "$(grep -c approver-repair-pending "$record" 2>/dev/null)" "0"
+  touch "$rt/state/failkey.release-approval"
+  rm -f "$rt/state/keys"
+  out="$(printf 'UNPROVEN\n' | rot --pem "$rt/key.pem" --unproven)"; rc=$?
+  expect_eq "a failed second write refuses" "$rc" "1"
+  expect_eq "the first environment got the new key" "$(grep -c '^back-merge$' "$rt/state/keys" 2>/dev/null)" "1"
+  expect_eq "and the unfinished run is recorded before the writes" "$(grep -c approver-repair-pending "$record")" "1"
+  out="$(rot --pem "$rt/key.pem" --check-only)"; rc=$?
+  expect_eq "while it is recorded, the rotation's check does not report ready" "$rc" "1"
+  expect_eq "and says why" "$(grep -c 'unfinished rotation' <<<"$out")" "1"
+  rm -f "$rt/state/failkey.release-approval"
+  printf 'UNPROVEN\n' | rot --pem "$rt/key.pem" --unproven >/dev/null 2>&1; rc=$?
+  expect_eq "a rerun completes the rotation" "$rc" "0"
+  expect_eq "and clears the record" "$(grep -c approver-repair-pending "$record")" "0"
+  out="$(rot --pem "$rt/key.pem" --check-only)"; rc=$?
+  expect_eq "and the check passes again" "$rc" "0"
+  rm -rf "$rt"
+fi
 
 # owner-setup.sh do_app (#1574 rounds 6-7): the App's ID secret, key secret and ID variable are one setup. A failed write leaves
 # the record, the App is not reported done while any of them is missing or a record is left, and a retry completes it.
