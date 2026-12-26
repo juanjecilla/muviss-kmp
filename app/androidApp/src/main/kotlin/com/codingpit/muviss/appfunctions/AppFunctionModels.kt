@@ -9,7 +9,10 @@ data class WatchNextEntry(
     val mediaId: String,
     /** The title's name. */
     val title: String,
-    /** The episodeId to pass to tickEpisode, such as tmdb:tv:1399/1/2, or null when no aired episode is unseen. */
+    /**
+     * The episodeId to pass to tickEpisode, such as tmdb:tv:1399/1/2. Null when no aired episode is unseen, and also for a
+     * row with specialsLeft set, which has only aired specials left and no episode to tick.
+     */
     val nextEpisodeId: String?,
     /** The next episode's season, number and name, such as "S1E2 Pilot", or null when there is none. */
     val nextEpisodeLabel: String?,
@@ -19,6 +22,11 @@ data class WatchNextEntry(
     val seenCount: Int,
     /** How many episodes of this title have aired so far. */
     val airedCount: Int,
+    /**
+     * True when the only unseen aired episodes are specials. nextEpisodeId is then null by design, not because the title
+     * is caught up. Only present when the person has chosen to include such titles.
+     */
+    val specialsLeft: Boolean = false,
 )
 
 /** One search result from the movie database. */

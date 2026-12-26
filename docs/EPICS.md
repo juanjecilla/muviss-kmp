@@ -690,6 +690,8 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 **Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
 
+**Migration claim (#842, PR #1487).** `36.sqm` (schema v37, fixture `37.db`), taking a v36 database to v37: `appSettings.showSpecialsLeft` and `appSettings.specialsLeftInAssistant` (two `appSettings` columns with defaults). Device Backup restores both with the database; whether a restore should reset the assistant switch is #1977. `34.sqm` and `35.sqm` are on develop (#1350, #1354), so `36` was the next free number when the branch was rebuilt on develop. Re-check it before merging.
+
 **#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list still leaves those titles out (its own follow-up issue). Device checks of the three renderings are tracked in the follow-up issue.
 
 ## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)

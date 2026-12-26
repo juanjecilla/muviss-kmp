@@ -197,6 +197,10 @@ tick an aired episode as seen, mark a movie watched, set or clear a favorite, or
 cannot remove a title, clear progress or history, or read your notes, lists, sync data, co-watch
 sessions or your own TMDB key.
 
+The choice to include titles that have only specials left in that list is stored in Muviss's database on this
+phone, and it is not synced. If you turn on Device Backup, the phone's backup carries that choice with the rest of
+the library, so a phone restored from it starts with the same choice; Muviss does not reset it on restore (#1977).
+
 What the calling app does with that data after it receives it depends on that app, not on Muviss. An
 assistant may process it on its provider's servers. Whether that happens, and what it keeps, is set by
 the calling app's own privacy policy, which you can read in its app.

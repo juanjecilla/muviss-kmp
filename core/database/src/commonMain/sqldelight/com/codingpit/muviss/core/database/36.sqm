@@ -1,0 +1,15 @@
+-- Specials-left Watch Next switches (#842, #1459). The filename is the version this migrates FROM:
+-- 36.sqm takes a v36 database to v37 (fixture 37.db).
+--
+-- NUMBERING: 34.sqm and 35.sqm are on develop (#1350, #1354), so this takes the next free number, 36, and stacks on
+-- schema 36 (fixture 36.db). Re-check the number before merging if another migration lands first.
+--
+-- Two preferences on the singleton row, appended last. Neither syncs nor is exported: they decide what this device shows
+-- and what the assistant is offered, not what the library holds. Android Device Backup restores them with the database,
+-- as it does every appSettings column (ADR 0034), so a restored device keeps the assistant choice. Each DEFAULT is the answer for a fresh
+-- install and for every existing one, so no UPDATE is needed:
+--   showSpecialsLeft:          whether a title whose only unseen aired episodes are specials keeps its Watch Next row (on,
+--                              which is what #842 shipped with).
+--   specialsLeftInAssistant:   whether the AppFunctions watchNext list includes those titles (off, which is what it did).
+ALTER TABLE appSettings ADD COLUMN showSpecialsLeft INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1;
+ALTER TABLE appSettings ADD COLUMN specialsLeftInAssistant INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;
