@@ -387,7 +387,7 @@ class ReleasePromotion
     return false unless state
 
     ios = ReleaseStages.ios_of(state)
-    return ios_retired_track?(ios) if ios
+    return retired_marker?(ios) if ios # the track carries the same two fields
 
     # No iOS track (cut before ADR 0033): retire recorded the retirement on the top-level marker and created no track,
     # so that marker is the answer. Without it the next branch push would upload to a closed version (review on #1572).
@@ -412,10 +412,6 @@ class ReleasePromotion
 
   def retired_marker?(state)
     state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
-  end
-
-  def ios_retired_track?(track)
-    track["stage"] == ReleaseStages::DONE && !track["retired_in"].nil?
   end
 
   # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
@@ -625,7 +621,7 @@ class ReleasePromotion
   # Either record of a retirement: the version's, or its iOS track's.
   def upload_after_retirement?(state)
     ios = ReleaseStages.ios_of(state)
-    retired_marker?(state) || (!ios.nil? && ios_retired_track?(ios))
+    retired_marker?(state) || (!ios.nil? && retired_marker?(ios))
   end
 
   # The log line comes first, so the run shows it even when the comment cannot be posted.
