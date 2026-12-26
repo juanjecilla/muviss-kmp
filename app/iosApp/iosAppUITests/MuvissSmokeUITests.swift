@@ -37,7 +37,11 @@ final class MuvissSmokeUITests: XCTestCase {
         // Export sits below the fold. Compose may or may not expose an off-screen row to accessibility,
         // so scroll until it is both found and on screen rather than relying on either alone.
         let export = app.element(labelled: "Export")
-        for _ in 0..<8 where !isVisibleAboveBottomBar(export, in: app) { app.swipeUp() }
+        for _ in 0..<8 {
+            // Stop at the first sighting: each check costs seconds on a CI simulator.
+            if isVisibleAboveBottomBar(export, in: app) { break }
+            app.swipeUp()
+        }
         XCTAssertTrue(waitForVisibleAboveBottomBar(export, in: app, timeout: 10), "the Export button never scrolled on screen")
         tap(export)
 
