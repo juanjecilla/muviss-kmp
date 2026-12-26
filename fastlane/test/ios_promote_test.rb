@@ -3,6 +3,7 @@
 require "minitest/autorun"
 require "date"
 require "stringio"
+require "yaml"
 require_relative "../ios_promote"
 
 class FakeIosGitHub
@@ -159,6 +160,49 @@ class IosPromoteTest < Minitest::Test
     assert_equal [[:beta_external, "v1.1.0-rc1"]], lanes.calls
     assert_equal :done, outcomes.first.status
     assert_equal "beta", ReleaseStages.ios_of(ReleaseStages.parse(gh.updates.last[1]))["stage"]
+  end
+
+  # #2001: a hand-edited marker version that Gem::Version cannot sort must not stop the run for every other version.
+  def test_an_invalid_marker_version_is_held_and_reported_and_the_others_proceed
+    ["v1.1.0", "abc", nil].each do |bad|
+      broken = issue_for(internal_state.merge("version" => bad), number: 4).merge("title" => ReleaseStages.title("1.0.9"))
+      promotion, gh, _asc, lanes, _sentry, out = build(issues: [broken, issue_for(internal_state)])
+      outcomes = promotion.run
+      assert_equal [["1.0.9", :held], ["1.1.0", :done]], outcomes.map { |o| [o.version, o.status] }, bad.inspect
+      assert_equal [[:beta_external, "v1.1.0-rc1"]], lanes.calls
+      assert_match(/::warning::.*1\.0\.9.*#{Regexp.escape(bad.inspect)}/, out.string)
+      assert_empty gh.updates.select { |number, _| number == 4 }, "nothing is written to the broken marker"
+      assert_empty gh.comments.select { |number, _| number == 4 }
+    end
+  end
+
+  def test_a_one_version_run_still_reports_that_versions_invalid_marker
+    broken = issue_for(internal_state.merge("version" => "abc"), number: 4).merge("title" => ReleaseStages.title("1.0.9"))
+    promotion, _gh, _asc, lanes, = build(issues: [broken, issue_for(internal_state)])
+    assert_equal [["1.0.9", :held]], promotion.run(only: "1.0.9").map { |o| [o.version, o.status] }
+    assert_empty lanes.calls
+    assert_equal ["1.1.0"], promotion.run(only: "1.1.0").map(&:version)
+  end
+
+  # #2000: a failed Play step must not skip iOS, which holds on its own gates. It still runs
+  # only when the App token and Ruby were set up, and the job stays red.
+  def test_the_workflow_runs_the_ios_step_after_a_red_play_step
+    path = File.expand_path("../../.github/workflows/release-promote.yml", __dir__)
+    steps = YAML.load_file(path).dig("jobs", "promote", "steps")
+    index = ->(fragment) { steps.index { |s| s["name"].to_s.include?(fragment) || s["uses"].to_s.start_with?(fragment) } }
+    play = index.call("Promote what is due")
+    ios = index.call("iOS track")
+    ruby = index.call("ruby/setup-ruby@")
+    token = index.call("actions/create-github-app-token@")
+    assert play && ios && ruby && token, "the promote job has the four steps"
+    assert_operator token, :<, ruby
+    assert_operator ruby, :<, play
+    assert_operator play, :<, ios
+    assert_equal "app", steps[token]["id"]
+    assert_equal "ruby", steps[ruby]["id"]
+    assert_equal "${{ !cancelled() && steps.app.outcome == 'success' && steps.ruby.outcome == 'success' }}", steps[ios]["if"]
+    assert_nil steps[play]["continue-on-error"], "a red Play step keeps the job red"
+    assert_nil steps[ios]["continue-on-error"]
   end
 
   def test_a_monday_ios_beta_step_is_stamped_with_the_sunday_before

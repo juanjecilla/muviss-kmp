@@ -205,6 +205,7 @@ jobs:
           git config user.email "${USER_ID}+${SLUG}[bot]@users.noreply.github.com"
 
       - name: Set up Ruby
+        id: ruby
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
@@ -232,7 +233,10 @@ jobs:
       # version is merged into main, it is submitted to the App Store for
       # automatic release with a 7-day phased rollout. A missing App Store Connect
       # key skips this step with a notice (the runner says so); Play is unaffected.
+      # A failed Play step does not skip it (#2000). The App token and Ruby must have been set
+      # up, which also means the checkout and the fetch before them succeeded. The job stays red.
       - name: iOS track - external beta, then the App Store submit (ADR 0033)
+        if: ${{ !cancelled() && steps.app.outcome == 'success' && steps.ruby.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}

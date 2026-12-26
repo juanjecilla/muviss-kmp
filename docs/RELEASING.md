@@ -2539,7 +2539,7 @@ APPLE_ASC_KEY_ID=… APPLE_ASC_ISSUER_ID=… APPLE_ASC_P8_PATH=~/Downloads/AuthK
 
 ### 9.4 The staged train for iOS (ADR 0033)
 
-iOS walks the same three stages as Play, one week apart, on the **same RC binary**. Each platform has its own stage in the release issue's marker. Shared gates (release-blocker, a fix PR into the branch, CI) hold both platforms. The iOS steps are skipped with a notice while the App Store Connect key is unset, and Play runs as before.
+iOS walks the same three stages as Play, one week apart, on the **same RC binary**. Each platform has its own stage in the release issue's marker. Shared gates (release-blocker, a fix PR into the branch, CI) hold both platforms. The iOS steps are skipped with a notice while the App Store Connect key is unset, and Play runs as before. A red Play step does not skip the iOS step: it runs whenever the App token and Ruby were set up, and the job stays red (#2000). In the Sunday step, a version still in iOS internal or beta whose marker version is not `X.Y.Z` is held with a run warning, and nothing is written to its issue (#2001).
 
 | When | iOS step | What happens | Where |
 |---|---|---|---|
