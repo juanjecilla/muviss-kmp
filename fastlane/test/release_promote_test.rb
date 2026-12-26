@@ -106,6 +106,18 @@ class FakeGitHub
   def comment(number, body)
     @calls << [:comment, number, body]
     raise_injected(:comment)
+    (comments[number] ||= []) << body
+  end
+
+  # What landed on each issue; a comment that failed is not here.
+  def comments
+    @comments ||= {}
+  end
+
+  def comment_bodies(number)
+    @calls << [:comment_bodies, number]
+    raise_injected(:comment_bodies)
+    comments.fetch(number, [])
   end
 
   def close_issue(number, body)
@@ -2146,6 +2158,110 @@ class ReleasePromotionTest < Minitest::Test
     refute issue_for("1.8.0")["closed"], "iOS keeps its own track"
     assert_equal 1, @github.calls.count { |c| c.first == :comment && c[2].include?("still on its own track") }
     assert_equal 0, closes
+  end
+
+  def ios_ramping_1_8_0(stage = "production", extra = {})
+    @github.issues.clear
+    ios = ReleaseStages.new_ios_state.merge("stage" => "production", "rc_tag" => "v1.8.0-rc2")
+    add_version("1.8.0", stage, { "production_started_on" => "2026-10-08", "ios" => ios }.merge(extra))
+    issue_for("1.8.0")["number"]
+  end
+
+  # #1529: the marker is saved as done before the comment, so a comment that failed was never posted again.
+  def test_an_ios_hold_comment_lost_after_the_save_is_posted_by_the_rerun_and_only_once
+    number = ios_ramping_1_8_0
+    mark("1.8.0", "1.8.1")
+    @github.fail_once(:comment)
+    assert_raises(RuntimeError) { finalize(HOTFIX_CODE) }
+    assert_equal "done", ReleaseStages.stage_of(issue_for("1.8.0")["body"]), "the save landed before the comment failed"
+    2.times { finalize(HOTFIX_CODE) }
+    assert_equal 1, @github.comments[number].size
+    assert_includes @github.comments[number].first, "superseded in production by 1.8.1"
+    assert_includes @github.comments[number].first, "still on its own track"
+    refute issue_for("1.8.0")["closed"]
+  end
+
+  # It runs before a production change too: a missing explanation must not stop a hotfix.
+  def test_a_repost_that_cannot_read_or_write_comments_warns_and_does_not_stop_the_change
+    number = ios_ramping_1_8_0
+    mark("1.8.0", "1.8.1")
+    @github.fail_once(:comment)
+    assert_raises(RuntimeError) { finalize(HOTFIX_CODE) }
+    %i[comment_bodies comment].each do |op|
+      @github.fail_once(op)
+      finalize(HOTFIX_CODE)
+      assert_empty @github.comments.fetch(number, [])
+    end
+    assert_includes @out.string, "::warning::"
+    refute_includes @out.string, "injected", "a gh failure's text is not printed"
+    finalize(HOTFIX_CODE)
+    assert_equal 1, @github.comments[number].size
+  end
+
+  # A release that finished its own rollout can still carry an old mark: it was not superseded, so nothing is said.
+  def test_a_release_done_on_its_own_gets_no_supersede_comment
+    number = ios_ramping_1_8_0("done", "superseding" => { "by" => "1.8.1", "code" => HOTFIX_CODE })
+    finalize(HOTFIX_CODE)
+    assert_empty @github.comments.fetch(number, [])
+  end
+
+  # #1528: a mark whose change never reached Play. Cleared before the next change, when Play shows that nothing
+  # displaced the release: the mark's code is not on production, and the newest code there is still the release's own.
+  RC_1_8_0 = 1_080_002
+
+  def clear_unreached(codes)
+    ReleasePromotion.new(github: @github, git: @git, play: @play, sentry: @sentry,
+                         today: Date.new(2026, 10, 12), apply: true, out: @out).clear_unreached(codes)
+  end
+
+  def pending_mark
+    ReleaseStages.parse(issue_for("1.8.0")["body"])["superseding"]
+  end
+
+  def marked_1_8_0
+    @github.issues.clear
+    add_version("1.8.0", "production", "production_started_on" => "2026-10-08")
+    mark("1.8.0", "1.8.1")
+  end
+
+  def test_a_mark_whose_change_never_reached_play_is_cleared_while_its_release_is_still_the_newest
+    marked_1_8_0
+    clear_unreached([1_070_002, RC_1_8_0])
+    assert_nil pending_mark
+    assert_equal "production", ReleaseStages.stage_of(issue_for("1.8.0")["body"])
+    refute issue_for("1.8.0")["closed"]
+    assert_includes @out.string, "1.8.1"
+  end
+
+  def test_a_cleared_mark_is_written_again_by_the_rerun_and_finalized
+    marked_1_8_0
+    clear_unreached([RC_1_8_0])
+    mark("1.8.0", "1.8.1")
+    finalize(HOTFIX_CODE)
+    assert issue_for("1.8.0")["closed"]
+  end
+
+  # Every other list leaves the mark: the change is there, something else displaced the release (the mark's change may
+  # have landed first and been replaced), or the list says nothing.
+  def test_a_mark_is_kept_unless_production_proves_nothing_displaced_its_release
+    [[HOTFIX_CODE], [RC_1_8_0, HOTFIX_CODE], [RC_1_8_0, 1_090_001], [1_090_001], [1_070_002], [2026], []].each do |codes|
+      marked_1_8_0
+      clear_unreached(codes)
+      refute_nil pending_mark, "production lists #{codes.inspect}"
+    end
+  end
+
+  def test_the_mark_of_a_finished_supersede_is_not_cleared
+    ios_ramping_1_8_0("done", "superseded_by" => "1.8.1", "superseding" => { "by" => "1.8.1", "code" => HOTFIX_CODE })
+    clear_unreached([RC_1_8_0])
+    refute_nil pending_mark, "finalize still finds the issue by it"
+  end
+
+  # The list read after a change may lag behind it: finalize must leave the mark to the next run.
+  def test_finalize_never_clears_a_mark
+    marked_1_8_0
+    finalize([RC_1_8_0])
+    refute_nil pending_mark
   end
 
   def test_a_mark_is_not_finalized_while_production_does_not_list_its_code

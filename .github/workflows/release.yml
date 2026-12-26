@@ -108,23 +108,58 @@ jobs:
   # The manual path: a person merged the release PR (ship-release or by hand).
   # Required reviewers on the `production` environment are the last human gate
   # before users get the build (scripts/release/owner-setup.sh configures them).
-  promote:
+  # The approval is a job of its own, with no concurrency group (#1983), as in play-promote.yml: a run waiting for it
+  # holds nothing, so a halt never waits behind an unanswered approval. It records its attempt, which `promote` checks.
+  approve-production:
     needs: tag
     if: needs.tag.result == 'success' && !contains(github.event.pull_request.labels.*.name, 'auto-release')
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+    outputs:
+      attempt: ${{ steps.approved.outputs.attempt }}
+    steps:
+      - name: Production approved
+        id: approved
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          echo "attempt=$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "The production environment approved this promotion."
+
+  # The production change, only after that approval. No status function in `if`: GitHub then also requires every needed
+  # job to have succeeded, so a rejected, cancelled or skipped approval skips it.
+  promote:
+    needs: [tag, approve-production]
+    if: needs.approve-production.result == 'success' && needs.tag.result == 'success' && !contains(github.event.pull_request.labels.*.name, 'auto-release')
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The same group as the production ramp and the Sunday step, so a staged release cannot change
-    # between the read that sizes a hotfix and its upload (#1518 round 2). A run that is only
-    # queued can be replaced by a newer one in the group; the lane is idempotent, so rerunning
-    # this job finishes whatever was left (docs/RELEASING.md, "A hotfix replaces a staged release").
+    # between the read that sizes a hotfix and its upload (#1518 round 2). Every waiting
+    # run keeps its place (`queue: max`, #1619); the lane is idempotent, so rerunning
+    # approve-production, and this job after it, finishes whatever an interrupted one left (docs/RELEASING.md, "A hotfix replaces a staged release").
     concurrency:
       group: play-promote
       cancel-in-progress: false
-    environment: production
+      queue: max
     permissions:
       contents: read
       issues: write
     steps:
+      # Every attempt needs its own approval, as when the environment was on this job. "Re-run failed jobs" would rerun
+      # this one alone and keep the earlier attempt's approval; re-running approve-production asks again and reruns both.
+      - name: Check the approval was given in this attempt
+        env:
+          APPROVED_ATTEMPT: ${{ needs.approve-production.outputs.attempt }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [ -z "$APPROVED_ATTEMPT" ] || [ "$APPROVED_ATTEMPT" != "$RUN_ATTEMPT" ]; then
+            echo "::error::The production approval was given in another attempt. Re-run the approve-production job of this run instead: it asks for a new approval, and this job follows it." >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Ruby
@@ -134,7 +169,7 @@ jobs:
 
       # This job replays a candidate tagged earlier: its branch may be gone, and a retirement recorded after the tag
       # would otherwise reach production unchecked (#1572). Fail CLOSED: a marker that cannot be read stops the
-      # promotion, a retired version stops it, and rerunning the job asks again. No permission is added (issues: write
+      # promotion, a retired version stops it, and rerunning approve-production asks again. No permission is added (issues: write
       # already covers the read). Both promote paths below come after this step.
       - name: Refuse to promote a retired version
         env:

@@ -386,19 +386,39 @@ check and the change.
 The snapshot is not in the `play-promote` group (#1563). It opens a Play edit, and Play
 invalidates an open edit of the same account when another opens, so it can make a halt's
 or the ramp's open edit fail. A halt that Play refuses this way is retried twice after a
-pause, by its own job, and so is the ramp (#1635). The snapshot stays out of the group because one pending run per
-group is replaced when another queues, and nothing reports a replaced halt: a snapshot
-there could cancel a halt waiting behind a running edit, and the rollout would continue.
+pause, by its own job, and so is the ramp (#1635). The snapshot stays out of the group because
+that queue is for changes, and a halt queued behind a snapshot would wait for a read.
 Its own group means only snapshots replace snapshots, which change nothing. The approver
 is asked only after the snapshot (`approve-production` needs it), and the approval records
 the snapshot attempt it was given against.
 
 Limits, stated as they are: a halt that is still refused after its retries fails visibly
 and must be dispatched again. The baseline is the first successful read of the run, not
-the dispatch instant (#1620). A production change or resume queued in `play-promote` can
-still replace a pending halt (#1619).
+the dispatch instant (#1620).
 
-**Reruns of a failed run.** A rerun of failed jobs keeps the outputs of the jobs that
+**The `play-promote` queue (#1619).** GitHub's default keeps one pending run per
+concurrency group and cancels it when another queues, so a change or a resume could cancel
+a waiting halt. Every job or workflow in the group, in every workflow, therefore sets
+`queue: max`: up to 100 wait, roughly first in, first out (GitHub does not guarantee the
+order), and none replaces another. `hotfix_path_test.rb` fails when a member lacks it. Two
+consequences:
+
+- **A halt waits for everything queued before it**, a production change included. Before,
+  it would have cancelled the one pending run. To stop a rollout sooner, cancel the waiting
+  runs in the Actions tab, or halt in the Play Console. No member of
+  this version waits for an approval while it holds the queue: each approval is a job of its own outside the
+  group, `release.yml`'s included (#1983), and `hotfix_path_test.rb` checks it.
+- **A run uses the workflow file of its own ref.** `release.yml` runs from the pull request
+  into `main`, so a release or hotfix branch cut before this change, or `main` until it
+  ships there, still has the old behaviour. Its promotion could replace a pending halt,
+  and it still holds the queue while it waits for the `production` approval: reject or
+  cancel that run to let a halt in. After a halt, check that its run finished.
+
+**Rerunning `release.yml`'s promotion (#1983).** Each attempt needs its own approval. Re-run
+the `approve-production` job: it asks again, and `promote` follows it. "Re-run failed jobs"
+after `promote` failed reruns it with the old approval, and it refuses before it does anything.
+
+**Reruns of a failed `play-promote.yml` run.** A rerun of failed jobs keeps the outputs of the jobs that
 succeeded, and reruns the failed jobs and the jobs that depend on them. Two cases, and
 neither produces an attempt mismatch:
 
@@ -633,7 +653,7 @@ status; a promotion without a code therefore writes no mark. That gap is #1540.
 | State | Marker on the displaced release's issue | Reached by | Holds until |
 |---|---|---|---|
 | S0 staged | stage `production`, no `superseding` | the Sunday step or a hotfix | a production change is about to run |
-| S1 marked | `superseding: {by, code}`, stage unchanged | `mark-superseding`, **before** the change | Play lists `code` on production (S2), or it never does |
+| S1 marked | `superseding: {by, code}`, stage unchanged | `mark-superseding`, **before** the change | Play lists `code` on production (S2), or `clear-unreached` finds that the change never happened (back to S0) |
 | S2 confirmed | as S1; Play lists `code` on production | the change happened | `finalize-superseded` runs |
 | S3 done | stage `done`, `superseded_by`; issue closed (or open while iOS is still ramping) | `finalize-superseded` → `record_superseded` | nothing: a rerun closes an open issue and does nothing else |
 
@@ -650,9 +670,17 @@ The triggers:
   mark is finalized only when its own `code` is listed on production. So a
   change that failed before it reached Play stays at S1, and a later change never
   finishes a mark for a change that did not happen.
+- **`clear-unreached CODES`** (the lane, before a production change only, right after
+  that finalize; #1528). It removes a mark when production proves that its change never
+  happened: `code` is not listed, and the newest code listed is still the marked
+  release's own. With any other release newest the mark stays, since its change may
+  have landed and been replaced. It never runs after a change, where a list that lags
+  would remove the mark the next run needs. A rerun of the change writes the mark again.
 - **`record_superseded`** (from finalize). It observes the issue's end state, not
   just the stage: DONE with the issue still open, and not held for iOS, is a close
-  that did not land, so the next finalize closes it.
+  that did not land, so the next finalize closes it. Held for iOS, it posts the
+  comment that says so if the issue does not have it (#1529); a failure there is a
+  warning, since a missing explanation must not stop a production change.
 
 Known limit: a mark whose post-change read failed stays pending while its code is
 still listed on production. Nothing reads production between releases, so it is
@@ -667,15 +695,17 @@ Kill points, and what a rerun does from each:
    again (no-op), then makes the change.
 3. Killed after the change, before finalize: S2. The next run's first finalize
    (or the noop path) reaches S3.
-4. Killed after the save to DONE, before the close: S3 with the issue open. The
-   next finalize closes it.
+4. Killed after the save to DONE, before the close (or the iOS comment): S3 with the
+   issue open. The next finalize closes it, or posts the comment.
 5. Killed between the mark of an earlier change and a later one: each mark is
    finalized by its own code, so a later change cannot finish or lose an earlier
    one.
 
 Limits (documented, with issues): a mark whose change never reached Play stays
-S1 until someone removes it by hand (#1528); a comment lost after the save to DONE
-is not reposted (#1529); the track a candidate uploads to is read at tag time, so
+S1 until the next production change clears it, or for good (harmless, and removable by
+hand) if another release was put on production outside these lanes; a comment lost
+after the save to DONE is posted by the next finalize that still finds the mark's code
+on production, not before; the track a candidate uploads to is read at tag time, so
 a stage that moves between tag and upload can misplace it (#1527); whether Play
 still lists a long-superseded release on the production track is not confirmed
 live (#1522).
@@ -1003,9 +1033,10 @@ checks the beta track before it waits, so the missed promotion fails early.
   merge commit on `rehearsal/X.Y.Z` as the App, then deletes it). It prints the
   verdict, the tree and the paths the merge changes; main does not move.
 - **A production run replaced before it started (#885).** The Sunday step and the
-  daily ramp share one concurrency group, `play-promote`. GitHub keeps one pending run
-  per group, so a newer run that queues cancels an older one that has not started,
-  without running a job, and nothing else says so. Both schedules stay: the ramp runs
+  daily ramp share one concurrency group, `play-promote`. Its members queue (`queue: max`,
+  #1619), so a newer run no longer cancels one that waits. A waiting run can still be
+  cancelled without running a job: by hand, by a full queue, or by a run of an older branch
+  whose workflow does not queue. Nothing else says so. Both schedules stay: the ramp runs
   daily at 08:00 UTC, the Sunday step at 10:00. Each production run starts with
   `fastlane/replaced_runs.rb`, which finds the production runs of the last three days
   that were cancelled before their production step began (for release.yml, its promote
@@ -1277,8 +1308,8 @@ Two checks read the retirement afterwards, and they answer differently when the 
   that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
 - **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
   a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
-  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
-  again. A version with no release issue is not retired. No permission is added for either check.
+  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning
+  `approve-production` asks again. A version with no release issue is not retired. No permission is added for either check.
 
 **Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
 repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
@@ -1290,8 +1321,8 @@ otherwise, and says why. With no App Store Connect key set, TestFlight cannot be
 the only record that the retirement rests on. Only the apply job runs in the `play-promote` concurrency group, so it waits for a Sunday step or a
 ramp change rather than editing production beside it. It joins that group only after the approval, which is a job of
 its own outside the group (as in `play-promote.yml`), so a retirement waiting for approval never holds back a Play halt or
-resume. The dry run takes no group: it only reads, and a preview queued in
-`play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
+resume. The dry run takes no group: it only reads, and a Play halt
+queued behind a preview in `play-promote` would wait for it. The dry run's report
 names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
 named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.
 The workflow's only write is the release issue (`issues: write`). Two races remain between the retirement and the other
@@ -1618,13 +1649,13 @@ where the table says so.
 
 | Event | Automatic | A person |
 |---|---|---|
-| A release or hotfix merged into `main` | `release.yml` ships a manual merge; its promotion waits on the `production` environment. The Sunday step's merge (labelled `auto-release`) is promoted by `release-promote.yml` with no environment, on the stage gates | Approves the `production` deployment for a manual merge, the only approval the routine flow needs; the Sunday path asks for none |
+| A release or hotfix merged into `main` | `release.yml` ships a manual merge; its promotion waits on the `production` environment (the `approve-production` job). The Sunday step's merge (labelled `auto-release`) is promoted by `release-promote.yml` with no environment, on the stage gates | Approves the `production` deployment for a manual merge, the only approval the routine flow needs; the Sunday path asks for none |
 | A push to `release/*` or `hotfix/*` | `release-rc.yml` builds the RC. A release still in internal or beta uploads it to **its own track** (beta stays beta, internal stays internal), refusing a candidate below its track's or production's newest by name. A hotfix, or a release already in production, gets a pre-release with no Play upload (track `none`). A branch whose version is already tagged builds nothing, because its tag job refuses the version (see "Present or not") | Nothing |
 | A fix merged into `release/*` or `hotfix/*` | `release-forward.yml` forwards it; a line that already has it gets no PR and no RC; a clean forward that meets every criterion (see Forward PRs below) is approved and merged by `forward-auto.yml`, and its merge is a new RC on a release line (none on `develop`) | Nothing for a clean forward that meets the criteria; a person approves or resolves the rest |
 | A fork's release or hotfix PR merged into `main` (the guard admits no other head) | `release-forward.yml` forwards it to every open `release/*` line and `develop`, by the same presence rule (this repository's own merges are skipped). `forward-auto.yml` does not approve these: it approves only originals merged into a release or hotfix branch (#1559) | Approves and merges each clean forward |
 | A forward that conflicts | Opened and held (a forward into a release line holds its promotion). A conflict that is only deleted-by-us release notes or changelog files is resolved by `forward-fix.sh`, so that forward opens with its change and is approved or held like a clean one | Resolve it on its branch and merge it, unless the script already resolved its only conflicts (release notes or changelog files). A notes file that both sides changed is still a conflict for a person, except another version's notes on a release line: the script leaves those out unless that would drop a change of the fix, and then the forward needs a person |
 | The back-merge of a shipped release | `release.yml` opens it; `back-merge-auto.yml` approves and merges it when it is untouched | Any conflict with `develop`, notes-only included, is resolved by a person on its `back-merge/vX.Y.Z` branch (`ship-release.yml` refuses a dirty back-merge; the notes resolver applies to forwards only). Then it merges as step 6 of the release checklist says. Resolving the release-already-on-develop case is #1550 |
-| The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was replaced before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
+| The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was cancelled before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
 
 ### Forward PRs (#573)
 

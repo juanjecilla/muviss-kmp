@@ -313,7 +313,9 @@ class ReplacedRunsCliTest < Minitest::Test
 
   def test_the_notice_for_a_merge_says_to_rerun_the_promotion_not_dispatch_it
     text = ReplacedRuns.notice(merge_run(7, promote_started: false))
-    assert_includes text, "gh run rerun 7 --failed"
+    # A rerun of the promotion alone would reuse the old approval, which release.yml refuses (#1983).
+    assert_includes text, "re-running the `approve-production` job of that run"
+    refute_includes text, "--failed"
     assert_includes text, "before its production step began"
   end
 
@@ -351,6 +353,26 @@ class ReplacedRunsCliTest < Minitest::Test
     gh, posts = fake_gh(runs: { "release.yml" => [release_run(32)] }, jobs: { 32 => [real_job("job_cancelled_after_start.json")] }, issues: [release(1)])
     run_cli(gh)
     assert_empty posts, "its runner took the promote job, so it began and is not replaced"
+  end
+
+  # The approval is a job of its own (#1983): a run cancelled while it waits for it has a cancelled approval and a
+  # skipped promote. The promotion was due and did not happen, so it is still reported.
+  def test_a_merge_cancelled_while_it_waited_for_approval_is_reported
+    waiting = [real_job("job_cancelled_while_queued.json", name: "approve-production"),
+               { "name" => "promote", "conclusion" => "skipped", "started_at" => "2026-10-01T00:00:00Z", "runner_id" => nil }]
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(33)] }, jobs: { 33 => waiting }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal 1, posts.size
+  end
+
+  # An auto-release merge skips both: the Sunday step promotes it.
+  def test_a_merge_that_skips_the_approval_and_the_promotion_is_not_reported
+    skipped = %w[approve-production promote].map do |name|
+      { "name" => name, "conclusion" => "skipped", "started_at" => "2026-10-01T00:00:00Z", "runner_id" => nil }
+    end
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(34)] }, jobs: { 34 => skipped }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts
   end
 
   def test_the_real_queued_cancelled_job_carries_a_started_at_but_did_not_begin
