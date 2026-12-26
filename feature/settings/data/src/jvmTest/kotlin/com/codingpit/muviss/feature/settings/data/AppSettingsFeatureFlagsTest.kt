@@ -8,6 +8,7 @@ import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.flags.tickAnimationsActive
 import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
 import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.CoroutineDispatcher
@@ -178,8 +179,9 @@ class AppSettingsFeatureFlagsTest {
 
     /** Changing what the widgets show wakes them, so a live widget and a stopped one both show the new answer. */
     @Test
-    fun setShowSpecialsLeft_wakes_the_widgets() = runTest {
+    fun setShowSpecialsLeft_redraws_the_widgets_without_retiring_their_Undo() = runTest {
         var refreshes = 0
+        var redraws = 0
         val dispatcher = UnconfinedTestDispatcher()
         val woken = AppSettingsFeatureFlags(
             inMemoryDatabase().appSettingsQueries,
@@ -189,12 +191,21 @@ class AppSettingsFeatureFlagsTest {
             },
             DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
             FakeClock(epochMs = 1_000L),
-            widgets = { refreshes++ },
+            widgets = object : WidgetRefresher {
+                override suspend fun refresh() {
+                    refreshes++
+                }
+
+                override suspend fun redraw() {
+                    redraws++
+                }
+            },
         )
 
         woken.setShowSpecialsLeft(false)
-        assertEquals(1, refreshes)
+        assertEquals(1, redraws)
+        assertEquals(0, refreshes)
         woken.setSpecialsLeftInAssistant(true)
-        assertEquals(1, refreshes)
+        assertEquals(1, redraws)
     }
 }

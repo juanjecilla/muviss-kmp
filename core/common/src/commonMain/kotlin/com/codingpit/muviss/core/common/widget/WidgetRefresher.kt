@@ -20,7 +20,14 @@ import kotlin.coroutines.CoroutineContext
  * is a stale row on a home screen, and it may not become a failed tick.
  */
 fun interface WidgetRefresher {
+    /** The widgets' data changed: re-render, and retire any Undo left from an earlier tick. */
     suspend fun refresh()
+
+    /**
+     * Only what the widgets show changed, such as a preference: re-render and keep a pending Undo (#1976).
+     * Defaults to [refresh], so an implementation with no Undo of its own needs nothing.
+     */
+    suspend fun redraw() = refresh()
 }
 
 /**
@@ -43,9 +50,18 @@ class OpenTransaction : AbstractCoroutineContextElement(Key) {
  * and the hand-back would otherwise throw out of `withContext` with the change committed and never shown (#1375).
  * A failed write throws before reaching the refresh, so a rollback still refreshes nothing.
  */
-suspend fun <T> WidgetRefresher.refreshingAfter(context: CoroutineContext, write: suspend () -> T): T = withContext(context) {
+suspend fun <T> WidgetRefresher.refreshingAfter(context: CoroutineContext, write: suspend () -> T): T = updatingAfter(context, write, WidgetRefresher::refresh)
+
+/** [refreshingAfter] for a write that changes only how the widgets render, so it calls [WidgetRefresher.redraw]. */
+suspend fun <T> WidgetRefresher.redrawingAfter(context: CoroutineContext, write: suspend () -> T): T = updatingAfter(context, write, WidgetRefresher::redraw)
+
+private suspend fun <T> WidgetRefresher.updatingAfter(
+    context: CoroutineContext,
+    write: suspend () -> T,
+    update: suspend WidgetRefresher.() -> Unit,
+): T = withContext(context) {
     val result = write()
-    if (coroutineContext[OpenTransaction] == null) withContext(NonCancellable) { refresh() }
+    if (coroutineContext[OpenTransaction] == null) withContext(NonCancellable) { update() }
     result
 }
 
@@ -86,4 +102,6 @@ object AppWidgets : WidgetRefresher {
     }
 
     override suspend fun refresh() = installed.refresh()
+
+    override suspend fun redraw() = installed.redraw()
 }

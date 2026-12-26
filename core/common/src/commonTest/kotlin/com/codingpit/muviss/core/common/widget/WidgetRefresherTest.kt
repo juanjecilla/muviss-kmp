@@ -15,8 +15,15 @@ private class CountingRefresher : WidgetRefresher {
     var refreshes = 0
         private set
 
+    var redraws = 0
+        private set
+
     override suspend fun refresh() {
         refreshes++
+    }
+
+    override suspend fun redraw() {
+        redraws++
     }
 }
 
@@ -72,5 +79,30 @@ class WidgetRefresherTest {
 
         assertTrue(caller.isCancelled, "the cancelled caller does not get its result back")
         assertEquals(1, refresher.refreshes, "the committed write has to reach the widgets anyway")
+    }
+
+    /** A preference write redraws and leaves a pending widget Undo alone (#1976). */
+    @Test
+    fun redrawingAfter_redraws_and_does_not_refresh() = runTest {
+        val refresher = CountingRefresher()
+
+        refresher.redrawingAfter(EmptyCoroutineContext) { 1 }
+
+        assertEquals(1, refresher.redraws)
+        assertEquals(0, refresher.refreshes)
+    }
+
+    @Test
+    fun the_process_wide_refresher_forwards_a_redraw_to_the_installed_one() = runTest {
+        val refresher = CountingRefresher()
+        AppWidgets.install(refresher)
+        try {
+            AppWidgets.redraw()
+        } finally {
+            AppWidgets.reset()
+        }
+
+        assertEquals(1, refresher.redraws)
+        assertEquals(0, refresher.refreshes)
     }
 }

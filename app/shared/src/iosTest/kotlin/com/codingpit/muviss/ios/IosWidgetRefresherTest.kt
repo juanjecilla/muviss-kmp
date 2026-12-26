@@ -49,6 +49,18 @@ class IosWidgetRefresherTest {
     }
 
     @Test
+    fun redraw_reloads_once_and_keeps_a_pending_undo_marker() {
+        marker.markJustTicked("550/1/2")
+        var reloads = 0
+        val refresher = IosWidgetRefresher(undoMarker = marker, reloadTimelines = { reloads++ })
+
+        runBlocking { refresher.redraw() }
+
+        assertEquals("550/1/2", marker.justTicked())
+        assertEquals(1, reloads)
+    }
+
+    @Test
     fun refresh_still_clears_the_marker_when_the_reload_throws() {
         marker.markJustTicked("550/1/2")
         val refresher = IosWidgetRefresher(
