@@ -11,7 +11,7 @@ import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
-import com.codingpit.muviss.core.common.widget.refreshingAfter
+import com.codingpit.muviss.core.common.widget.redrawingAfter
 import com.codingpit.muviss.core.database.AppSettingsQueries
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -137,9 +137,10 @@ class AppSettingsFeatureFlags(
         Unit
     }
 
-    // The app and both widgets render this, so a switch wakes the widgets, the same as a progress write does.
+    // The app and both widgets render this, so a switch redraws the widgets. A redraw, not a refresh: nothing was
+    // ticked, so a widget's pending Undo stays (#1976).
     override suspend fun setShowSpecialsLeft(enabled: Boolean) {
-        widgets.refreshingAfter(dispatchers.io) {
+        widgets.redrawingAfter(dispatchers.io) {
             ensureRow()
             queries.updateShowSpecialsLeft(enabled)
         }

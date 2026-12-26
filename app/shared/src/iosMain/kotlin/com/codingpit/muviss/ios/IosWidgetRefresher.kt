@@ -37,6 +37,11 @@ class IosWidgetRefresher(
 
     override suspend fun refresh() {
         runCatching { undoMarker.clear() }
+        redraw()
+    }
+
+    /** A setting changed how rows render: reload, and keep the Undo marker (#1976). */
+    override suspend fun redraw() {
         runCatching { reloadTimelines() }
     }
 }
