@@ -131,10 +131,12 @@ class AppSettingsFeatureFlags(
         Unit
     }
 
-    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = withContext(dispatchers.io) {
-        ensureRow()
-        queries.updateCountSpecialsTowardProgress(enabled)
-        Unit
+    // The widgets list and count specials by this, so a switch redraws them, and keeps a pending Undo as below (#1999).
+    override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) {
+        widgets.redrawingAfter(dispatchers.io) {
+            ensureRow()
+            queries.updateCountSpecialsTowardProgress(enabled)
+        }
     }
 
     // The app and both widgets render this, so a switch redraws the widgets. A redraw, not a refresh: nothing was
