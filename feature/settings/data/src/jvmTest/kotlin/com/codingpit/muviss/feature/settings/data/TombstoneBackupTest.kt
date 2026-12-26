@@ -30,7 +30,7 @@ class TombstoneBackupTest {
     }
 
     private fun exporter(database: MuvissDatabase) = SqlDelightSettingsRepository(
-        database,
+        database.appSettingsQueries,
         ExportQueries(database),
         dispatchers,
         FakeClock(9_000L),

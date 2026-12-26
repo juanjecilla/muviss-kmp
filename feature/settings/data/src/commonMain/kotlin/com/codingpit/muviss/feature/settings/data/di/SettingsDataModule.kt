@@ -92,7 +92,7 @@ val settingsDataModule: Module = module {
     single { get<MuvissDatabase>().appSettingsQueries }
     single<SettingsRepository> {
         SqlDelightSettingsRepository(
-            get<MuvissDatabase>(),
+            get(),
             ExportQueries(get<MuvissDatabase>()),
             get(),
             get(),

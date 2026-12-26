@@ -6,7 +6,6 @@ import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
-import com.codingpit.muviss.core.database.LocalEraseQueries
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeState
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
@@ -24,12 +23,6 @@ import kotlin.random.Random
  * no part: a pending On is refused by any erase or newer tap, however late it is written.
  */
 internal const val CLOCK_SKEW_TOLERANCE_MS: Long = 5L * 60 * 1000
-
-/** Whether Delete all data, in any process, ran at or after a choice made at [tappedAt] (see [CLOCK_SKEW_TOLERANCE_MS]). */
-internal suspend fun LocalEraseQueries.erasedSince(tappedAt: Long, now: Long): Boolean {
-    val lastErase = selectLastErase().awaitAsOneOrNull() ?: return false
-    return lastErase >= tappedAt && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS
-}
 
 /**
  * The desktop update notice's columns on the singleton `appSettings` row (#82, ADR 0041). Per device: it is never
@@ -77,7 +70,8 @@ class SqlDelightUpdateNoticeStore(
     // One transaction, so an erase or a tap in another process lands wholly before or wholly after this.
     private suspend fun writeOn(request: UpdateSwitchRequest) = database.transaction {
         val now = clock.nowEpochMs()
-        if (database.localEraseQueries.erasedSince(request.atEpochMs, now)) return@transaction
+        val lastErase = database.localEraseQueries.selectLastErase().awaitAsOneOrNull()
+        if (lastErase != null && lastErase >= request.atEpochMs && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS) return@transaction
         settingsQueries.ensureRow()
         settingsQueries.enableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
     }
