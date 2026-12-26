@@ -72,7 +72,9 @@ module ReleaseApproval
   # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
   # on_develop is a lambda that answers whether this commit is on develop, or nil (then it is not). It is called only for a
   # commit that is the merge of a PR into develop, and its read may fail (develop_merge?).
-  Commit = Struct.new(:sha, :author, :files, :prs, :complete, :on_develop, keyword_init: true)
+  # app_pushed is a lambda that answers whether the release App pushed this commit to the branch (app_pushed?), or nil (then
+  # it did not). It is called only for a bot commit that changes notes alone, and its read may fail.
+  Commit = Struct.new(:sha, :author, :files, :prs, :complete, :on_develop, :app_pushed, keyword_init: true)
   COMMIT_FILES_CAP = 3000
   # app_forward is a lambda that answers the App's forward exception for this PR, or nil. It is called only when the PR is
   # merged into the branch being judged (or made a commit of develop, develop_merge?) and is not approved on its own, and its read may fail (see merged_fix?).
@@ -122,7 +124,8 @@ module ReleaseApproval
   #   release PR (Cli#release_reasons)    the PR object (a release PR into main)
   #                                       -> the commit range (complete)
   #                                       -> each commit, judged on its own (judge_all: a refused commit is reported even
-  #                                          when another commit cannot be read): its files (the listing is complete), its
+  #                                          when another commit cannot be read): its files (the listing is complete), for a
+  #                                          bot commit of notes alone who pushed it (#1587), its
   #                                          associated PRs (association_refusal), for the merge of a PR into develop whether it
   #                                          is on develop (read once for the range, #1990), the reviews of those merged into the
   #                                          branch (an approval, or the App's forward exception, which judges that
@@ -138,6 +141,7 @@ module ReleaseApproval
   #                                       -> a pending mergeability, last
   #   forward (Cli#forward_judgement)     the PR object (forward_shape, the conflict included)
   #                                       -> the pinned comparison (forward_eligibility)
+  #                                       -> who pushed the head (app_pushed?, #1624)
   #                                       -> the original's PR object (original_metadata_refusals)
   #                                       -> its reviews (original_refusals) -> the forward's checks (a red one) -> its commit statuses
   #                                          (a red one) -> an unfinished check or status
@@ -268,9 +272,21 @@ module ReleaseApproval
     version = branch[/\d+\.\d+\.\d+/].to_s
     allowed = notes_paths(version)
     other = commit.files.reject { |path| allowed.any? { |re| re.match?(path) } }
-    return nil if other.empty?
+    return "bot commit changes #{other.first}, which is not release notes" if other.any?
 
-    "bot commit changes #{other.first}, which is not release notes"
+    # A commit names its author itself, so the login proves nothing alone: GitHub's record of the push does (#1587).
+    commit.app_pushed&.call ? nil : "the release App did not push this bot commit to #{branch}"
+  end
+
+  # Whether the release App pushed sha to branch, from the branch's activity, oldest first (GitHub's own record of who pushed,
+  # which no commit can set; owner decision of 2026-12-26, #1587 and #1624). The first event that brought the sha decides, so a
+  # person who restores a merged branch later does not void it, and a commit a person pushed first is never the App's.
+  # The record names only the tip of each push. A bot commit below the tip is therefore refused, whoever pushed it: the train
+  # pushes its commits one at a time. A person's commit below a tip the App pushed gains nothing from that tip either.
+  def app_pushed?(events, sha, branch, release_app_slug)
+    first = events.find { |event| event["after"] == sha && event["ref"] == "refs/heads/#{branch}" }
+    !first.nil? && %w[push branch_creation].include?(first["activity_type"]) &&
+      first.dig("actor", "type") == "Bot" && app_author?(first.dig("actor", "login"), release_app_slug)
   end
 
   # Whether an associated PR is an approved fix into the branch, or into develop before the branch took it.
@@ -552,9 +568,8 @@ module ReleaseApproval
   # GitHub resolves it to the App's Bot account. Both must agree: the email names that account's id. committer is
   # { login:, type:, id:, email: } as the compare listing reads it, or nil when the judged commit was not listed.
   # This is the identity the commit records, as in the Bash rule, not proof that the App made it: whoever can push to the
-  # forward branch can record it. What bounds such a commit is the rest of the rule (one commit, the merged original's
-  # exact patch, its standing approval, green checks). Requiring a verified signature is an owner decision (#1624; the
-  # forwards are unsigned today).
+  # forward branch can record it. That the App made it is read apart, from who pushed the head (app_pushed?, #1624); the
+  # forwards are unsigned, so there is no signature to require.
   def app_committed?(committer, release_app_slug)
     return false unless committer && app_author?(committer[:login], release_app_slug) && committer[:type] == "Bot"
     return false unless committer[:id].is_a?(Integer)
@@ -972,6 +987,7 @@ module ReleaseApproval
     # mergeability GitHub is still computing (#1542).
     READ_RETRY_DELAYS = [5, 20, 60].freeze
     MERGEABILITY_DELAYS = [5, 10, 20].freeze
+    DISMISSAL_PASSES = 3
     # How long one process may still start a wait when the caller gives no deadline.
     DEFAULT_RETRY_SECONDS = 120
 
@@ -1157,7 +1173,25 @@ module ReleaseApproval
     # and the live target is read again before EACH dismissal, so an approval a successor made while this run works is
     # kept. A PR the back-merge workflow owns on that live read is left alone. An unreadable target raises, and a dismissal
     # that fails raises, so the caller fails.
-    def dismiss_approvals(number, approver:, judged_head:, judged_base:, judged_ref:, refused:, keep_verified: false)
+    #
+    # A push can land between the read of the live head and the decision to keep an approval of it, so the head is read again
+    # after each pass, and one that moved gets another pass (#1597). The passes are bounded: a head that never settles raises,
+    # and the job fails. A push after that last read is not seen here: the run for the new head removes the approval.
+    def dismiss_approvals(number, **judged)
+      dismissed = []
+      DISMISSAL_PASSES.times do
+        heads = []
+        dismissed |= dismissal_pass(number, heads, **judged)
+        return dismissed if heads.empty?
+
+        live = api("repos/#{@repo}/pulls/#{number}")
+        return dismissed if live["state"] == "closed" || heads.uniq == [live.dig("head", "sha")]
+      end
+      raise "the head of ##{number} moved during each of #{DISMISSAL_PASSES} dismissal passes"
+    end
+
+    # One pass over the approver's approvals. heads collects the live heads they were compared with.
+    def dismissal_pass(number, heads, approver:, judged_head:, judged_base:, judged_ref:, refused:, keep_verified: false)
       reviews = api("repos/#{@repo}/pulls/#{number}/reviews", list: true)
       approvals = reviews.select { |review| review.dig("user", "login") == approver && review["state"] == "APPROVED" }
       dismissed = []
@@ -1168,6 +1202,7 @@ module ReleaseApproval
         return dismissed if live["state"] == "closed"
 
         live_head, live_base, live_ref = live_target_of(number, live)
+        heads << live_head
         # The back-merge workflow owns the live PR: nothing here dismisses its approvals. Ownership is read on this same live
         # read, not taken from the run's earlier `owned` answer, which a retarget away and back can make stale (review on
         # #1558, round 11).
@@ -1323,6 +1358,14 @@ module ReleaseApproval
       ReleaseApproval.red_check(head_checks(sha)) || ReleaseApproval.red_status(head_statuses(sha))
     end
 
+    # Whether the release App pushed sha to branch (ReleaseApproval.app_pushed?). A branch's activity is read once per process:
+    # the commits judged were all pushed before it.
+    def app_pushed?(sha, branch, slug)
+      @activity ||= {}
+      events = @activity[branch] ||= api("repos/#{@repo}/activity?ref=refs/heads/#{branch}&direction=asc&per_page=100", list: true)
+      ReleaseApproval.app_pushed?(events, sha, branch, slug)
+    end
+
     private
 
     def release_pr?(pr)
@@ -1415,6 +1458,10 @@ module ReleaseApproval
         lambda {
           facts = pr_facts(number, pr, sha)
           ReleaseApproval.forward_eligibility(facts, release_app_slug: slug)
+        },
+        lambda {
+          branch = pr.dig("head", "ref")
+          app_pushed?(sha, branch, slug) ? [] : ["the release App did not push the forward's head to #{branch}: a person judges it"]
         },
         lambda {
           original = original_metadata(original_number)
@@ -1643,7 +1690,8 @@ module ReleaseApproval
     # head is the judged head, which what is not on develop is read against.
     def commit_judgement(raw, branch, slug, head)
       sha = raw.fetch("sha")
-      commit = Commit.new(sha: sha, author: raw.dig("author", "login").to_s, prs: [], on_develop: -> { on_develop?(sha, head) })
+      commit = Commit.new(sha: sha, author: raw.dig("author", "login").to_s, prs: [], on_develop: -> { on_develop?(sha, head) },
+                          app_pushed: -> { app_pushed?(sha, branch, slug) })
       # The commit object, every page of it followed to its end: each page carries its own part of the file list, so a bot
       # commit read from one page could hide a code file on a later one. A page without the list raises (unjudged).
       pages = api("repos/#{@repo}/commits/#{sha}?per_page=100", list: true)
@@ -1825,6 +1873,21 @@ if __FILE__ == $PROGRAM_NAME
     end
     puts "dismissed #{dismissed.size} approval(s) on ##{number}"
     exit 0
+  end
+  if command == "pushed"
+    # `pushed BRANCH SHA`: whether the release App (RELEASE_APP_SLUG) pushed SHA to BRANCH, for forward-auto.yml (#1624).
+    # exit 0: it did; 1: it did not; 2: it could not be read.
+    unless ReleaseApproval.git_branch_name?(number.to_s) && expected&.match?(SHA_PATTERN)
+      warn "usage: release_approval.rb pushed BRANCH SHA"
+      exit 2
+    end
+    begin
+      by_app = ReleaseApproval::Cli.new(repo: ENV.fetch("GH_REPO")).app_pushed?(expected, number, ENV["RELEASE_APP_SLUG"])
+    rescue StandardError => e
+      report_failure.call("could not read who pushed #{expected}", e)
+      exit 2
+    end
+    exit(by_app ? 0 : 1)
   end
   if command == "red"
     unless number&.match?(SHA_PATTERN)

@@ -35,15 +35,28 @@ class ForwardApprovalBaseTest < Minitest::Test
     found.first
   end
 
+  # `red SHA` and `pushed BRANCH SHA` answer the given exit codes; `pushed` needs the branch, the head and the App's slug.
+  def fake_judge(red, pushed)
+    <<~SH
+      #!/bin/sh
+      if [ "$2" = pushed ]; then
+        [ "$3 $4 $RELEASE_APP_SLUG" = "forward/pr-1-to-develop #{TESTED_SHA} rel" ] || exit 2
+        exit #{pushed}
+      fi
+      echo 'check lint is failure'
+      exit #{red}
+    SH
+  end
+
   # Runs a step in its own directory with fakes: the verdict of forward-approve.sh, the exit code of `release_approval.rb red`,
   # and a gh that answers the PR reads and logs a merge. Returns [status, output, gh log, GITHUB_OUTPUT].
-  def run_step(name, verdict: "merge", red: 0)
+  def run_step(name, verdict: "merge", red: 0, pushed: 0)
     step = steps.find { |s| s["name"] == name } or flunk "no step #{name}"
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p([File.join(dir, "bin"), File.join(dir, "scripts/release")])
       pr = JSON.generate("number" => 7, "author" => { "login" => "app/rel" }, "baseRefName" => "develop",
                          "headRefName" => "forward/pr-1-to-develop", "headRefOid" => TESTED_SHA, "isCrossRepository" => false, "isDraft" => false)
-      { "bin/gh" => <<~SH, "bin/ruby" => "#!/bin/sh\necho 'check lint is failure'\nexit #{red}\n",
+      { "bin/gh" => <<~SH, "bin/ruby" => fake_judge(red, pushed),
         #!/bin/sh
         printf '%s\n' "$*" >> "#{dir}/gh.log"
         case "$*" in
@@ -63,10 +76,23 @@ class ForwardApprovalBaseTest < Minitest::Test
       File.write(out, "")
       env = { "PATH" => "#{dir}/bin:#{ENV['PATH']}", "GITHUB_OUTPUT" => out, "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"),
               "RUNNER_TEMP" => dir, "GH_REPO" => "o/r", "BRANCH" => "forward/pr-1-to-develop", "TESTED_SHA" => TESTED_SHA,
-              "NUMBER" => "7", "BASE_VERIFIED" => "develop" }
+              "NUMBER" => "7", "BASE_VERIFIED" => "develop", "RELEASE_APP_SLUG" => step.fetch("env")["RELEASE_APP_SLUG"] && "rel" }
       stdout, stderr, status = Open3.capture3(env, "bash", "-e", "-c", step["run"], chdir: dir)
       [status, stdout + stderr, File.read(File.join(dir, "gh.log")), File.read(out)]
     end
+  end
+
+  # #1624: a commit records its own committer, so Decide also asks who pushed the head. An unreadable answer fails the run.
+  def test_decide_leaves_a_forward_the_release_app_did_not_push_to_a_person
+    status, output, _log, out = run_step("Decide", pushed: 1)
+    assert status.success?, output
+    refute_includes out, "number="
+    status, _output, _log, out = run_step("Decide", pushed: 2)
+    refute status.success?
+    refute_includes out, "number="
+    status, output, _log, out = run_step("Decide")
+    assert status.success?, output
+    assert_includes out, "number=7"
   end
 
   # #1971: a head the central cleanup would dismiss for (a red check, required or not) is not approved, and neither is one whose

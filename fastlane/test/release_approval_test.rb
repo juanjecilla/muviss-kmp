@@ -23,8 +23,8 @@ class ReleaseApprovalTest < Minitest::Test
   BRANCH = "release/1.8.0".freeze
   APP = "release-app".freeze
 
-  def commit(sha, author: "someone", files: [], prs: [])
-    ReleaseApproval::Commit.new(sha: sha, author: author, files: files, prs: prs)
+  def commit(sha, author: "someone", files: [], prs: [], app_pushed: -> { true })
+    ReleaseApproval::Commit.new(sha: sha, author: author, files: files, prs: prs, app_pushed: app_pushed)
   end
 
   def pr(number, base: BRANCH, merged: true, approved: true)
@@ -50,6 +50,45 @@ class ReleaseApprovalTest < Minitest::Test
     result = refusals(c)
     assert_equal "b1", result.first[:sha]
     assert_includes result.first[:reason], "app/src/Main.kt"
+  end
+
+  # #1587: a commit names its author itself, so "github-actions[bot]" alone proves nothing. Who pushed it is GitHub's record.
+  def test_a_bot_notes_commit_the_release_app_did_not_push_is_refused
+    notes = ["fastlane/release-notes/v1.8.0/en-US.txt"]
+    ["github-actions[bot]", "#{APP}[bot]"].each do |author|
+      [-> { false }, nil].each do |app_pushed|
+        c = commit("b5", author: author, files: notes, app_pushed: app_pushed)
+        assert_equal ["the release App did not push this bot commit to #{BRANCH}"], refusals(c).map { |r| r[:reason] }
+        # An approved fix into the branch is judged as a fix, whoever pushed it.
+        c.prs = [pr(5)]
+        assert_equal [], refusals(c)
+      end
+    end
+    assert_raises(RuntimeError) { refusals(commit("b5", author: "github-actions[bot]", files: notes, app_pushed: -> { raise "gh exited 1" })) }
+  end
+
+  def push(sha, login: "#{APP}[bot]", type: "Bot", activity: "push", ref: "refs/heads/#{BRANCH}")
+    { "after" => sha, "ref" => ref, "activity_type" => activity, "actor" => { "login" => login, "type" => type } }
+  end
+
+  def test_the_first_push_that_brought_a_commit_decides_who_pushed_it
+    pushed = ->(*events, slug: APP) { ReleaseApproval.app_pushed?(events, "s1", BRANCH, slug) }
+    assert pushed.call(push("s0", login: "ann", type: "User"), push("s1"))
+    assert pushed.call(push("s1", activity: "branch_creation"))
+    # A person who restores the merged branch later names the same tip again.
+    assert pushed.call(push("s1"), push("s1", login: "ann", type: "User", activity: "branch_creation"))
+    refute pushed.call(push("s1", login: "ann", type: "User"), push("s1"))
+    refute pushed.call
+    # Only the tip of a push is named: a commit below it is not vouched for.
+    refute pushed.call(push("s2"))
+    refute pushed.call(push("s1", login: "other[bot]"))
+    refute pushed.call(push("s1", type: "User"))
+    refute pushed.call(push("s1", activity: "pr_merge"))
+    refute pushed.call(push("s1", activity: "force_push"))
+    refute pushed.call(push("s1", ref: "refs/heads/release/1.7.0"))
+    refute pushed.call({ "after" => "s1" })
+    refute pushed.call(push("s1"), slug: nil)
+    refute pushed.call(push("s1", login: "[bot]"), slug: "")
   end
 
   # #1991: the ledger the notes script writes beside the notes, for the branch's own version and no other dot file.
@@ -268,6 +307,14 @@ class ReleaseApprovalTest < Minitest::Test
     file_pages.map { |files| { "sha" => sha, "files" => files } }
   end
 
+  # Who pushed to a branch, oldest first (#1587).
+  def pushes_to(branch)
+    "repos/#{REPO}/activity?ref=refs/heads/#{branch}&direction=asc&per_page=100"
+  end
+
+  FORWARD_BRANCH = "forward/pr-1534-to-develop".freeze
+  RELEASE_FORWARD_BRANCH = "forward/pr-1534-to-release-1.8.0".freeze
+
   def answers(pr: pr_json, total: nil, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
               details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
               pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
@@ -282,6 +329,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
       "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
+      pushes_to(BRANCH) => [[push("c1")]],
     }
     a
   end
@@ -1455,6 +1503,19 @@ class ReleaseApprovalTest < Minitest::Test
                  forward_reasons(forward(parent_count: nil))
   end
 
+  # #1624: the committer is a name the commit gives itself, so who pushed the head is read as well.
+  def test_a_forward_the_release_app_did_not_push_is_refused_before_its_original_is_read
+    a = forward_answers(reviews: [review("muviss", "APPROVED")])
+    by_a_person = push(HEAD, login: "ann", type: "User", ref: "refs/heads/#{FORWARD_BRANCH}")
+    [[], [by_a_person], [push(BASE_SHA, ref: "refs/heads/#{FORWARD_BRANCH}")]].each do |events|
+      gh = FakeGh.new(a.merge(pushes_to(FORWARD_BRANCH) => [events]))
+      assert_equal ["the release App did not push the forward's head to #{FORWARD_BRANCH}: a person judges it"], forward_judgement_of(gh)
+      refute(gh.calls.any? { |args| args.last.end_with?("/pulls/1534") })
+    end
+    unreadable = FakeGh.new(a.reject { |path, _| path == pushes_to(FORWARD_BRANCH) })
+    assert_raises(RuntimeError) { forward_judgement_of(unreadable) }
+  end
+
   # Through the judgement: the parents are read from the same listed commit as the committer.
   def forward_judgement_with_listing(commits)
     answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
@@ -1750,6 +1811,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" },
                                       "user" => { "login" => "someone" }, "merged_at" => "t", "merge_commit_sha" => merge },
       "repos/#{REPO}/pulls/1534/reviews" => [reviews],
+      pushes_to(FORWARD_BRANCH) => [[push(HEAD, ref: "refs/heads/#{FORWARD_BRANCH}")]],
       "repos/#{REPO}/commits/#{merge}" => { "parents" => [{ "sha" => parent }] },
     }
   end
@@ -1822,6 +1884,7 @@ class ReleaseApprovalTest < Minitest::Test
     answers.merge!(note_trees(ORIG_MERGE, "1" * 40), note_trees(HEAD, blob_on_forward, truncated: truncated))
     diffs = { compared => KEPT_RENAME, "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => CROSS_RENAME }
     pr = forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" }, "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA })
+    answers[pushes_to(RELEASE_FORWARD_BRANCH)] = [[push(HEAD, ref: "refs/heads/#{RELEASE_FORWARD_BRANCH}")]]
     forward_judgement_of(FakeGh.new(answers, diffs), pr)
   end
 
@@ -2037,6 +2100,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => original_author,
                                       "merged_at" => "t", "merge_commit_sha" => ORIG_MERGE },
       "repos/#{REPO}/pulls/1534/reviews" => [original_reviews],
+      pushes_to(RELEASE_FORWARD_BRANCH) => [[push(FWD_HEAD, ref: "refs/heads/#{RELEASE_FORWARD_BRANCH}")]],
       "repos/#{REPO}/commits/#{ORIG_MERGE}" => { "parents" => [{ "sha" => ORIG_PARENT }] },
     }
   end
@@ -2286,7 +2350,8 @@ class ReleaseApprovalTest < Minitest::Test
   def test_the_approver_apps_forward_into_develop_is_judged_again
     forward_pull = { "number" => 91, "head" => { "ref" => "forward/pr-1534-to-develop", "sha" => FWD_HEAD, "repo" => { "full_name" => REPO } },
                      "base" => { "ref" => "develop", "sha" => FWD_BASE }, "user" => { "login" => "#{APP}[bot]" }, "draft" => false }
-    a = release_judgement_answers(approver_reviews: []).merge(develop_range(pull: forward_pull, reviews: [approver_review("APPROVED", FWD_HEAD)]))
+    a = release_judgement_answers(approver_reviews: []).merge(develop_range(pull: forward_pull, reviews: [approver_review("APPROVED", FWD_HEAD)]),
+                                                                     pushes_to(FORWARD_BRANCH) => [[push(FWD_HEAD, ref: "refs/heads/#{FORWARD_BRANCH}")]])
     assert_equal :approvable, verdict_of("7", a, release_judgement_diffs, approver: APPROVER)
     other = release_judgement_diffs.merge("repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => FORWARD_PATCH.sub("+new line", "+newer line"))
     refute_equal :approvable, verdict_of("7", a, other, approver: APPROVER)
@@ -2323,6 +2388,8 @@ class ReleaseApprovalTest < Minitest::Test
       ["the reviews of the PR merged into the branch", fix, {}, reviews, :unjudged],
       ["another PR's reviews, the fix unapproved", with_other.call(refused), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
       ["another PR's reviews, the fix approved", with_other.call(fix), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
+      ["who pushed, a bot notes commit", clean, {}, pushes_to(BRANCH), :unjudged],
+      ["who pushed, a bot commit that changes code", refused, {}, pushes_to(BRANCH), :refused],
       ["develop's tip, a commit from develop", develop_range, {}, DEVELOP_REF, :unjudged],
       ["what is not on develop, a commit from develop", develop_range, {}, NOT_ON_DEVELOP, :unjudged],
       ["the reviews of a PR into develop, its commit not there", develop_range(missing: %w[c1 c2]), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
@@ -2466,6 +2533,7 @@ class ReleaseApprovalTest < Minitest::Test
     # original's patch alone.
     to_release = approved.merge(pr_read => forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" },
                                                                  "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA }))
+    to_release[pushes_to(RELEASE_FORWARD_BRANCH)] = [[push(HEAD, ref: "refs/heads/#{RELEASE_FORWARD_BRANCH}")]]
     cross = diffs.merge(original_diff => ORIGINAL_PATCH + LOST_RENAME)
     assert_equal :refused_keep_verified, verdict_of("1535", to_release, cross)
     # The other direction needs the destination's tree entry on both commits, read only once the diff is accepted (#1593).
@@ -2480,6 +2548,8 @@ class ReleaseApprovalTest < Minitest::Test
       ["the comparison of a draft forward", draft, diffs, compare, :draft],
       ["the comparison of a conflicting draft forward", draft_conflict, diffs, compare, :refused],
       ["the comparison of an eligible forward", approved, diffs, compare, :unjudged],
+      ["who pushed a forward two commits ahead", two_commits, diffs, pushes_to(FORWARD_BRANCH), :refused],
+      ["who pushed an eligible forward", approved, diffs, pushes_to(FORWARD_BRANCH), :unjudged],
       ["the original of a forward two commits ahead", two_commits, diffs, original, :refused],
       ["the original of an eligible forward", approved, diffs, original, :unjudged],
       ["the reviews of an original merged into develop", to_develop, diffs, original_reviews, :refused],
@@ -2648,6 +2718,12 @@ class ApprovalExitStatusTest < Minitest::Test
       puts JSON.generate([{ "sha" => "c1", "files" => files }])
     elsif path.end_with?("/commits/c1/pulls")
       puts JSON.generate([[]])
+    elsif path.include?("/activity?ref=refs/heads/release/1.8.0&")
+      # The release App pushed c1 and a person OTHER_SHA (#1587).
+      pushes = { "c1" => %w[release-app[bot] Bot], other => %w[ann User], head => %w[release-app[bot] Bot] }
+      puts JSON.generate([pushes.map { |sha, (login, type)|
+        { "after" => sha, "ref" => "refs/heads/release/1.8.0", "activity_type" => "push", "actor" => { "login" => login, "type" => type } }
+      }])
     elsif path.end_with?("/pulls/7/reviews")
       # No review yet: one empty page (--paginate --slurp).
       puts JSON.generate([[]])
@@ -2684,6 +2760,21 @@ class ApprovalExitStatusTest < Minitest::Test
             "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_OTHER_BASE" => OTHER_BASE, "STUB_STATE" => @state,
             "STUB_MOVE" => move ? "1" : "0", "STUB_FAIL" => fail_read ? "1" : "0", "STUB_RETARGET" => retarget ? "1" : "0" }
     Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "check", "7", HEAD_SHA, "main", BASE)
+  end
+
+  # forward-auto.yml asks this before it approves a forward (#1624).
+  def test_the_pushed_command_answers_who_pushed_a_commit
+    pushed = lambda do |branch, sha, slug: APP|
+      env = { "PATH" => "#{@dir}#{File::PATH_SEPARATOR}#{ENV['PATH']}", "GH_REPO" => REPO, "RELEASE_APP_SLUG" => slug,
+              "STUB_HEAD" => HEAD_SHA, "STUB_OTHER" => OTHER_SHA, "STUB_BASE" => BASE, "STUB_OTHER_BASE" => OTHER_BASE }
+      Open3.capture3(env, "ruby", File.expand_path("../release_approval.rb", __dir__), "pushed", branch, sha).last.exitstatus
+    end
+    assert_equal 0, pushed.call("release/1.8.0", HEAD_SHA)
+    assert_equal 1, pushed.call("release/1.8.0", OTHER_SHA), "a person pushed it"
+    assert_equal 1, pushed.call("release/1.8.0", BASE), "no push names it"
+    assert_equal 1, pushed.call("release/1.8.0", HEAD_SHA, slug: ""), "no release App to compare with"
+    assert_equal 2, pushed.call("release/1.9.0", HEAD_SHA), "unreadable"
+    assert_equal 2, pushed.call("release/1.8.0", "c1"), "not a full SHA"
   end
 
   # The CLI on a forward-shaped PR whose base is base_ref, which is also the argument the workflow passes.
@@ -3012,8 +3103,35 @@ class ApprovalDismissalTest < Minitest::Test
   def test_a_successor_approval_made_during_the_cleanup_is_kept
     gh = Gh.new(live: HEAD, live_sequence: [OLD, HEAD],
                 reviews: [review(1, APPROVER, "APPROVED", OLD), review(2, APPROVER, "APPROVED", HEAD)])
-    assert_equal [], dismiss(gh, judged: OLD, refused: false)
-    assert_equal [], gh.dismissed_ids
+    # The second pass, on the head it moved to, removes the approval of the old one (#1597). HEAD's is kept by both.
+    assert_equal [1], dismiss(gh, judged: OLD, refused: false)
+    assert_equal [1], gh.dismissed_ids
+  end
+
+  # #1597: a push that lands after an approval was compared leaves it standing on the old head. The head is read again after
+  # the pass, and a moved one gets another pass.
+  def test_a_push_during_the_last_comparison_gets_another_pass
+    gh = Gh.new(live: HEAD, live_sequence: [OLD, HEAD], reviews: [review(1, APPROVER, "APPROVED", OLD)])
+    assert_equal [1], dismiss(gh, judged: OLD, refused: false)
+    # The head did not move: one pass, one read after it.
+    still = Gh.new(live: HEAD, reviews: [review(1, APPROVER, "APPROVED", HEAD)])
+    assert_equal [], dismiss(still, judged: HEAD, refused: false)
+    assert_equal [1, 2], [%r{/reviews\z}, %r{/pulls/7\z}].map { |path| still.calls.count { |args| args.last.match?(path) } }
+  end
+
+  # Each pass lists the reviews again: one approved between two passes is seen. The review is dismissed once.
+  def test_another_pass_lists_the_reviews_again
+    gh = Gh.new(live: HEAD, live_sequence: [OLD, HEAD], reviews: [review(1, APPROVER, "APPROVED", OLD)])
+    listings = [[review(1, APPROVER, "APPROVED", OLD)], [review(1, APPROVER, "DISMISSED", OLD), review(2, APPROVER, "APPROVED", OLD)]]
+    gh.define_singleton_method(:call) { |args| args.last.end_with?("/reviews") ? JSON.generate([listings.shift]) : super(args) }
+    assert_equal [2], dismiss(gh, judged: OLD, refused: false)
+  end
+
+  def test_a_head_that_never_settles_fails_the_cleanup_after_a_fixed_number_of_passes
+    heads = Array.new(20) { |i| format("%040x", i + 1) }
+    gh = Gh.new(live: HEAD, live_sequence: heads, reviews: [review(1, APPROVER, "APPROVED", OLD)])
+    assert_raises(RuntimeError) { dismiss(gh, judged: OLD, refused: false) }
+    assert_equal ReleaseApproval::Cli::DISMISSAL_PASSES, gh.calls.count { |args| args.last.end_with?("/reviews") }
   end
 
   # The head moves to a successor after the listing: the approval of the old head goes, the successor's stays.

@@ -105,6 +105,7 @@ jobs:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
           APP_EMAIL: ${{ steps.identity.outputs.email }}
           APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
+          RELEASE_APP_SLUG: ${{ steps.app.outputs.app-slug }}
           REPO_OWNER: ${{ github.repository_owner }}
           FORWARD_FETCH: "1"
         run: |
@@ -155,6 +156,19 @@ jobs:
             *)
               cat "$RUNNER_TEMP/checks.err" >&2
               echo "::error::could not read the required checks of #$number; rerun this workflow"
+              exit 1 ;;
+          esac
+          # The committer that decide compared is a name the commit records itself. GitHub's record of who pushed the head is
+          # not, so the release App must be that pusher (#1624). Same rule, same script as the judge.
+          pushed=0
+          ruby fastlane/release_approval.rb pushed "$BRANCH" "$TESTED_SHA" || pushed=$?
+          case "$pushed" in
+            0) ;;
+            1)
+              { echo "### Forward PR #$number is left open for a person"; echo "The release App did not push its head to \`$BRANCH\`."; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+            *)
+              echo "::error::could not read who pushed #$number; rerun this workflow"
               exit 1 ;;
           esac
           # The central cleanup dismisses this approval when any check or commit status on the head is red, required or not, so a

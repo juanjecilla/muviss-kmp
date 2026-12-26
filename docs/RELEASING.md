@@ -690,11 +690,22 @@ one of three things:
   approved. A `hotfix/*` branch is cut from `main`, so this never counts there;
 - a **bot notes commit**: authored by `github-actions[bot]` or the release App,
   touching only `fastlane/release-notes/vX.Y.Z/*.txt`, its `.generated` ledger
-  (#1991), `docs/changelog/X.Y.Z.md` or `CHANGELOG.md` for that branch's own version, and nothing else. Such a commit
-  qualifies on its files alone: its associated PRs and their reviews are never
+  (#1991), `docs/changelog/X.Y.Z.md` or `CHANGELOG.md` for that branch's own
+  version, and nothing else, and **pushed by the release App** (below). Such a commit
+  qualifies on its files and its pusher: its associated PRs and their reviews are never
   read, so a failed read there cannot fail the judgement. A bot commit that
   changes anything else is judged through its PRs, and a failed read for it
   still fails closed (nothing approved).
+
+**Who pushed a bot commit (#1587, #1624).** A commit records its own author and
+committer, and anyone with push access can write the bot's there. So the rule also
+reads the branch's activity, GitHub's own record of pushes: the first event that
+brought the commit must be a push or a branch creation by the release App. It
+applies to bot notes commits and to a forward's head, in both forward judges. No
+such event is a refusal, and an activity that cannot be read approves nothing. The
+record names only the **tip** of each push, so a bot commit below the tip is
+refused even when the App pushed it: the train must push its commits one at a time,
+as it does. A forward whose head a person pushed waits for a person.
 
 Anything else is refused, and the job summary names the commit. Approval is for
 the head SHA only, so a new push is judged again; GitHub still requires the
@@ -717,7 +728,7 @@ still requires the checks before any merge. The release App never approves its o
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, a commit the `release/*` branch took from `develop` (it is on `develop`, as the merge of an approved PR, #1990; never on a hotfix), or a bot notes commit, and every check on the head has finished and passed, with every commit status on it `success` | the refused commit is named, or the unfinished or failed check or status |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt` and its `.generated`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. Both the head's change since the merge base and what the merge changes in `develop` are checked, so a note that `develop` moved since is judged at its new path (#1625) |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, with the same unchanged lines around each hunk (line numbers ignored, #1608), its diff shows every line GitHub counts as changed (#1595), it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; the approver does not close it |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature), the release App pushed it (#1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, with the same unchanged lines around each hunk (line numbers ignored, #1608), its diff shows every line GitHub counts as changed (#1595), it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; the approver does not close it |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's approved commits count on a release branch, but the merge commit itself has no PR | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -842,6 +853,11 @@ The approve step reads both again right before it submits (`release_approval.rb 
 standing approval for that target, the step reads the target again after it reads the saved review, before it reports the
 approval as current: a base that moved meanwhile goes through the same cleanup and summary as above, and nothing is approved
 in place of a dismissed approval in that run.
+
+**A push during the cleanup (#1597).** The cleanup compares each approval with the live head, and a push can land right
+after. So it reads the head again after its pass, and repeats the pass, listing the reviews again, when the head moved:
+three passes at most, and a head that still moves fails the job. The window that is left is a push after that last read.
+The approval of the older head then stands until the run for the new head's checks dismisses it.
 
 **A dismissal is not atomic (#1640, accepted).** GitHub's dismissal takes a review id and nothing about the PR's target, so
 a base that moves away and returns between the cleanup's live read and its dismissal costs an approval that is current
@@ -1687,8 +1703,7 @@ the PR's title, body or commit messages):
   for a person;
 - the head is one commit on top of the base, whose recorded committer is the
   release App (an identity anyone with push access can record, not a verified
-  signature; the cherry-pick match below and the original's approval bound it,
-  #1624);
+  signature), and which the release App pushed (the branch's activity, #1624);
 - git's cherry-pick of the original's change onto that commit's parent gives
   exactly that commit's tree. A conflict, a person's edit or extra commit, and a
   release-notes file the forward left out (a fix into a newer line, whose notes
