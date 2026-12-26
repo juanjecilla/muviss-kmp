@@ -59,6 +59,8 @@ import java.util.Base64
  *   `server_seq` — is kept, and the response is still 2xx.
  * - **The future-timestamp clamp**: an incoming `updated_at_epoch_ms` is
  *   capped at server-now plus [clampSlackMs] before the comparison.
+ * - **`Prefer: return=representation`** on an upsert: the answer carries the
+ *   rows as the triggers left them, cut to the `select` columns.
  * - **`server_seq`**, stamped from one sequence shared by every table. Both
  *   the insert trigger and the update trigger draw from it, so an upsert that
  *   lands on an existing row consumes *two* values — sequence gaps are normal
@@ -431,7 +433,12 @@ class FakeSupabaseServer(
                 val merge = request.headers.entries.any { it.key.equals("Prefer", ignoreCase = true) && "resolution=merge-duplicates" in it.value }
                 val rows = runCatching { request.rows }.getOrElse { return json(pgError("PGRST102", "Empty or invalid json"), HttpStatusCode.BadRequest) }
                 val failure = upsert(schema, userId, rows, merge)
-                if (failure == null) respond("", HttpStatusCode.NoContent) else json(failure, HttpStatusCode.BadRequest)
+                val returnsRows = request.headers.entries.any { it.key.equals("Prefer", ignoreCase = true) && "return=representation" in it.value }
+                when {
+                    failure != null -> json(failure, HttpStatusCode.BadRequest)
+                    returnsRows -> json(stored(schema, userId, rows, request.query["select"]).toString(), HttpStatusCode.Created)
+                    else -> respond("", HttpStatusCode.NoContent)
+                }
             }
 
             "GET" -> json(select(schema, userId, request.query).toString())
@@ -497,6 +504,18 @@ class FakeSupabaseServer(
         nextSeq = seq
         stored.putAll(overlay)
         return null
+    }
+
+    /** `RETURNING`: the rows as the triggers left them, so a capped stamp or the newer row a write lost to. Cut to the `select` columns. */
+    private fun stored(schema: TableSchema, userId: String, rows: List<JsonObject>, select: String?): JsonArray {
+        val columns = select?.takeIf { it != "*" }?.split(',')
+        return JsonArray(
+            rows.map { row ->
+                val key = schema.key.joinToString("|") { (row.getValue(it) as JsonPrimitive).content }
+                val stored = store(schema.name).getValue("$userId|$key")
+                JsonObject(if (columns == null) stored.toMap() else columns.associateWith { stored.getValue(it) })
+            },
+        )
     }
 
     private fun clamp(row: MutableMap<String, JsonElement>) {

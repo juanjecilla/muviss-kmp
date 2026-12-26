@@ -11,6 +11,7 @@ import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
 import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.OAuthProvider
+import com.codingpit.muviss.core.sync.PushReceipt
 import com.codingpit.muviss.core.sync.SignInFeedback
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -66,9 +67,9 @@ class CoreSyncRepositoryAutomaticTest {
             sessionState.value = null
         }
 
-        override suspend fun push(changes: SyncChangeSet): Result<Unit> {
+        override suspend fun push(changes: SyncChangeSet): Result<PushReceipt> {
             pushes++
-            return failure?.let { Result.failure(it) } ?: Result.success(Unit)
+            return failure?.let { Result.failure(it) } ?: Result.success(PushReceipt())
         }
 
         override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = failure?.let { Result.failure(it) } ?: Result.success(Unit)

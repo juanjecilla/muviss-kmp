@@ -206,7 +206,7 @@ class SqlDelightProgressRepository(
      * episode has any history — the distinct action is [recordPlay].
      */
     private suspend fun recordFirstPlayIfUnseen(episodeId: EpisodeId, now: Long, watchedAtEpochMs: Long = now) {
-        if (playCountOf(episodeId) == 0L) recordViewing(episodeId, watchedAtEpochMs, now) else upsertSeen(episodeId, seen = true, now = now)
+        if (playCountOf(episodeId) == 0L) recordViewing(episodeId, watchedAtEpochMs, now) else moveTick(episodeId, now)
     }
 
     /**
@@ -217,21 +217,18 @@ class SqlDelightProgressRepository(
     private suspend fun dropPlay(playId: String, now: Long) {
         val row = playQueries.selectById(playId).awaitAsOneOrNull() ?: return
         if (row.deleted) return
-        playQueries.deleteById(updatedAtEpochMs = now, id = playId)
-        val episodeId = EpisodeId.parse(row.episodeId)
-        upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
+        moveTick(EpisodeId.parse(row.episodeId), now) { playQueries.deleteById(updatedAtEpochMs = now, id = playId) }
     }
 
     private suspend fun forget(episodeId: EpisodeId, now: Long) {
         playQueries.deleteAllForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString())
-        upsertSeen(episodeId, seen = false, now = now)
+        writeSeen(episodeId, seen = false, stamp = laterStamp(now, tickStampOf(episodeId)))
     }
 
     /** `seen` follows the remaining history: the last viewing removed is what un-ticks the episode. */
     private suspend fun dropLatestPlay(episodeId: EpisodeId, now: Long) {
         if (playCountOf(episodeId) == 0L) return
-        playQueries.deleteLatestForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString())
-        upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
+        moveTick(episodeId, now) { playQueries.deleteLatestForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString()) }
     }
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
@@ -261,9 +258,30 @@ class SqlDelightProgressRepository(
         writeSeen(episodeId, seen = true, stamp = stamp)
     }
 
-    private suspend fun upsertSeen(episodeId: EpisodeId, seen: Boolean, now: Long) = writeSeen(episodeId, seen, stamp = laterStamp(now, tickStampOf(episodeId)))
+    /**
+     * Runs [edit], which may remove a viewing but not write one, and then writes the tick from what remains.
+     *
+     * The tick moves without a viewing, so one that was not sent yet takes over the stamp another device can date its
+     * stand-in at (#1800). That is the tick's new stamp, unless a push already sent an earlier one and stopped: then it
+     * is that one, which the latest viewing still has. The tick was sent if it is clean, or if an edit since then moved
+     * it and left the viewings behind. A clean tick with a stamp no viewing has can be another device's, so its stamp is
+     * never taken: that device's own viewing is dated there, and would be removed as a stand-in (#1966).
+     */
+    private suspend fun moveTick(episodeId: EpisodeId, now: Long, edit: suspend () -> Unit = {}) {
+        val held = tickOf(episodeId)
+        val shared = playQueries.latestStampForEpisode(episodeId.toString()).awaitAsOne().latestStamp
+        edit()
+        val stamp = laterStamp(now, held?.updatedAtEpochMs)
+        val seen = playCountOf(episodeId) > 0L
+        writeSeen(episodeId, seen, stamp)
+        if (!seen) return
+        val unsent = held == null || (held.isDirty && held.updatedAtEpochMs == shared)
+        playQueries.carryTickStamp(tickStamp = if (unsent) stamp else shared ?: stamp, episodeId = episodeId.toString())
+    }
 
-    private suspend fun tickStampOf(episodeId: EpisodeId): Long? = queries.selectByEpisodeId(episodeId.toString()).awaitAsOneOrNull()?.updatedAtEpochMs
+    private suspend fun tickStampOf(episodeId: EpisodeId): Long? = tickOf(episodeId)?.updatedAtEpochMs
+
+    private suspend fun tickOf(episodeId: EpisodeId): EpisodeProgressRow? = queries.selectByEpisodeId(episodeId.toString()).awaitAsOneOrNull()
 
     private suspend fun writeSeen(episodeId: EpisodeId, seen: Boolean, stamp: Long) {
         queries.upsert(

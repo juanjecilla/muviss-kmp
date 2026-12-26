@@ -276,6 +276,42 @@ WHERE p.mediaId IN :mediaIds
         AND t.updatedAtEpochMs >= p.updatedAtEpochMs
   );
 
+latestStampForEpisode:
+SELECT MAX(updatedAtEpochMs) AS latestStamp
+FROM episodePlay
+WHERE episodeId = :episodeId AND deleted = 0;
+
+-- A tick that moved without a viewing (ticking an episode already seen, removing
+-- one of several) gives its stamp to a viewing that remains, so the rule in
+-- `tombstoneStandInPlays` still finds the pair (#1800). Only a viewing that was
+-- never sent: with one on the server, no device writes a stand-in. The one with the
+-- latest stamp, so the viewings keep the order they were recorded in.
+--
+-- `:tickStamp` is the one the stand-in would be dated at, which the caller works
+-- out from the tick and `latestStampForEpisode`.
+carryTickStamp:
+UPDATE episodePlay
+SET updatedAtEpochMs = :tickStamp
+WHERE isDirty = 1
+  AND updatedAtEpochMs < :tickStamp
+  AND id = (
+      SELECT id FROM episodePlay
+      WHERE episodeId = :episodeId AND deleted = 0
+      ORDER BY updatedAtEpochMs DESC, watchedAtEpochMs DESC, id DESC
+      LIMIT 1
+  );
+
+-- The server caps a tick sent by a device with a fast clock, and another device's
+-- stand-in is dated at that capped stamp (#1800). The viewing that shared the sent
+-- stamp takes the capped one, so `tombstoneStandInPlays` finds the pair whenever
+-- the stand-in arrives. Only for the stamp the server answered the push with: the
+-- tick in a later pull can be another device's own, and the viewing dated at that
+-- stamp is then a real one (#1966).
+carryCappedStamp:
+UPDATE episodePlay
+SET updatedAtEpochMs = :cappedStamp
+WHERE episodeId = :episodeId AND deleted = 0 AND updatedAtEpochMs = :heldStamp;
+
 -- An un-tick wins: the viewings of an episode that ended up not seen are
 -- tombstoned. Otherwise `recordPlaysForUnseen` sees a live play, skips the
 -- episode, and the title can never reach Watched. The tombstone's stamp is the
@@ -300,17 +336,26 @@ WHERE deleted = 0
 -- the tick's. So a live play dated at another's stamp, and later than it, is that
 -- one's stand-in. It compares the stand-in's date, not its stamp, which the
 -- server can clamp.
+--
+-- A fast clock puts the viewing after its stand-in instead (`carryCappedStamp`).
+-- Then the two must be further apart than `:mergeWindowMs`: closer, every device
+-- merges them down to the stand-in, and removing that one here would leave none.
+-- A play marked `rewatch` was recorded by a person, so it is nobody's stand-in.
 tombstoneStandInPlays:
 UPDATE episodePlay
 SET deleted = 1, isDirty = 1, updatedAtEpochMs = MAX(:updatedAtEpochMs, updatedAtEpochMs + 1)
 WHERE deleted = 0
+  AND rewatch = 0
   AND mediaId IN :mediaIds
   AND EXISTS (
       SELECT 1 FROM episodePlay watched
       WHERE watched.episodeId = episodePlay.episodeId
         AND watched.deleted = 0
         AND watched.updatedAtEpochMs = episodePlay.watchedAtEpochMs
-        AND watched.watchedAtEpochMs < episodePlay.watchedAtEpochMs
+        AND (
+            watched.watchedAtEpochMs < episodePlay.watchedAtEpochMs
+            OR watched.watchedAtEpochMs - episodePlay.watchedAtEpochMs > :mergeWindowMs
+        )
   );
 
 -- Near-duplicate merge (#87/#97, ADR 0013's amendment): two devices that each

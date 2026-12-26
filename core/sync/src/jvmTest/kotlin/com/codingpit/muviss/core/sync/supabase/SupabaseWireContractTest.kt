@@ -108,6 +108,29 @@ class SupabaseWireContractTest {
         assertEquals(5, server.requestsTo("episode_progress", "GET").size)
     }
 
+    /** What the server kept is the only way to tell a capped tick from another device's (#1966). */
+    @Test
+    fun a_pushed_tick_reports_the_stamp_the_server_stored() = runTest {
+        val sent = System.currentTimeMillis() + 1_000_000_000L
+        backend.push(SyncChangeSet(episodeProgress = listOf(tick(2).copy(updatedAtEpochMs = 900L)))).getOrThrow()
+
+        val receipt = backend.push(
+            SyncChangeSet(
+                episodeProgress = listOf(
+                    tick(1).copy(updatedAtEpochMs = sent),
+                    tick(2).copy(updatedAtEpochMs = 800L),
+                    tick(3).copy(updatedAtEpochMs = 700L),
+                ),
+            ),
+        ).getOrThrow()
+
+        val request = server.requestsTo("episode_progress", "POST").last()
+        assertEquals("episode_id,updated_at_epoch_ms", request.query["select"])
+        assertTrue(receipt.tickStamps.getValue(tick(1).episodeId) < sent, "capped")
+        assertEquals(900L, receipt.tickStamps[tick(2).episodeId], "a discarded write answers with the newer row")
+        assertEquals(700L, receipt.tickStamps[tick(3).episodeId])
+    }
+
     @Test
     fun cursors_only_move_forward_and_never_repeat_a_row() = runTest {
         backend.push(SyncChangeSet(episodeProgress = (1..1_200).map(::tick))).getOrThrow()

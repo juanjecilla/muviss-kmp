@@ -123,7 +123,7 @@ class SyncEngineEntitlementTest {
         // the paywall.
         val engineWithLateClock = SyncEngine(
             object : SyncBackend by backend {
-                override suspend fun push(changes: SyncChangeSet): Result<Unit> {
+                override suspend fun push(changes: SyncChangeSet): Result<PushReceipt> {
                     clock.advanceTo(5_001L)
                     return backend.push(changes)
                 }

@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.sync.MediaListChange
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.PULL_PAGE_ROWS
 import com.codingpit.muviss.core.sync.PUSH_CHUNK_ROWS
+import com.codingpit.muviss.core.sync.PushReceipt
 import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
@@ -144,16 +145,23 @@ internal class SupabaseSyncBackend(
      * retrying the whole push after a 401 on chunk seven would re-send the six
      * that already landed.
      */
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> = runCatching {
+    override suspend fun push(changes: SyncChangeSet): Result<PushReceipt> = runCatching {
         pushRows(TABLE_COLLECTION_ENTRY, changes.collectionEntries, CollectionEntryChange.serializer())
-        pushRows(TABLE_EPISODE_PROGRESS, changes.episodeProgress, EpisodeProgressChange.serializer())
+        val tickStamps = mutableMapOf<String, Long>()
+        inChunks(changes.episodeProgress) { token, chunk ->
+            postgrest.upsertReturning(TABLE_EPISODE_PROGRESS, token, chunk, EpisodeProgressChange.serializer(), StoredTickDto.serializer())
+                .associateTo(tickStamps) { it.episodeId to it.updatedAtEpochMs }
+        }
         pushRows(TABLE_MEDIA_LIST, changes.mediaLists, MediaListChange.serializer())
         pushRows(TABLE_LIST_ENTRY, changes.listEntries, ListEntryChange.serializer())
         pushRows(TABLE_TRIAGE_DECISION, changes.triageDecisions, TriageDecisionChange.serializer())
         pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer())
         pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer())
         pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer())
+        PushReceipt(tickStamps)
     }
+
+    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) = inChunks(rows) { token, chunk -> postgrest.upsert(table, token, chunk, serializer) }
 
     /**
      * A row-level-security refusal is surfaced as [SyncWriteRefusedException]
@@ -162,10 +170,10 @@ internal class SupabaseSyncBackend(
      * engine shows as the paywall. Whether this particular refusal *was* that
      * is the engine's to decide (see [SyncWriteRefusedException]).
      */
-    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) {
+    private suspend fun <T> inChunks(rows: List<T>, send: suspend (token: String, chunk: List<T>) -> Unit) {
         rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
             try {
-                withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
+                withAccessToken { token -> send(token, chunk) }
             } catch (refused: SupabaseHttpException) {
                 if (refused.isRowLevelSecurityRefusal) throw SyncWriteRefusedException(refused)
                 throw refused

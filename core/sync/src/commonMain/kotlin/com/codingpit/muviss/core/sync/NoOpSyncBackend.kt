@@ -29,7 +29,7 @@ class NoOpSyncBackend : SyncBackend {
 
     override suspend fun signOut() = Unit
 
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> = Result.success(Unit)
+    override suspend fun push(changes: SyncChangeSet): Result<PushReceipt> = Result.success(PushReceipt())
 
     override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
 

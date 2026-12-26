@@ -15,6 +15,7 @@ import com.codingpit.muviss.core.network.tmdb.OwnTmdbKey
 import com.codingpit.muviss.core.network.tmdb.SaveOwnKeyResult
 import com.codingpit.muviss.core.sync.NoOpSyncBackend
 import com.codingpit.muviss.core.sync.OAuthProvider
+import com.codingpit.muviss.core.sync.PushReceipt
 import com.codingpit.muviss.core.sync.ServerEntitlement
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
@@ -302,7 +303,7 @@ class LocalDataEraserTest {
             signOuts++
             failure?.let { throw it }
         }
-        override suspend fun push(changes: SyncChangeSet): Result<Unit> = Result.success(Unit)
+        override suspend fun push(changes: SyncChangeSet): Result<PushReceipt> = Result.success(PushReceipt())
         override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = Result.success(Unit)
         override suspend fun syncGrantedUntil(): Long? = null
         override suspend fun refreshSession(): Result<SyncSession> = Result.failure(UnsupportedOperationException())

@@ -7,6 +7,7 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -27,6 +28,13 @@ import kotlinx.serialization.json.longOrNull
 internal data class EntitlementRowDto(
     val active: Boolean,
     @SerialName("expires_at") val expiresAt: String? = null,
+)
+
+/** What `episode_progress` holds after an upsert, once the server's trigger has run. */
+@Serializable
+internal data class StoredTickDto(
+    @SerialName("episode_id") val episodeId: String,
+    @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long,
 )
 
 /** One pulled row and the `server_seq` PostgREST stamped it with — kept beside the row, not in it, so the change types and the wire format gain no field. */
@@ -66,12 +74,30 @@ internal class SupabasePostgrestClient(
      */
     suspend fun <T> upsert(table: String, accessToken: String, rows: List<T>, serializer: KSerializer<T>) {
         if (rows.isEmpty()) return
-        val body = pushJson.encodeToString(ListSerializer(serializer), rows)
-        client.post("$baseUrl/rest/v1/$table") {
+        postUpsert(table, accessToken, pushJson.encodeToString(ListSerializer(serializer), rows), returning = "minimal")
+    }
+
+    /**
+     * [upsert], answered with the rows as the server stored them: capped, or the newer row that made it discard this
+     * one. Only the columns [R] declares are asked for.
+     */
+    suspend fun <T, R> upsertReturning(table: String, accessToken: String, rows: List<T>, serializer: KSerializer<T>, returned: KSerializer<R>): List<R> {
+        if (rows.isEmpty()) return emptyList()
+        val response = postUpsert(table, accessToken, pushJson.encodeToString(ListSerializer(serializer), rows), returning = "representation") {
+            parameter("select", (0 until returned.descriptor.elementsCount).joinToString(",") { returned.descriptor.getElementName(it) })
+        }
+        return pullJson.decodeFromString(ListSerializer(returned), response.bodyAsText())
+    }
+
+    private suspend fun postUpsert(table: String, accessToken: String, body: String, returning: String, configure: HttpRequestBuilder.() -> Unit = {}): HttpResponse {
+        val response = client.post("$baseUrl/rest/v1/$table") {
             applyHeaders(accessToken)
-            header(HttpHeaders.Prefer, "resolution=merge-duplicates,return=minimal")
+            header(HttpHeaders.Prefer, "resolution=merge-duplicates,return=$returning")
             setBody(TextContent(body, ContentType.Application.Json))
-        }.ensureSuccess("upsert into $table")
+            configure()
+        }
+        response.ensureSuccess("upsert into $table")
+        return response
     }
 
     /**
