@@ -47,6 +47,7 @@ class SqlDelightListsRepositoryTest {
             airedEpisodes = 0,
             favorite = false,
             genres = "",
+            genreIds = "",
             runtimeMinutes = null,
             addedAtEpochMs = clock.nowEpochMs(),
             updatedAtEpochMs = clock.nowEpochMs(),

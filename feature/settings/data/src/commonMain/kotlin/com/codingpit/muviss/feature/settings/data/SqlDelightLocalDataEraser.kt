@@ -1,6 +1,8 @@
 package com.codingpit.muviss.feature.settings.data
 
+import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.SystemClock
 import com.codingpit.muviss.core.common.erase.DataEraseFence
 import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.secrets.SecretStore
@@ -42,6 +44,8 @@ class SqlDelightLocalDataEraser(
     // Fences the erase against the writers of fetched local data (For you, Discover) that may still be in flight (#965).
     private val erasures: DataEraseFence,
     private val exportedFiles: ExportedFiles = ExportedFiles.None,
+    // Stamps `localErase`, which a settings write requested before this erase compares against, in any process (#82).
+    private val clock: AppClock = SystemClock(),
 ) : LocalDataEraser {
 
     // Signs out first, so once the erase starts nothing can pull the library back (#645), and does
@@ -118,6 +122,9 @@ class SqlDelightLocalDataEraser(
             database.mutedGenreChoiceQueries.deleteAll()
             database.profileQueries.deleteRow()
             database.appSettingsQueries.deleteRow()
+            // Kept, not deleted: when this erase ran, so a switch tapped before it, in this process or another on the
+            // same profile, cannot put the settings row back afterwards (#82, `LocalErase.sq`).
+            database.localEraseQueries.recordErase(clock.nowEpochMs())
             // Co-watch's local copies (EPIC 41).
             database.companionLinkQueries.deleteAll()
             database.companionPoolQueries.deleteAllOut()

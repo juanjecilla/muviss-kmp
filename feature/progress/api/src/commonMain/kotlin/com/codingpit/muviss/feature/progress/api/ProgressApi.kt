@@ -56,7 +56,7 @@ data class EpisodePlay(
  * [nextEpisode] is null both for a title fully caught up and for one whose
  * catalog is not available yet — a distinction no caller has needed, and one
  * a widget deliberately blurs into "open the app". A title whose only unseen
- * aired episodes are specials is not returned at all (see [hasOnlySpecialsLeft]).
+ * aired episodes are specials keeps its row with [nextEpisode] null and [hasOnlySpecialsLeft] set (#842).
  */
 data class WatchNextItem(
     val mediaId: MediaId,
@@ -77,8 +77,8 @@ data class WatchNextItem(
 
     /**
      * True when the catalog has loaded and the only aired episodes left unseen are season 0 specials (ADR 0037).
-     * [nextEpisode] is then null, so there is nothing to name, and Watch Next and the Progress tab leave the title
-     * out rather than prompt for a special. An unloaded catalog is never "only specials".
+     * [nextEpisode] is then null, so there is nothing to name or tick: the surfaces show a "specials left" row state
+     * that opens Detail, where the special is ticked (#842). An unloaded catalog is never "only specials".
      */
     val hasOnlySpecialsLeft: Boolean get() = catalogLoaded && nextEpisode == null && airedCount > seenCount
 }
@@ -123,7 +123,7 @@ interface ProgressApi {
      * TMDB, which can be fresher than the stored catalog), against its [seen] set. Pure: no read, no write.
      *
      * It is the same ordering [observeWatchNext] uses ([EpisodeOrdering]), so Detail's button and the Progress
-     * tab cannot disagree about which episode is next. Specials are never returned.
+     * tab cannot disagree about which episode is next. Specials are never returned as the next episode.
      */
     fun nextEpisodes(seasons: List<Season>, seen: Set<EpisodeId>, todayEpochDay: Long): NextEpisodes = NextEpisodes.of(seasons, seen, todayEpochDay)
 

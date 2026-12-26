@@ -82,6 +82,16 @@
         }
       }
     },
+    "Specials left to watch": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quedan especiales por ver"
+          }
+        }
+      }
+    },
     "Seen": {
       "localizations": {
         "es": {

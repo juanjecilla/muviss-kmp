@@ -76,6 +76,17 @@ class WidgetUndoMarkerTest {
         assertEquals("Firefly", rows.last().title)
     }
 
+    /** The marked title is still listed but past the limit: it is moved up so the widget can render its Undo row. */
+    @Test
+    fun the_marked_title_stays_in_the_rows_when_it_is_past_the_limit() {
+        val ticked = EpisodeId(GOT, 1, 1).toString()
+
+        val rows = IosWidgetBridge.watchNextRowsFor(listOf(item(FIREFLY, "Firefly"), item(GOT, "Game of Thrones")), ticked, "Game of Thrones", limit = 1)
+
+        assertEquals(1, rows.size)
+        assertEquals(GOT.toString(), rows.single().mediaId)
+    }
+
     /** A repeated tick of the marked episode finds no Watch Next item, and keeps the remembered title. */
     @Test
     fun a_repeated_tick_of_the_marked_episode_keeps_the_remembered_title() {
