@@ -2918,3 +2918,37 @@ Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing
 
 - Compiled default: `LINEUP_URL` in `local.properties` / CI, else `https://muvissapp.com/lineup/v1.json`. `off` means the copy shipped in the app only; a blank value counts as unset.
 - ConfigCat: text setting **`lineupUrl`**. An `https://` URL replaces the default, `off` turns it off, anything else (including a missing setting) keeps the default.
+
+## 15. RevenueCat project (ADR 0019, #725, #1159)
+
+Nothing in the app sells yet, and sync launches free first (#1204). The RevenueCat project is
+the one thing that can be prepared ahead of that. `scripts/revenuecat/setup.sh` builds it
+through the `rc` CLI (`brew install RevenueCat/tap/rc`, then `rc auth login`), and a second
+run changes nothing:
+
+```bash
+scripts/revenuecat/setup.sh --dry-run                    # what it would create
+scripts/revenuecat/setup.sh --webhook-url https://<dev-ref>.supabase.co/functions/v1/revenuecat-webhook
+scripts/revenuecat/test/setup-test.sh                    # the script's tests, against a fake rc
+```
+
+It ensures entitlement **`sync`** (the webhook ignores any other id), the two subscription
+products `muviss_sync_monthly` (P1M) and `muviss_sync_yearly` (P1Y) on the project's
+**Test Store** app, the `default` offering with `$rc_monthly` and `$rc_annual`, and that
+offering as current. It prints the public SDK key at the end; that key goes in
+`local.properties`, never in the repository.
+
+What the CLI cannot do, so it stays by hand:
+
+- **The webhook's Authorization header** has no `rc webhooks create` flag, but the API takes it:
+  run the script with `--project-id` and `REVENUECAT_WEBHOOK_AUTHORIZATION` set (it goes in on stdin).
+  `authorized()` in `supabase/functions/revenuecat-webhook` compares the whole header to
+  `REVENUECAT_WEBHOOK_SECRET`, with no `Bearer ` handling, so the value must be exactly the
+  stored secret. The function also needs `REVENUECAT_SECRET_API_KEY` (a v1 secret key): without
+  it every event answers 500 "not configured".
+- **The yearly seven-day trial.** An introductory offer lives in the store console.
+- **Play and App Store apps.** `rc setup google` and `rc setup apple` are interactive
+  (two-factor sign-in) and need the store accounts (#272, EPIC 35).
+
+Run it against the **dev** Supabase project only until #282 is decided; production rollout
+and sandbox rules are in `docs/proposals/sync-launch-readiness.md`.
