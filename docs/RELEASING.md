@@ -849,7 +849,7 @@ containing " b/" is read whole), the file operations and modes, and the ordered 
 of that comparison, and neither is a `\ No newline at end of file` marker after an unchanged line (one after an added or
 removed line is part of the edit).
 
-The re-read is the last gate: a retarget between it and the submission is the window that remains (#1599).
+The re-read is the last gate before the submission, and the target is read once more after it: a PR closed or made a draft in between has the review it just received dismissed (#1613); a retarget in that gap is the window that remains (#1599).
 
 **Which workflow owns which PR (#1558).** Two workflows act on a back-merge into develop,
 and they must not both act on the same PR. `back-merge-auto.yml` merges a back-merge
