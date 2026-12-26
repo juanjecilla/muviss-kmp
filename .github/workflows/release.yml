@@ -114,12 +114,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The same group as the production ramp and the Sunday step, so a staged release cannot change
-    # between the read that sizes a hotfix and its upload (#1518 round 2). A run that is only
-    # queued can be replaced by a newer one in the group; the lane is idempotent, so rerunning
-    # this job finishes whatever was left (docs/RELEASING.md, "A hotfix replaces a staged release").
+    # between the read that sizes a hotfix and its upload (#1518 round 2). Every waiting
+    # run keeps its place (`queue: max`, #1619); the lane is idempotent, so rerunning
+    # this job finishes whatever an interrupted one left (docs/RELEASING.md, "A hotfix replaces a staged release").
     concurrency:
       group: play-promote
       cancel-in-progress: false
+      queue: max
     environment: production
     permissions:
       contents: read

@@ -335,6 +335,21 @@ class HotfixPathTest < Minitest::Test
     assert_includes lane, "unless validate_only"
   end
 
+  # A stale mark is cleared only before the change, right after the reconcile (#1528): the list read after a change may
+  # lag, and clearing on it would lose the mark that the next run recovers from.
+  def test_both_lanes_clear_unreached_marks_only_before_the_change
+    { promote_lane => "listed.join", upload_lane => 'track_codes["production"].join' }.each do |lane, codes|
+      assert_equal 1, lane.scan('release_promote("clear-unreached"').size
+      reconcile_at = lane.index(%{release_promote("finalize-superseded", #{codes}(","))})
+      clear_at = lane.index(%{release_promote("clear-unreached", #{codes}(","))})
+      refute_nil clear_at
+      assert reconcile_at < clear_at, "what production confirms is finished first"
+      assert clear_at < lane.index('release_promote("mark-superseding"'), "the new change's mark is written after"
+    end
+    assert_match(/if track == "production" && !validate_only\n(?:(?!    end\n).)*"clear-unreached"/m, upload_lane)
+    assert_match(/    unless validate_only\n(?:(?!\n    end\n).)*"clear-unreached"/m, promote_lane)
+  end
+
   def test_both_lanes_read_validate_only_through_one_helper
     fastfile = File.read(File.join(REPO, "fastlane/Fastfile"))
     assert_equal 2, fastfile.scan("validate_only = supply_validate_only?").size
@@ -345,7 +360,7 @@ class HotfixPathTest < Minitest::Test
     lane = upload_lane
     pre = lane.index('release_promote("finalize-superseded", track_codes["production"]')
     assert pre, "the reconcile finalize before the change exists"
-    assert_includes lane[pre, 200], "if track == \"production\" && !validate_only"
+    assert lane[0, pre].end_with?("if track == \"production\" && !validate_only\n      "), "the guard opens right before it"
     assert lane.index("validate_only = ") < pre, "validate_only is defined before the first use"
   end
 
@@ -513,7 +528,7 @@ class HotfixPathTest < Minitest::Test
     snap = jobs.fetch("snapshot-production")
     refute snap.key?("environment"), "the snapshot runs before the approval, so it must not wait on the environment"
     assert_equal({ "group" => "production-snapshot", "cancel-in-progress" => false }, snap["concurrency"],
-                 "the snapshot must not take play-promote: a queued snapshot would replace a pending halt (#1563, round 2)")
+                 "the snapshot must not take play-promote: a read there would hold back a queued halt (#1563, round 2)")
     assert_equal({ "contents" => "read" }, snap["permissions"])
     assert_equal snap["if"], jobs.fetch("promote-production")["if"]
     assert_equal "${{ steps.snapshot.outputs.state }}", snap.dig("outputs", "state")
@@ -590,9 +605,27 @@ class HotfixPathTest < Minitest::Test
     refute_match(/production_guard|production_state/, YAML.dump(ungated), "halt and resume are not rechecked")
   end
 
-  # A snapshot in play-promote could replace a halt waiting behind a running job (one pending run per group), and the
-  # replaced-run reporter does not watch this workflow. So only the change and the halt take the group (#1563, round 2).
-  def test_no_snapshot_takes_the_play_promote_group_so_it_cannot_replace_a_pending_halt
+  # GitHub's default keeps one pending run per group and cancels it when another queues, so one member without
+  # `queue: max` could cancel a waiting halt (#1619). Every member of every workflow, a new one included, sets it.
+  # actionlint does not check these keys (.github/actionlint.yaml), so the whole hash is compared.
+  def test_every_member_of_the_play_promote_group_queues_instead_of_replacing_a_pending_halt
+    members = Dir[File.join(REPO, ".github/workflows/*.{yml,yaml}")].sort.flat_map do |path|
+      name = File.basename(path)
+      wf = workflow(name)
+      [[name, wf["concurrency"]]] + wf.fetch("jobs").map { |job, body| ["#{name}##{job}", body["concurrency"]] }
+    end
+    in_group = members.select { |_, c| (c.is_a?(Hash) ? c["group"] : c).to_s.casecmp?("play-promote") }
+    assert_equal %w[app-store-brake.yml app-store-phased-ramp.yml play-promote.yml#promote-production
+                    play-promote.yml#promote-ungated play-rollout-ramp.yml#ramp release-promote.yml#promote
+                    release.yml#promote retire-release.yml#retire], in_group.map(&:first).sort
+    in_group.each do |name, concurrency|
+      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false, "queue" => "max" }, concurrency, name)
+    end
+  end
+
+  # A snapshot in play-promote would be a read in the queue of changes, and a halt queued behind it would wait for it. So
+  # only the change and the halt take the group (#1563, round 2).
+  def test_no_snapshot_takes_the_play_promote_group_so_it_cannot_hold_back_a_halt
     jobs = workflow("play-promote.yml")["jobs"]
     in_group = jobs.select { |_, j| j.dig("concurrency", "group") == "play-promote" }.keys.sort
     assert_equal %w[promote-production promote-ungated], in_group
@@ -638,7 +671,7 @@ class HotfixPathTest < Minitest::Test
     wf = workflow("play-rollout-ramp.yml")
     refute wf.key?("concurrency"), "a workflow-level group would hold play-promote while a manual run waits for approval"
     refute wf["jobs"].fetch("approve-manual").key?("concurrency")
-    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, wf["jobs"].fetch("ramp")["concurrency"])
+    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false, "queue" => "max" }, wf["jobs"].fetch("ramp")["concurrency"])
   end
 
   # What a rerun of promote-production can finish (#1614): its own upload's supersede, and nothing after another change.
@@ -748,7 +781,7 @@ class HotfixPathTest < Minitest::Test
     workflow = workflow("play-promote.yml")
     refute workflow.key?("concurrency"), "a workflow-level group would hold the whole run while the approval waits"
     %w[promote-production promote-ungated].each do |job|
-      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false },
+      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false, "queue" => "max" },
                    workflow.dig("jobs", job, "concurrency"), job)
     end
     assert_equal({ "contents" => "read" }, workflow["permissions"])

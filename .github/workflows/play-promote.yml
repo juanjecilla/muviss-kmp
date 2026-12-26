@@ -46,6 +46,9 @@ on:
 
 # No workflow-level concurrency: it would hold the whole run, so a production run waiting for approval would hold
 # halt and resume too. Each work job takes the play-promote group itself, and only after its gate has passed.
+# Every job in that group, in every workflow, sets `queue: max` (#1619): by default GitHub keeps one pending run per
+# group and a newer one cancels it, so a queued change or resume could replace a waiting halt. With it they all wait
+# their turn, roughly first in, first out. So a halt also waits for whatever was queued before it.
 permissions:
   contents: read
 
@@ -81,10 +84,9 @@ jobs:
   # The snapshot is read with the same read-only credential the work job uses.
   # The snapshot opens a Play edit, and Play invalidates an open edit of the same account when another opens, so an
   # edit of a halt or the ramp open at that moment fails (the halt's step and the ramp's retry it twice, #1635). The
-  # snapshot does NOT take the play-promote group: GitHub keeps one pending run per group and a newer run replaces it, so
-  # a snapshot in that group could replace a halt waiting behind a running edit, and a halt cancelled that way is not
-  # noticed (review on #1563, round 2). In its own group a snapshot can replace only another snapshot, and a snapshot
-  # changes nothing. It never waits on the approver.
+  # snapshot does NOT take the play-promote group (review on #1563, round 2): that queue is for changes, and a read in it
+  # would hold back a halt queued behind it. In its own group, which keeps one pending run, a snapshot can replace only
+  # another snapshot, and a snapshot changes nothing. It never waits on the approver.
   snapshot-production:
     if: inputs.action == 'promote' || inputs.action == 'rollout' || (inputs.action == 'upload' && inputs.track == 'production')
     runs-on: ubuntu-24.04
@@ -127,6 +129,7 @@ jobs:
     concurrency:
       group: play-promote
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       # Downloads the candidate's AAB from its run (upload with run_id).
@@ -231,6 +234,7 @@ jobs:
     concurrency:
       group: play-promote
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       # Downloads the candidate's AAB from its run (upload with run_id).

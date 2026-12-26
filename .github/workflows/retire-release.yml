@@ -31,8 +31,8 @@ on:
         default: true
 
 # Only the apply job takes the play-promote group, as the other Play writers do, and never cancels a run queued behind
-# it. The dry run takes no group: it only reads, and in that group it could replace a queued Play halt, because
-# cancel-in-progress: false protects only the running job, not a pending one (review on #1616).
+# it. The dry run takes no group: it only reads, and in that group a Play halt queued behind it would wait for it
+# (review on #1616).
 permissions:
   contents: read
 
@@ -115,6 +115,7 @@ jobs:
     concurrency:
       group: play-promote
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write
