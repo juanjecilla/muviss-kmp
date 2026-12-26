@@ -185,7 +185,7 @@ notes_collision() { # REV PATH WANT
 # Builds, in a temporary index, the tree forward-fix.sh commits for PICK onto
 # PARENT (the forward commit's parent, the target as it was when forwarded).
 build_expected() { # PARENT BASE PICK WANT
-  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree="" path p
+  local parent="$1" base="$2" pick="$3" want="$4" out rc=0 tree="" path p notes restored=yes
   # NUL-separated, as the producer reads paths: a line list C-quotes a name with a
   # quote or a non-ASCII byte, which no note rule below would recognise (review on
   # #1558, round 29; #1628). With -z the tree comes first, then each conflicted
@@ -235,12 +235,22 @@ build_expected() { # PARENT BASE PICK WANT
 
   # Every other version's note is the parent's, whether the pick changed it, added
   # it, or removed it: skip_other_version_notes restores it wherever it differs. NUL-separated,
-  # as forward-fix.sh reads them: a quoted name is C-quoted in a line list (review on #1558, round 17).
+  # as forward-fix.sh reads them: a quoted name is C-quoted in a line list (review on #1558, round 17). A file, so that a
+  # listing that fails holds the forward: read as "no notes", it would leave the merge's own in the expected tree (#1590).
+  notes="$(mktemp)" || { WHY="could not list the files of the merge and its target"; return 1; }
+  # pipefail (set above) carries a failure of either listing past the sort.
+  if ! { git ls-tree -r -z --name-only "$tree" && git ls-tree -r -z --name-only "$parent"; } | sort -zu >"$notes"; then
+    rm -f "$notes"
+    WHY="could not list the files of the merge and its target"
+    return 1
+  fi
   while IFS= read -r -d '' p; do
     is_other_version_note "$p" "$want" || continue
-    ! notes_collision "$parent" "$p" "$want" || return 1
-    take_from "$parent" "$p" || { WHY="could not restore $p"; return 1; }
-  done < <({ git ls-tree -r -z --name-only "$tree"; git ls-tree -r -z --name-only "$parent"; } | sort -zu)
+    ! notes_collision "$parent" "$p" "$want" || { restored=no; break; }
+    take_from "$parent" "$p" || { WHY="could not restore $p"; restored=no; break; }
+  done <"$notes"
+  rm -f "$notes"
+  [ "$restored" = yes ] || return 1
 
   EXPECTED_TREE="$(index_git write-tree)" || { WHY="could not write the expected tree"; return 1; }
 }
@@ -270,13 +280,16 @@ decide() {
 
   # The original, from GitHub's API: a merged fix, into a release or hotfix
   # branch, that a person (not a bot) opened and that was approved.
-  local pr_json merge_sha login base
+  local pr_json merge_sha login type base
   pr_json="$(gh api "repos/$GH_REPO/pulls/$orig")" || hold "could not read the original #$orig"
   [ -n "$(jq -r '.merged_at // ""' <<<"$pr_json")" ] || hold "the original #$orig is not merged"
   base="$(jq -r '.base.ref' <<<"$pr_json")"
   [[ "$base" =~ ^(release|hotfix)/ ]] || hold "the original #$orig did not merge into a release or hotfix branch"
   login="$(jq -r '.user.login // ""' <<<"$pr_json")"
-  [[ "$login" != *"[bot]" ]] || hold "the original #$orig was opened by a bot"
+  type="$(jq -r '.user.type // ""' <<<"$pr_json")"
+  # GitHub gives a null user for a deleted account. Unknown, it could be a bot, or the approver of its own fix (#1590).
+  [ -n "$login" ] || hold "the author of the original #$orig is not known"
+  [[ "$login" != *"[bot]" && "$type" != Bot ]] || hold "the original #$orig was opened by a bot"
   merge_sha="$(jq -r '.merge_commit_sha // ""' <<<"$pr_json")"
   # An approval by the original's own author is not a review of it.
   # Only the repository owner (a User) or CodeRabbit (its exact bot login, a Bot)

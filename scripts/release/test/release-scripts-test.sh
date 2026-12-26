@@ -2225,6 +2225,13 @@ ctl cherry-pick -n "$O" >/dev/null 2>&1; ctl commit -q -m "forward off side" >/d
 git -C "$fw" switch -q --detach "$D1"
 expect_eq "a forward whose parent is not on the base waits" \
   "$(fdecide $FB develop app/release-app true "$C_side" "$C_side" "$OK_ORIG" "$R_OK" | cut -d: -f1)" "hold"
+# #1590: GitHub gives a null user for a deleted account, and types a bot whose login has no [bot] suffix a Bot.
+expect_eq "an original whose author is unknown waits" \
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(jq -c '.user = null' <<<"$OK_ORIG")" "$R_OK")" \
+  "hold: the author of the original #7 is not known"
+expect_eq "an original a Bot account without the suffix opened waits" \
+  "$(fdecide $FB develop app/release-app true "$C1" "$C1" "$(jq -c '.user = {login: "renovate", type: "Bot"}' <<<"$OK_ORIG")" "$R_OK")" \
+  "hold: the original #7 was opened by a bot"
 expect_eq "an original that cannot be read waits" "$(fdecide $FB develop app/release-app true "$C1" "$C1" "" "$R_OK" | cut -d: -f1)" "hold"
 
 echo "forward-approve.sh release notes (#1209)"
@@ -2469,6 +2476,16 @@ nref release/1.1.0 "$RCD"
 expect_eq "a successful read with no retained entry still restores and merges" \
   "$(ndecide_failing ':' forward/pr-11-to-release-1.1.0 release/1.1.0 "$FCD" "$OCD")" "merge"
 nref release/1.1.0 "$R1"
+# #1590: a failed listing of the trees holds the forward. Read as "no notes", it left the merge's own notes in the expected
+# tree, so a forward that wrongly kept another version's note (FKEEP) matched it.
+expect_eq "a forward that keeps another version's note waits" \
+  "$(ndecide_failing ':' forward/pr-1-to-release-1.1.0 release/1.1.0 "$FKEEP" "$O1" | cut -d: -f1)" "hold"
+expect_eq "a failed listing of the notes holds the forward" \
+  "$(ndecide_failing '[[ " $* " == *" ls-tree -r -z "* ]] && exit 1' forward/pr-1-to-release-1.1.0 release/1.1.0 "$FKEEP" "$O1")" \
+  "hold: could not list the files of the merge and its target"
+expect_eq "a failed listing of the target alone holds the forward too" \
+  "$(ndecide_failing "[[ \" \$* \" == *\" ls-tree -r -z --name-only $R1 \"* ]] && exit 1" forward/pr-1-to-release-1.1.0 release/1.1.0 "$FKEEP" "$O1")" \
+  "hold: could not list the files of the merge and its target"
 rm -rf "$fdbin" "$nw"
 
 # An ADR both sides amended is a union forward-fix.sh writes, and the approver does not approve it (decision 2026-12-21):
