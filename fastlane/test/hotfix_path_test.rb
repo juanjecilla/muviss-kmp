@@ -27,7 +27,8 @@ class HotfixPathTest < Minitest::Test
     assert_equal "${{ steps.ios-retired.outputs.retired }}", rc.dig("jobs", "tag", "outputs", "ios_retired")
     assert_includes rc.dig("jobs", "ios", "if"), "needs.tag.outputs.ios_retired != 'true'"
     assert_equal "read", rc.dig("jobs", "tag", "permissions", "issues"), "the check reads issues the tag job already had"
-    assert_nil rc.dig("jobs", "ios", "permissions"), "the iOS job gains no permission"
+    assert_equal({ "contents" => "read", "issues" => "read" }, rc.dig("jobs", "ios", "permissions"),
+                 "the iOS job reads the release issue for its second check (#1596) and writes nothing")
   end
 
   def steps(job)

@@ -51,6 +51,16 @@ class FakeGitHub
     @conclusions[sha]
   end
 
+  # The release-rc.yml runs of a version that have not finished; on_rc_runs fakes what lands around that read.
+  attr_accessor :rc_runs, :rc_runs_error, :on_rc_runs
+
+  def unfinished_rc_runs(version)
+    @on_rc_runs&.call
+    raise @rc_runs_error if @rc_runs_error
+
+    (@rc_runs || {}).fetch(version, [])
+  end
+
   def checks_green?(sha)
     @green[sha]
   end
@@ -1496,6 +1506,57 @@ class ReleasePromotionTest < Minitest::Test
     retire("1.8.0", "1.8.1")
     assert issue_for("1.8.0")["closed"]
     assert_empty @ios.checked
+  end
+
+  # #1589: the RC workflow's jobs write the same marker, so a version is not retired while one of its runs is unfinished.
+  def test_retire_refuses_while_a_release_candidate_run_of_that_version_is_unfinished
+    stale_ios_track
+    before = issue_for("1.8.0")["body"]
+    @github.rc_runs = { "1.8.0" => ["https://github.test/runs/7"] }
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(%r{release candidate run of 1\.8\.0 is queued or running \(https://github\.test/runs/7\); nothing was retired}, error.message)
+    assert_equal before, issue_for("1.8.0")["body"]
+    refute issue_for("1.8.0")["closed"]
+
+    @github.rc_runs = { "1.8.1" => ["https://github.test/runs/8"] }
+    retire("1.8.0", "1.8.1")
+    assert issue_for("1.8.0")["closed"], "another version's run does not matter"
+  end
+
+  def test_retire_refuses_when_the_release_candidate_runs_cannot_be_read
+    stale_ios_track
+    @github.rc_runs_error = RuntimeError.new("gh exited 1")
+    assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    refute issue_for("1.8.0")["closed"]
+    refute_includes @github.calls.map(&:first), :update_issue
+  end
+
+  # The runs are read before the marker's last read: what a run recorded just before it finished is then seen.
+  def test_an_upload_recorded_by_a_run_that_just_finished_refuses_the_retirement
+    stale_ios_track
+    issue = issue_for("1.8.0")
+    @github.on_rc_runs = lambda do
+      state = ReleaseStages.parse(issue["body"])
+      issue["body"] = ReleaseStages.render(state.merge("ios" => state["ios"].merge("testflight_rc" => "v1.8.0-rc1")))
+    end
+    error = assert_raises(RuntimeError) { retire("1.8.0", "1.8.1") }
+    assert_match(/took an upload while it was being retired/, error.message)
+    refute issue["closed"]
+  end
+
+  # Every status but completed counts (queued, in_progress, waiting, pending, requested), on that version's branch only.
+  def test_unfinished_rc_runs_asks_for_every_run_of_the_branch_that_is_not_completed
+    shell = ReleasePromotionAdapters::Shell
+    original = shell.method(:capture)
+    asked = nil
+    shell.define_singleton_method(:capture) { |*cmd, **_options| (asked = cmd) && "https://github.test/runs/7\n" }
+    github = ReleasePromotionAdapters::GitHub.new(repo: "muviss/app", token: "t")
+    assert_equal ["https://github.test/runs/7"], github.unfinished_rc_runs("1.8.0")
+    assert_includes asked, "--paginate"
+    assert_includes asked, "repos/muviss/app/actions/workflows/release-rc.yml/runs?branch=release/1.8.0&per_page=100"
+    assert_includes asked.last, 'select(.status != "completed")'
+  ensure
+    shell.define_singleton_method(:capture, original) if original
   end
 
   # The adapter's own reading of git: local tags and origin's ls-remote lines, the peeled and non-RC names dropped.

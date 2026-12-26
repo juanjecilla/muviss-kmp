@@ -285,6 +285,9 @@ jobs:
     if: needs.tag.outputs.tag != '' && needs.tag.outputs.ios_retired != 'true'
     runs-on: macos-15
     timeout-minutes: 75
+    permissions:
+      contents: read
+      issues: read # the second retirement check, right before the upload (#1596); this job writes nothing
     outputs:
       # Set only once the TestFlight upload succeeded; `record-testflight` reads it (#604).
       uploaded: ${{ steps.uploaded.outputs.uploaded }}
@@ -370,10 +373,9 @@ jobs:
         run: command -v sentry-cli >/dev/null || brew install sentry-cli
 
       # The tag job asked this before the job started; a retirement can land while it sets up, so it is asked once more
-      # right before the upload step (#1596). Same rule: an unreadable marker answers "false" and the upload goes on. It
-      # uses the job's own token, with no permission added (the job stays contents: read, and the issues are public); if
-      # that token cannot read them, the notice on stderr says so. A retirement that lands during the archive is
-      # still possible: record-testflight reports that upload.
+      # right before the upload step (#1596). Same rule: an unreadable marker answers "false", with a notice, and the
+      # upload goes on. The token is given to this step only, never to the build. A retirement that lands during the
+      # archive is still possible: record-testflight reports that upload.
       - name: Check again whether the iOS track was retired
         id: retired-again
         if: steps.ready.outputs.ok == 'true'

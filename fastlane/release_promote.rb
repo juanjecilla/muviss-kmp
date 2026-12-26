@@ -9,8 +9,8 @@
 #   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
 #   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
 #     retire reads what production carries from Play and refuses when the version's code or a later one is there,
-#     and refuses while the iOS track is in production or in flight. It is a manual command, not in any workflow, so
-#     it is not yet serialised with production changes (#1582); run it only while no play-promote run is in progress.
+#     and refuses while the iOS track is in production or in flight, or a release-rc.yml run of the version is
+#     unfinished (#1589). Run it from retire-release.yml, whose apply job is in the play-promote group (#1582).
 #   ruby fastlane/release_promote.rb record-testflight vX.Y.Z-rcN   the iOS RC job uploaded it to TestFlight internal (#604)
 #   ruby fastlane/release_promote.rb record-rc vX.Y.Z-rcN          release-rc.yml tagged the candidate: the issue's "Latest RC" (#695)
 #   ruby fastlane/release_promote.rb rc-track VERSION release|hotfix   the Play track a new candidate goes to (none for a hotfix)
@@ -324,10 +324,17 @@ class ReleasePromotion
     confirm_no_unrecorded_upload(version, ios_never_built: ios_never_built) unless ios && ios["stage"] == ReleaseStages::DONE
     state = state.merge(ReleaseStages::IOS_KEY => ios.merge("stage" => ReleaseStages::DONE, "retired_in" => by, "holds" => [])) \
       if ios && ios["stage"] != ReleaseStages::DONE
+    # The RC workflow's jobs write the same marker and are not in retire's concurrency group (one pending run is all a
+    # group keeps, so a queued halt or record could be dropped there). So retire refuses while a run of this version is
+    # unfinished (#1589). Asked before the marker's last read below: a run that finished just now has already written,
+    # and that read sees it. A run that starts after this answer is the window that stays (docs/RELEASING.md).
+    runs = @github.unfinished_rc_runs(version)
+    raise "a release candidate run of #{version} is queued or running (#{runs.join(', ')}); nothing was retired. " \
+          "Run retire again when it has finished" unless runs.empty?
     # The check above read the marker earlier, and an upload can land in between (record-testflight writes the marker
     # from the upload job). The merge keeps a newer testflight_rc and the furthest stage, so DONE would be written over
     # it: the marker is read again here, and a track that took an upload is not ended. Nothing closes the window
-    # between this read and the write's own read; the retire command is manual (issue #1589).
+    # between this read and the write's own read (#647).
     _issue, fresh = find(version)
     raise "#{version}'s marker cannot be read again; nothing was retired" unless fresh
     fresh_ios = ReleaseStages.ios_of(fresh)
@@ -1002,6 +1009,13 @@ module ReleasePromotionAdapters
     def run_conclusion(sha, workflow)
       out = gh("api", "repos/#{@repo}/actions/workflows/#{workflow}/runs?head_sha=#{sha}&per_page=5", "--jq", ".workflow_runs[0].conclusion // \"\"")
       out.empty? ? nil : out
+    end
+
+    # The links of the version's release-rc.yml runs that have not finished: every status but completed. A failed
+    # request raises, so the caller refuses rather than reading it as no run.
+    def unfinished_rc_runs(version)
+      gh("api", "--paginate", "repos/#{@repo}/actions/workflows/release-rc.yml/runs?branch=release/#{version}&per_page=100",
+         "--jq", '.workflow_runs[] | select(.status != "completed") | .html_url').lines.map(&:strip).reject(&:empty?)
     end
 
     def checks_green?(sha)
