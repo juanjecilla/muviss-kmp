@@ -41,10 +41,10 @@ class RetireReleaseWorkflowTest < Minitest::Test
 
   def test_the_workflow_grants_only_contents_read_and_the_apply_job_issues_write
     assert_equal({ "contents" => "read" }, retire["permissions"])
-    assert_equal({ "contents" => "read", "issues" => "write" }, job("retire")["permissions"],
-                 "the retire command edits and closes the release issue, and nothing more")
-    assert_equal({ "contents" => "read", "issues" => "read" }, job("retire-dry-run")["permissions"],
-                 "the dry run only reads the issue")
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "write" }, job("retire")["permissions"],
+                 "the retire command edits and closes the release issue, reads the release-rc runs (#1589), and nothing more")
+    assert_equal({ "contents" => "read", "actions" => "read", "issues" => "read" }, job("retire-dry-run")["permissions"],
+                 "the dry run only reads the issue and the release-rc runs")
   end
 
   # Only the apply job is serialised with the Play writers (#1582). The dry run must not take the group: a pending Play halt

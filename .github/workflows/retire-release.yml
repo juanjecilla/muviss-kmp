@@ -41,6 +41,7 @@ jobs:
     if: ${{ inputs.dry_run }}
     permissions:
       contents: read
+      actions: read # the version's release-rc runs: retire refuses while one is unfinished (#1589)
       issues: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -117,6 +118,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      actions: read # the version's release-rc runs: retire refuses while one is unfinished (#1589)
       issues: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15

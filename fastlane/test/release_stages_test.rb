@@ -368,6 +368,22 @@ class ReleaseStagesTest < Minitest::Test
     assert_equal ["a foreign hold"], state["holds"]
   end
 
+  # #1646: another writer lands between this write and its read back, on top of it. What the writer gets back is the marker
+  # as it is now, so a later save by the same writer does not start from a marker without the other one's change.
+  def test_a_write_returns_the_marker_it_read_back_with_a_foreign_change_on_top
+    issue = MarkerIssue.new(ReleaseStages.render(base_state))
+    issue.after_write = lambda { |i|
+      i.after_write = nil
+      i.body = ReleaseStages.render(ReleaseStages.parse(i.body).merge("holds" => ["a foreign hold"]))
+    }
+
+    written = write(issue, base_state.merge("stage" => "beta"))
+
+    assert_equal 1, issue.writes
+    assert_equal "beta", written["stage"]
+    assert_equal ["a foreign hold"], written["holds"]
+  end
+
   def test_a_write_that_never_lands_says_so_rather_than_claiming_success
     issue = MarkerIssue.new(ReleaseStages.render(base_state))
     issue.after_write = ->(i) { i.body = ReleaseStages.render(base_state.merge("holds" => ["again"])) }

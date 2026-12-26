@@ -1265,11 +1265,15 @@ it recorded. A new retirement naming a replacement that is already retired is re
 Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
 
 - **The RC workflow's iOS upload** asks `ios-retired` before it uploads. A retired version is not uploaded again. A marker
-  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
+  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play. The iOS
+  job asks again right before its archive-and-upload step. A retirement that lands after that does not stop the upload:
+  `record-testflight` then warns in the run and comments on the closed release issue (#1596). It does not put the iOS
+  track back in flight; whoever retired the version decides whether to expire the build in App Store Connect.
 - **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
   a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
   marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
-  again. A version with no release issue is not retired. No permission is added for either check.
+  again. A version with no release issue is not retired. The iOS job holds `issues: read` for its second check; the
+  other checks add no permission.
 
 **Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
 repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
@@ -1285,10 +1289,15 @@ resume. The dry run takes no group: it only reads, and a preview queued in
 `play-promote` could replace a pending Play halt, which the replaced-run reporter does not watch. The dry run's report
 names the replacement the marker keeps, which for a retry after a failed close is the one already recorded, not the one
 named. Apply re-reads the marker after it closes the issue, and fails if the marker no longer records the retirement.
-The workflow's only write is the release issue (`issues: write`). Two races remain between the retirement and the other
-writers, and neither is closed by that re-read: a Release RC upload decided on an earlier marker read (#1617), and a
-whole-body marker write from Release RC after the close (#1618). Until they are fixed, do not retire a version while a
-release candidate for it is being built.
+The workflow's only write is the release issue (`issues: write`).
+
+**Retire refuses while a `release-rc.yml` run of that version is queued or running (#1589)**, in a dry run too, and when
+the runs cannot be read (`actions: read`). Its jobs write the same marker and upload to TestFlight. They do not share a
+concurrency group with retire: a group keeps one pending run, so a queued halt or record could be dropped. The refusal
+links the run; dispatch retire again when it has finished. **The window that remains:** a push to `release/X.Y.Z`, or a
+rerun of an old run, that starts a run after that check and before the issue is closed. Its upload can still go out
+(#1617) and its marker write can land on the retirement (#1618). So do not push to the branch, or rerun its candidate
+runs, while a retirement is being applied. Only a lock that every marker writer takes would close it (#647).
 
 Their answers are written to GITHUB_OUTPUT or a gate, so their stdout is the answer alone: diagnostics go to stderr
 (`ReleasePromotion::CAPTURED_ANSWERS`, pinned against the workflows).
