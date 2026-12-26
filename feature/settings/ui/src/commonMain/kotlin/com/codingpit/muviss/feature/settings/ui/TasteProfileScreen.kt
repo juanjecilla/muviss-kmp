@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -18,8 +19,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codingpit.muviss.core.designsystem.component.MuvissTopBar
+import com.codingpit.muviss.core.designsystem.genre.genreName
+import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.ui.generated.resources.Res
@@ -44,6 +48,9 @@ import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
 const val TASTE_PROFILE_LIST_TAG = "tasteProfileList"
+
+/** The small spinner under the genre headers while TMDB's lists are still being fetched (#1900). */
+const val TASTE_GENRES_LOADING_TAG = "tasteGenresLoading"
 const val TASTE_GENRES_RETRY_TAG = "tasteGenresRetry"
 
 /** Test tag of one chip, `tasteOption-<KIND>-<value>`, so a test can find and tap a specific item. */
@@ -88,6 +95,11 @@ fun TasteProfileContent(state: TasteProfileUiState, onToggle: (TasteOption) -> U
         }
         chipSection(Res.string.taste_section_genres_movies, state.movieGenres, onToggle)
         chipSection(Res.string.taste_section_genres_tv, state.tvGenres, onToggle)
+        if (state.genresLoading) {
+            item(key = "genresLoading") {
+                CircularProgressIndicator(Modifier.padding(top = MuvissSpacing.s).size(24.dp).testTag(TASTE_GENRES_LOADING_TAG))
+            }
+        }
         if (state.genresFailed) {
             item {
                 Column {
@@ -131,8 +143,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chipSection(
 
 @Composable
 private fun TasteChip(option: TasteOption, onToggle: (TasteOption) -> Unit) {
-    // Genres, services and languages carry their own name; only the keyed kinds need a localized one.
-    val label = keyedName(option)?.let { stringResource(it) } ?: option.item.label
+    // A genre is named by its TMDB id in the app's language (#1882); a format or company by its key; a service or language by its own name.
+    val label = when (option.item.kind) {
+        TasteKind.GENRE -> genreName(option.item.value.substringAfter(':'), option.item.label).resolve()
+        else -> keyedName(option)?.let { stringResource(it) } ?: option.item.label
+    }
     FilterChip(
         selected = option.liked,
         // A muted genre is disabled, not hidden: the person can see why it is not on offer (ADR 0031).

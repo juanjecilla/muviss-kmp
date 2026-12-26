@@ -16,6 +16,7 @@ import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MetadataError
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -148,5 +149,31 @@ class TasteProfileViewModelTest {
         val (vm, _) = viewModel(api, emptySet(), FakeCatalog())
 
         assertEquals(listOf("movie:28"), vm.state.first { !it.loading }.movieGenres.map { it.item.value })
+    }
+
+    @Test
+    fun the_stored_choices_show_without_waiting_for_the_genre_lists() = runTest {
+        // Offline, TMDB's lists can take ten seconds to fail (#1900); nothing local depends on them.
+        val gate = CompletableDeferred<Unit>()
+        val slow = object : GenreCatalog {
+            override suspend fun genres(type: MediaType): Result<List<Genre>> {
+                gate.await()
+                return Result.failure(MetadataError.Offline())
+            }
+
+            override suspend fun examples(type: MediaType, genreId: String, limit: Int): Result<List<MediaSummary>> = Result.success(emptyList())
+        }
+        val api = FakeTasteApi().apply { liked.value = listOf(TasteItem(TasteKind.GENRE, "movie:27", "Horror")) }
+        val (vm, _) = viewModel(api, emptySet(), slow)
+
+        val state = vm.state.first { !it.loading }
+
+        assertTrue(state.genresLoading)
+        assertTrue(state.movieGenres.single().liked)
+        assertTrue(state.movieGenres.single().labelFromStore)
+        assertTrue(state.services.isNotEmpty())
+
+        gate.complete(Unit)
+        assertFalse(vm.state.first { !it.genresLoading }.genresLoading)
     }
 }

@@ -74,8 +74,10 @@ import com.codingpit.muviss.core.designsystem.component.PosterSkeleton
 import com.codingpit.muviss.core.designsystem.component.SkeletonHost
 import com.codingpit.muviss.core.designsystem.component.WhatsNextButton
 import com.codingpit.muviss.core.designsystem.component.posterGridCells
+import com.codingpit.muviss.core.designsystem.genre.genreName
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.UiText
+import com.codingpit.muviss.core.designsystem.text.resolve
 import com.codingpit.muviss.core.designsystem.theme.MuvissSpacing
 import com.codingpit.muviss.feature.search.ui.generated.resources.Res
 import com.codingpit.muviss.feature.search.ui.generated.resources.back_to_discover
@@ -540,7 +542,7 @@ private fun GenreChipRow(title: String, genres: List<Genre>, onClick: (Genre) ->
             items(genres, key = { it.id }) { genre ->
                 SuggestionChip(
                     onClick = { onClick(genre) },
-                    label = { Text(genre.name) },
+                    label = { Text(genreName(genre.id, genre.name).resolve()) },
                     shape = CircleShape,
                     border = SuggestionChipDefaults.suggestionChipBorder(
                         enabled = true,
@@ -583,7 +585,7 @@ private fun GenreResults(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(state.selectedGenre?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
+            Text(state.selectedGenre?.let { genreName(it.id, it.name).resolve() }.orEmpty(), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = onClear) { Text(stringResource(Res.string.back_to_discover)) }
         }
         if (state.genreResults.isEmpty()) {
