@@ -31,6 +31,8 @@ fun billingProperty(name: String): String {
 }
 val revenueCatAndroidKey: String = billingProperty("REVENUECAT_ANDROID_KEY")
 val revenueCatIosKey: String = billingProperty("REVENUECAT_IOS_KEY")
+// A RevenueCat Web Purchase Link (public, https) for desktop and web, which have no store SDK. Blank sells nothing there.
+val revenueCatWebCheckoutUrl: String = billingProperty("REVENUECAT_WEB_CHECKOUT_URL")
 
 val buildConfigDir = layout.buildDirectory.dir("generated/muvissBuildConfig/commonMain/kotlin")
 
@@ -39,9 +41,11 @@ val generateBuildConfig by tasks.registering {
     val override = entitlementOverride
     val androidKey = revenueCatAndroidKey
     val iosKey = revenueCatIosKey
+    val webCheckout = revenueCatWebCheckoutUrl
     inputs.property("entitlementOverride", override)
     inputs.property("revenueCatAndroidKey", androidKey)
     inputs.property("revenueCatIosKey", iosKey)
+    inputs.property("revenueCatWebCheckoutUrl", webCheckout)
     outputs.dir(outDir)
     doLast {
         // A value ends up inside a Kotlin string literal. Local to the task so it serialises with the configuration cache.
@@ -57,6 +61,7 @@ val generateBuildConfig by tasks.registering {
                 const val SYNC_ENTITLEMENT_OVERRIDE: Boolean = $override
                 const val REVENUECAT_ANDROID_KEY: String = "${literal(androidKey)}"
                 const val REVENUECAT_IOS_KEY: String = "${literal(iosKey)}"
+                const val REVENUECAT_WEB_CHECKOUT_URL: String = "${literal(webCheckout)}"
             }
             """.trimIndent() + "\n",
         )

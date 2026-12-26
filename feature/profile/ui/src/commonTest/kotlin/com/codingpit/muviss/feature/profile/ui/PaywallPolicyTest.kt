@@ -28,4 +28,27 @@ class PaywallPolicyTest {
         assertEquals(PurchaseOutcome.Processing, outcomeOf(Entitlement.Unknown))
         assertEquals(PurchaseOutcome.Processing, outcomeOf(Entitlement.Inactive))
     }
+
+    @Test
+    fun awaiting_stops_at_the_first_entitled_answer() = kotlinx.coroutines.test.runTest {
+        val answers = ArrayDeque(listOf(Entitlement.Inactive, Entitlement.Unknown, Entitlement.Active, Entitlement.Inactive))
+        var pauses = 0
+        val outcome = awaitUnlock(attempts = 10, pause = { pauses++ }, refresh = { answers.removeFirst() })
+        assertEquals(PurchaseOutcome.Unlocked, outcome)
+        assertEquals(2, pauses)
+        assertEquals(1, answers.size)
+    }
+
+    @Test
+    fun awaiting_gives_up_as_processing_after_the_attempts_without_a_trailing_pause() = kotlinx.coroutines.test.runTest {
+        var refreshes = 0
+        var pauses = 0
+        val outcome = awaitUnlock(attempts = 3, pause = { pauses++ }, refresh = {
+            refreshes++
+            Entitlement.Inactive
+        })
+        assertEquals(PurchaseOutcome.Processing, outcome)
+        assertEquals(3, refreshes)
+        assertEquals(2, pauses)
+    }
 }

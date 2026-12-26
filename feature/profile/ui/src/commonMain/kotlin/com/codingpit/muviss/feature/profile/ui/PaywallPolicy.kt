@@ -36,3 +36,17 @@ internal enum class PurchaseOutcome {
  * the same reason: right after a purchase the row simply does not exist yet.
  */
 internal fun outcomeOf(entitlement: Entitlement): PurchaseOutcome = if (entitlement.isEntitled) PurchaseOutcome.Unlocked else PurchaseOutcome.Processing
+
+/**
+ * After the browser checkout opens the purchase is made somewhere the app cannot see, so the app asks the
+ * server until its mirror shows the entitlement: [refresh] up to [attempts] times, [pause] between them.
+ * Unlocked as soon as one answer is entitled; [PurchaseOutcome.Processing] once the attempts run out, which
+ * is not a failure (the person may simply not have paid yet, or the webhook is slow).
+ */
+internal suspend fun awaitUnlock(attempts: Int, pause: suspend () -> Unit, refresh: suspend () -> Entitlement): PurchaseOutcome {
+    repeat(attempts) { attempt ->
+        if (outcomeOf(refresh()) == PurchaseOutcome.Unlocked) return PurchaseOutcome.Unlocked
+        if (attempt < attempts - 1) pause()
+    }
+    return PurchaseOutcome.Processing
+}

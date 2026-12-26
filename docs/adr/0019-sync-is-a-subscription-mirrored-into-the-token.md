@@ -173,3 +173,11 @@ without it must never receive the switch on.
 - **Dark twice.** A blank store key keeps the SDK out of the build; Remote Config's `paywallEnabled` (default off) keeps it unstarted in a build that carries a key. Neither says anything about what the server accepts.
 - **Dev has a Test Store.** The RevenueCat Test Store lets the purchase, webhook and token round trip run against the dev Supabase before any Play or App Store product exists; the real store apps are added to the same project later (`scripts/revenuecat/setup.sh`).
 - **Cost:** the SDK's dependency tree carries Google's Play Billing and Play services artifacts (allow-listed by exact coordinates) and the Amazon Appstore SDK (excluded; Google Play only). The merged release manifest gains `com.android.vending.BILLING` and nothing else.
+
+**Amended 2026-12-26 (#1941).** Desktop and web sell too, through a browser checkout rather than a store SDK:
+
+- **A RevenueCat Web Purchase Link, opened in the system browser.** `WebCheckoutGateway` (`:core:billing`, `commonMain`) is the default `PurchaseGateway`; the phone hosts bind their store SDK over it. It appends the signed-in Supabase user id to the link as the App User ID, so the webhook books the sale to the same account. `purchases-kmp` has no web or desktop artifact, so there is no in-app payment UI there, and no payment data ever touches the app.
+- **The server still decides.** The paywall opens the link, then asks `EntitlementProvider.refreshAfterPurchase()` every five seconds for two minutes (`awaitUnlock`), and says *processing*, never *failed*, if the mirror has not caught up; "Check again" restarts the wait.
+- **Dark the same two ways.** A blank `REVENUECAT_WEB_CHECKOUT_URL` makes the gateway unavailable; Remote Config's `paywallEnabled` gates it in a build that carries a link. A link that is not plain `https` (or carries its own query or fragment) is treated as blank.
+- **Cost:** the checkout is a hosted page on a RevenueCat or payment-provider domain, so the app sends the user there with only their account id in the URL. That id is already the key the server mirrors by. Tax and the payment provider are configured on RevenueCat's side, not in this repo.
+
