@@ -113,7 +113,9 @@ fun watchNextWidgetUi(
     showSpecialsLeft: Boolean = true,
 ): WatchNextWidgetUi {
     val items = rawItems.withSpecialsLeft(showSpecialsLeft)
-    val retained = retainedTickRow(items, justTicked, justTickedTitle)
+    // Checked against the shared list, before the Off filter: a title the setting hides is still there, and its row
+    // is hidden on purpose. Undo must not bring it back.
+    val retained = retainedTickRow(rawItems, justTicked, justTickedTitle)
     if (items.isEmpty() && retained == null) return WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS
 
     val shownItems = promoteMarked(items, justTicked, size.rows - (if (retained != null) 1 else 0))
@@ -146,7 +148,8 @@ private fun promoteMarked(items: List<WatchNextItem>, justTicked: EpisodeId?, li
 
 /**
  * The just-ticked title's row, kept by the widget once the tick has taken it out of the shared list. Null while
- * the list still has the title (its own row carries the Undo) or when the marker has no title to show.
+ * the list still has the title (its own row carries the Undo) or when the marker has no title to show. [items] is the
+ * shared list, not the filtered one: a title hidden by the setting is still in it.
  */
 private fun retainedTickRow(items: List<WatchNextItem>, justTicked: EpisodeId?, justTickedTitle: String?): WidgetRow? {
     if (justTicked == null || justTickedTitle == null) return null

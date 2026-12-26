@@ -145,7 +145,8 @@ object IosWidgetBridge : KoinComponent {
         showSpecialsLeft: Boolean = true,
     ): List<IosWidgetRow> {
         val items = rawItems.withSpecialsLeft(showSpecialsLeft)
-        val retained = retainedTickRow(items, ticked, title)
+        // The shared list, before the Off filter: a title the setting hides is still there, so Undo must not bring it back.
+        val retained = retainedTickRow(rawItems, ticked, title)
         val rows = promoteMarked(items, ticked, limit - (if (retained != null) 1 else 0)).map { item ->
             IosWidgetRow(
                 mediaId = item.mediaId.toString(),
