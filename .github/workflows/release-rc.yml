@@ -369,10 +369,33 @@ jobs:
         if: steps.ready.outputs.ok == 'true' && steps.ready.outputs.sentry == 'true'
         run: command -v sentry-cli >/dev/null || brew install sentry-cli
 
+      # The tag job asked this before the job started; a retirement can land while it sets up, so it is asked once more
+      # right before the upload step (#1596). Same rule: an unreadable marker answers "false" and the upload goes on. It
+      # uses the job's own token, with no permission added (the job stays contents: read, and the issues are public); if
+      # that token cannot read them, the notice on stderr says so. A retirement that lands during the archive is
+      # still possible: record-testflight reports that upload.
+      - name: Check again whether the iOS track was retired
+        id: retired-again
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          VERSION="${TAG#v}"; VERSION="${VERSION%-rc*}"
+          RETIRED=$(ruby fastlane/release_promote.rb ios-retired "$VERSION") || RETIRED=false
+          echo "retired=$RETIRED" >> "$GITHUB_OUTPUT"
+          if [ "$RETIRED" = true ]; then
+            message="$VERSION was retired while this job ran: $TAG is not archived or uploaded to TestFlight."
+            echo "::notice title=iOS skipped::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # Archive the RC (cloud-managed signing, App Store export) and upload it to
       # TestFlight. Nothing is submitted for review here.
       - name: Archive and upload to TestFlight (internal)
-        if: steps.ready.outputs.ok == 'true'
+        id: upload
+        if: steps.ready.outputs.ok == 'true' && steps.retired-again.outputs.retired != 'true'
         env:
           RELEASE_TAG: ${{ needs.tag.outputs.tag }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
@@ -405,11 +428,11 @@ jobs:
       # Before the dSYM upload, so a Sentry failure after a good upload does not hide it from the record job.
       - name: Note the TestFlight upload
         id: uploaded
-        if: steps.ready.outputs.ok == 'true'
+        if: steps.upload.outcome == 'success'
         run: echo "uploaded=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload dSYMs to Sentry
-        if: steps.ready.outputs.ok == 'true' && steps.ready.outputs.sentry == 'true'
+        if: steps.upload.outcome == 'success' && steps.ready.outputs.sentry == 'true'
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
@@ -417,7 +440,7 @@ jobs:
         run: bundle exec fastlane ios upload_dsyms
 
       - name: Record the candidate
-        if: steps.ready.outputs.ok == 'true'
+        if: steps.upload.outcome == 'success'
         env:
           TAG: ${{ needs.tag.outputs.tag }}
         run: echo "### iOS candidate \`$TAG\` uploaded to TestFlight (internal)" >> "$GITHUB_STEP_SUMMARY"

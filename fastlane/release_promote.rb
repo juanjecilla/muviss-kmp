@@ -103,6 +103,7 @@ module ReleaseGates
   # flight, the branch head being the RC, the RC built, CI green, the notes
   # written. Nothing platform-specific, so iOS (ios_train.rb) calls this too.
   def shared_holds(facts)
+    return ["the release candidates of this version could not be read"] if facts[:rc_tag].nil? && facts[:rc_unreadable]
     return ["no release candidate has been built for this version"] if facts[:rc_tag].nil?
 
     reasons = []
@@ -386,7 +387,7 @@ class ReleasePromotion
     return false unless state
 
     ios = ReleaseStages.ios_of(state)
-    return ios["stage"] == ReleaseStages::DONE && !ios["retired_in"].nil? if ios
+    return ios_retired_track?(ios) if ios
 
     # No iOS track (cut before ADR 0033): retire recorded the retirement on the top-level marker and created no track,
     # so that marker is the answer. Without it the next branch push would upload to a closed version (review on #1572).
@@ -411,6 +412,10 @@ class ReleasePromotion
 
   def retired_marker?(state)
     state["stage"] == ReleaseStages::DONE && !state["retired_in"].nil?
+  end
+
+  def ios_retired_track?(track)
+    track["stage"] == ReleaseStages::DONE && !track["retired_in"].nil?
   end
 
   # An RC that reached TestFlight without its record is an upload, not an empty track: record-testflight runs with
@@ -518,6 +523,10 @@ class ReleasePromotion
 
   # The iOS RC job uploaded this RC to TestFlight internal (#604). Only the marker's iOS track changes:
   # no comment, because every RC push would add one. A re-run for the same tag changes nothing.
+  #
+  # An upload that was in flight when its version was retired is the exception (#1596): it is reported for a person and
+  # nothing else. The marker is not written and the track is not put back in flight. The marker is asked again after the
+  # save, which hands back what the issue says now, so a retirement that landed during this record is reported too.
   def record_testflight(tag)
     version = tag[/\Av(\d+\.\d+\.\d+)-rc\d+\z/, 1]
     raise ArgumentError, "expected vX.Y.Z-rcN, got #{tag.inspect}" unless version
@@ -526,6 +535,8 @@ class ReleasePromotion
     return @out.puts("no release issue for #{version}; nothing to record") unless issue
     return @out.puts("the release issue for #{version} has no readable marker; nothing to record") unless state
 
+    return report_late_upload(issue, state, tag, version) if upload_after_retirement?(state)
+
     track = ReleaseStages.ios_of(state)
     return @out.puts("#{version} has no iOS track (cut before ADR 0033); nothing to record") unless track
     return if track["testflight_rc"] == tag
@@ -533,6 +544,7 @@ class ReleasePromotion
     state = state.merge(ReleaseStages::IOS_KEY => track.merge("testflight_rc" => tag))
     ReleaseStages.save(@github, issue, state)
     @out.puts "recorded #{tag} on the iOS track of #{version}"
+    report_late_upload(issue, state, tag, version) if upload_after_retirement?(state)
   end
 
   # release-rc.yml tagged a new candidate (#695). The release issue names the newest one, so its
@@ -610,6 +622,21 @@ class ReleasePromotion
 
   private
 
+  # Either record of a retirement: the version's, or its iOS track's.
+  def upload_after_retirement?(state)
+    ios = ReleaseStages.ios_of(state)
+    retired_marker?(state) || (!ios.nil? && ios_retired_track?(ios))
+  end
+
+  # The log line comes first, so the run shows it even when the comment cannot be posted.
+  def report_late_upload(issue, state, tag, version)
+    by = state["retired_in"] || ReleaseStages.ios_of(state)["retired_in"]
+    fact = "#{tag} reached TestFlight after #{version} was retired in #{by}"
+    @out.puts "::warning::#{fact}: the iOS track stays ended, and a person must deal with the build"
+    @github.comment(issue["number"], "#{fact}: its upload was already in flight. The iOS track stays ended, so no step " \
+                                     "promotes this build. If testers should not have it, expire it in App Store Connect (TestFlight).")
+  end
+
   # iOS is on the train for this version when it has an RC, a TestFlight upload, or has left its first stage,
   # and has neither finished nor been superseded. A version that never reached TestFlight is not waiting on
   # iOS (#430). An upload counts even while its external-beta step is held (#604): that is the case where
@@ -664,9 +691,11 @@ class ReleasePromotion
   def gather(state, step = nil)
     version = state["version"]
     branch = "#{ReleaseGates::BRANCH_PREFIX}#{version}"
-    rc = safe("latest RC") { @git.latest_rc(version) }
+    rc_read = false
+    rc = safe("latest RC") { @git.latest_rc(version).tap { rc_read = true } }
     facts = {
       rc_tag: rc,
+      rc_unreadable: !rc_read,
       step: step,
       rc_track: recorded_track(state, rc),
       others_in_beta: others_in_beta(version),
@@ -1035,8 +1064,11 @@ module ReleasePromotionAdapters
   end
 
   class Git
+    # The newest RC that exists, here or on origin (#1591). A checkout that lacks a pushed tag must not name an older RC
+    # as the build it promotes or records. The newer tag's commit is then unknown here, and the step holds on that.
+    # An unreadable origin raises, for the same reason as in retire_rc_tags.
     def latest_rc(version)
-      rc_tags(version).max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
+      retire_rc_tags(version).max_by { |tag| tag[/-rc(\d+)\z/, 1].to_i }
     end
 
     def rc_tags(version)

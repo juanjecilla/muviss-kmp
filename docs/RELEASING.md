@@ -1265,7 +1265,10 @@ it recorded. A new retirement naming a replacement that is already retired is re
 Two checks read the retirement afterwards, and they answer differently when the marker cannot be read:
 
 - **The RC workflow's iOS upload** asks `ios-retired` before it uploads. A retired version is not uploaded again. A marker
-  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
+  that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play. The iOS
+  job asks again right before its archive-and-upload step. A retirement that lands after that does not stop the upload:
+  `record-testflight` then warns in the run and comments on the closed release issue (#1596). It does not put the iOS
+  track back in flight; whoever retired the version decides whether to expire the build in App Store Connect.
 - **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
   a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
   marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks

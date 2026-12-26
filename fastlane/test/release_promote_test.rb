@@ -941,6 +941,54 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal "v1.1.0-rc3", state_of("1.1.0")["ios"]["testflight_rc"]
   end
 
+  # #1596: an upload that was already in flight when its version was retired. It is reported for a person, on the issue and
+  # in the run's log, and nothing is put back in flight: the marker is not written and the issue stays closed.
+  def retired_state(version, ios: true)
+    state = ReleaseStages.new_state(version, CUT).merge("stage" => "done", "retired_in" => "1.1.1")
+    return state.reject { |key, _| key == ReleaseStages::IOS_KEY } unless ios
+
+    state.merge("ios" => ReleaseStages.new_ios_state.merge("stage" => "done", "retired_in" => "1.1.1"))
+  end
+
+  def assert_late_upload_reported(tag)
+    comments = @github.calls.select { |kind, *| kind == :comment }
+    assert_equal 1, comments.size
+    assert_match(/#{tag} reached TestFlight after 1\.1\.0 was retired in 1\.1\.1/, comments.first.last)
+    assert_match(/::warning::#{tag} reached TestFlight after 1\.1\.0 was retired in 1\.1\.1/, @out.string)
+  end
+
+  def test_an_upload_that_lands_on_a_retired_version_is_reported_and_revives_nothing
+    [true, false].each do |ios|
+      setup
+      issue_for("1.1.0").merge!("body" => ReleaseStages.render(retired_state("1.1.0", ios: ios)), "state" => "closed")
+      before = issue_for("1.1.0")["body"]
+      record_testflight("v1.1.0-rc3")
+      assert_late_upload_reported("v1.1.0-rc3")
+      assert_equal before, issue_for("1.1.0")["body"]
+      assert_equal "closed", issue_for("1.1.0")["state"]
+    end
+  end
+
+  def test_a_retirement_landing_during_the_testflight_record_is_reported_and_kept
+    @github.foreign_write = ->(gh) { gh.issues.first["body"] = ReleaseStages.render(retired_state("1.1.0")) }
+    record_testflight("v1.1.0-rc3")
+    assert_late_upload_reported("v1.1.0-rc3")
+    state = state_of("1.1.0")
+    assert_equal %w[done 1.1.1], state.values_at("stage", "retired_in")
+    assert_equal %w[done 1.1.1], state["ios"].values_at("stage", "retired_in")
+  end
+
+  def test_a_report_whose_comment_failed_is_made_by_the_rerun
+    @github.issues.first["body"] = ReleaseStages.render(retired_state("1.1.0"))
+    @github.fail_once(:comment)
+    assert_raises(RuntimeError) { record_testflight("v1.1.0-rc3") }
+    assert_includes @out.string, "::warning::v1.1.0-rc3 reached TestFlight"
+    @github.calls.clear
+    @out.truncate(0)
+    record_testflight("v1.1.0-rc3")
+    assert_late_upload_reported("v1.1.0-rc3")
+  end
+
   def foreign_testflight(tag)
     @github.foreign_write = lambda { |gh|
       issue = gh.issues.find { |i| i["title"] == "Release 1.1.0" }
@@ -1475,6 +1523,52 @@ class ReleasePromotionTest < Minitest::Test
       "v1.8.0-rc1\n"
     end
     assert_raises(RuntimeError) { ReleasePromotionAdapters::Git.new.retire_rc_tags("1.8.0") }
+  ensure
+    shell.define_singleton_method(:capture, original) if original
+  end
+
+  # #1591: the RC a run promotes, or names on a marker, is the newest that exists, not the newest this checkout has.
+  def test_latest_rc_is_the_newest_on_origin_when_the_checkout_lacks_it
+    with_git_answers(local: "v1.8.0-rc1\nv1.8.0-rc9\n", origin: "aaa\trefs/tags/v1.8.0-rc10\naaa\trefs/tags/v1.8.0-rc10^{}\n") do |git|
+      assert_equal "v1.8.0-rc10", git.latest_rc("1.8.0"), "by number, not as text"
+    end
+    with_git_answers(local: "v1.8.0-rc2\n", origin: "") { |git| assert_equal "v1.8.0-rc2", git.latest_rc("1.8.0") }
+    with_git_answers(local: "", origin: "") { |git| assert_nil git.latest_rc("1.8.0") }
+  end
+
+  def test_latest_rc_raises_when_origin_cannot_be_read_rather_than_naming_a_local_one
+    with_git_answers(local: "v1.8.0-rc1\n", origin: nil) do |git|
+      assert_raises(RuntimeError) { git.latest_rc("1.8.0") }
+    end
+  end
+
+  # An RC only origin has: this checkout cannot name its commit, so the step holds instead of promoting the older RC.
+  def test_an_rc_this_checkout_lacks_holds_the_step
+    @github.issues.clear
+    add_version("1.1.0", "internal")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    @git.rc_by_version["1.1.0"] = "v1.1.0-rc4"
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_empty @play.calls
+  end
+
+  def test_an_unreadable_rc_list_is_not_reported_as_no_candidate
+    @git.define_singleton_method(:latest_rc) { |_version| raise "git exited 128" }
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_equal ["the release candidates of this version could not be read"], outcome.reasons
+  end
+
+  def with_git_answers(local:, origin:)
+    shell = ReleasePromotionAdapters::Shell
+    original = shell.method(:capture)
+    shell.define_singleton_method(:capture) do |*cmd, **_options|
+      next local if cmd[1] == "tag"
+
+      origin || raise("git exited 128")
+    end
+    yield ReleasePromotionAdapters::Git.new
   ensure
     shell.define_singleton_method(:capture, original) if original
   end
