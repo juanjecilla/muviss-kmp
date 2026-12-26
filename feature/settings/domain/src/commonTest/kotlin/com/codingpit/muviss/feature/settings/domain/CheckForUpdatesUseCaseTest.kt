@@ -15,7 +15,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Mirrors the store's contract: a claim needs the switch on and a due stamp, and names itself; Off and an erase drop the name. */
-private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : UpdateNoticeStore {
+private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState(), private val clock: AppClock = FixedClock(10 * UPDATE_CHECK_INTERVAL_MS)) : UpdateNoticeStore {
     private val state = MutableStateFlow(initial)
     private var claim: Long? = null
     private var nextClaim = 0L
@@ -26,10 +26,11 @@ private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : Upda
     override fun observe(): Flow<UpdateNoticeState> = state.asStateFlow()
     override fun switchRequest(): UpdateSwitchRequest = UpdateSwitchRequest(erasures = 0L, atEpochMs = 0L)
     override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) = forceState(enabled)
-    override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? {
+    override suspend fun claimAttempt(intervalMs: Long): Long? {
+        val now = clock.nowEpochMs()
         val current = state.value
         val checked = current.checkedAtEpochMs
-        val due = checked == null || checked <= dueBefore || checked > futureAfter
+        val due = checked == null || checked <= now - intervalMs || checked > now + intervalMs
         if (!current.enabled || !due) return null
         claims += now
         state.update { it.copy(checkedAtEpochMs = now) }
@@ -76,7 +77,7 @@ class CheckForUpdatesUseCaseTest {
 
     private val now = 10 * UPDATE_CHECK_INTERVAL_MS
 
-    private fun useCase(store: StoreFake, source: SourceFake, clock: AppClock = FixedClock(now), supported: Boolean = true) = CheckForUpdatesUseCase(store, source, clock, supported)
+    private fun useCase(store: StoreFake, source: SourceFake, supported: Boolean = true) = CheckForUpdatesUseCase(store, source, supported)
 
     @Test
     fun a_switch_that_is_off_makes_no_request_at_all() = runTest {
@@ -140,17 +141,6 @@ class CheckForUpdatesUseCaseTest {
         val rc = SourceFake("v1.8.0-rc1")
         useCase(StoreFake(UpdateNoticeState(enabled = true, latestVersion = "1.6.0")), rc).invoke()
         assertEquals(1, rc.requests)
-    }
-
-    @Test
-    fun a_check_whose_clock_read_a_moment_earlier_does_not_claim_over_a_newer_claim() = runTest {
-        val store = StoreFake(UpdateNoticeState(enabled = true))
-        val source = SourceFake("1.7.0")
-        useCase(store, source).invoke()
-        // A second check read its clock a few milliseconds before the first one claimed, and only now runs.
-        useCase(store, source, clock = FixedClock(now - 5)).invoke()
-        assertEquals(1, store.claims.size)
-        assertEquals(1, source.requests)
     }
 
     @Test

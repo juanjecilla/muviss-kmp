@@ -136,7 +136,7 @@ val settingsDataModule: Module = module {
     factory { SetDeviceBackupEnabledUseCase(get()) }
     factory { ObserveUpdateNoticeUseCase(get(), get()) }
     factory { SetUpdateCheckEnabledUseCase(get()) }
-    factory { CheckForUpdatesUseCase(get(), get(), get()) }
+    factory { CheckForUpdatesUseCase(get(), get()) }
     factory { MutedGenresActions(get()) }
     factory { ExportDataUseCase(get(), get()) }
     factory { ObserveTmdbDataSourceUseCase(get()) }

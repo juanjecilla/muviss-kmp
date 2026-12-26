@@ -2,7 +2,6 @@
 
 package com.codingpit.muviss.feature.settings.ui
 
-import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
 import com.codingpit.muviss.feature.settings.domain.LatestReleaseSource
@@ -14,6 +13,8 @@ import com.codingpit.muviss.feature.settings.domain.UpdateSwitchRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -31,24 +32,32 @@ class UpdateNoticeViewModelTest {
     /** Each collection reads the row once and is never told of a change, like a write made by another process. */
     private class OtherProcessStore : UpdateNoticeStore {
         var row = UpdateNoticeState()
+        var failNextRead = false
+        var claimAttempts = 0
 
         // A local write is announced to the live collector; another process's write (assigning [row]) is not.
         private val local = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
-        override fun observe(): Flow<UpdateNoticeState> = local.map { row }
+        override fun observe(): Flow<UpdateNoticeState> = flow {
+            if (failNextRead) {
+                failNextRead = false
+                error("database briefly unreadable")
+            }
+            emitAll(local.map { row })
+        }
         override fun switchRequest() = UpdateSwitchRequest(erasures = 0L, atEpochMs = 0L)
         override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) {
             row = row.copy(enabled = enabled)
             local.emit(Unit)
         }
-        override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = null
+        override suspend fun claimAttempt(intervalMs: Long): Long? {
+            claimAttempts++
+            return null
+        }
         override suspend fun isClaimCurrent(claim: Long) = false
         override suspend fun recordLatestVersion(claim: Long, version: String) = false
     }
 
     private val store = OtherProcessStore()
-    private val clock = object : AppClock {
-        override fun nowEpochMs() = 0L
-    }
     private val source = object : LatestReleaseSource {
         override suspend fun latestStableVersion(): String? = null
     }
@@ -62,7 +71,7 @@ class UpdateNoticeViewModelTest {
     private fun viewModel() = UpdateNoticeViewModel(
         ObserveUpdateNoticeUseCase(store, AppVersion(versionName = "1.6.0", versionCode = 1)),
         SetUpdateCheckEnabledUseCase(store),
-        CheckForUpdatesUseCase(store, source, clock, supported = true),
+        CheckForUpdatesUseCase(store, source, supported = true),
     )
 
     @Test
@@ -99,5 +108,20 @@ class UpdateNoticeViewModelTest {
         // A later re-read reads the row as it is now, after the Off.
         viewModel.onSettingsOpened()
         assertFalse(viewModel.state.value.enabled)
+    }
+
+    @Test
+    fun a_failed_read_skips_that_check_and_the_next_resume_shows_the_row_and_checks() {
+        val viewModel = viewModel()
+        store.row = UpdateNoticeState(enabled = true, latestVersion = "1.7.0")
+        store.failNextRead = true
+        viewModel.onSettingsOpened()
+        assertEquals(0, store.claimAttempts, "no check while the screen could not read the row")
+        assertFalse(viewModel.state.value.enabled)
+
+        viewModel.onSettingsOpened()
+        assertTrue(viewModel.state.value.enabled)
+        assertEquals("1.7.0", viewModel.state.value.availableVersion)
+        assertEquals(1, store.claimAttempts)
     }
 }

@@ -83,10 +83,15 @@ class SqlDelightUpdateNoticeStore(
 
     // NonCancellable for the claim and the answer: a claim made before the request must stick even if the Settings
     // screen is left while it runs, so a closed window does not ask again within the day. Neither creates the row.
-    override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = withContext(dispatchers.io + NonCancellable) {
+    // The clock is read inside the transaction: after the dispatcher hop and, on desktop, under the database's write
+    // lock (`BEGIN IMMEDIATE`), so a claim cannot write a stamp older than one committed while it waited (#1935).
+    override suspend fun claimAttempt(intervalMs: Long): Long? = withContext(dispatchers.io + NonCancellable) {
         val claim = random.nextLong()
-        val claimed = settingsQueries.claimUpdateCheck(now = now, claim = claim, dueBefore = dueBefore, futureAfter = futureAfter) > 0L
-        if (claimed) claim else null
+        database.transactionWithResult {
+            val now = clock.nowEpochMs()
+            val claimed = settingsQueries.claimUpdateCheck(now = now, claim = claim, dueBefore = now - intervalMs, futureAfter = now + intervalMs) > 0L
+            if (claimed) claim else null
+        }
     }
 
     override suspend fun isClaimCurrent(claim: Long): Boolean = withContext(dispatchers.io) {

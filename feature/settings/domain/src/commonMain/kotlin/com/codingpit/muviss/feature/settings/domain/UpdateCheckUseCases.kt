@@ -1,6 +1,5 @@
 package com.codingpit.muviss.feature.settings.domain
 
-import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
 import kotlinx.coroutines.flow.Flow
@@ -40,17 +39,11 @@ class SetUpdateCheckEnabledUseCase(private val store: UpdateNoticeStore) {
 class CheckForUpdatesUseCase(
     private val store: UpdateNoticeStore,
     private val source: LatestReleaseSource,
-    private val clock: AppClock,
     private val supported: Boolean = platformCanCheckForUpdates,
 ) {
     suspend operator fun invoke() {
         if (!supported) return
-        val now = clock.nowEpochMs()
-        val claim = store.claimAttempt(
-            now = now,
-            dueBefore = now - UPDATE_CHECK_INTERVAL_MS,
-            futureAfter = now + UPDATE_CHECK_INTERVAL_MS,
-        ) ?: return
+        val claim = store.claimAttempt(UPDATE_CHECK_INTERVAL_MS) ?: return
         // An Off, an erase or a newer claim that committed after the claim, in any process, stops the request here. The
         // gap between this read and the request leaving the machine cannot be closed (#1935), and a request already on
         // the wire cannot be recalled; the write below is refused after any of them, so such an answer is not kept.

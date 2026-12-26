@@ -4,6 +4,7 @@ package com.codingpit.muviss.feature.settings.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
 import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
@@ -13,6 +14,7 @@ import com.codingpit.muviss.feature.settings.domain.UpdateNotice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -36,14 +38,25 @@ class UpdateNoticeViewModel(
     // One ordered pipeline for live updates and re-reads: a re-read restarts the observation (the restart runs the
     // select again), so a re-read cannot land after, and overwrite, a newer live value.
     private val reads = MutableStateFlow(0L)
-    private val applied = MutableStateFlow(-1L)
+    private val applied = MutableStateFlow(Read(number = -1L, succeeded = false))
+
+    private data class Read(val number: Long, val succeeded: Boolean)
 
     init {
         reads
-            .flatMapLatest { read -> observe().map { notice -> read to notice } }
+            .flatMapLatest { read ->
+                // Caught inside, not on the whole pipeline: one failed read ends only this observation, and the next
+                // resume subscribes again (#1973).
+                observe()
+                    .map<UpdateNotice, Pair<Long, UpdateNotice?>> { notice -> read to notice }
+                    .catch { failure ->
+                        CrashReporter.recordException(failure)
+                        emit(read to null)
+                    }
+            }
             .onEach { (read, notice) ->
-                _state.update { notice }
-                applied.value = read
+                if (notice != null) _state.update { notice }
+                applied.value = Read(read, succeeded = notice != null)
             }
             .launchInReporting(viewModelScope)
     }
@@ -59,16 +72,17 @@ class UpdateNoticeViewModel(
      */
     fun onSettingsOpened() {
         viewModelScope.launchReporting {
-            refresh()
+            // A row that could not be read is not checked against: the screen may show a switch another process changed.
+            if (!refresh()) return@launchReporting
             check()
             refresh()
         }
     }
 
-    // Restarts the observation and waits until its fresh read is on screen.
-    private suspend fun refresh() {
+    // Restarts the observation and waits until its fresh read is on screen. False when that read failed.
+    private suspend fun refresh(): Boolean {
         val read = reads.updateAndGet { it + 1 }
-        applied.first { it >= read }
+        return applied.first { it.number >= read }.succeeded
     }
 
     /**
