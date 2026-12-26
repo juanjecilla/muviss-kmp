@@ -177,12 +177,18 @@ class ReleaseApprovalTest < Minitest::Test
 
   # --- the CLI: the head judged is the head approved, renames count on both paths, every check page ----------
 
+  NO_SUCH_ENDPOINT = %r{/commits/[^/]+/files(\?|\z)}
+
   # A fake gh: a path maps to a JSON value; a list (--paginate --slurp) maps to its pages.
   class FakeGh
     attr_reader :calls
 
     # diffs: the text served to a diff read (Accept: application/vnd.github.diff), by path.
     def initialize(answers, diffs = {})
+      # GitHub has no commits/SHA/files endpoint and answers 422 (#1986): a fake that answered it would hide that.
+      missing = answers.keys.grep(NO_SUCH_ENDPOINT)
+      raise ArgumentError, "GitHub has no such endpoint: #{missing.first}" unless missing.empty?
+
       @answers = answers
       @diffs = diffs
       @calls = []
@@ -209,6 +215,11 @@ class ReleaseApprovalTest < Minitest::Test
     { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base, "sha" => BASE_SHA } }
   end
 
+  # The commit object, paginated and slurped: one object per page, each carrying its own part of the file list.
+  def commit_pages(sha, *file_pages)
+    file_pages.map { |files| { "sha" => sha, "files" => files } }
+  end
+
   def answers(pr: pr_json, total: nil, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
               details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
               pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
@@ -218,7 +229,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/7" => pr,
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => commits.flatten(1),
                                                       "total_commits" => total || commits.flatten(1).size },
-      "repos/#{REPO}/commits/c1/files?per_page=100" => [Array(details["c1"]["files"])],
+      "repos/#{REPO}/commits/c1?per_page=100" => commit_pages("c1", Array(details["c1"]["files"])),
       "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
@@ -302,8 +313,8 @@ class ReleaseApprovalTest < Minitest::Test
     # final read of the PR. H1's checks are never read: its commits already refuse it (review on #1558, round 29).
     range = a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]
     a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = -> { live = OLD; heads << live; range }
-    files = a["repos/#{REPO}/commits/c1/files?per_page=100"]
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = -> { live = HEAD; heads << live; files }
+    files = a["repos/#{REPO}/commits/c1?per_page=100"]
+    a["repos/#{REPO}/commits/c1?per_page=100"] = -> { live = HEAD; heads << live; files }
     gh = FakeGh.new(a)
     gh.define_singleton_method(:call) do |args|
       value = @answers.fetch(args.last)
@@ -337,22 +348,22 @@ class ReleaseApprovalTest < Minitest::Test
     refute ok
   end
 
-  # Bot commit file listings are read to the end of every page. The commit object carries only its first 300 files,
-  # so a code file on page two of a 300-file commit must be seen, not skipped.
+  # Bot commit file listings are read to the end of every page. One page of the commit object carries only part of a
+  # large commit's files, so a code file on page two of a 300-file commit must be seen, not skipped.
   def notes_file(i)
     { "filename" => "fastlane/release-notes/v1.8.0/#{i}.txt" }
   end
 
   def judge_with_file_pages(pages)
     a = answers
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = pages
+    a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", *pages)
     judge(a)
   end
 
   def test_a_code_file_on_page_two_of_a_300_file_bot_commit_is_refused
     page1 = Array.new(300) { |i| notes_file(i) }
     a = answers(pulls: { "c1" => [[]] })
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = [page1, [{ "filename" => "app/Feature.kt" }]]
+    a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", page1, [{ "filename" => "app/Feature.kt" }])
     ok, = judge(a)
     refute ok, "an unreviewed bot commit: no approved PR stands behind it"
   end
@@ -361,7 +372,7 @@ class ReleaseApprovalTest < Minitest::Test
     page1 = Array.new(300) { |i| notes_file(i) }
     ok, gh = judge_with_file_pages([page1, [notes_file(300)]])
     assert_equal true, ok
-    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1/files?per_page=100" }, "the file listing is paginated")
+    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1?per_page=100" }, "the file listing is paginated")
   end
 
   # GitHub lists at most 3000 files for one commit. A listing that reaches the cap cannot be known to be whole, so the
@@ -370,6 +381,22 @@ class ReleaseApprovalTest < Minitest::Test
     pages = Array.new(30) { |p| Array.new(100) { |i| notes_file(p * 100 + i) } }
     ok, = judge_with_file_pages(pages)
     refute ok
+  end
+
+  # A page with no file list is not an empty one: the commit is left unjudged, even a person's with an approved fix,
+  # whose files decide nothing.
+  def test_a_commit_page_without_a_file_list_is_never_approved
+    human = [[{ "sha" => "c1", "author" => { "login" => "someone" } }]]
+    first = commit_pages("c1", [notes_file(0)]).first
+    [[{ "sha" => "c1" }], [first, { "sha" => "c1" }], [{ "sha" => "c1", "files" => nil }]].each do |pages|
+      a = answers(commits: human)
+      a["repos/#{REPO}/commits/c1?per_page=100"] = pages
+      assert_equal :unjudged, verdict_of("7", a), pages.inspect
+    end
+  end
+
+  def test_the_fake_rejects_the_commit_files_endpoint_that_github_does_not_have
+    assert_raises(ArgumentError) { FakeGh.new("repos/#{REPO}/commits/c1/files?per_page=100" => []) }
   end
 
   def test_a_failing_check_on_a_later_page_refuses_the_release_pr
@@ -1701,7 +1728,7 @@ class ReleaseApprovalTest < Minitest::Test
                                    "draft" => false, "mergeable" => true, "merged_at" => nil },
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => [{ "sha" => "c1", "author" => { "login" => "#{APP}[bot]" } }],
                                                          "total_commits" => 1 },
-      "repos/#{REPO}/commits/c1/files?per_page=100" => [[{ "filename" => "fastlane/Fastfile" }]],
+      "repos/#{REPO}/commits/c1?per_page=100" => commit_pages("c1", [{ "filename" => "fastlane/Fastfile" }]),
       "repos/#{REPO}/commits/c1/pulls" => [[forward_pr]],
       "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
@@ -1813,13 +1840,13 @@ class ReleaseApprovalTest < Minitest::Test
     range = a.find { |path, _| path.match?(%r{/compare/#{BASE_SHA}\.\.\.#{HEAD}\z}) }
     a[range[0]] = range[1].merge("commits" => range[1]["commits"] + [{ "sha" => sha, "author" => { "login" => author } }],
                                  "total_commits" => range[1]["total_commits"] + 1)
-    a["repos/#{REPO}/commits/#{sha}/files?per_page=100"] = [files.map { |f| { "filename" => f } }]
+    a["repos/#{REPO}/commits/#{sha}?per_page=100"] = commit_pages(sha, files.map { |f| { "filename" => f } })
     a["repos/#{REPO}/commits/#{sha}/pulls"] = [pulls]
     a
   end
 
   def test_the_release_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
-    files = "repos/#{REPO}/commits/c1/files?per_page=100"
+    files = "repos/#{REPO}/commits/c1?per_page=100"
     pulls = "repos/#{REPO}/commits/c1/pulls"
     reviews = "repos/#{REPO}/pulls/90/reviews"
     checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
@@ -1835,7 +1862,7 @@ class ReleaseApprovalTest < Minitest::Test
       a.merge(pulls => [a[pulls].first + [develop_pr]], "repos/#{REPO}/pulls/91/reviews" => [[]])
     end
     c2 = ->(a) { with_commit(a, "c2", author: "someone", files: ["app/Other.kt"], pulls: []) }
-    c2_files = "repos/#{REPO}/commits/c2/files?per_page=100"
+    c2_files = "repos/#{REPO}/commits/c2?per_page=100"
     assert_read_order("7", [
       ["another commit's files, c1 refused", c2.call(refused), {}, c2_files, :refused],
       ["another commit's files, c1 approvable", c2.call(clean), {}, c2_files, :unjudged],
@@ -2139,10 +2166,13 @@ class ApprovalExitStatusTest < Minitest::Test
     elsif path.include?("/compare/")
       puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1,
                          "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }])
-    elsif path.end_with?("/commits/c1/files?per_page=100")
+    elsif path.match?(%r{/commits/[^/]+/files(\\?|\\z)})
+      warn "gh: No commit found for SHA (HTTP 422)"
+      exit 1
+    elsif path.end_with?("/commits/c1?per_page=100")
       files = [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]
       files << { "filename" => "app/Main.kt" } if ENV["STUB_CODE"] == "1"
-      puts JSON.generate([files])
+      puts JSON.generate([{ "sha" => "c1", "files" => files }])
     elsif path.end_with?("/commits/c1/pulls")
       puts JSON.generate([[]])
     elsif path.end_with?("/pulls/7/reviews")

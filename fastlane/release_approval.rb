@@ -1266,9 +1266,10 @@ module ReleaseApproval
     def commit_judgement(raw, branch, slug)
       sha = raw.fetch("sha")
       commit = Commit.new(sha: sha, author: raw.dig("author", "login").to_s, prs: [])
-      # Every page of the file listing, followed to its end. The commit object itself carries only its first 300
-      # files, so a bot commit read from it could hide a code file on a later page.
-      entries = api("repos/#{@repo}/commits/#{sha}/files?per_page=100", list: true)
+      # The commit object, every page of it followed to its end: each page carries its own part of the file list, so a bot
+      # commit read from one page could hide a code file on a later one. A page without the list raises (unjudged).
+      pages = api("repos/#{@repo}/commits/#{sha}?per_page=100", list: true)
+      entries = pages.flat_map { |page| page.fetch("files") }
       # A rename lists its new path as filename and its old path as previous_filename: both count.
       commit.files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
       commit.complete = entries.size < COMMIT_FILES_CAP
