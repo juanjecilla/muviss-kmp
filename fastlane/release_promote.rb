@@ -282,7 +282,7 @@ class ReleasePromotion
         # reserved for the run (#1644). A retirement, or a production promotion Play took, frees it.
         if problem.status == :retired
           beta_reserved.delete(version)
-        elsif problem.played
+        elsif problem.played || @holds_beta # already on beta: this step did not ask Play, and the track is still taken
           if step == :beta
             beta_reserved |= [version]
           else

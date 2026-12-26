@@ -2176,6 +2176,25 @@ class ReleasePromotionTest < Minitest::Test
     assert_equal [1_020_001], beta_promotions
   end
 
+  # A candidate that was already on beta holds the track too when its record is refused, although this run never asked Play.
+  def test_a_candidate_already_on_beta_keeps_the_track_when_its_record_is_refused
+    @github.issues.clear
+    beta_candidate("1.1.0", 1_010_001)
+    issue = issue_for("1.1.0")
+    issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("rc_track" => { "tag" => "v1.1.0-rc1", "track" => "beta" }))
+    beta_candidate("1.2.0", 1_020_001)
+    # The first read is the check before Play; the hand edit lands on the record's own read.
+    @github.foreign_write = lambda do |_github|
+      rewrite_on_next_read("1.1.0", ->(st) { st.merge("version" => "9.9.9") })
+    end
+    outcomes = run_on(SUNDAY_BETA)
+    assert_equal :held, outcome_for(outcomes, "1.1.0").status
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal :held, later.status
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_empty beta_promotions
+  end
+
   # The marker is saved, so the step is recorded: a lost comment is a warning, not a failed step.
   def test_a_failed_comment_after_a_saved_record_does_not_stop_the_run
     beta_candidate("1.2.0", 1_020_001)
