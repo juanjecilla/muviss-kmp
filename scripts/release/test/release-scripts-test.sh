@@ -2909,5 +2909,15 @@ out="$(run_rot 2>&1)" && rc=0 || rc=$?
 expect_eq "no --pem is a usage error" "$rc" "2"
 rm -rf "$rk"
 
+echo "forward-changes-guard.sh (#1807)"
+# A forward PR that changes no file is an old forward-fix.sh's empty commit: the guard fails it. Only a
+# same-repository forward/ branch is judged; a fork's branch or any other head passes.
+fg() { (cd "$REPO_ROOT" && HEAD_REF="$1" HEAD_REPO="$2" REPO="$3" CHANGED_FILES="$4" "$SCRIPTS/forward-changes-guard.sh" >/dev/null 2>&1); echo $?; }
+expect_eq "a forward PR with no changed file fails" "$(fg forward/pr-1-to-develop o/r o/r 0)" "1"
+expect_eq "a forward PR with a changed file passes" "$(fg forward/pr-1-to-develop o/r o/r 3)" "0"
+expect_eq "a fix PR with no changed file passes (not a forward)" "$(fg fix/x o/r o/r 0)" "0"
+expect_eq "a fork's forward-named branch passes (not ours)" "$(fg forward/pr-1-to-develop f/r o/r 0)" "0"
+expect_eq "a forward-named branch with a deleted head repo passes" "$(fg forward/pr-1-to-develop "" o/r 0)" "0"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; exit 1; fi

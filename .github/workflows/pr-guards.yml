@@ -101,6 +101,27 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/release/landing-guard.sh
 
+  # A forward PR (forward/pr-N-to-TARGET, ADR 0030) that changes no file is an empty commit from an older
+  # forward-fix.sh (#1807). This file runs only as it stands on the PR's base, so the job covers forwards
+  # into develop. Forwards into release/* and main run those bases' own copies of this file, which do not
+  # have it. Not a required check yet: a ruleset must name it before it can block a merge.
+  forward-changes-guard:
+    name: Forward PRs carry a change
+    if: github.base_ref == 'develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A forward PR changes a file
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: scripts/release/forward-changes-guard.sh
+
   # A migration number this change adds must not be claimed by another open PR
   # (#1186). The claim is checked against every open PR, whatever its base, so
   # this runs on every base. A PR that adds no .sqm makes no API call. It reads
