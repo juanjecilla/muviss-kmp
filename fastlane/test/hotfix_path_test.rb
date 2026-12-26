@@ -557,6 +557,14 @@ class HotfixPathTest < Minitest::Test
     refute_includes production_run, "android halt", "the promote-production job never runs halt"
   end
 
+  # #1635: the daily ramp has no retry of its own, so an overlapping snapshot or halt failed that day's run. It retries twice
+  # after a pause, as the halt does.
+  def test_the_ramp_retries_twice_when_an_open_edit_was_invalidated
+    run = step_named(steps(workflow("play-rollout-ramp.yml").dig("jobs", "ramp")), "Raise the rollout")["run"]
+    assert_includes run, "bundle exec fastlane android ramp || { sleep 20; bundle exec fastlane android ramp; } " \
+                         "|| { sleep 40; bundle exec fastlane android ramp; }"
+  end
+
   # The promote-production rerun promise was false once the recheck refused a rerun after the upload moved production
   # (#1614). The comment says what the rerun does, and points at the open issue.
   def test_the_upload_comment_does_not_promise_a_rerun_always_finishes_the_supersede

@@ -80,7 +80,7 @@ jobs:
   # with this after the approval, and refuses a change that a halt or a replacement made since (fastlane/production_guard.rb).
   # The snapshot is read with the same read-only credential the work job uses.
   # The snapshot opens a Play edit, and Play invalidates an open edit of the same account when another opens, so an
-  # edit of a halt or the ramp open at that moment fails (the halt's step retries it twice; the ramp is not retried, #1635). The
+  # edit of a halt or the ramp open at that moment fails (the halt's step and the ramp's retry it twice, #1635). The
   # snapshot does NOT take the play-promote group: GitHub keeps one pending run per group and a newer run replaces it, so
   # a snapshot in that group could replace a halt waiting behind a running edit, and a halt cancelled that way is not
   # noticed (review on #1563, round 2). In its own group a snapshot can replace only another snapshot, and a snapshot
