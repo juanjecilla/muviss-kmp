@@ -11,7 +11,8 @@ name: Release
 #                  Sunday step itself (ADR 0030).
 #                  play-rollout-ramp.yml takes it to 100% from there.
 #   desktop        DMG / DEB / MSI built from the tag
-#   github-release the RC's own AAB (never rebuilt) + the desktop installers
+#   github-release the RC's own AAB (never rebuilt) + the desktop installers; on
+#                  a manual merge, only after promote succeeded (#1607)
 #   back-merge     a PR main → develop, so develop sees the tag and any fix
 #                  made on the release branch
 #
@@ -64,6 +65,18 @@ jobs:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           token: ${{ steps.app.outputs.token || github.token }}
+
+      # Before any ref changes (#1610): a retired version whose branch was merged anyway gets no final tag, keeps its
+      # branch, and every job below is skipped. Fail CLOSED, as in promote: a marker that cannot be read stops the job,
+      # and rerunning it asks again. The App token above reads the issue, so this job gains no permission.
+      - name: Refuse to tag a retired version
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          scripts/release/refuse-retired.sh "${HEAD_REF#*/}" \
+            "The merge into main stands, but there is no tag for it, $HEAD_REF was not deleted, no back-merge PR was opened, and this run promoted and published nothing."
 
       - name: Tag the release
         id: tag
@@ -124,6 +137,10 @@ jobs:
     permissions:
       contents: read
       issues: write
+    outputs:
+      # 'true' only when Play published the promotion. The job also succeeds without a Play secret, or when Supply only
+      # validated, so its result alone does not say that anything was promoted (#1607).
+      promoted: ${{ steps.beta-rc.outputs.promoted || steps.hotfix-rc.outputs.promoted }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -150,6 +167,7 @@ jobs:
           fi
 
       - name: Promote the beta RC to production (20%)
+        id: beta-rc
         if: ${{ !startsWith(github.head_ref, 'hotfix/') }}
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -167,7 +185,7 @@ jobs:
           # ahead of its Sunday): the lane then takes it from internal.
           bundle exec fastlane android promote rollout:0.2 "version_code:$VERSION_CODE" allow_internal:true
           # The release issue says so too (ADR 0030); a no-op without one.
-          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
+          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) echo "promoted=true" >> "$GITHUB_OUTPUT"; ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
 
       # A hotfix never went to internal or beta (release-rc.yml does not upload it there),
       # so its candidate's AAB is taken from the candidate's pre-release, the bundle that
@@ -175,6 +193,7 @@ jobs:
       # 100% when none is staged (ADR 0030, `android upload`). A candidate with no pre-release
       # fails here, before anything reaches Play.
       - name: Promote the hotfix candidate straight to production
+        id: hotfix-rc
         if: ${{ startsWith(github.head_ref, 'hotfix/') }}
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -199,7 +218,7 @@ jobs:
           # The lane records the release this hotfix displaces before the upload and finalizes it
           # after (#1521): rerunning this step from any point finishes the supersede.
           RELEASE_TAG="$RC_TAG" bundle exec fastlane android upload track:production branch:hotfix "by:$VERSION" "aab:${aabs[0]}" "version_code:$VERSION_CODE"
-          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
+          case "${SUPPLY_VALIDATE_ONLY:-}" in [Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]) echo "::notice::SUPPLY_VALIDATE_ONLY is set: nothing was published, so nothing is recorded" ;; *) echo "promoted=true" >> "$GITHUB_OUTPUT"; ruby fastlane/release_promote.rb record-production "$VERSION" ;; esac
 
   # The scheduled path (ADR 0030) is not promoted here: release-promote.yml's
   # Sunday step merged the PR as the release App (labelled auto-release) and
@@ -300,9 +319,16 @@ jobs:
   # Issue #45: a real GitHub Release, not only workflow artifacts. `needs` the
   # desktop jobs, so a failed leg stops the release rather than publishing a
   # partial one. The AAB is the RC's own, from its pre-release (release-rc.yml).
+  #
+  # It waits for promote too (#1607): a version retired after its tag fails there, and is then not published as the
+  # latest release either. On the Sunday path (auto-release) promote is skipped, which is why the condition names the
+  # results itself: a skipped need would otherwise skip this job.
   github-release:
-    needs: [tag, desktop-release]
-    if: needs.tag.result == 'success'
+    needs: [tag, promote, desktop-release]
+    if: >-
+      ${{ !cancelled() && needs.tag.result == 'success' && needs.desktop-release.result == 'success' &&
+      (needs.promote.result == 'success' ||
+      (needs.promote.result == 'skipped' && contains(github.event.pull_request.labels.*.name, 'auto-release'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40 # up to ~25 waiting for a still-running RC workflow
     permissions:
@@ -333,6 +359,7 @@ jobs:
           TAG: ${{ needs.tag.outputs.tag }}
           RC_TAG: ${{ needs.tag.outputs.rc_tag }}
           VERSION: ${{ needs.tag.outputs.version }}
+          PROMOTED: ${{ needs.promote.outputs.promoted }}
         run: |
           PREV="$(git tag -l 'v[0-9]*' | grep -v -- '-' | sort -V | grep -B1 -x "$TAG" | head -1)"
           [ "$PREV" = "$TAG" ] && PREV=""
@@ -368,8 +395,15 @@ jobs:
             if [ -f "fastlane/release-notes/$TAG/en-US.txt" ]; then cat "fastlane/release-notes/$TAG/en-US.txt"; echo; fi
             echo "### Downloads"
             echo
-            echo "- **Android** — on Google Play, rolling out in stages. The \`.aab\` here"
-            echo "  is $RC_TAG, the exact bundle promoted to production (not installable directly)."
+            # Only this run's own promotion is stated as done. The Sunday step promotes in its own run, after the merge,
+            # so nothing here knows whether Play has taken it yet.
+            if [ "$PROMOTED" = true ]; then
+              echo "- **Android** — on Google Play, rolling out in stages. The \`.aab\` here"
+              echo "  is $RC_TAG, the exact bundle promoted to production (not installable directly)."
+            else
+              echo "- **Android** — on Google Play, where releases roll out in stages. The \`.aab\` here"
+              echo "  is $RC_TAG, the exact bundle built for this release (not installable directly)."
+            fi
             echo "- **Desktop** — \`.dmg\` (macOS), \`.deb\` (Linux), \`.msi\` (Windows)."
             echo "  All three are **unsigned and un-notarized** (#39): macOS Gatekeeper"
             echo "  will refuse the DMG until it is opened via right-click > Open, and"
