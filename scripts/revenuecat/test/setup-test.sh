@@ -78,6 +78,11 @@ expect_eq "no write command was issued" "$(writes)" "0"
 case "$out" in *"would create: entitlement sync"*) pass "says what it would create" ;; *) fail "says what it would create: $out" ;; esac
 
 echo "webhook"
+s2="$(new_project "$EMPTY")"
+REVENUECAT_WEBHOOK_AUTHORIZATION="sekret-value" run "$s2" --project-id projX --webhook-url https://dev.example.test/hook
+expect_eq "header webhook created" "$(count "$s2" .webhooks)" "1"
+expect_eq "header was sent" "$(jq -r '.webhooks[0].has_auth' "$s2")" "true"
+expect_eq "secret never in the call log" "$(grep -c sekret-value "$FAKE_RC_LOG" || true)" "0"
 s="$(new_project "$EMPTY")"
 run "$s" --webhook-url https://dev.example.test/functions/v1/revenuecat-webhook
 expect_eq "created once" "$(count "$s" .webhooks)" "1"

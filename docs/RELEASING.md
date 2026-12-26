@@ -2940,10 +2940,12 @@ offering as current. It prints the public SDK key at the end; that key goes in
 
 What the CLI cannot do, so it stays by hand:
 
-- **The webhook's Authorization header.** `authorized()` in
-  `supabase/functions/revenuecat-webhook` compares the whole header to
-  `REVENUECAT_WEBHOOK_SECRET`, with no `Bearer ` handling, so the dashboard's value must be
-  exactly the stored secret.
+- **The webhook's Authorization header** has no `rc webhooks create` flag, but the API takes it:
+  run the script with `--project-id` and `REVENUECAT_WEBHOOK_AUTHORIZATION` set (it goes in on stdin).
+  `authorized()` in `supabase/functions/revenuecat-webhook` compares the whole header to
+  `REVENUECAT_WEBHOOK_SECRET`, with no `Bearer ` handling, so the value must be exactly the
+  stored secret. The function also needs `REVENUECAT_SECRET_API_KEY` (a v1 secret key): without
+  it every event answers 500 "not configured".
 - **The yearly seven-day trial.** An introductory offer lives in the store console.
 - **Play and App Store apps.** `rc setup google` and `rc setup apple` are interactive
   (two-factor sign-in) and need the store accounts (#272, EPIC 35).

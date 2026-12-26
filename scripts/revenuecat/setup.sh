@@ -12,8 +12,9 @@
 # printed at the end for local.properties (REVENUECAT_ANDROID_KEY / REVENUECAT_IOS_KEY), never stored.
 #
 # What it cannot do, so it does not pretend to:
-#   - The webhook's Authorization header: `rc webhooks create` has no flag for it. Set it in the dashboard
-#     (Project -> Integrations -> Webhooks) to exactly the value of the Supabase secret
+#   - The webhook's Authorization header: `rc webhooks create` has no flag for it, so with --webhook-url the script
+#     goes through `rc api` when REVENUECAT_WEBHOOK_AUTHORIZATION is set (needs --project-id). Otherwise set it in
+#     the dashboard (Project -> Integrations -> Webhooks) to exactly the value of the Supabase secret
 #     REVENUECAT_WEBHOOK_SECRET; `authorized()` in supabase/functions/revenuecat-webhook compares the whole header.
 #   - The yearly 7-day trial: an introductory offer lives in the store console, not in RevenueCat.
 #   - Play / App Store apps: `rc setup google|apple` is interactive (2FA) and owner-only.
@@ -154,8 +155,25 @@ is_current="$(printf '%s' "$offerings" | jq -r --arg k "$OFFERING_KEY" 'map(sele
 # --- webhook (optional) ---------------------------------------------------------------------------------
 if [ -n "$webhook_url" ]; then
   existing="$(items webhooks list | jq -r --arg u "$webhook_url" 'map(select(.url == $u)) | length')"
-  [ "$existing" -gt 0 ] || write "webhook $webhook_url" \
-    webhooks create --name "Muviss sync mirror" --url "$webhook_url" --environment all --event-type recommended >/dev/null
+  if [ "$existing" -gt 0 ]; then
+    :
+  elif [ -n "${REVENUECAT_WEBHOOK_AUTHORIZATION:-}" ]; then
+    # `rc webhooks create` has no flag for the Authorization header, the API does. The value goes in on stdin, never argv,
+    # so it cannot show up in a process listing.
+    [ -n "$project_id" ] || { echo "--project-id is required with REVENUECAT_WEBHOOK_AUTHORIZATION." >&2; exit 2; }
+    bump
+    if [ "$dry_run" = 1 ]; then
+      echo "would create: webhook $webhook_url (with an Authorization header)" >&2
+    else
+      echo "creating: webhook $webhook_url (with an Authorization header)" >&2
+      jq -nc --arg u "$webhook_url" --arg a "$REVENUECAT_WEBHOOK_AUTHORIZATION" \
+        '{name: "Muviss sync mirror", url: $u, authorization_header: $a}' \
+        | "$RC" api POST "/projects/$project_id/integrations/webhooks" --body=@- --no-input >/dev/null
+    fi
+  else
+    write "webhook $webhook_url" \
+      webhooks create --name "Muviss sync mirror" --url "$webhook_url" --environment all --event-type recommended >/dev/null
+  fi
 fi
 
 # --- result ---------------------------------------------------------------------------------------------
@@ -166,4 +184,4 @@ fi
 echo "Done: $(changes) change(s) made."
 echo "Public SDK keys for local.properties (they ship in the binary, so they are not secrets):"
 rcx apps keys "$app_id" | jq -r '.data.items[]? | "  \(.type // "key"): \(.key // .id)"' || echo "  run: rc apps keys $app_id"
-[ -z "$webhook_url" ] || echo "Remember: set the webhook's Authorization header in the dashboard to exactly REVENUECAT_WEBHOOK_SECRET."
+[ -z "$webhook_url" ] || [ -n "${REVENUECAT_WEBHOOK_AUTHORIZATION:-}" ] || echo "Remember: the webhook has no Authorization header. Re-run with REVENUECAT_WEBHOOK_AUTHORIZATION set to exactly REVENUECAT_WEBHOOK_SECRET, or set it in the dashboard."

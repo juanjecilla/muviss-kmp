@@ -58,6 +58,10 @@ case "${args[0]} ${args[1]:-}" in
     jq --arg id "${args[2]}" --arg p "${args[3]}" '(.packages[] | select(.id == $id) | .held) -= [$p]' "$state" > "$state.tmp" && mv "$state.tmp" "$state"
     reply '{}' ;;
   "webhooks list") list webhooks ;;
+  "api POST")
+    # The body arrives on stdin; the fake records that an Authorization header was sent, never its value.
+    body="$(cat)"
+    add webhooks "$(printf '%s' "$body" | jq -c '{url: .url, has_auth: ((.authorization_header // "") != "")}')" ;;
   "webhooks create") add webhooks "$(jq -nc --arg u "$(flag --url)" '{url: $u}')" ;;
   *) echo "fake rc: unhandled: $*" >&2; exit 64 ;;
 esac
