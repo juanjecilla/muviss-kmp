@@ -1,6 +1,6 @@
 # Analytics: which questions, which tool, and when to decide (#29)
 
-Status: **research, no decision.** Nothing here changes the code, the dependencies or `docs/PRIVACY.md`. Owner decision (2026-12-05): keep #29 open and research option C, a privacy-friendly opt-in analytics option.
+Status: **research; decided 2026-12-25: no analytics (ADR 0043).** Nothing here changes the code, the dependencies or `docs/PRIVACY.md`. Owner decision (2026-12-05): keep #29 open and research option C, a privacy-friendly opt-in analytics option.
 
 All web sources were checked **2026-12-05** unless a line says otherwise. `[UNVERIFIED]` marks a claim the research could not confirm from a primary source. Where a vendor page was summarised by a fetch tool and not read in full, that is noted.
 
