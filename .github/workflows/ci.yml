@@ -339,6 +339,9 @@ jobs:
       # each of them once. It needs no Kotlin/Native toolchain (metadata
       # klibs come from the JVM compiler), so it runs here like anywhere else.
       - name: Compile shared source sets (metadata klibs)
+        # A healthy run takes a minute or two. It has hung until the job limit (#1387),
+        # so it fails here, under its own name.
+        timeout-minutes: 15
         run: ./gradlew allMetadataJar --stacktrace
 
       # R8 used to run only when a release was cut, so a missing keep rule
@@ -829,6 +832,7 @@ jobs:
             -project app/iosApp/iosApp.xcodeproj \
             -scheme iosApp \
             -destination "platform=iOS Simulator,id=$udid" \
+            -resultBundlePath "$RUNNER_TEMP/ios-ui-results/iphone.xcresult" \
             CODE_SIGNING_ALLOWED=NO
 
       # The export smoke test on an iPad (#521). On an iPad the share sheet is a popover, and UIKit
@@ -849,7 +853,19 @@ jobs:
             -scheme iosApp \
             -destination "platform=iOS Simulator,id=$udid" \
             -only-testing:iosAppUITests/MuvissSmokeUITests/testExportPresentsTheShareSheetWithoutCrashing \
+            -resultBundlePath "$RUNNER_TEMP/ios-ui-results/ipad.xcresult" \
             CODE_SIGNING_ALLOWED=NO
+
+      # The log says only which assertion failed. The result bundles also hold the screenshot
+      # and the accessibility tree at that moment (#784). No automatic retry: a red run stays red.
+      - name: Upload the UI test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-ui-test-results
+          if-no-files-found: ignore
+          retention-days: 7
+          path: ${{ runner.temp }}/ios-ui-results
 
       # Last step on purpose: the caches above are populated by the link and test
       # steps, so saving earlier would store a half-built ~/.konan. Only develop
