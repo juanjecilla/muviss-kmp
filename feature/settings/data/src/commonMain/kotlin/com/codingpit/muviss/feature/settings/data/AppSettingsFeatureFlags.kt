@@ -13,6 +13,7 @@ import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.AppSettingsQueries
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -41,6 +42,8 @@ class AppSettingsFeatureFlags(
     private val clock: AppClock,
     /** Woken after a switch that changes what the home-screen widgets show (#842). */
     private val widgets: WidgetRefresher = NoOpWidgetRefresher,
+    // The erase ordering shared with Device Backup (ADR 0034): a write asked before Delete all data is dropped.
+    private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
 ) : FeatureFlags {
 
     override val triageControlScheme: Flow<TriageControlScheme> = settings()
@@ -145,10 +148,17 @@ class AppSettingsFeatureFlags(
         }
     }
 
-    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = withContext(dispatchers.io) {
-        ensureRow()
-        queries.updateSpecialsLeftInAssistant(enabled)
-        Unit
+    // Fenced against Delete all data (#2008 is the rest of the appSettings setters): this one lets an authorized
+    // AppFunctions caller see titles that have only specials left, so a tap made before an erase must not turn it on
+    // in the row the erase leaves behind. The choice is taken before the hop, as Device Backup's is.
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) {
+        val requestedAt = deviceBackupWrites.request()
+        withContext(dispatchers.io + NonCancellable) {
+            deviceBackupWrites.write(requestedAt) {
+                ensureRow()
+                queries.updateSpecialsLeftInAssistant(enabled)
+            }
+        }
     }
 
     // The motion flags default to true when the row is somehow missing: the

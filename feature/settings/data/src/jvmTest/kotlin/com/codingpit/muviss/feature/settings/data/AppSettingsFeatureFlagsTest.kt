@@ -11,7 +11,10 @@ import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
@@ -196,5 +199,34 @@ class AppSettingsFeatureFlagsTest {
         assertEquals(1, refreshes)
         woken.setSpecialsLeftInAssistant(true)
         assertEquals(1, refreshes)
+    }
+
+    /** A tap made before Delete all data must not turn the assistant on in the row the erase leaves behind (#2008). */
+    @Test
+    fun a_specials_assistant_tap_requested_before_an_erase_is_dropped() = runTest {
+        // A dispatcher that queues the io hop, so the write can be overtaken by the erase.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val writes = DeviceBackupWrites()
+        val fenced = AppSettingsFeatureFlags(
+            inMemoryDatabase().appSettingsQueries,
+            object : AppDispatchers {
+                override val default: CoroutineDispatcher = dispatcher
+                override val io: CoroutineDispatcher = dispatcher
+            },
+            DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
+            FakeClock(epochMs = 1_000L),
+            deviceBackupWrites = writes,
+        )
+
+        // The tap is made here; its choice is taken now and its write waits for the io hop.
+        val tap = launch(start = CoroutineStart.UNDISPATCHED) { fenced.setSpecialsLeftInAssistant(true) }
+        // Delete all data commits before that write runs.
+        writes.erase { }
+        tap.join()
+        assertEquals(false, fenced.specialsLeftInAssistant.first())
+
+        // A choice made after the erase is not fenced.
+        fenced.setSpecialsLeftInAssistant(true)
+        assertEquals(true, fenced.specialsLeftInAssistant.first())
     }
 }
