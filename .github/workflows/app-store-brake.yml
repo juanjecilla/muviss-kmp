@@ -27,6 +27,7 @@ on:
 concurrency:
   group: play-promote
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read

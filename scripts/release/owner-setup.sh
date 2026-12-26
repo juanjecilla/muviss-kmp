@@ -443,7 +443,7 @@ JSON
 # --- 6. the production environment ----------------------------------------------
 check_env() { [ "$(gh api "repos/$REPO/environments/production" --jq '[.protection_rules[]?|select(.type=="required_reviewers")]|length' 2>/dev/null)" = 1 ]; }
 do_env() {
-  say "release.yml's promote job waits in the 'production' environment for your approval."
+  say "release.yml's approve-production job waits in the 'production' environment for your approval."
   confirm "Create it with you as the required reviewer?" || return 1
   local me
   me="$(gh api user --jq .id)"

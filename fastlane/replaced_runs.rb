@@ -1,8 +1,9 @@
 # A production run replaced before it started, made visible (#885).
 #
 # Both production workflows share the `play-promote` concurrency group: the Sunday step (release-promote.yml)
-# and the daily ramp (play-rollout-ramp.yml). GitHub keeps one pending run per group, so a newer run that
-# queues replaces an older one that has not started, and the older one is cancelled without running a job.
+# and the daily ramp (play-rollout-ramp.yml). Its members set `queue: max` (#1619), so a newer run no longer replaces
+# one that waits. A waiting run is still cancelled without running a job when a person cancels it, when the queue is
+# full (100), or when a run whose workflow has no `queue: max` (an older branch) joins the group.
 # Nothing else says so. This module finds those runs and posts one comment per run on every open release
 # issue, so a person sees the step did not happen and decides whether to re-run it. It never dispatches.
 #
@@ -95,12 +96,13 @@ module ReplacedRuns
 
   def notice(run)
     "#{marker(run.id)}\n" \
-      "A production run was replaced before it started: #{run.workflow} run [##{run.id}](#{run.url}) was cancelled " \
-      "before its production step began. GitHub keeps one pending run per production group, so a newer run replaced it. What it " \
+      "A production run was cancelled before it started: #{run.workflow} run [##{run.id}](#{run.url}) was cancelled " \
+      "before its production step began, by hand or because a newer run took its place in the production group. What it " \
       "was going to do (the Sunday merge and promotion, or the daily rollout raise) did not happen, and nothing was " \
       "retried. A person decides whether it is still due: a production dispatch is re-run with `gh workflow run`, a " \
-      "merge's promotion is re-run with `gh run rerun #{run.id} --failed` (the merge itself is not repeated). Nothing " \
-      "is dispatched automatically. A cancellation by hand, rather than a replacement, reads the same way."
+      "merge's promotion is re-run by re-running the `approve-production` job of that run, which asks for the approval " \
+      "again (the merge itself is not repeated). Nothing " \
+      "is dispatched automatically."
   end
 
   # The replaced runs whose comment is not already in `bodies` (the release issue's comments).
@@ -161,7 +163,7 @@ module ReplacedRuns
           ReplacedRuns::Run.new(id: row.fetch("id"), workflow: workflow, conclusion: row["conclusion"],
                                 created_at: created, url: row["html_url"], event: row["event"],
                                 title: row["display_title"], started: jobs.any? { |job| started_job?(job) },
-                                promote_skipped: jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" },
+                                promote_skipped: promote_skipped?(jobs),
                                 promote_started: jobs.any? { |job| promote_began?(job) })
         end
       end
@@ -179,6 +181,14 @@ module ReplacedRuns
 
     def started_job?(job)
       !job["started_at"].nil? && job["conclusion"] != "skipped"
+    end
+
+    # Whether the run was never going to promote: a rehearsal, or an auto-release merge. A promote that release.yml
+    # skipped because its approval was cancelled while it waited (#1983) was due, so it does not count as skipped.
+    def promote_skipped?(jobs)
+      return false if jobs.any? { |job| job["name"] == "approve-production" && job["conclusion"] == "cancelled" }
+
+      jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" }
     end
 
     # Whether a release.yml promote job began executing. The Jobs API gives a job a started_at even when it was

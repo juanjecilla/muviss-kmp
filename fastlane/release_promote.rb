@@ -7,6 +7,7 @@
 #   ruby fastlane/release_promote.rb complete X.Y.Z            the ramp reached 100%: close the release issue
 #   ruby fastlane/release_promote.rb record-production X.Y.Z   release.yml promoted it (the manual path)
 #   ruby fastlane/release_promote.rb record-superseded X.Y.Z BY_VERSION   a hotfix took over X.Y.Z's staged production rollout (#1521)
+#   ruby fastlane/release_promote.rb clear-unreached CODE[,CODE...]       drops a supersede mark whose change never reached production (#1528)
 #   ruby fastlane/release_promote.rb retire X.Y.Z BY_VERSION   X.Y.Z never reached production; BY_VERSION carries its changes (#1571)
 #     retire reads what production carries from Play and refuses when the version's code or a later one is there,
 #     and refuses while the iOS track is in production or in flight. It is a manual command, not in any workflow, so
@@ -28,6 +29,7 @@ require_relative "release_stages"
 require_relative "release_merge"
 require_relative "sentry_gate"
 require_relative "play_target"
+require_relative "play_rollout"
 require_relative "app_store_connect"
 
 module ReleaseGates
@@ -256,6 +258,28 @@ class ReleasePromotion
     end
   end
 
+  # Clears every mark whose change is known not to have happened (#1528): Play does not list the mark's code on
+  # production, and the newest code it lists is still the marked release's own, so nothing displaced it. Any other
+  # newest release leaves the mark: its change may have landed and been replaced since. Run only BEFORE a change, after
+  # finalize_superseded: a list read just after a change can lag, and the mark is what the next run recovers from. A
+  # rerun of the same change writes its mark again. A finished supersede (done) keeps its mark, which finalize reads.
+  def clear_unreached(production_codes)
+    listed = Array(production_codes).map { |c| Integer(c) }
+    newest = PlayRollout.tag_for(listed.max)&.delete_prefix("v")
+    return if newest.nil?
+
+    @github.release_issues.each do |issue|
+      next unless issue["title"] == ReleaseStages.title(newest)
+
+      state = state_of(issue)
+      mark = state && state["superseding"]
+      next unless mark.is_a?(Hash) && state["stage"] != ReleaseStages::DONE && !listed.include?(Integer(mark["code"]))
+
+      ReleaseStages.save(@github, issue, state.reject { |key, _| key == "superseding" })
+      @out.puts("#{newest}: cleared the pending mark of #{mark['by']} (versionCode #{mark['code']}), which never reached production")
+    end
+  end
+
   # Retires a version still in internal or beta that never reached production, because a newer release (`by`) carries
   # its changes (#1571). Its stage becomes done, so the nightly mergeability check and the one-beta-track hold stop
   # counting it (both read the live stages). The issue closes with what is true: it never shipped, and its changes ship
@@ -464,7 +488,7 @@ class ReleasePromotion
   # Idempotent from any partial state: the end state is checked, not the marker. DONE with the
   # issue still open and not held for iOS means an earlier run saved the marker and its close
   # never landed, so this run closes it. The `superseding` mark stays after the save, so
-  # finalize still finds the issue on that rerun. A comment lost after the save is not reposted.
+  # finalize still finds the issue on that rerun. The iOS-hold comment lost after the save is posted then too (#1529).
   def record_superseded(version, by)
     return @out.puts("#{version} is #{by}'s own release; nothing to record") if same_version?(version, by)
 
@@ -473,6 +497,7 @@ class ReleasePromotion
 
     if state["stage"] == ReleaseStages::DONE
       closed = issue["state"].to_s.casecmp?("closed")
+      repost_ios_hold(issue, version, by) if !closed && ios_still_ramping?(state) && state["superseded_by"] == by
       return @out.puts("#{version} is already done; nothing to record") if closed || ios_still_ramping?(state)
 
       @github.close_issue(issue["number"], "#{version} was superseded in production by #{by}. Closed.")
@@ -482,10 +507,26 @@ class ReleasePromotion
     state = state.merge("stage" => ReleaseStages::DONE, "superseded_by" => by, "holds" => [])
     ReleaseStages.save(@github, issue, state)
     if ios_still_ramping?(state)
-      @github.comment(issue["number"], "#{version} was superseded in production by #{by}: Play no longer rolls it out. The iOS phased release is still on its own track; this issue closes when it finishes.")
+      @github.comment(issue["number"], ios_hold_comment(version, by))
     else
       @github.close_issue(issue["number"], "#{version} was superseded in production by #{by}. Closed.")
     end
+  end
+
+  def ios_hold_comment(version, by)
+    "#{version} was superseded in production by #{by}: Play no longer rolls it out. The iOS phased release is still on its own track; this issue closes when it finishes."
+  end
+
+  # Posts the iOS-hold comment if the issue does not have it. The sentence itself is the marker, so one posted before
+  # this check existed counts. It only explains a state that is already saved, and it runs before a production change
+  # too, so a failure is a warning, not a stop: the next finalize tries again.
+  def repost_ios_hold(issue, version, by)
+    text = ios_hold_comment(version, by)
+    return if @github.comment_bodies(issue["number"]).any? { |body| body.include?(text) }
+
+    @github.comment(issue["number"], text)
+  rescue StandardError => e
+    @out.puts("::warning::the comment that #{version} waits for iOS could not be checked or posted (#{e.class}); the next production change tries again")
   end
 
   def same_version?(version, other)
@@ -1029,6 +1070,12 @@ module ReleasePromotionAdapters
       gh("issue", "comment", number.to_s, "--repo", @repo, "--body-file", "-", stdin: body)
     end
 
+    # Every comment's body on an issue.
+    def comment_bodies(number)
+      gh("api", "--paginate", "repos/#{@repo}/issues/#{number}/comments?per_page=100", "--jq", ".[] | .body | @json")
+        .lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) }
+    end
+
     def close_issue(number, body)
       gh("issue", "close", number.to_s, "--repo", @repo, "--comment", body)
     end
@@ -1217,7 +1264,7 @@ if __FILE__ == $PROGRAM_NAME
     if (summary = ENV["GITHUB_STEP_SUMMARY"])
       File.open(summary, "a") { |f| outcomes.each { |o| f.puts "- #{o.version}: #{o.status}#{o.step ? " (#{o.step})" : ''}#{o.reasons.empty? ? '' : " — #{o.reasons.join('; ')}"}" } }
     end
-  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "retired", "mark-superseding", "finalize-superseded"
+  when "complete", "record-production", "record-testflight", "record-rc", "record-track", "rc-track", "record-superseded", "retire", "ios-retired", "retired", "mark-superseding", "finalize-superseded", "clear-unreached"
     # The captured answers (ReleasePromotion::CAPTURED_ANSWERS) print their answer on stdout for $(...): all diagnostics
     # go to stderr there, and everything else goes to stdout.
     # The retire command reads Play (the production track) and TestFlight, so it gets the same adapters the run does.
@@ -1237,13 +1284,14 @@ if __FILE__ == $PROGRAM_NAME
     when "retired" then puts(promotion.retired?(args.fetch(0)) ? "true" : "false")
     when "mark-superseding" then promotion.mark_superseding(args.fetch(0), args.fetch(1), args.fetch(2))
     when "finalize-superseded" then promotion.finalize_superseded(args.fetch(0, "").split(",").reject(&:empty?))
+    when "clear-unreached" then promotion.clear_unreached(args.fetch(0, "").split(",").reject(&:empty?))
     when "record-rc" then promotion.record_rc(args.fetch(0))
     when "record-track" then promotion.record_track(args.fetch(0), args.fetch(1))
     when "rc-track" then puts promotion.rc_track(args.fetch(0), args.fetch(1, "release"))
     else promotion.record_testflight(args.fetch(0))
     end
   else
-    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
+    warn "usage: release_promote.rb run | complete X.Y.Z | record-production X.Y.Z | mark-superseding X.Y.Z BY CODE | finalize-superseded CODE[,CODE...] | clear-unreached CODE[,CODE...] | record-superseded X.Y.Z BY | retire X.Y.Z BY [--ios-never-built] | record-testflight vX.Y.Z-rcN | record-rc vX.Y.Z-rcN | record-track vX.Y.Z-rcN TRACK | rc-track X.Y.Z [release|hotfix]"
     exit 2
   end
 end

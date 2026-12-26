@@ -124,9 +124,144 @@ class HotfixPathTest < Minitest::Test
     assert_equal "${{ needs.tag.outputs.rc_version_code }}", env["VERSION_CODE"]
   end
 
-  def test_the_hotfix_step_still_needs_the_production_environment
+  # release.yml's approval is a job of its own (#1983), so a promotion waiting for it holds nothing. These tests are the
+  # gate: nothing in the workflow reaches Play without that job having passed, in the same attempt.
+  def test_the_release_promotion_needs_the_production_approval_job
+    jobs = workflow("release.yml")["jobs"]
+    assert_equal %w[approve-production], jobs.select { |_, j| j.key?("environment") }.keys
+    assert_equal "production", jobs.dig("approve-production", "environment")
+    promote = jobs.fetch("promote")
+    assert_equal %w[tag approve-production], promote["needs"]
+    # Without a status function GitHub adds success() over every needed job, so a rejected, cancelled or skipped
+    # approval skips the promotion. A status function would drop that.
+    refute_match(/\b(always|cancelled|failure|success)\s*\(/, promote["if"])
+    assert_includes promote["if"], "needs.approve-production.result == 'success' &&"
+    refute promote.key?("continue-on-error")
+    refute jobs["approve-production"].key?("continue-on-error")
+  end
+
+  def test_the_release_approval_is_asked_exactly_when_the_promotion_would_run_and_holds_no_group
+    jobs = workflow("release.yml")["jobs"]
+    approve = jobs.fetch("approve-production")
+    refute approve.key?("concurrency"), "a promotion waiting for approval must not hold play-promote"
+    assert_equal "tag", approve["needs"]
+    assert_equal approve["if"], jobs.dig("promote", "if").sub("needs.approve-production.result == 'success' && ", "")
+    assert_equal({ "contents" => "read" }, approve["permissions"])
+  end
+
+  # The approval job reads production once it is approved, and nothing else: a lane that changes Play runs in promote only.
+  def test_only_the_approved_job_of_the_release_workflow_can_change_play
+    jobs = workflow("release.yml")["jobs"]
+    reaching = jobs.select { |_, j| YAML.dump(j).match?(/PLAY_SERVICE_ACCOUNT_JSON|fastlane android/) }.keys
+    assert_equal %w[approve-production promote], reaching
+    lanes = steps(jobs["approve-production"]).flat_map { |s| s["run"].to_s.scan(/fastlane (\S+ \S+)/).flatten }.uniq
+    assert_equal ["android production_state"], lanes
+    assert_equal "none", jobs.dig("android-dispatch", "with", "upload_track"), "the dispatch build uploads nothing"
+  end
+
+  # A rerun of failed jobs keeps the approval of the earlier attempt. While the environment was on the promotion itself
+  # every attempt asked again, so an approval from another attempt is refused, before anything else runs.
+  def test_the_release_promotion_refuses_an_approval_from_another_attempt
+    jobs = workflow("release.yml")["jobs"]
+    check = steps(jobs.fetch("promote")).first
+    assert_equal "Check the approval was given in this attempt", check["name"]
+    refute check.key?("if")
+    refute check.key?("continue-on-error")
+    assert_equal "${{ needs.approve-production.outputs.attempt }}", check.dig("env", "APPROVED_ATTEMPT")
+    assert_equal "${{ github.run_attempt }}", check.dig("env", "RUN_ATTEMPT")
+    assert_equal "${{ steps.approved.outputs.attempt }}", jobs.dig("approve-production", "outputs", "attempt")
+    { %w[1 1] => true, %w[2 2] => true, %w[1 2] => false, ["", "1"] => false, ["", ""] => false }.each do |(approved, run), ok|
+      _out, err, status = Open3.capture3({ "APPROVED_ATTEMPT" => approved, "RUN_ATTEMPT" => run }, "bash", "-e", "-c", check["run"])
+      assert_equal ok, status.success?, "approved in #{approved.inspect}, running #{run.inspect}"
+      assert_includes err, "approve-production" unless ok
+    end
+  end
+
+  # Both run the step's own shell. A `bundle` on PATH stands in for the Play read; `ruby` records what it was asked.
+  def run_release_step(job, name, env, play: '{"newest":1,"staged":null}', play_status: 0, ruby_status: 0)
+    script = step_named(steps(workflow("release.yml").dig("jobs", job)), name)["run"]
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      File.write(File.join(bin, "bundle"), <<~SH)
+        #!/bin/bash
+        echo read >> "$RUNNER_TEMP/reads"
+        last="${!#}"
+        printf '%s\\n' '#{play}' > "${last#out:}"
+        exit #{play_status}
+      SH
+      File.write(File.join(bin, "ruby"), %(#!/bin/bash\necho "$1 $(cat "$2") $(cat "$3")" >> "$RUNNER_TEMP/checked"\nexit #{ruby_status}\n))
+      File.write(File.join(bin, "sleep"), "#!/bin/bash\n")
+      Dir.children(bin).each { |f| File.chmod(0o755, File.join(bin, f)) }
+      out = File.join(dir, "out")
+      File.write(out, "")
+      base = { "PATH" => "#{bin}:#{ENV['PATH']}", "RUNNER_TEMP" => dir, "GITHUB_OUTPUT" => out }
+      _o, _e, status = Open3.capture3(base.merge(env), "bash", "-e", "-c", script, chdir: dir)
+      read = ->(f) { File.exist?(File.join(dir, f)) ? File.read(File.join(dir, f)) : "" }
+      return { ok: status.success?, out: File.read(out), reads: read.call("reads").lines.size, checked: read.call("checked") }
+    end
+  end
+
+  def test_the_release_approval_job_reads_production_after_the_approval
+    result = run_release_step("approve-production", "Read production at the approval", { "PLAY_SERVICE_ACCOUNT_JSON" => "x" })
+    assert result[:ok]
+    assert_equal %(state={"newest":1,"staged":null}\n), result[:out]
+    failed = run_release_step("approve-production", "Read production at the approval", { "PLAY_SERVICE_ACCOUNT_JSON" => "x" }, play_status: 1)
+    refute failed[:ok], "no baseline, no promotion: promote needs this job to succeed"
+    assert_equal 2, failed[:reads], "one retry: another edit may have invalidated this one (#1635)"
+    none = run_release_step("approve-production", "Read production at the approval", { "PLAY_SERVICE_ACCOUNT_JSON" => "" })
+    assert none[:ok], "without a Play credential the promotion is skipped later, as before"
+    assert_equal 0, none[:reads]
+    assert_equal "${{ steps.baseline.outputs.state }}", workflow("release.yml").dig("jobs", "approve-production", "outputs", "state")
+  end
+
+  def test_the_release_promotion_checks_for_a_halt_after_its_approval_before_it_changes_play
+    name = "Refuse if the staged release was halted after the approval"
+    env = { "PLAY_SERVICE_ACCOUNT_JSON" => "x", "BASELINE" => "BASE" }
+    assert_equal "fastlane/approval_halt.rb BASE {\"newest\":1,\"staged\":null}\n", run_release_step("promote", name, env)[:checked]
+    assert run_release_step("promote", name, env)[:ok]
+    refute run_release_step("promote", name, env, ruby_status: 1)[:ok]
+    refute run_release_step("promote", name, env, play_status: 1)[:ok]
+    missing = run_release_step("promote", name, env.merge("PLAY_SERVICE_ACCOUNT_JSON" => ""))
+    assert missing[:ok]
+    assert_empty missing[:checked]
+
     promote = workflow("release.yml").dig("jobs", "promote")
-    assert_equal "production", promote["environment"]
+    list = steps(promote)
+    check = list.index { |s| s["name"] == name }
+    refute list[check].key?("if")
+    refute list[check].key?("continue-on-error")
+    assert_equal "${{ needs.approve-production.outputs.state }}", list[check].dig("env", "BASELINE")
+    changes = list.each_index.select { |i| list[i]["run"].to_s.match?(/fastlane android (promote|upload)/) }
+    assert_equal 2, changes.size
+    assert changes.all? { |i| i > check }
+    # deployments: read is the approval's time, actions: read the halt runs' times. Both read only.
+    assert_equal({ "contents" => "read", "issues" => "write", "actions" => "read", "deployments" => "read" }, promote["permissions"])
+  end
+
+  def test_the_release_approval_job_records_its_attempt
+    step = steps(workflow("release.yml").dig("jobs", "approve-production")).find { |s| s["id"] == "approved" }
+    assert_equal "${{ github.run_attempt }}", step.dig("env", "RUN_ATTEMPT")
+    Dir.mktmpdir do |dir|
+      out = File.join(dir, "out")
+      _o, _e, status = Open3.capture3({ "RUN_ATTEMPT" => "3", "GITHUB_OUTPUT" => out }, "bash", "-e", "-c", step["run"])
+      assert status.success?
+      assert_equal "attempt=3\n", File.read(out)
+    end
+  end
+
+  # A job holding the group while it waits for a reviewer holds back a halt (#1983). For a workflow-level group that is
+  # any job of the workflow.
+  def test_no_member_of_the_play_promote_group_waits_for_an_environment
+    Dir[File.join(REPO, ".github/workflows/*.{yml,yaml}")].sort.each do |path|
+      wf = YAML.load_file(path, aliases: true)
+      whole = wf["concurrency"].is_a?(Hash) && wf["concurrency"]["group"] == "play-promote"
+      wf.fetch("jobs").each do |name, job|
+        next unless whole || (job["concurrency"].is_a?(Hash) && job["concurrency"]["group"] == "play-promote")
+
+        refute job.key?("environment"), "#{File.basename(path)}##{name} would hold play-promote while it waits for approval"
+      end
+    end
   end
 
   def test_the_upload_lane_checks_the_track_before_uploading
@@ -335,6 +470,21 @@ class HotfixPathTest < Minitest::Test
     assert_includes lane, "unless validate_only"
   end
 
+  # A stale mark is cleared only before the change, right after the reconcile (#1528): the list read after a change may
+  # lag, and clearing on it would lose the mark that the next run recovers from.
+  def test_both_lanes_clear_unreached_marks_only_before_the_change
+    { promote_lane => "listed.join", upload_lane => 'track_codes["production"].join' }.each do |lane, codes|
+      assert_equal 1, lane.scan('release_promote("clear-unreached"').size
+      reconcile_at = lane.index(%{release_promote("finalize-superseded", #{codes}(","))})
+      clear_at = lane.index(%{release_promote("clear-unreached", #{codes}(","))})
+      refute_nil clear_at
+      assert reconcile_at < clear_at, "what production confirms is finished first"
+      assert clear_at < lane.index('release_promote("mark-superseding"'), "the new change's mark is written after"
+    end
+    assert_match(/if track == "production" && !validate_only\n(?:(?!    end\n).)*"clear-unreached"/m, upload_lane)
+    assert_match(/    unless validate_only\n(?:(?!\n    end\n).)*"clear-unreached"/m, promote_lane)
+  end
+
   def test_both_lanes_read_validate_only_through_one_helper
     fastfile = File.read(File.join(REPO, "fastlane/Fastfile"))
     assert_equal 2, fastfile.scan("validate_only = supply_validate_only?").size
@@ -345,7 +495,7 @@ class HotfixPathTest < Minitest::Test
     lane = upload_lane
     pre = lane.index('release_promote("finalize-superseded", track_codes["production"]')
     assert pre, "the reconcile finalize before the change exists"
-    assert_includes lane[pre, 200], "if track == \"production\" && !validate_only"
+    assert lane[0, pre].end_with?("if track == \"production\" && !validate_only\n      "), "the guard opens right before it"
     assert lane.index("validate_only = ") < pre, "validate_only is defined before the first use"
   end
 
@@ -513,7 +663,7 @@ class HotfixPathTest < Minitest::Test
     snap = jobs.fetch("snapshot-production")
     refute snap.key?("environment"), "the snapshot runs before the approval, so it must not wait on the environment"
     assert_equal({ "group" => "production-snapshot", "cancel-in-progress" => false }, snap["concurrency"],
-                 "the snapshot must not take play-promote: a queued snapshot would replace a pending halt (#1563, round 2)")
+                 "the snapshot must not take play-promote: a read there would hold back a queued halt (#1563, round 2)")
     assert_equal({ "contents" => "read" }, snap["permissions"])
     assert_equal snap["if"], jobs.fetch("promote-production")["if"]
     assert_equal "${{ steps.snapshot.outputs.state }}", snap.dig("outputs", "state")
@@ -590,9 +740,27 @@ class HotfixPathTest < Minitest::Test
     refute_match(/production_guard|production_state/, YAML.dump(ungated), "halt and resume are not rechecked")
   end
 
-  # A snapshot in play-promote could replace a halt waiting behind a running job (one pending run per group), and the
-  # replaced-run reporter does not watch this workflow. So only the change and the halt take the group (#1563, round 2).
-  def test_no_snapshot_takes_the_play_promote_group_so_it_cannot_replace_a_pending_halt
+  # GitHub's default keeps one pending run per group and cancels it when another queues, so one member without
+  # `queue: max` could cancel a waiting halt (#1619). Every member of every workflow, a new one included, sets it.
+  # actionlint does not check these keys (.github/actionlint.yaml), so the whole hash is compared.
+  def test_every_member_of_the_play_promote_group_queues_instead_of_replacing_a_pending_halt
+    members = Dir[File.join(REPO, ".github/workflows/*.{yml,yaml}")].sort.flat_map do |path|
+      name = File.basename(path)
+      wf = workflow(name)
+      [[name, wf["concurrency"]]] + wf.fetch("jobs").map { |job, body| ["#{name}##{job}", body["concurrency"]] }
+    end
+    in_group = members.select { |_, c| (c.is_a?(Hash) ? c["group"] : c).to_s.casecmp?("play-promote") }
+    assert_equal %w[app-store-brake.yml app-store-phased-ramp.yml play-promote.yml#promote-production
+                    play-promote.yml#promote-ungated play-rollout-ramp.yml#ramp release-promote.yml#promote
+                    release.yml#promote retire-release.yml#retire], in_group.map(&:first).sort
+    in_group.each do |name, concurrency|
+      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false, "queue" => "max" }, concurrency, name)
+    end
+  end
+
+  # A snapshot in play-promote would be a read in the queue of changes, and a halt queued behind it would wait for it. So
+  # only the change and the halt take the group (#1563, round 2).
+  def test_no_snapshot_takes_the_play_promote_group_so_it_cannot_hold_back_a_halt
     jobs = workflow("play-promote.yml")["jobs"]
     in_group = jobs.select { |_, j| j.dig("concurrency", "group") == "play-promote" }.keys.sort
     assert_equal %w[promote-production promote-ungated], in_group
@@ -638,7 +806,7 @@ class HotfixPathTest < Minitest::Test
     wf = workflow("play-rollout-ramp.yml")
     refute wf.key?("concurrency"), "a workflow-level group would hold play-promote while a manual run waits for approval"
     refute wf["jobs"].fetch("approve-manual").key?("concurrency")
-    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false }, wf["jobs"].fetch("ramp")["concurrency"])
+    assert_equal({ "group" => "play-promote", "cancel-in-progress" => false, "queue" => "max" }, wf["jobs"].fetch("ramp")["concurrency"])
   end
 
   # What a rerun of promote-production can finish (#1614): its own upload's supersede, and nothing after another change.
@@ -748,14 +916,14 @@ class HotfixPathTest < Minitest::Test
     workflow = workflow("play-promote.yml")
     refute workflow.key?("concurrency"), "a workflow-level group would hold the whole run while the approval waits"
     %w[promote-production promote-ungated].each do |job|
-      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false },
+      assert_equal({ "group" => "play-promote", "cancel-in-progress" => false, "queue" => "max" },
                    workflow.dig("jobs", job, "concurrency"), job)
     end
     assert_equal({ "contents" => "read" }, workflow["permissions"])
   end
 
   # The routine release paths are not gated (their approval is the owner's, or none): only play-promote.yml's gated
-  # job and release.yml's existing production job may name an environment.
+  # approval job and release.yml's may name an environment.
   def test_no_routine_release_workflow_gains_an_environment
     %w[release-promote.yml release-train.yml release-forward.yml ship-release.yml release-rc.yml].each do |name|
       refute_match(/^\s*environment:/, File.read(File.join(REPO, ".github/workflows", name)), "#{name} must stay automatic")

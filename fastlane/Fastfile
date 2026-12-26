@@ -180,6 +180,7 @@ platform :android do
                  UI.user_error!("Could not read production before the promotion (#{e.class}); not promoting blind")
                end
       release_promote("finalize-superseded", listed.join(","))
+      release_promote("clear-unreached", listed.join(","))
     end
     production_codes = expected ? google_play_track_version_codes(track: "production", json_key_data: json_key_data) : []
     latest_on = lambda do |track|
@@ -283,8 +284,12 @@ platform :android do
                UI.user_error!("Could not read the #{name} track (#{e.class}); not uploading blind")
              end]
     end
-    # Reconcile first: any supersede already confirmed on production is finished before production moves again.
-    release_promote("finalize-superseded", track_codes["production"].join(",")) if track == "production" && !validate_only
+    # Reconcile first: any supersede already confirmed on production is finished before production moves again, and a
+    # mark whose change never got there is cleared (#1528). Clearing is only safe here, not after the change.
+    if track == "production" && !validate_only
+      release_promote("finalize-superseded", track_codes["production"].join(","))
+      release_promote("clear-unreached", track_codes["production"].join(","))
+    end
     # Read here, in the same run as the change, and the caller holds the `play-promote` group for the whole run,
     # so no ramp can move the fraction between this read and the change.
     staged = track == "production" ? staged_production_release : nil

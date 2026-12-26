@@ -247,7 +247,7 @@ jobs:
       - name: Track choice and the hotfix path (ADR 0030)
         run: ruby fastlane/test/hotfix_path_test.rb && ruby fastlane/test/play_target_test.rb && ruby fastlane/test/release_approval_test.rb
       - name: Production recheck after the approval (#1562, #1614)
-        run: ruby fastlane/test/production_guard_test.rb
+        run: ruby fastlane/test/production_guard_test.rb && ruby fastlane/test/approval_halt_test.rb
       # The App Store listing's field limits and locale parity (fastlane/metadata/ios).
       - name: iOS App Store metadata
         run: ruby fastlane/test/ios_metadata_test.rb

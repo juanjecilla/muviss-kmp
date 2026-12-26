@@ -5,7 +5,32 @@
 # web is deferred and the job is parked until #172 is fixed (docs/EPICS.md,
 # "Web is deferred"). Scoped to ci.yml so an `if: false` anywhere else still
 # fails. Remove this entry when the job is restored.
+#
+# The `queue` entries: actionlint 1.7.12, the newest release, does not know GitHub's `concurrency.queue`
+# (rhysd/actionlint#657). Scoped to the workflows that share the play-promote group (#1619), whose
+# concurrency hotfix_path_test.rb checks key by key. Remove them when a release accepts the key.
 paths:
   .github/workflows/ci.yml:
     ignore:
       - 'constant expression "false" in condition'
+  .github/workflows/app-store-brake.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/app-store-phased-ramp.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/play-promote.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/play-rollout-ramp.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/release-promote.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/retire-release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

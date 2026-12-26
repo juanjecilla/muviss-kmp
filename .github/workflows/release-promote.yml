@@ -148,16 +148,16 @@ jobs:
   promote:
     # A rehearsal dispatch does nothing else (on a schedule, `inputs.rehearse` is empty).
     if: ${{ !inputs.rehearse }}
-# Concurrency (#885): GitHub keeps one pending run per group, and a newer run that queues replaces a pending one
-# without running it. Both schedules stay (the daily ramp here, the Sunday step in release-promote.yml), so either
-# can replace the other while it waits. Nothing re-dispatches a replaced run: each production run records the
-# replaced ones as a comment on the open release issues (fastlane/replaced_runs.rb), and a person re-runs it if
-# it is still due. Limits: docs/RELEASING.md, "A production run replaced before it started".
+# Concurrency (#885): the group queues every waiting run (`queue: max`, #1619), so a newer run no longer replaces a
+# pending one. A run can still be cancelled before it starts: by hand, or by a run of a ref whose workflow lacks
+# `queue: max`. Nothing re-dispatches such a run: each production run records it as a comment on the open release
+# issues (fastlane/replaced_runs.rb), and a person re-runs it if it is still due. Limits: docs/RELEASING.md, "A production run replaced before it started".
     # Shared with the daily ramp (play-promote.yml), so a Sunday step and a rollout change never edit the production
     # release at the same time. Never cancelled: a production run is only ever queued behind another.
     concurrency:
       group: play-promote
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

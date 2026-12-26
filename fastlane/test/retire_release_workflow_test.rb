@@ -47,16 +47,17 @@ class RetireReleaseWorkflowTest < Minitest::Test
                  "the dry run only reads the issue")
   end
 
-  # Only the apply job is serialised with the Play writers (#1582). The dry run must not take the group: a pending Play halt
-  # in play-promote would be replaced by a queued preview, and the replaced-run reporter does not watch play-promote.yml.
+  # Only the apply job is serialised with the Play writers (#1582). The dry run must not take the group: it only
+  # reads, and a Play halt queued behind it would wait for it.
   def test_only_the_apply_job_takes_the_play_promote_group_and_never_cancels
     concurrency = job("retire").fetch("concurrency")
     assert_equal "play-promote", concurrency["group"], "the apply job takes the group every Play writer takes (#1582)"
-    assert_equal false, concurrency["cancel-in-progress"], "the apply job never cancels a run queued behind it"
+    assert_equal false, concurrency["cancel-in-progress"], "the apply job never cancels the running job"
+    assert_equal "max", concurrency["queue"], "the apply job never replaces a pending halt (#1619)"
   end
 
-  def test_the_dry_run_takes_no_concurrency_group_so_it_cannot_replace_a_queued_halt
-    refute job("retire-dry-run").key?("concurrency"), "a preview in play-promote could replace a pending Play halt"
+  def test_the_dry_run_takes_no_concurrency_group_so_it_cannot_hold_back_a_queued_halt
+    refute job("retire-dry-run").key?("concurrency"), "a preview in play-promote would hold back a queued Play halt"
   end
 
   def test_no_job_but_apply_takes_a_concurrency_group
