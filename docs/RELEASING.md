@@ -700,7 +700,7 @@ one of three things:
 **Who pushed a bot commit (#1587, #1624).** A commit records its own author and
 committer, and anyone with push access can write the bot's there. So the rule also
 reads the branch's activity, GitHub's own record of pushes: the first event that
-brought the commit must be a push or a branch creation by the release App. It
+brought the commit must be a push (forced or not) or a branch creation by the release App. It
 applies to bot notes commits and to a forward's head, in both forward judges. No
 such event is a refusal, and an activity that cannot be read approves nothing. The
 record names only the **tip** of each push, so a bot commit below the tip is

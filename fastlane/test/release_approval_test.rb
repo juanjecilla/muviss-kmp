@@ -75,6 +75,8 @@ class ReleaseApprovalTest < Minitest::Test
     pushed = ->(*events, slug: APP) { ReleaseApproval.app_pushed?(events, "s1", BRANCH, slug) }
     assert pushed.call(push("s0", login: "ann", type: "User"), push("s1"))
     assert pushed.call(push("s1", activity: "branch_creation"))
+    # forward-fix.sh pushes with --force: a second run over a branch that is still there.
+    assert pushed.call(push("s0", activity: "branch_creation"), push("s1", activity: "force_push"))
     # A person who restores the merged branch later names the same tip again.
     assert pushed.call(push("s1"), push("s1", login: "ann", type: "User", activity: "branch_creation"))
     refute pushed.call(push("s1", login: "ann", type: "User"), push("s1"))
@@ -84,7 +86,7 @@ class ReleaseApprovalTest < Minitest::Test
     refute pushed.call(push("s1", login: "other[bot]"))
     refute pushed.call(push("s1", type: "User"))
     refute pushed.call(push("s1", activity: "pr_merge"))
-    refute pushed.call(push("s1", activity: "force_push"))
+    refute pushed.call(push("s1", login: "ann", type: "User", activity: "force_push"))
     refute pushed.call(push("s1", ref: "refs/heads/release/1.7.0"))
     refute pushed.call({ "after" => "s1" })
     refute pushed.call(push("s1"), slug: nil)

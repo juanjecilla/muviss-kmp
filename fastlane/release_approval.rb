@@ -285,7 +285,7 @@ module ReleaseApproval
   # pushes its commits one at a time. A person's commit below a tip the App pushed gains nothing from that tip either.
   def app_pushed?(events, sha, branch, release_app_slug)
     first = events.find { |event| event["after"] == sha && event["ref"] == "refs/heads/#{branch}" }
-    !first.nil? && %w[push branch_creation].include?(first["activity_type"]) &&
+    !first.nil? && %w[push force_push branch_creation].include?(first["activity_type"]) &&
       first.dig("actor", "type") == "Bot" && app_author?(first.dig("actor", "login"), release_app_slug)
   end
 
