@@ -181,10 +181,11 @@ class ProgressViewModelTest {
         progressRepository: FakeProgressRepository,
         catalogSource: FakeEpisodeCatalogSource = FakeEpisodeCatalogSource(mapOf(show to seasons)),
         flags: FakeFeatureFlags = FakeFeatureFlags(),
+        countSpecials: Flow<Boolean> = flowOf(false),
     ): Pair<ProgressViewModel, EpisodeCatalogCache> {
         val cache = EpisodeCatalogCache(FetchEpisodeCatalogUseCase(catalogSource), InMemoryEpisodeCatalogStore(), DataEraseFence())
         val vm = ProgressViewModel(
-            WatchNextUseCase({ collectionApi }, ObserveSeenEpisodesUseCase(progressRepository), ObserveLastWatchedAtUseCase(progressRepository), cache, FakeClock(today)),
+            WatchNextUseCase({ collectionApi }, ObserveSeenEpisodesUseCase(progressRepository), ObserveLastWatchedAtUseCase(progressRepository), cache, FakeClock(today), countSpecials),
             TickEpisodeUseCase(ToggleEpisodeSeenUseCase(progressRepository), CompletionDetector.None),
             cache,
             flags,
@@ -305,6 +306,23 @@ class ProgressViewModelTest {
         vm.tick(vm.state.value.items.single())
 
         assertEquals(TickOutcome.SeasonFinished(1), vm.tick(vm.state.value.items.single()))
+    }
+
+    /** #842. The last regular tick leaves an aired special unseen: the row stays (specials left), so the tick is not "caught up". */
+    @Test
+    fun a_last_regular_tick_with_an_aired_special_left_is_plain_not_caught_up() = runTest {
+        val withSpecial = seasons + Season(0, "Specials", listOf(episode(0, 1, 40)))
+        val (vm, _) = viewModel(
+            FakeCollectionApi(listOf(summary(show))),
+            FakeProgressRepository(),
+            FakeEpisodeCatalogSource(mapOf(show to withSpecial)),
+            countSpecials = flowOf(true),
+        )
+        advanceUntilIdle()
+        vm.tick(vm.state.value.items.single())
+
+        assertEquals(TickOutcome.Plain, vm.tick(vm.state.value.items.single()))
+        assertEquals(true, vm.state.value.items.single().hasOnlySpecialsLeft)
     }
 
     @Test
