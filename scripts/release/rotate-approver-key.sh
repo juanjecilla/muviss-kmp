@@ -19,6 +19,9 @@
 # config on stdin: gh would send it as a token, which GitHub refuses for an App
 # JWT, and the JWT is never an argument. A rotation is only finished when the OLD
 # key is revoked in the App's settings, which this script cannot do: it says so.
+#
+# A rotation is recorded in .git/owner-setup.done before its first write and cleared after both environments check
+# out (#1650). While it is recorded, neither this script's --check-only nor owner-setup.sh reports the approver ready.
 set -euo pipefail
 
 APPROVER_ENVS=(back-merge release-approval)
@@ -109,6 +112,36 @@ for env in "${APPROVER_ENVS[@]}"; do
 done
 echo "before: ${APPROVER_ENVS[*]} each allow only $APPROVER_BRANCH and hold both secret names"
 
+# The record of an unfinished rotation (#1650), kept in the file owner-setup.sh keeps its repair record in: written before
+# the first write and cleared after the last environment is checked. A rotation that failed between the two environments
+# is not ready, to this script or to the wizard (which refuses while the record is there), until a rerun finishes both.
+DONE_FILE="$(git rev-parse --git-dir)/owner-setup.done"
+APPROVER_REPAIR_MARK=approver-repair-pending
+touch "$DONE_FILE" 2>/dev/null || { echo "refused: cannot write $DONE_FILE, so an unfinished rotation cannot be recorded; nothing was written" >&2; exit 1; }
+# 0 recorded, 1 not recorded, 2 the record cannot be read. Only 1 counts as clear.
+record_state() {
+  local rc=0
+  grep -qx "$APPROVER_REPAIR_MARK" "$DONE_FILE" || rc=$?
+  case "$rc" in
+    0 | 1) return "$rc" ;;
+    *) return 2 ;;
+  esac
+}
+record_clear() {
+  local kept="$DONE_FILE.tmp" rc=0
+  : >"$kept" || return 1
+  grep -vx "$APPROVER_REPAIR_MARK" "$DONE_FILE" >>"$kept" || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  mv "$kept" "$DONE_FILE"
+}
+rec=0
+record_state || rec=$?
+[ "$rec" -ne 2 ] || { echo "refused: cannot read $DONE_FILE, so an unfinished rotation cannot be ruled out; nothing was written. Fix that file, then run this again." >&2; exit 1; }
+if [ "$rec" -eq 0 ] && [ "$check_only" -eq 1 ]; then
+  echo "refused: an unfinished rotation is recorded in $DONE_FILE. Run this script again with the same key to finish it; the approver is not ready until then." >&2
+  exit 1
+fi
+
 # Proof that the new key works: a JWT signed by it, used on GET /app. gh reads the
 # token from GH_TOKEN, so it is in the environment, not in any argument list.
 if [ -n "$app_id" ]; then
@@ -155,6 +188,10 @@ if [ -n "$app_id" ] && [ "$allow_new_app" -eq 0 ]; then
   echo "APPROVER_APP_ID is not changed: this run replaces the key only, and the proof shows the key is App $app_id." >&2
   echo "If the environments hold a different App, the approval consumers stop; that App's own handoff is the flagged run." >&2
 fi
+# Recorded before the first write (#1650); a rerun of a recorded rotation finds it already there.
+if [ "$rec" -eq 1 ]; then
+  echo "$APPROVER_REPAIR_MARK" >>"$DONE_FILE" || { echo "refused: cannot record the rotation in $DONE_FILE; nothing was written" >&2; exit 1; }
+fi
 # Both environments get the key. On a failure, the environments already written
 # are named; a rerun writes the same values again.
 for env in "${APPROVER_ENVS[@]}"; do
@@ -170,6 +207,7 @@ done
 for env in "${APPROVER_ENVS[@]}"; do
   assert_env_ready "$env" || exit 1
 done
+record_clear || { echo "failed: both environments hold the new key, but the record in $DONE_FILE could not be cleared; the approver stays not ready until it is. Fix that file, then run this script again." >&2; exit 1; }
 echo "after: both environments hold the new key and allow only $APPROVER_BRANCH"
 echo
 echo "Still to do, by hand, in this order:"

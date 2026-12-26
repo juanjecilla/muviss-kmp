@@ -1558,8 +1558,11 @@ requires the approval and the checks, and GitHub refuses the merge without them.
   the .pem parses, checks both environments (custom deployment policies on, develop
   only, both names present), writes the key to both, and proves the new key with a
   short-lived token sent as a Bearer header to `GET /app`, printing only the App's
-  slug and id. `--check-only` verifies without
-  writing. The App ID is required for a live write: the stored IDs cannot be read back, so a key
+  slug and id. `owner-setup.sh` makes the same proof before it stores a key (#1648).
+  `--check-only` verifies without writing. A rotation is recorded in `.git/owner-setup.done`
+  before its first write and cleared once both environments check out (#1650): a rotation
+  that stops between the two environments leaves the record, and the approver is not ready
+  to this script or to the wizard until a rerun with the same key finishes both. The App ID is required for a live write: the stored IDs cannot be read back, so a key
   without the ID cannot be checked against GitHub, and the script refuses to write it. A key the
   owner cannot prove may still be written with `--pem <new .pem> --unproven`, which states the
   risk and asks for the word UNPROVEN to be typed; nothing else about it is checked. The
