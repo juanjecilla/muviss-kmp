@@ -405,7 +405,9 @@ consequences:
 
 - **A halt waits for everything queued before it**, a production change included. Before,
   it would have cancelled the one pending run. To stop a rollout sooner, cancel the waiting
-  runs in the Actions tab, or halt in the Play Console.
+  runs in the Actions tab, or halt in the Play Console. The same goes for `release.yml`'s
+  `promote` job, the one member that also asks for the `production` approval itself: while
+  it waits for that click it may hold the queue, so reject or cancel it to let a halt in.
 - **A run uses the workflow file of its own ref.** `release.yml` runs from the pull request
   into `main`, so a release or hotfix branch cut before this change, or `main` until it
   ships there, still has the old behaviour, and its promotion could replace a pending
@@ -1648,7 +1650,7 @@ where the table says so.
 | A fork's release or hotfix PR merged into `main` (the guard admits no other head) | `release-forward.yml` forwards it to every open `release/*` line and `develop`, by the same presence rule (this repository's own merges are skipped). `forward-auto.yml` does not approve these: it approves only originals merged into a release or hotfix branch (#1559) | Approves and merges each clean forward |
 | A forward that conflicts | Opened and held (a forward into a release line holds its promotion). A conflict that is only deleted-by-us release notes or changelog files is resolved by `forward-fix.sh`, so that forward opens with its change and is approved or held like a clean one | Resolve it on its branch and merge it, unless the script already resolved its only conflicts (release notes or changelog files). A notes file that both sides changed is still a conflict for a person, except another version's notes on a release line: the script leaves those out unless that would drop a change of the fix, and then the forward needs a person |
 | The back-merge of a shipped release | `release.yml` opens it; `back-merge-auto.yml` approves and merges it when it is untouched | Any conflict with `develop`, notes-only included, is resolved by a person on its `back-merge/vX.Y.Z` branch (`ship-release.yml` refuses a dirty back-merge; the notes resolver applies to forwards only). Then it merges as step 6 of the release checklist says. Resolving the release-already-on-develop case is #1550 |
-| The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was replaced before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
+| The Sunday promotion and the daily ramp | `release-promote.yml` and `play-rollout-ramp.yml`, on the stage gates | Nothing, unless a run was cancelled before it started: nothing re-dispatches it (see the note on #885 in the Sunday section) |
 
 ### Forward PRs (#573)
 
