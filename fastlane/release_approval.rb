@@ -3,7 +3,7 @@
 #
 #   - a fix that was merged into the release branch through an approved PR (the
 #     commit is that PR's squash or merge commit, and the PR's base is the branch);
-#   - a commit a release branch was cut from develop with: it is on develop, as the merge of an approved PR into develop
+#   - a commit a release branch was cut from develop with: it is on develop, and an approved PR merged it there
 #     (#1990). Never on a hotfix branch, which is cut from main;
 #   - a bot commit of the release train: authored by the release App or
 #     github-actions, touching only release notes and the changelog, and nothing else.
@@ -71,15 +71,14 @@ module ReleaseApproval
   # complete: false when GitHub's commit file listing reached its cap (COMMIT_FILES_CAP), so the list cannot be known
   # to be whole. Such a commit is refused whatever it changes: a file past the cap is never seen.
   # on_develop is a lambda that answers whether this commit is on develop, or nil (then it is not). It is called only for a
-  # commit that is the merge of a PR into develop, and its read may fail (develop_merge?).
+  # commit with a PR merged into develop, and its read may fail (fix_prs).
   # app_pushed is a lambda that answers whether the release App pushed this commit to the branch (app_pushed?), or nil (then
   # it did not). It is called only for a bot commit that changes notes alone, and its read may fail.
   Commit = Struct.new(:sha, :author, :files, :prs, :complete, :on_develop, :app_pushed, keyword_init: true)
   COMMIT_FILES_CAP = 3000
   # app_forward is a lambda that answers the App's forward exception for this PR, or nil. It is called only when the PR is
-  # merged into the branch being judged (or made a commit of develop, develop_merge?) and is not approved on its own, and its read may fail (see merged_fix?).
-  # merge_sha is the commit GitHub merged the PR as.
-  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, :app_forward, :merge_sha, keyword_init: true)
+  # merged into the branch being judged (or into develop, fix_prs) and is not approved on its own, and its read may fail (see merged_fix?).
+  PullRequest = Struct.new(:number, :base_ref, :merged, :approved, :app_forward, keyword_init: true)
 
   # A check run this workflow starts itself is not waited for: the judgement is what it is deciding.
   OWN_CHECKS = ["approve"].freeze
@@ -126,7 +125,7 @@ module ReleaseApproval
   #                                       -> each commit, judged on its own (judge_all: a refused commit is reported even
   #                                          when another commit cannot be read): its files (the listing is complete), for a
   #                                          bot commit of notes alone who pushed it (#1587), its
-  #                                          associated PRs (association_refusal), for the merge of a PR into develop whether it
+  #                                          associated PRs (association_refusal), for a commit with a PR merged into develop whether it
   #                                          is on develop (read once for the range, #1990), the reviews of those merged into the
   #                                          branch (an approval, or the App's forward exception, which judges that
   #                                          forward in this same order), then the other PRs' reviews (still read for a
@@ -221,7 +220,7 @@ module ReleaseApproval
     return nil if merged_fix?(commit, branch)
     return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
 
-    "the fix PR into #{commit.prs.any? { |pr| pr.base_ref == branch && pr.merged } ? branch : 'develop'} has no approval"
+    "the fix PR into #{fix_prs(commit.prs, branch).first&.base_ref || branch} has no approval"
   end
 
   # A commit's first stage: its file listing. An incomplete one refuses the commit before its PRs are read.
@@ -241,8 +240,9 @@ module ReleaseApproval
   # nil when one did merge into the branch (its reviews decide), or for a notes-only bot commit.
   def association_refusal(commit, branch:, release_app_slug:)
     return nil if notes_commit?(commit, branch, release_app_slug)
-    return nil if commit.prs.any? { |pr| pr.base_ref == branch && pr.merged }
-    if commit.prs.any? { |pr| develop_merge?(pr, commit.sha, branch) }
+    fixes = fix_prs(commit.prs, branch)
+    return nil if fixes.any? { |pr| pr.base_ref == branch }
+    if fixes.any?
       return commit.on_develop&.call ? nil : "the PR for this commit merged into develop, but the commit is not on develop"
     end
     return bot_refusal(commit, branch) if bot?(commit.author, release_app_slug)
@@ -250,13 +250,18 @@ module ReleaseApproval
     commit.prs.empty? ? "no merged PR into #{branch} for this commit" : "the PR for this commit did not merge into #{branch}"
   end
 
-  # Whether pr is the PR into develop that made this commit (its squash or merge commit), for a release branch (owner
-  # decision of 2026-12-26, #1990). A release branch is cut from develop, so it carries the commits develop had by then. Each
-  # was reviewed there, and counts like a fix merged into the branch when it is on develop (Commit#on_develop) and its PR
-  # was approved. Another commit of the same PR does not: only the merge is what develop took. A hotfix branch is cut from
-  # main, so develop's commits are not its own.
-  def develop_merge?(pr, sha, branch)
-    branch.start_with?("release/") && pr.base_ref == "develop" && pr.merged && !sha.nil? && pr.merge_sha == sha
+  # The PRs that can make a commit a fix: those merged into the branch. With none, on a release branch, those merged into
+  # develop, which count when the commit is on develop (owner decision of 2026-12-26, #1990). A release branch is cut from
+  # develop, so it carries the commits develop had by then. Each was reviewed there, and counts like a fix merged into the
+  # branch when it is on develop itself (Commit#on_develop) and its PR was approved. That covers a squash, and both commits of
+  # a forward, which forward-auto.yml merges with a merge commit; a commit that was squashed away is not on develop. A hotfix
+  # branch is cut from main, so develop's commits are not its own.
+  def fix_prs(prs, branch)
+    merged = prs.select(&:merged)
+    into_branch = merged.select { |pr| pr.base_ref == branch }
+    return into_branch if into_branch.any? || !branch.start_with?("release/")
+
+    merged.select { |pr| pr.base_ref == "develop" }
   end
 
   def bot?(author, release_app_slug)
@@ -297,12 +302,9 @@ module ReleaseApproval
   # qualifies, so the judgement fails closed rather than refusing on a read it could not make.
   def merged_fix?(commit, branch)
     unreadable = nil
-    commit.prs.each do |pr|
-      from_develop = develop_merge?(pr, commit.sha, branch)
-      next unless from_develop || (pr.base_ref == branch && pr.merged)
-
+    fix_prs(commit.prs, branch).each do |pr|
       begin
-        next if from_develop && !commit.on_develop&.call
+        next if pr.base_ref != branch && !commit.on_develop&.call
         return true if pr.approved || pr.app_forward&.call
       rescue StandardError => e
         unreadable ||= e
@@ -1710,10 +1712,8 @@ module ReleaseApproval
       association = ReleaseApproval.association_refusal(commit, branch: branch, release_app_slug: slug)
       return [sha, association] if association
 
-      # The PRs that can make this commit a fix: those merged into the branch, and the one into develop that made the commit.
-      counts = lambda do |p|
-        (p.dig("base", "ref") == branch && !p["merged_at"].nil?) || ReleaseApproval.develop_merge?(pull_request_shell(p), sha, branch)
-      end
+      fixes = ReleaseApproval.fix_prs(commit.prs, branch).map(&:number)
+      counts = ->(p) { fixes.include?(p["number"]) }
       commit.prs = pulls.map { |p| counts.call(p) ? pull_request_facts(p) : pull_request_shell(p) }
       reason = ReleaseApproval.refusal_for(commit, branch: branch, release_app_slug: slug)
       # A commit nothing refused still has every associated PR's reviews read, so a failed read fails it closed (review on
@@ -1725,7 +1725,7 @@ module ReleaseApproval
     # An associated PR by its base and merge state alone, before (or without) its reviews: never approved.
     def pull_request_shell(pr)
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"), merged: !pr["merged_at"].nil?, approved: false,
-                      app_forward: nil, merge_sha: pr["merge_commit_sha"])
+                      app_forward: nil)
     end
 
     # Whether sha, a commit of the range that ends at head, is on develop (#1990). One comparison answers for the whole range:
@@ -1765,7 +1765,7 @@ module ReleaseApproval
       # The App's exception is read lazily (merged_fix?): an associated PR that never needs it is never read for it.
       PullRequest.new(number: pr["number"], base_ref: pr.dig("base", "ref"),
                       merged: !pr["merged_at"].nil?,
-                      approved: approved, merge_sha: pr["merge_commit_sha"],
+                      approved: approved,
                       app_forward: -> { app_forward_approved?(pr, reviews) })
     end
 

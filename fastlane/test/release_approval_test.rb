@@ -104,10 +104,8 @@ class ReleaseApprovalTest < Minitest::Test
 
   # --- #1990: a release branch is cut from develop, so it carries develop's own commits ------------------------------
 
-  def develop_commit(on_develop: -> { true }, author: "someone", merge_sha: "d1", merged: true, approved: true, base: "develop")
-    fix = pr(5, base: base, merged: merged, approved: approved)
-    fix.merge_sha = merge_sha
-    c = commit("d1", author: author, files: ["app/Feature.kt"], prs: [fix])
+  def develop_commit(on_develop: -> { true }, author: "someone", merged: true, approved: true, base: "develop")
+    c = commit("d1", author: author, files: ["app/Feature.kt"], prs: [pr(5, base: base, merged: merged, approved: approved)])
     c.on_develop = on_develop
     c
   end
@@ -118,12 +116,19 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal [], refusals(develop_commit(author: "#{APP}[bot]"))
   end
 
-  def test_a_commit_is_refused_unless_it_is_on_develop_and_is_its_approved_prs_own_merge
+  def test_a_commit_is_refused_unless_it_is_on_develop_through_an_approved_merged_pr
     { "not on develop" => { on_develop: -> { false } }, "not asked" => { on_develop: nil }, "unapproved" => { approved: false },
-      "not merged" => { merged: false }, "another commit of the PR" => { merge_sha: "d2" }, "no merge commit" => { merge_sha: nil },
+      "not merged" => { merged: false },
       "into main" => { base: "main" }, "into another release" => { base: "release/1.7.0" } }.each do |what, change|
       assert_equal ["d1"], refusals(develop_commit(**change)).map { |refusal| refusal[:sha] }, what
     end
+  end
+
+  # A PR merged into the branch decides its commit alone, as before: a second one into develop does not replace its approval.
+  def test_an_unapproved_fix_into_the_branch_is_not_saved_by_its_pr_into_develop
+    c = develop_commit
+    c.prs << pr(6, approved: false)
+    assert_equal ["the fix PR into #{BRANCH} has no approval"], refusals(c).map { |r| r[:reason] }
   end
 
   # A hotfix is cut from main: a commit of develop on it would ship what was never released.
@@ -183,7 +188,7 @@ class ReleaseApprovalTest < Minitest::Test
 
   def test_a_fix_whose_pr_went_to_develop_is_refused
     c = commit("c3", author: "dev", prs: [pr(1492, base: "develop")])
-    assert_equal "the PR for this commit did not merge into release/1.8.0", refusals(c).first[:reason]
+    assert_equal "the PR for this commit merged into develop, but the commit is not on develop", refusals(c).first[:reason]
   end
 
   def test_a_fix_whose_pr_is_still_open_is_refused
@@ -2327,7 +2332,10 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal :refused, verdict_of("7", develop_range(reviews: [])), "nobody approved it"
     assert_equal :refused, verdict_of("7", develop_range(reviews: [review("ann", "APPROVED"), review("ann", "CHANGES_REQUESTED")]))
     assert_equal :refused, verdict_of("7", develop_range(pull: { "merged_at" => nil }))
-    assert_equal :refused, verdict_of("7", develop_range(pull: { "merge_commit_sha" => "c9" }))
+    # forward-auto.yml merges a forward with a merge commit, so its own commit is on develop too, under another SHA than the
+    # PR's merge. The head of a squashed PR never is, so it is among what is not on develop.
+    assert_equal :approvable, verdict_of("7", develop_range(pull: { "merge_commit_sha" => "c9" }))
+    assert_equal :refused, verdict_of("7", develop_range(pull: { "merge_commit_sha" => "c9" }, missing: %w[c1 c2]))
   end
 
   # A listing that is cut, or that has no numbers, cannot say a commit is on develop.
@@ -2372,6 +2380,8 @@ class ReleaseApprovalTest < Minitest::Test
     incomplete = answers(details: { "c1" => { "files" => Array.new(3000) { |i| { "filename" => notes_file(i) } } } })
     to_develop = answers(details: { "c1" => { "files" => [{ "filename" => "app/Feature.kt" }] } },
                          pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => "develop" }, "merged_at" => "t" }]] })
+                 .merge(DEVELOP_REF => { "object" => { "sha" => DEVELOP_SHA } },
+                        NOT_ON_DEVELOP => { "total_commits" => 1, "commits" => [{ "sha" => "c1" }] })
     develop_pr = { "number" => 91, "base" => { "ref" => "develop" }, "merged_at" => "t" }
     with_other = lambda do |a|
       a.merge(pulls => [a[pulls].first + [develop_pr]], "repos/#{REPO}/pulls/91/reviews" => [[]])
