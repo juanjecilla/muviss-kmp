@@ -267,6 +267,15 @@ private class Rig private constructor(
                     setBody("""{"email":"$email","password":"$password","email_confirm":true}""")
                 }
                 check(created.status.isSuccess()) { "admin user creation failed: ${created.status}" }
+                // Every synced table needs a live `sync_until` claim since #283; the token hook stamps it at sign-in.
+                val userId = json.decodeFromString(UserRef.serializer(), created.bodyAsText()).id
+                val grant = client.post("${live.url}/rest/v1/entitlement") {
+                    header("apikey", live.service)
+                    header(HttpHeaders.Authorization, "Bearer ${live.service}")
+                    contentType(ContentType.Application.Json)
+                    setBody("""[{"user_id":"$userId","active":true}]""")
+                }
+                check(grant.status.isSuccess()) { "granting the entitlement failed: ${grant.status}" }
 
                 val token = client.post("${live.url}/auth/v1/token?grant_type=password") {
                     header("apikey", live.anon)
