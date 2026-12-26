@@ -20,7 +20,8 @@
 #     exit 3: not judged (the back-merge workflow owns the PR); exit 5: stale target, the base, or the head with no policy
 #       reason against the judged commit, moved before or during the judgement, so nothing is refused (the caller
 #       dismisses clean, not as a refusal; the run for the new head judges it).
-#     exit 6: pending, GitHub had still not computed whether the PR merges cleanly on the final read of the same target,
+#     exit 6: pending, GitHub had still not computed whether the PR merges cleanly on the final read of the same target
+#       (or had not merged a back-merge with the current develop, #1625),
 #       and nothing else refused it: nothing is approved or refused (the caller dismisses nothing for it; a rerun of the
 #       PR's checks judges it again).
 #     exit 7: a draft, and nothing the PR object shows refuses it: a lifecycle state, not a verdict, so nothing was judged,
@@ -122,7 +123,8 @@ module ReleaseApproval
   #                                       -> the head's checks -> its commit statuses
   #   back-merge (Cli#back_merge_reasons) the PR object (back_merge_shape, the conflict included)
   #                                       -> the pinned comparison (back_merge_policy) -> the head's checks -> its commit statuses
-  #                                       -> a pending mergeability, last
+  #                                       -> a pending mergeability, then, after the final read of the PR and only when nothing
+  #                                          refused it, the merge's own file list (Cli#merge_result)
   #   sync (Cli#sync_reasons)             the PR object (sync_shape, the conflict included)
   #                                       -> the recomputation from git (sync_verdict) -> the head's checks -> its commit statuses
   #                                       -> a pending mergeability, last
@@ -132,7 +134,10 @@ module ReleaseApproval
   #                                       -> its reviews (original_refusals) -> the forward's checks (a red one) -> its commit statuses
   #                                          (a red one) -> an unfinished check or status
   #                                       -> the original's merge and patch (original_change_refusals)
-  #                                       -> the forward's diff (forward_change_refusals) -> a pending mergeability, last
+  #                                       -> the forward's diff (forward_change_refusals)
+  #                                       -> the file the original renames out of another version's notes, on both trees
+  #                                          (destination_refusals; read only for such an original)
+  #                                       -> a pending mergeability, last
   #
   # A draft is checked last on the PR object, after its branch, author, target and a confirmed conflict, and stops the
   # judgement there: nothing past the PR object is read for it. A draft that nothing else refuses is :draft (exit 7), no
@@ -328,21 +333,42 @@ module ReleaseApproval
     end.join
   end
 
-  # A rename or copy that moves notes of one version into another, or into code (or the reverse), on a release line. The
-  # producer resets only the other version's side, and the patch text does not carry the destination's content for a
-  # pure rename, so the forward cannot be compared line for line. Refused, not guessed. A rename whose sides are all
-  # other versions' notes is dropped whole, as drop_other_notes does.
+  # A rename or copy that moves notes of this version, or code, into another version's notes on a release line. The
+  # producer resets only the other version's side, so what is left of it (a deletion) is not what the patch shows, and the
+  # forward cannot be compared line for line. Refused, not guessed. A rename whose sides are all other versions' notes is
+  # dropped whole, as drop_other_notes does; the other direction is compared by content (kept_destinations, #1593).
   def cross_version_rename?(patch, target)
-    return false unless target.to_s.start_with?("release/")
+    renames_across(patch, target).any? { |_from, _to, from_other, to_other| to_other && !from_other }
+  end
+
+  # The destinations, as bytes, of the original's renames and copies from another version's notes into this version's, or
+  # into code. The producer keeps the destination and puts the source back, so the forward has the destination as a file of
+  # its own, where the original has a rename whose text may carry none of its content. Those are judged by their tree entry
+  # (destination_refusals, #1593), and everything else line for line.
+  def kept_destinations(patch, target)
+    renames_across(patch, target).filter_map { |_from, to, from_other, to_other| to if from_other && !to_other }
+  end
+
+  # [from, to, from is another version's note, to is one] for each rename or copy, on a release line; develop keeps every note.
+  def renames_across(patch, target)
+    return [] unless target.to_s.start_with?("release/")
 
     want = target.to_s.delete_prefix("release/")
-    patch.to_s.split(/(?=^diff --git )/).any? do |block|
-      next false unless block.lines.any? { |line| line.start_with?("rename from ", "copy from ") }
+    other = ->(path) { !(version = notes_version(path)).nil? && version != want.b }
+    patch.to_s.b.split(/(?=^diff --git )/).filter_map do |block|
+      next unless block.lines.any? { |line| line.start_with?("rename from ", "copy from ") }
 
-      paths = block_paths(block)
-      others = paths.map { |path| (version = notes_version(path)) && version != want }
-      others.any? && !others.all?
+      from, to = block_paths(block)
+      [from, to, other.call(from), other.call(to)]
     end
+  end
+
+  # patch without the blocks that change only these paths. A block that names another path too (the forward renamed the
+  # source instead of keeping it) stays, so it is still a difference.
+  def drop_files(patch, paths)
+    return patch.to_s if paths.empty?
+
+    patch.to_s.b.split(/(?=^diff --git )/).reject { |block| block_paths(block).uniq.then { |named| named.size == 1 && paths.include?(named.first) } }.join
   end
 
   # A binary change is named by its "Binary files" or "GIT binary patch" line, which carries no content identity on a
@@ -552,9 +578,25 @@ module ReleaseApproval
     return [INCOMPLETE_LISTING] if pr[:incomplete]
 
     version = pr[:head_ref].to_s[BACK_MERGE_HEAD, 1]
+    other = not_notes(pr[:files], version)
+    other ? ["the back-merge changes #{other}, which is not release notes for #{version}"] : []
+  end
+
+  # The same allow-list on what the merge itself changes in develop (Cli#merge_result, #1625). The listing above is what the
+  # head changed since the merge base, so it cannot show a file that develop has renamed since: git applies the edit to the
+  # new path. The merge can change fewer files than the head did, or none; that refuses nothing.
+  # Back-merges only: a forward has no path allow-list, and git following a rename on its target is still the same fix.
+  def merge_result_refusals(files, incomplete, version)
+    return [INCOMPLETE_LISTING] if incomplete
+
+    other = not_notes(files, version)
+    other ? ["merged into develop, the back-merge changes #{other}, which is not release notes for #{version}"] : []
+  end
+
+  # The first of files a back-merge of version may not change, or nil.
+  def not_notes(files, version)
     allowed = notes_paths(version)
-    other = pr[:files].reject { |path| allowed.any? { |re| re.match?(path) } }
-    other.empty? ? [] : ["the back-merge changes #{other.first}, which is not release notes for #{version}"]
+    files.find { |path| allowed.none? { |re| re.match?(path) } }
   end
 
   # Sync PRs (#c): head sync/main-into-release-X, into release/X, opened by the nightly check through the release App.
@@ -653,7 +695,7 @@ module ReleaseApproval
 
   # forward_judgement's stages on facts already in hand, in the same order (the read order above), so the verdict does not
   # depend on which caller asked.
-  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, statuses: [], release_app_slug: nil)
+  def forward_refusals(pr:, original:, forward_patch:, original_patch:, checks:, statuses: [], release_app_slug: nil, entries: {})
     number = original_number(pr[:head_ref])
     first_refusal(
       -> { forward_eligibility(pr, release_app_slug: release_app_slug) },
@@ -663,6 +705,7 @@ module ReleaseApproval
       -> { unfinished_refusals(checks, statuses) },
       -> { original_change_refusals(original_patch, pr[:base_ref], number) },
       -> { forward_change_refusals(pr, forward_patch, original_patch) },
+      -> { destination_refusals(kept_destinations(original_patch, pr[:base_ref]), entries) },
       -> { pending_refusals(pr) }
     )
   end
@@ -678,13 +721,15 @@ module ReleaseApproval
   end
 
   # What the original's patch decides alone, before the forward's diff is read (review on #1558, round 30). The original
-  # is compared as it lands on the target: the other versions' notes are not part of the forward. A rename across versions
-  # cannot be compared; a binary change, or a change with no significant line, is never the same change (same_change?).
+  # is compared as it lands on the target: the other versions' notes are not part of the forward. A rename into another
+  # version's notes cannot be compared; a binary change, or a change with no significant line, is never the same change
+  # (same_change?). A rename out of them can be all the original does: its destination is then the whole change (#1593).
   def original_change_refusals(original_patch, target, number)
     return ["the original renames release notes across versions, which the forward's patch cannot be compared with: a person judges it"] \
       if cross_version_rename?(original_patch, target)
 
     change = drop_other_notes(original_patch, target)
+    return [] if change.empty? && kept_destinations(original_patch, target).any?
     return ["the forward is not the same change as ##{number}"] if binary_change?(change) || changed_lines(change).values.none?(&:any?)
 
     []
@@ -696,12 +741,39 @@ module ReleaseApproval
     missing = pr[:files].reject { |path| shown.include?(path.b) }
     return ["the diff does not show #{missing.first}, so it cannot be judged whole"] unless missing.empty?
 
+    cut = cut_file(forward_patch, pr[:line_counts])
+    return ["the diff does not show every changed line of #{cut}, so it cannot be judged whole"] if cut
+
     original_change = drop_other_notes(original_patch, pr[:base_ref])
     number = original_number(pr[:head_ref])
+    # The destination of a rename out of another version's notes is judged by its content (destination_refusals, #1593).
+    destinations = kept_destinations(original_patch, pr[:base_ref])
+    forward_patch = drop_files(forward_patch, destinations)
+    return [] if destinations.any? && forward_patch.empty? && original_change.empty?
     return ["the forward is not the same change as ##{number}"] unless same_edits?(forward_patch, original_change)
     return [] if same_change?(forward_patch, original_change)
 
     ["the forward makes the edits of ##{number}, but the unchanged lines around them differ, so their place is not confirmed: a person judges it"]
+  end
+
+  # The first file whose hunks do not add and remove as many lines as GitHub's file list says it changes, or nil: a diff cut
+  # inside a file still names it, and would read as a shorter change (#1595). line_counts is { path => [added, removed] }
+  # from the same pinned comparison. A listing without the numbers proves nothing, so its first file is named too. Only the
+  # forward's diff is checked: an original's diff that was cut differs from a forward's whole one.
+  def cut_file(patch, line_counts)
+    shown = changed_lines(patch).transform_values { |lines| [lines.count { |l| l.start_with?("+") }, lines.count { |l| l.start_with?("-") }] }
+    listed = line_counts.to_h.transform_keys(&:b)
+    (shown.keys | listed.keys).find { |path| listed[path].nil? || listed[path] != shown[path] }
+  end
+
+  # Whether each destination of kept_destinations has, on the forward, the tree entry (mode, type and blob) it has on the
+  # original's merge (#1593). entries is { path => [the original's entry, the forward's] }; a missing entry matches nothing.
+  def destination_refusals(destinations, entries)
+    other = destinations.find do |path|
+      of_original, of_forward = entries[path]
+      of_original.nil? || of_original != of_forward
+    end
+    other ? ["the forward's #{other.dup.force_encoding('UTF-8').scrub} is not the file the original renames to that path"] : []
   end
 
   # A confirmed conflict with the target, from the PR's own facts: the last of forward_shape, so it is refused before the
@@ -730,6 +802,8 @@ module ReleaseApproval
   def original_metadata_refusals(original, number)
     return ["original ##{number} is not merged into a release or hotfix branch"] unless original_merged_fix?(original)
     return ["original ##{number} was opened by a bot, not a person"] if original[:bot]
+    # A deleted account reads as no user: it could be a bot, or the approver of its own fix (#1590).
+    return ["the author of original ##{number} is not known"] if original.key?(:author) && original[:author].to_s.empty?
 
     []
   end
@@ -934,7 +1008,9 @@ module ReleaseApproval
       # A pending mergeability is no policy reason (PENDING_MERGEABILITY): nothing else refused the judged commit.
       pending = reasons == [ReleaseApproval::PENDING_MERGEABILITY]
       after = api("repos/#{@repo}/pulls/#{number}")
-      after = await_mergeability(number, pr, after) if pending
+      # A back-merge that nothing refused is judged on its merge too (below), which GitHub makes with the mergeability.
+      back_merge = pr.dig("head", "ref").to_s[ReleaseApproval::BACK_MERGE_HEAD, 1]
+      after = await_mergeability(number, pr, after) if pending || (back_merge && reasons.empty?)
       moved = after.dig("head", "sha")
       # A base that moved during the judgement is :stale whatever the verdict was: the judged target is no longer the live one,
       # and a refusal of it would clean up an approval the live base may still stand behind (review on #1558, round 9).
@@ -979,6 +1055,15 @@ module ReleaseApproval
           return :pending
         end
       end
+      # Every way to an approval passes here, the pending mergeability resolved above included. A merge that cannot be judged
+      # yet withholds the approval and refuses nothing, as a pending mergeability does.
+      if back_merge && reasons.empty?
+        reasons = merge_result(after, expected_sha, back_merge)
+        unless reasons
+          warn "pending: GitHub has not merged the PR with the current #{after.dig('base', 'ref')} yet, so what the merge changes is not known; nothing was approved or refused"
+          return :pending
+        end
+      end
       reasons << "the head moved to #{moved} during the judgement" unless moved == expected_sha
       # The empty-forward notice is posted only now, after the final read: a head that moved during the judgement is not the
       # commit the notice would name, and that commit gets its own judgement. A PR the final read reports closed or a draft
@@ -1008,6 +1093,21 @@ module ReleaseApproval
         latest = api("repos/#{@repo}/pulls/#{number}")
       end
       latest
+    end
+
+    # What merging the PR changes in its base branch, judged by the back-merge's allow-list (#1625): the refusals, or nil when
+    # GitHub's test merge (merge_commit_sha) is missing or is not the merge of sha into the branch as it is now. The branch is
+    # read, not the PR's base.sha: GitHub updates that one only when the PR changes, so it is often behind the branch, and the
+    # test merge is made on the branch.
+    def merge_result(pr, sha, version)
+      merge = pr["merge_commit_sha"].to_s
+      return nil unless merge.match?(/\A\h{40}\z/)
+
+      tip = api("repos/#{@repo}/git/ref/heads/#{pr.dig('base', 'ref')}").dig("object", "sha")
+      return nil unless api("repos/#{@repo}/commits/#{merge}").fetch("parents").map { |parent| parent["sha"] } == [tip, sha]
+
+      entries = Array(api(compare_path(tip, merge)).fetch("files"))
+      ReleaseApproval.merge_result_refusals(changed_files(entries), entries.size >= ReleaseApproval::COMPARE_FILE_CAP, version)
     end
 
     # The base an approval was judged against: its commit AND its branch name (BASE_MARKER, written by the approve step).
@@ -1321,7 +1421,12 @@ module ReleaseApproval
               original_patch = original_patch_of(original)
               ReleaseApproval.original_change_refusals(original_patch, facts[:base_ref], original_number)
             },
-            -> { ReleaseApproval.forward_change_refusals(facts, raw(compare_path(facts[:base_sha], sha)), original_patch) }
+            -> { ReleaseApproval.forward_change_refusals(facts, raw(compare_path(facts[:base_sha], sha)), original_patch) },
+            lambda {
+              destinations = ReleaseApproval.kept_destinations(original_patch, facts[:base_ref])
+              entries = destinations.to_h { |path| [path, [tree_entry(original[:merge], path), tree_entry(sha, path)]] }
+              ReleaseApproval.destination_refusals(destinations, entries)
+            }
           )
           next tree_refusals(original, facts[:base_ref], sha) if merged && refused.any?
 
@@ -1363,7 +1468,7 @@ module ReleaseApproval
 
       compare = api(compare_path(base_sha, sha))
       entries = Array(compare["files"])
-      files = entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
+      files = changed_files(entries)
       # The commits beyond the base commit: the count the forward rule needs (exactly one). The compare reports it whole, where
       # its commit list is capped; a missing count is nil and is refused.
       commit_count = compare["total_commits"]
@@ -1373,8 +1478,15 @@ module ReleaseApproval
                               id: listed.dig("committer", "id"), email: listed.dig("commit", "committer", "email") }
       # Its parents, from the same listed commit (the forward rule needs exactly one); nil when it is not listed.
       parent_count = listed && listed["parents"].is_a?(Array) ? listed["parents"].size : nil
-      own.merge(files: files, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
+      # The lines each file adds and removes, which the forward's diff must account for (cut_file, #1595).
+      line_counts = entries.to_h { |f| [f["filename"], [f["additions"], f["deletions"]]] }
+      own.merge(files: files, line_counts: line_counts, incomplete: entries.size >= ReleaseApproval::COMPARE_FILE_CAP,
                 commit_count: commit_count.is_a?(Integer) ? commit_count : nil, committer: committer, parent_count: parent_count)
+    end
+
+    # Every path a file listing names, both sides of a rename.
+    def changed_files(entries)
+      entries.flat_map { |f| [f["filename"], f["previous_filename"]].compact }
     end
 
     # The facts the PR object itself gives, with no further read: what back_merge_shape and forward_shape judge before
@@ -1416,6 +1528,28 @@ module ReleaseApproval
       raise "the parent of the merge of ##{original[:number]} could not be read" unless parent.match?(/\A\h{40}\z/)
 
       raw(compare_path(parent, merge))
+    end
+
+    # The [mode, type, object] git has for path (bytes) in commit's tree, or nil when it has none. One tree is read per
+    # directory, not one recursive listing, which GitHub cuts on a large repository; a cut one raises, never reads as absent.
+    def tree_entry(commit, path)
+      tree = commit
+      *directories, name = path.b.split("/")
+      directories.each do |directory|
+        found = tree_child(tree, directory)
+        return nil unless found && found["type"] == "tree"
+
+        tree = found.fetch("sha")
+      end
+      found = tree_child(tree, name)
+      found && [found.fetch("mode"), found.fetch("type"), found.fetch("sha")]
+    end
+
+    def tree_child(tree, name)
+      listing = api("repos/#{@repo}/git/trees/#{tree}")
+      raise "the tree #{tree} was not listed whole" unless listing["truncated"] == false
+
+      listing.fetch("tree").find { |entry| entry["path"].b == name }
     end
 
     # Every page of the check runs on the head: the endpoint returns 30 by default.
@@ -1727,7 +1861,7 @@ if __FILE__ == $PROGRAM_NAME
   end
   if ok == :pending
     # Not a refusal: the caller dismisses nothing for it, and the judgement is made again on a rerun of the PR's checks.
-    puts "pending: GitHub has not computed whether the PR merges cleanly; nothing was approved or refused"
+    puts "pending: GitHub has not computed the PR's merge; nothing was approved or refused"
     exit 6
   end
   if ok == :refused_keep_verified

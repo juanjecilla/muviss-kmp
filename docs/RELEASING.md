@@ -712,8 +712,8 @@ still requires the checks before any merge. The release App never approves its o
 | PR | Opened by | Approved when | Refused |
 |---|---|---|---|
 | `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, or a bot notes commit, and every check on the head has finished and passed, with every commit status on it `success` | the refused commit is named, or the unfinished or failed check or status |
-| `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. The file list is the head's change since the merge base, so a rename made on `develop` after it is not seen (#1625) |
-| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, with the same unchanged lines around each hunk (line numbers ignored, #1608), it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; the approver does not close it |
+| `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. Both the head's change since the merge base and what the merge changes in `develop` are checked, so a note that `develop` moved since is judged at its new path (#1625) |
+| `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, with the same unchanged lines around each hunk (line numbers ignored, #1608), its diff shows every line GitHub counts as changed (#1595), it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; the approver does not close it |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's commits are not approved fixes for the release | the develop merge commit is named |
 
 Each fix PR's review standing is each reviewer's last decisive review: an approval
@@ -742,6 +742,8 @@ refusal: nothing is approved and nothing is
 dismissed because of it, and the job summary says to rerun the PR's checks to have it judged again. The clean dismissal
 every judged PR gets before the judgement still runs, so an approval the live target does not stand behind (one for
 another head or base, or one with no base marker) may already be gone by then.
+A back-merge that nothing refused is judged once more, on the merge GitHub has made of it with the current `develop`
+(the PR's test merge). When that merge is missing or was made on an older `develop`, the result is the same exit 6 (#1625).
 
 A back-merge is judged on what its merge would introduce, not on its history:
 a back-merge that a person resolved by merging `develop` in is approvable when
@@ -772,6 +774,8 @@ differ from this rule's:
   sees only the lines around each hunk, so it holds a forward whose surrounding lines
   differ, and it cannot tell apart two sections whose surrounding lines are the same
   (#1608). A forward that restores a file its target deleted is refused here too (#1601).
+  When the original renames another version's notes into the target's own, the forward keeps only the new file, so this
+  rule compares that file itself (mode and content) on both commits, and every other path line by line (#1593).
 
 All three approve as the approver App. Tell them apart by the review body: this
 rule's approval ends with a `release-approval: base=… ref=…` marker,
@@ -866,7 +870,7 @@ The judge reads only what can still change its verdict. A refusal it has already
 read: the PR's own shape (branch, author, target, a confirmed conflict, then a draft) before the comparison, a back-merge's file
 allow-list or a release PR's commits before the head's checks, a forward's original before the forward's checks, the
 original's merge, branch and author before its reviews, a red check before the commit statuses, both before the original's patch (on a forward an unfinished check waits for the statuses, since a red one there decides more), and what the
-original's patch alone decides (a rename across versions, a binary change) before the forward's diff. A release PR's
+original's patch alone decides (a rename of this version's notes into another version's, a binary change) before the forward's diff. A release PR's
 commits are judged one at a time: a commit with an incomplete file listing is refused before its PRs are read, one with no
 PR merged into the branch before any review is read, and a refused commit is reported even when another commit cannot be
 read. A read that fails after a confirmed refusal would otherwise end the run unjudged (exit 2), whose clean cleanup keeps
