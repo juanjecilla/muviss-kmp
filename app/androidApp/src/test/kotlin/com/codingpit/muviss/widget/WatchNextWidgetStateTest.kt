@@ -190,6 +190,21 @@ class WatchNextWidgetStateTest {
     }
 
     /**
+     * The marked title is still in the shared list but sits past the window (another title filled the only slot).
+     * Its Undo must survive the truncation, so it is moved to the front rather than cut off.
+     */
+    @Test
+    fun `the just-ticked title keeps its Undo row when the window is smaller than the list`() {
+        val ui = watchNextWidgetUi(
+            listOf(item(firefly, "Firefly"), item(got, "Game of Thrones")),
+            WidgetSize.SMALL,
+            justTicked = EpisodeId(got, 1, 1),
+        )
+
+        assertEquals(EpisodeId(got, 1, 1), (ui as WatchNextWidgetUi.Rows).rows.single().undoable)
+    }
+
+    /**
      * A title whose catalog never arrives still offers Undo after a tick —
      * otherwise the one row the person just interacted with would be the one
      * that silently swallowed it.

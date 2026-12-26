@@ -113,7 +113,7 @@ fun watchNextWidgetUi(
     val retained = retainedTickRow(items, justTicked, justTickedTitle)
     if (items.isEmpty() && retained == null) return WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS
 
-    val shownItems = items.take(size.rows - (if (retained != null) 1 else 0))
+    val shownItems = promoteMarked(items, justTicked, size.rows - (if (retained != null) 1 else 0))
     val itemRows = shownItems.map { item -> item.toRow(justTicked) }
 
     // Every shown title unnamed AND without a loaded catalog means the catalog has not arrived. A loaded catalog
@@ -126,6 +126,19 @@ fun watchNextWidgetUi(
         return WatchNextWidgetUi.Empty.NO_CATALOG_YET
     }
     return WatchNextWidgetUi.Rows(listOfNotNull(retained) + itemRows)
+}
+
+/**
+ * The first [limit] items, with the just-ticked title moved to the front when it would otherwise fall past the
+ * limit. A title still in the shared list carries its own Undo row, so the truncation must not be allowed to drop
+ * it (the marker outlives the tick until the widget's own Undo or the next write clears it). Order is unchanged
+ * when the marked row is already visible.
+ */
+private fun promoteMarked(items: List<WatchNextItem>, justTicked: EpisodeId?, limit: Int): List<WatchNextItem> {
+    if (justTicked == null) return items.take(limit)
+    val index = items.indexOfFirst { it.mediaId == justTicked.show }
+    if (index < 0 || index < limit) return items.take(limit)
+    return (listOf(items[index]) + items.filterIndexed { i, _ -> i != index }).take(limit)
 }
 
 /**

@@ -135,7 +135,8 @@ object IosWidgetBridge : KoinComponent {
      * starting the graph: `ensureStarted` boots the whole app module set over the real database.
      */
     internal fun watchNextRowsFor(items: List<WatchNextItem>, ticked: String?, title: String?, limit: Int): List<IosWidgetRow> {
-        val rows = items.map { item ->
+        val retained = retainedTickRow(items, ticked, title)
+        val rows = promoteMarked(items, ticked, limit - (if (retained != null) 1 else 0)).map { item ->
             IosWidgetRow(
                 mediaId = item.mediaId.toString(),
                 title = item.title,
@@ -148,7 +149,18 @@ object IosWidgetBridge : KoinComponent {
                 specialsLeft = item.hasOnlySpecialsLeft,
             )
         }
-        return (listOfNotNull(retainedTickRow(items, ticked, title)) + rows).take(limit)
+        return (listOfNotNull(retained) + rows).take(limit)
+    }
+
+    /**
+     * The first [limit] items with the just-ticked title moved to the front when it would fall past the limit. Its
+     * row still carries Undo while the marker holds it, so the widget's truncation must not drop it.
+     */
+    private fun promoteMarked(items: List<WatchNextItem>, ticked: String?, limit: Int): List<WatchNextItem> {
+        val episode = ticked?.let { runCatching { EpisodeId.parse(it) }.getOrNull() } ?: return items.take(limit)
+        val index = items.indexOfFirst { it.mediaId == episode.show }
+        if (index < 0 || index < limit) return items.take(limit)
+        return (listOf(items[index]) + items.filterIndexed { i, _ -> i != index }).take(limit)
     }
 
     /**
