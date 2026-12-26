@@ -34,69 +34,84 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * `.sq` files. So a failure at chunk seven leaves chunks one to six
      * cleared, and an edit made while a chunk was in flight stays dirty.
      */
-    suspend fun pushDirty(push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, push) }
+    suspend fun pushDirty(push: suspend (SyncChangeSet) -> Result<PushReceipt>): Int = SyncTable.entries.sumOf { table -> pushTable(table, push) }
 
-    private suspend fun pushTable(table: SyncTable, push: suspend (SyncChangeSet) -> Result<Unit>): Int = when (table) {
+    private suspend fun pushTable(table: SyncTable, push: suspend (SyncChangeSet) -> Result<PushReceipt>): Int = when (table) {
         SyncTable.COLLECTION_ENTRY -> send(
             rows = database.collectionEntryQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(collectionEntries = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.collectionEntryQueries.clearDirty(it.mediaId, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.collectionEntryQueries.clearDirty(it.mediaId, it.updatedAtEpochMs) } }
 
         SyncTable.EPISODE_PROGRESS -> send(
             rows = database.episodeProgressQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(episodeProgress = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.episodeProgressQueries.clearDirty(it.episodeId, it.updatedAtEpochMs) } }
+        ) { chunk, receipt -> chunk.forEach { markTickPushed(it, storedStamp = receipt.tickStamps[it.episodeId]) } }
 
         SyncTable.MEDIA_LIST -> send(
             rows = database.mediaListQueries.selectDirtyLists().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(mediaLists = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.mediaListQueries.clearDirtyList(it.id, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.mediaListQueries.clearDirtyList(it.id, it.updatedAtEpochMs) } }
 
         SyncTable.LIST_ENTRY -> send(
             rows = database.mediaListQueries.selectDirtyEntries().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(listEntries = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.mediaListQueries.clearDirtyEntry(it.listId, it.mediaId, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.mediaListQueries.clearDirtyEntry(it.listId, it.mediaId, it.updatedAtEpochMs) } }
 
         SyncTable.TRIAGE_DECISION -> send(
             rows = database.triageDecisionQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(triageDecisions = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.triageDecisionQueries.clearDirty(it.mediaId, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.triageDecisionQueries.clearDirty(it.mediaId, it.updatedAtEpochMs) } }
 
         SyncTable.TRIAGE_SNOOZE -> send(
             rows = database.triageSnoozeQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(triageSnoozes = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.triageSnoozeQueries.clearDirty(it.mediaId, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.triageSnoozeQueries.clearDirty(it.mediaId, it.updatedAtEpochMs) } }
 
         SyncTable.EPISODE_PLAY -> send(
             rows = database.episodePlayQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(episodePlays = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.episodePlayQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.episodePlayQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
 
         SyncTable.TASTE_PROFILE -> send(
             rows = database.tasteProfileQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(tasteProfileItems = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.tasteProfileQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
+        ) { chunk, _ -> chunk.forEach { database.tasteProfileQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
     }
 
     private suspend fun <T> send(
         rows: List<T>,
         wrap: (List<T>) -> SyncChangeSet,
-        push: suspend (SyncChangeSet) -> Result<Unit>,
-        markPushed: suspend (List<T>) -> Unit,
+        push: suspend (SyncChangeSet) -> Result<PushReceipt>,
+        markPushed: suspend (List<T>, PushReceipt) -> Unit,
     ): Int {
         rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
-            push(wrap(chunk)).getOrThrow()
-            database.transaction { markPushed(chunk) }
+            val receipt = push(wrap(chunk)).getOrThrow()
+            database.transaction { markPushed(chunk, receipt) }
         }
         return rows.size
+    }
+
+    /**
+     * A tick the server capped takes the stored stamp here too, and so does the viewing that shares it (#1800). Another
+     * device's stand-in is dated at that stamp, and `tombstoneStandInPlays` finds the pair by it. The viewings are read
+     * and sent after the ticks, so the server gets this one with the capped stamp as well.
+     */
+    private suspend fun markTickPushed(tick: EpisodeProgressChange, storedStamp: Long?) {
+        val sentStamp = tick.updatedAtEpochMs
+        if (storedStamp != null && storedStamp < sentStamp) {
+            database.episodePlayQueries.carryCappedStamp(cappedStamp = storedStamp, episodeId = tick.episodeId, heldStamp = sentStamp)
+            database.episodeProgressQueries.clearDirtyCapped(cappedStamp = storedStamp, episodeId = tick.episodeId, pushedAt = sentStamp)
+        } else {
+            database.episodeProgressQueries.clearDirty(tick.episodeId, sentStamp)
+        }
     }
 
     // --- cursors --------------------------------------------------------------

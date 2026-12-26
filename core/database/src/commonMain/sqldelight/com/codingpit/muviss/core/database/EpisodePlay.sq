@@ -301,11 +301,12 @@ WHERE isDirty = 1
       LIMIT 1
   );
 
--- A tick sent by a device with a fast clock comes back with the earlier stamp the
--- server capped it to, and another device's stand-in is dated there (#1800). The
--- viewing that shared the old stamp takes the capped one, so `tombstoneStandInPlays`
--- finds the pair whenever the stand-in arrives. Nothing to send: the row stays as
--- clean as it was, and the server caps the viewing's own stamp by itself.
+-- The server caps a tick sent by a device with a fast clock, and another device's
+-- stand-in is dated at that capped stamp (#1800). The viewing that shared the sent
+-- stamp takes the capped one, so `tombstoneStandInPlays` finds the pair whenever
+-- the stand-in arrives. Only for the stamp the server answered the push with: the
+-- tick in a later pull can be another device's own, and the viewing dated at that
+-- stamp is then a real one (#1966).
 carryCappedStamp:
 UPDATE episodePlay
 SET updatedAtEpochMs = :cappedStamp

@@ -9,6 +9,7 @@ import com.codingpit.muviss.core.sync.DeepLinkRedirectTarget
 import com.codingpit.muviss.core.sync.EntitlementGate
 import com.codingpit.muviss.core.sync.OAUTH_REDIRECT_URI
 import com.codingpit.muviss.core.sync.OAuthProvider
+import com.codingpit.muviss.core.sync.PushReceipt
 import com.codingpit.muviss.core.sync.SignInFeedback
 import com.codingpit.muviss.core.sync.SyncAvailability
 import com.codingpit.muviss.core.sync.SyncBackend
@@ -59,7 +60,7 @@ class CoreSyncRepositoryGatingTest {
 
         override suspend fun completeOAuth(authCode: String) = error("not used")
         override suspend fun signOut() = Unit
-        override suspend fun push(changes: SyncChangeSet) = Result.success(Unit)
+        override suspend fun push(changes: SyncChangeSet) = Result.success(PushReceipt())
         override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit) = Result.success(Unit)
         override suspend fun syncGrantedUntil(): Long? = Long.MAX_VALUE
         override suspend fun refreshSession() = error("not used")

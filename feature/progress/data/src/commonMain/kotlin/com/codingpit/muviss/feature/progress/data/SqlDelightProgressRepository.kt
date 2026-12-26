@@ -263,7 +263,9 @@ class SqlDelightProgressRepository(
      *
      * The tick moves without a viewing, so one that was not sent yet takes over the stamp another device can date its
      * stand-in at (#1800). That is the tick's new stamp, unless a push already sent an earlier one and stopped: then it
-     * is that one. The tick was sent if it is clean, or if an edit since then moved it and left the viewings behind.
+     * is that one, which the latest viewing still has. The tick was sent if it is clean, or if an edit since then moved
+     * it and left the viewings behind. A clean tick with a stamp no viewing has can be another device's, so its stamp is
+     * never taken: that device's own viewing is dated there, and would be removed as a stand-in (#1966).
      */
     private suspend fun moveTick(episodeId: EpisodeId, now: Long, edit: suspend () -> Unit = {}) {
         val held = tickOf(episodeId)
@@ -273,12 +275,8 @@ class SqlDelightProgressRepository(
         val seen = playCountOf(episodeId) > 0L
         writeSeen(episodeId, seen, stamp)
         if (!seen) return
-        val sentStamp = when {
-            held == null -> null
-            !held.isDirty -> held.updatedAtEpochMs
-            else -> shared.takeIf { it != held.updatedAtEpochMs }
-        }
-        playQueries.carryTickStamp(tickStamp = sentStamp ?: stamp, episodeId = episodeId.toString())
+        val unsent = held == null || (held.isDirty && held.updatedAtEpochMs == shared)
+        playQueries.carryTickStamp(tickStamp = if (unsent) stamp else shared ?: stamp, episodeId = episodeId.toString())
     }
 
     private suspend fun tickStampOf(episodeId: EpisodeId): Long? = tickOf(episodeId)?.updatedAtEpochMs

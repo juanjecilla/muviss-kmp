@@ -145,7 +145,7 @@ internal class FakeSyncBackend(
         sessionState.value = null
     }
 
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> {
+    override suspend fun push(changes: SyncChangeSet): Result<PushReceipt> {
         pushes += changes
         pushGate?.await()
         pushFailure?.let { return Result.failure(it) }
@@ -158,7 +158,7 @@ internal class FakeSyncBackend(
         changes.triageSnoozes.forEach { upsertIfNewer(triageSnoozes, it.mediaId, it) { c -> c.updatedAtEpochMs } }
         changes.episodePlays.forEach { upsertIfNewer(episodePlays, it.id, it) { c -> c.updatedAtEpochMs } }
         changes.tasteProfileItems.forEach { upsertIfNewer(tasteProfileItems, it.id, it) { c -> c.updatedAtEpochMs } }
-        return Result.success(Unit)
+        return Result.success(PushReceipt())
     }
 
     override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> {

@@ -98,6 +98,13 @@ UPDATE episodeProgress
 SET isDirty = 0
 WHERE episodeId = :episodeId AND updatedAtEpochMs = :pushedAt;
 
+-- `clearDirty` for a tick the server stored with an earlier stamp, because this
+-- device's clock is fast. The row takes the stored one, so it is what the server has.
+clearDirtyCapped:
+UPDATE episodeProgress
+SET isDirty = 0, updatedAtEpochMs = :cappedStamp
+WHERE episodeId = :episodeId AND updatedAtEpochMs = :pushedAt;
+
 -- First sync for an account, and "resync everything" (EPIC 39, ADR 0020).
 markAllDirty:
 UPDATE episodeProgress SET isDirty = 1;

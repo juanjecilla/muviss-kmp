@@ -72,8 +72,10 @@ interface SyncBackend {
      * [SyncEngine] hands over at most [PUSH_CHUNK_ROWS] rows per table per
      * call, and an implementation may split further; nothing may assume a call
      * is atomic across tables.
+     *
+     * The receipt says what the server stored; see [PushReceipt].
      */
-    suspend fun push(changes: SyncChangeSet): Result<Unit>
+    suspend fun push(changes: SyncChangeSet): Result<PushReceipt>
 
     /**
      * Streams every remote row changed after [after], one page at a time, in
@@ -143,6 +145,16 @@ interface SyncBackend {
      */
     suspend fun deleteAccount(accountId: String): Result<Unit>
 }
+
+/**
+ * What a backend stored for one [SyncBackend.push].
+ *
+ * [tickStamps] is, by episode id, the `updatedAtEpochMs` each pushed tick ended up with. It is earlier than the one
+ * sent only when the server capped it because this device's clock is fast. A write discarded as older leaves the newer
+ * row, so its stamp is later. Only the answer to the push can say this: the tick in a later pull may be another device's
+ * (#1966). A tick missing from the map is taken as stored with the stamp it was sent with.
+ */
+data class PushReceipt(val tickStamps: Map<String, Long> = emptyMap())
 
 /**
  * A server's record of an account's sync entitlement (ADR 0019): [active] is

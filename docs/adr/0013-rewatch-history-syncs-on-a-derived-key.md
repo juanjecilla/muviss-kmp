@@ -278,35 +278,43 @@ removing one of several viewings, moves the tick only. Its stamp then goes to th
 remaining viewing with the latest stamp, if that one was never sent; with a viewing
 on the server, no stand-in is written. If the tick had already been sent, the viewing
 takes that sent stamp and not the new one, because that is the date the stand-in has.
-When the viewing was watched does not move.
+When the viewing was watched does not move. A sent tick whose stamp no
+viewing here has may be another device's, so that stamp is never taken: the viewing
+dated there is that device's own (#1966).
 
 **Not covered.** An interruption, and then the viewing that shares the sent stamp is
 removed and another recorded before the next sync: nothing keeps the sent stamp, and
 on a slow clock the stand-in is another row than the removed viewing. Telling that
 apart needs a column.
 
-**A device more than a minute fast (#1800).** The server caps the tick and the viewing
-at different moments, so they stop sharing a stamp, and the stand-in is dated before
-the viewing instead of after it. Only the fast device can still tell: its own tick
-comes back with an earlier stamp than it sent. The viewing that shared the old stamp
-then takes the capped one on that device, and keeps it when the server's copy differs
-only by a later stamp. So the stand-in is found whether it is already there or arrives
-in a later pull, and the fast device removes it for everyone.
+**A device more than a minute fast (#1800, #1966).** The server caps the tick and the
+viewing at different moments, so they would stop sharing a stamp, and the stand-in is
+dated before the viewing instead of after it. The tick upsert therefore returns the
+stamps the server stored. One earlier than the stamp sent was capped: a discarded write
+returns the newer row, and no stored row is dated past the server's present limit. The
+tick and the viewing that shares its stamp both take the capped one, in the transaction
+that marks the tick sent. The viewings go out after the ticks, so the server and every
+other device hold the pair too, and any of them can remove the stand-in.
 
 A pair within five minutes is skipped. Every device merges those down to the earlier
 one, which is the stand-in, so removing it as well would leave no viewing. The one
 that stays has the capped date.
 
-Three cases stay open. The first two leave an extra viewing. The third removes one:
+Some cases stay open. Each leaves an extra viewing; none is known to remove a real one:
 
-- The tick is edited on the fast device, or the episode is watched again on the other
-  one, between the interruption and the fast device's next pull. The tick then comes
-  back with a stamp the stand-in does not have.
 - The push stops after the server stored the tick but before the device heard so. The
   tick is sent again and capped later than the stand-in's date.
-- Another device that had not seen the tick yet ticks the same episode itself in that
-  same gap. Its row is the same as a stand-in, so it is removed. The fast device's own
-  viewing stays.
+- The episode is edited on the fast device while its tick is being sent, and the push
+  then stops before the viewings. The viewing has moved on to the later stamp.
+- The fast device had two unsent viewings when the push stopped, and the latest is
+  removed before the next sync. Only that one had the capped stamp.
+
+**Rejected: reading the cap from the pulled tick.** An earlier stamp in a pull is either
+this device's tick, capped, or another device's own tick that replaced it. The viewing
+dated at the second one is real, and it was removed as a stand-in (#1966).
+
+**Rejected: a stand-in column.** It says the same thing, but needs a migration here and
+on the server, and still does not link the stand-in to the viewing it stands for.
 
 **Rejected: pushing viewings before ticks.** A device still holding the un-tick would
 tombstone the viewing on arrival.

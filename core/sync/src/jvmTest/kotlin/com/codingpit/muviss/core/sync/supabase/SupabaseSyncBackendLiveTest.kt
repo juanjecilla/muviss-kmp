@@ -1,6 +1,7 @@
 package com.codingpit.muviss.core.sync.supabase
 
 import com.codingpit.muviss.core.sync.CollectionEntryChange
+import com.codingpit.muviss.core.sync.EpisodeProgressChange
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
 import com.codingpit.muviss.core.sync.SyncPage
@@ -91,6 +92,20 @@ class SupabaseSyncBackendLiveTest {
             // The trigger rewrites a stale NEW back to OLD, so the push still answers 2xx.
             rig.backend.push(SyncChangeSet(collectionEntries = listOf(entry("tmdb:movie:2", rating = 1, updatedAt = 1_000)))).getOrThrow()
             assertEquals(listOf<Int?>(4), rig.pullCollection().map { it.rating })
+        } finally {
+            rig.close()
+        }
+    }
+
+    /** The trigger caps a stamp at server time plus a minute, and the answer to the upsert carries the capped one (#1966). */
+    @Test
+    fun a_tick_from_a_fast_clock_comes_back_with_the_capped_stamp() = runBlocking {
+        val rig = Rig.create(liveConfig())
+        try {
+            val sent = System.currentTimeMillis() + 3_600_000
+            val tick = EpisodeProgressChange(episodeId = "tmdb:tv:1/1/1", mediaId = "tmdb:tv:1", seasonNumber = 1, episodeNumber = 1, seen = true, updatedAtEpochMs = sent)
+            val stored = rig.backend.push(SyncChangeSet(episodeProgress = listOf(tick))).getOrThrow().tickStamps.getValue(tick.episodeId)
+            assertTrue(stored < sent, "stored $stored, sent $sent")
         } finally {
             rig.close()
         }

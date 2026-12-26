@@ -327,4 +327,130 @@ class InterruptedPushTest {
 
         assertViewings(75, 90)
     }
+
+    /** #1966: the tick that comes back is the other device's own, not this one's capped, so its viewing is nobody's stand-in. */
+    @Test
+    fun a_tick_the_other_device_made_itself_keeps_its_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind, otherSyncs = 0)
+        serverMinute = 80
+        behind.at(75 * MINUTE)
+        behind.progress.setSeen(episode, seen = true)
+        behind.sync()
+        ahead.at(110 * MINUTE)
+        settle(rounds = 3)
+
+        assertViewings(75, 90)
+    }
+
+    @Test
+    fun a_viewing_dated_earlier_does_not_cost_the_other_device_its_own() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.recordFirstPlays(listOf(episode), watchedAtEpochMs = START)
+        interruptedPush(ahead, other = behind, otherSyncs = 0)
+        serverMinute = 80
+        behind.at(75 * MINUTE)
+        behind.progress.setSeen(episode, seen = true)
+        behind.sync()
+        ahead.at(110 * MINUTE)
+        settle(rounds = 3)
+
+        assertViewings(0, 75)
+    }
+
+    /** A third device wrote a stand-in for the capped tick before another device's own tick replaced it on the server. */
+    @Test
+    fun a_stand_in_goes_and_the_other_devices_own_viewing_stays() = runTest {
+        val third = AppDevice(server).apply { at(20 * MINUTE) }
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = third)
+        serverMinute = 80
+        behind.at(75 * MINUTE)
+        behind.progress.setSeen(episode, seen = true)
+        behind.sync()
+        ahead.at(110 * MINUTE)
+        settle(rounds = 3)
+
+        assertViewings(75, 90)
+    }
+
+    @Test
+    fun ticking_again_on_a_fast_device_after_the_interruption_leaves_one_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind)
+        serverMinute = 65
+        ahead.at(95 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        settle(rounds = 3)
+
+        assertViewings(90)
+    }
+
+    @Test
+    fun a_rewatch_on_the_other_device_before_the_fast_one_recovers_leaves_two_viewings() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        interruptedPush(ahead, other = behind)
+        serverMinute = 80
+        behind.at(75 * MINUTE)
+        behind.progress.recordPlay(episode)
+        behind.sync()
+        ahead.at(110 * MINUTE)
+        settle(rounds = 3)
+
+        assertViewings(75, 90)
+    }
+
+    /** The answer is about the tick that was sent. One made while it was on the wire keeps its own stamp and is sent next time. */
+    @Test
+    fun a_tick_made_while_a_capped_one_is_sent_stays_unsent() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(90 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        server.failWith(status = 503) { it.table == "episode_play" && it.isUpsert }
+        server.onRequest = { request ->
+            if (request.table == "episode_progress" && request.isUpsert) {
+                server.onRequest = null
+                ahead.at(91 * MINUTE)
+                ahead.progress.setSeen(episode, seen = true)
+            }
+        }
+        ahead.sync()
+
+        val tick = ahead.device.progress(SHOW.toString()).single()
+        assertEquals(START + 91 * MINUTE, tick.updatedAtEpochMs)
+        assertEquals(true, tick.isDirty)
+    }
+
+    /** The tick held is the other device's, so an edit here must not give its stamp to a viewing of this device (#1966). */
+    @Test
+    fun ticking_again_over_the_other_devices_tick_keeps_its_viewing() = runTest {
+        ahead.collection.upsertSnapshot(showDetails(aired = 3))
+        ahead.at(50 * MINUTE)
+        ahead.progress.setSeen(episode, seen = true)
+        server.failWith(status = 503) { it.table == "episode_play" && it.isUpsert }
+        ahead.sync()
+        server.clearFailures()
+        // Ticked here between this device's push and its pull, so the viewing is unsent when the later tick replaces its own.
+        server.onRequest = { request ->
+            if (request.table == "episode_progress" && request.isSelect) {
+                server.onRequest = null
+                behind.progress.setSeen(episode, seen = true)
+            }
+        }
+        behind.sync()
+        behind.at(21 * MINUTE)
+        behind.progress.setSeen(episode, seen = true)
+        settle(rounds = 3)
+
+        assertViewings(20, 50)
+    }
 }

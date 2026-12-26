@@ -472,8 +472,10 @@ query that edits a synced row must do the same (`MAX(:now, updatedAtEpochMs + 1)
 `AppClock.stampAfter` before a shared `upsert`): the server discards an older write
 with a `2xx`, so nothing reports the loss. A viewing and its tick share one stamp, which is
 how a stand-in viewing is recognised when a push stops between the two (ADR 0013).
-A device more than a minute fast gets its tick back with the stamp the server capped,
-and gives that stamp to the viewing locally, for the same reason (#1800).
+The tick upsert asks for the stored stamps (`return=representation`), so a device more
+than a minute fast learns what the server capped its tick to. The tick and its viewing take that
+stamp locally, and the viewing is sent with it (#1800). A pull cannot say this: the tick
+in it may be another device's (#1966).
 
 **Pull.** Per table, `order=server_seq.asc&limit=500&server_seq=gt.<cursor>`,
 looped until an **empty** page: Supabase's `max_rows` cuts a response silently,
