@@ -109,6 +109,9 @@ fun MutedGenresContent(
         }
         return
     }
+    // By the shown name, which the app replaces for TMDB's in some languages (#1965), so sorted here, after it resolves.
+    val muted = sortedByLabel(state.muted)
+    val available = sortedByLabel(state.available)
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = MuvissSpacing.l).testTag(MUTED_GENRES_LIST_TAG),
         verticalArrangement = Arrangement.spacedBy(MuvissSpacing.xs),
@@ -125,10 +128,10 @@ fun MutedGenresContent(
             )
         }
         item { Header(stringResource(Res.string.muted_genres_your)) }
-        if (state.muted.isEmpty()) {
+        if (muted.isEmpty()) {
             item { Text(stringResource(Res.string.muted_genres_none), style = MaterialTheme.typography.bodyMedium) }
         }
-        items(state.muted, key = { mutedGenreTag(it) }) { GenreRow(it, mutedGenreTag(it), onToggle) }
+        items(muted, key = { mutedGenreTag(it.first) }) { (option, label) -> GenreRow(option, label, mutedGenreTag(option), onToggle) }
         item {
             Header(stringResource(Res.string.muted_genres_available))
             Row(horizontalArrangement = Arrangement.spacedBy(MuvissSpacing.s)) {
@@ -154,10 +157,21 @@ fun MutedGenresContent(
                 }
             }
 
-            else -> items(state.available, key = { availableGenreTag(it) }) { GenreRow(it, availableGenreTag(it), onToggle) }
+            else -> items(available, key = { availableGenreTag(it.first) }) { (option, label) -> GenreRow(option, label, availableGenreTag(option), onToggle) }
         }
     }
 }
+
+/** Each genre with the name it shows, in that name's alphabetical order. */
+@Composable
+private fun sortedByLabel(options: List<GenreOption>): List<Pair<GenreOption, String>> = options
+    .map { it to genreName(it.key.id, it.name).resolve() }
+    .sortedBy { (_, label) -> sortKey(label) }
+
+// There is no collator in common code, and by code point an accented letter sorts after "z".
+private fun sortKey(label: String): String = label.lowercase().map { ACCENTS[it] ?: it.toString() }.joinToString("")
+
+private val ACCENTS = mapOf('á' to "a", 'é' to "e", 'í' to "i", 'ó' to "o", 'ú' to "u", 'ü' to "u", 'ñ' to "n~")
 
 @Composable
 private fun Header(text: String) {
@@ -165,7 +179,7 @@ private fun Header(text: String) {
 }
 
 @Composable
-private fun GenreRow(option: GenreOption, tag: String, onToggle: (GenreOption) -> Unit) {
+private fun GenreRow(option: GenreOption, label: String, tag: String, onToggle: (GenreOption) -> Unit) {
     // The whole row is the control: a bare Checkbox beside its label would be announced with no name.
     Row(
         Modifier
@@ -176,6 +190,6 @@ private fun GenreRow(option: GenreOption, tag: String, onToggle: (GenreOption) -
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = option.muted, onCheckedChange = null)
-        Text(genreName(option.key.id, option.name).resolve(), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = MuvissSpacing.s))
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = MuvissSpacing.s))
     }
 }

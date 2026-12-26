@@ -209,6 +209,27 @@ class MutedGenresScreenTest {
 
         onNodeWithText("Nothing is muted").assertExists()
     }
+
+    // #1965: TMDB orders by its own names, which the app replaces in Spanish.
+    @Test
+    fun both_lists_are_ordered_by_the_name_they_show() = runComposeUiTest {
+        Locale.setDefault(Locale.forLanguageTag("es-ES"))
+        val tv = listOf(Genre("18", "Drama"), Genre("10762", "Kids"), Genre("10768", "War & Politics"))
+        val vm = viewModel(genres = FakeGenres(tv = tv))
+        setContent { MuvissTheme(darkTheme = false) { MutedGenresScreen(vm, onBack = {}) } }
+        waitForIdle()
+
+        fun top(tag: String) = onNodeWithTag(tag).fetchSemanticsNode().positionInRoot.y
+        fun available(id: String) = top(availableGenreTag(GenreOption(GenreKey(MediaType.TV, id), "", false)))
+        fun muted(id: String) = top(mutedGenreTag(GenreOption(GenreKey(MediaType.TV, id), "", true)))
+
+        // "Drama", "Guerra y política", "Infantil".
+        assertTrue(available("18") < available("10768"))
+        assertTrue(available("10768") < available("10762"))
+        // "Noticias", "Reality", "Talk".
+        assertTrue(muted("10763") < muted("10764"))
+        assertTrue(muted("10764") < muted("10767"))
+    }
 }
 
 class MutedGenresGoldenTest {
