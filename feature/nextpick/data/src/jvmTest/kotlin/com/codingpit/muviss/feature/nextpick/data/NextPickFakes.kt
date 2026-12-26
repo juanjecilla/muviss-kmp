@@ -75,6 +75,7 @@ internal class CountingMetadata(
 
     override suspend fun trending(): List<MediaSummary> = error("trending is not part of a pick")
 
+    override suspend fun summary(id: MediaId): MediaSummary = error("summary is not used by this test")
     override suspend fun details(id: MediaId): MediaDetails = error("a pick reads the library, not TMDB details")
 
     override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {

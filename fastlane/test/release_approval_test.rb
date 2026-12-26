@@ -52,6 +52,49 @@ class ReleaseApprovalTest < Minitest::Test
     assert_includes result.first[:reason], "app/src/Main.kt"
   end
 
+  # #1991: the ledger the notes script writes beside the notes, for the branch's own version and no other dot file.
+  def test_a_bot_commit_may_change_the_notes_ledger_of_its_own_version_only
+    ledger = ->(path) { refusals(commit("b4", author: "github-actions[bot]", files: ["docs/changelog/1.8.0.md", path])) }
+    assert_empty ledger.call("fastlane/release-notes/v1.8.0/.generated")
+    %w[v1.7.0/.generated v1.8.0/.generated.sh v1.8.0/x.generated v1.8.0/.other v1.8.0/x/.generated v1x8x0/.generated .generated].each do |other|
+      refute_empty ledger.call("fastlane/release-notes/#{other}"), other
+    end
+  end
+
+  # --- #1990: a release branch is cut from develop, so it carries develop's own commits ------------------------------
+
+  def develop_commit(on_develop: -> { true }, author: "someone", merge_sha: "d1", merged: true, approved: true, base: "develop")
+    fix = pr(5, base: base, merged: merged, approved: approved)
+    fix.merge_sha = merge_sha
+    c = commit("d1", author: author, files: ["app/Feature.kt"], prs: [fix])
+    c.on_develop = on_develop
+    c
+  end
+
+  def test_a_commit_on_develop_through_its_approved_merged_pr_is_approvable_on_a_release_branch
+    assert_equal [], refusals(develop_commit)
+    # Dependabot's, or the release App's forward and back-merge: the PR decides, not the author.
+    assert_equal [], refusals(develop_commit(author: "#{APP}[bot]"))
+  end
+
+  def test_a_commit_is_refused_unless_it_is_on_develop_and_is_its_approved_prs_own_merge
+    { "not on develop" => { on_develop: -> { false } }, "not asked" => { on_develop: nil }, "unapproved" => { approved: false },
+      "not merged" => { merged: false }, "another commit of the PR" => { merge_sha: "d2" }, "no merge commit" => { merge_sha: nil },
+      "into main" => { base: "main" }, "into another release" => { base: "release/1.7.0" } }.each do |what, change|
+      assert_equal ["d1"], refusals(develop_commit(**change)).map { |refusal| refusal[:sha] }, what
+    end
+  end
+
+  # A hotfix is cut from main: a commit of develop on it would ship what was never released.
+  def test_a_commit_on_develop_is_refused_on_a_hotfix_branch
+    refused = ReleaseApproval.refusals(commits: [develop_commit], branch: "hotfix/1.8.1", release_app_slug: APP)
+    assert_equal ["the PR for this commit did not merge into hotfix/1.8.1"], refused.map { |r| r[:reason] }
+  end
+
+  def test_an_unreadable_develop_is_never_an_approval
+    assert_raises(RuntimeError) { refusals(develop_commit(on_develop: -> { raise "gh exited 1" })) }
+  end
+
   def test_a_bot_commit_with_no_files_is_refused
     assert_equal ["bot commit changes no files"], refusals(commit("b2", author: "github-actions[bot]")).map { |r| r[:reason] }
   end
@@ -180,12 +223,18 @@ class ReleaseApprovalTest < Minitest::Test
 
   # --- the CLI: the head judged is the head approved, renames count on both paths, every check page ----------
 
+  NO_SUCH_ENDPOINT = %r{/commits/[^/]+/files(\?|\z)}
+
   # A fake gh: a path maps to a JSON value; a list (--paginate --slurp) maps to its pages.
   class FakeGh
     attr_reader :calls
 
     # diffs: the text served to a diff read (Accept: application/vnd.github.diff), by path.
     def initialize(answers, diffs = {})
+      # GitHub has no commits/SHA/files endpoint and answers 422 (#1986): a fake that answered it would hide that.
+      missing = answers.keys.grep(NO_SUCH_ENDPOINT)
+      raise ArgumentError, "GitHub has no such endpoint: #{missing.first}" unless missing.empty?
+
       @answers = answers
       @diffs = diffs
       @calls = []
@@ -214,6 +263,11 @@ class ReleaseApprovalTest < Minitest::Test
     { "head" => { "sha" => head, "ref" => ref }, "base" => { "ref" => base, "sha" => BASE_SHA } }
   end
 
+  # The commit object, paginated and slurped: one object per page, each carrying its own part of the file list.
+  def commit_pages(sha, *file_pages)
+    file_pages.map { |files| { "sha" => sha, "files" => files } }
+  end
+
   def answers(pr: pr_json, total: nil, commits: [[{ "sha" => "c1", "author" => { "login" => APP + "[bot]" } }]],
               details: { "c1" => { "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }] } },
               pulls: { "c1" => [[{ "number" => 90, "base" => { "ref" => BRANCH }, "merged_at" => "t" }]] },
@@ -223,7 +277,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/pulls/7" => pr,
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => commits.flatten(1),
                                                       "total_commits" => total || commits.flatten(1).size },
-      "repos/#{REPO}/commits/c1/files?per_page=100" => [Array(details["c1"]["files"])],
+      "repos/#{REPO}/commits/c1?per_page=100" => commit_pages("c1", Array(details["c1"]["files"])),
       "repos/#{REPO}/commits/c1/pulls" => pulls["c1"],
       "repos/#{REPO}/pulls/90/reviews" => reviews[90],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => checks.map { |page| { "check_runs" => page } },
@@ -308,8 +362,8 @@ class ReleaseApprovalTest < Minitest::Test
     # final read of the PR. H1's checks are never read: its commits already refuse it (review on #1558, round 29).
     range = a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"]
     a["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = -> { live = OLD; heads << live; range }
-    files = a["repos/#{REPO}/commits/c1/files?per_page=100"]
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = -> { live = HEAD; heads << live; files }
+    files = a["repos/#{REPO}/commits/c1?per_page=100"]
+    a["repos/#{REPO}/commits/c1?per_page=100"] = -> { live = HEAD; heads << live; files }
     gh = FakeGh.new(a)
     gh.define_singleton_method(:call) do |args|
       value = @answers.fetch(args.last)
@@ -343,22 +397,22 @@ class ReleaseApprovalTest < Minitest::Test
     refute ok
   end
 
-  # Bot commit file listings are read to the end of every page. The commit object carries only its first 300 files,
-  # so a code file on page two of a 300-file commit must be seen, not skipped.
+  # Bot commit file listings are read to the end of every page. One page of the commit object carries only part of a
+  # large commit's files, so a code file on page two of a 300-file commit must be seen, not skipped.
   def notes_file(i)
     { "filename" => "fastlane/release-notes/v1.8.0/#{i}.txt" }
   end
 
   def judge_with_file_pages(pages)
     a = answers
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = pages
+    a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", *pages)
     judge(a)
   end
 
   def test_a_code_file_on_page_two_of_a_300_file_bot_commit_is_refused
     page1 = Array.new(300) { |i| notes_file(i) }
     a = answers(pulls: { "c1" => [[]] })
-    a["repos/#{REPO}/commits/c1/files?per_page=100"] = [page1, [{ "filename" => "app/Feature.kt" }]]
+    a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", page1, [{ "filename" => "app/Feature.kt" }])
     ok, = judge(a)
     refute ok, "an unreviewed bot commit: no approved PR stands behind it"
   end
@@ -367,7 +421,7 @@ class ReleaseApprovalTest < Minitest::Test
     page1 = Array.new(300) { |i| notes_file(i) }
     ok, gh = judge_with_file_pages([page1, [notes_file(300)]])
     assert_equal true, ok
-    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1/files?per_page=100" }, "the file listing is paginated")
+    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1?per_page=100" }, "the file listing is paginated")
   end
 
   # GitHub lists at most 3000 files for one commit. A listing that reaches the cap cannot be known to be whole, so the
@@ -376,6 +430,22 @@ class ReleaseApprovalTest < Minitest::Test
     pages = Array.new(30) { |p| Array.new(100) { |i| notes_file(p * 100 + i) } }
     ok, = judge_with_file_pages(pages)
     refute ok
+  end
+
+  # A page with no file list is not an empty one: the commit is left unjudged, even a person's with an approved fix,
+  # whose files decide nothing.
+  def test_a_commit_page_without_a_file_list_is_never_approved
+    human = [[{ "sha" => "c1", "author" => { "login" => "someone" } }]]
+    first = commit_pages("c1", [notes_file(0)]).first
+    [[{ "sha" => "c1" }], [first, { "sha" => "c1" }], [{ "sha" => "c1", "files" => nil }]].each do |pages|
+      a = answers(commits: human)
+      a["repos/#{REPO}/commits/c1?per_page=100"] = pages
+      assert_equal :unjudged, verdict_of("7", a), pages.inspect
+    end
+  end
+
+  def test_the_fake_rejects_the_commit_files_endpoint_that_github_does_not_have
+    assert_raises(ArgumentError) { FakeGh.new("repos/#{REPO}/commits/c1/files?per_page=100" => []) }
   end
 
   def test_a_failing_check_on_a_later_page_refuses_the_release_pr
@@ -1955,7 +2025,7 @@ class ReleaseApprovalTest < Minitest::Test
                                    "draft" => false, "mergeable" => true, "merged_at" => nil },
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "commits" => [{ "sha" => "c1", "author" => { "login" => "#{APP}[bot]" } }],
                                                          "total_commits" => 1 },
-      "repos/#{REPO}/commits/c1/files?per_page=100" => [[{ "filename" => "fastlane/Fastfile" }]],
+      "repos/#{REPO}/commits/c1?per_page=100" => commit_pages("c1", [{ "filename" => "fastlane/Fastfile" }]),
       "repos/#{REPO}/commits/c1/pulls" => [[forward_pr]],
       "repos/#{REPO}/pulls/1535/reviews" => [approver_reviews],
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
@@ -2162,13 +2232,68 @@ class ReleaseApprovalTest < Minitest::Test
     range = a.find { |path, _| path.match?(%r{/compare/#{BASE_SHA}\.\.\.#{HEAD}\z}) }
     a[range[0]] = range[1].merge("commits" => range[1]["commits"] + [{ "sha" => sha, "author" => { "login" => author } }],
                                  "total_commits" => range[1]["total_commits"] + 1)
-    a["repos/#{REPO}/commits/#{sha}/files?per_page=100"] = [files.map { |f| { "filename" => f } }]
+    a["repos/#{REPO}/commits/#{sha}?per_page=100"] = commit_pages(sha, files.map { |f| { "filename" => f } })
     a["repos/#{REPO}/commits/#{sha}/pulls"] = [pulls]
     a
   end
 
+  # #1990 through the Cli. c2 is a squash commit of PR 91 into develop, which the release branch was cut from. What is not on
+  # develop is read once, for the whole range, from develop's tip and the judged head, both by SHA.
+  DEVELOP_REF = "repos/#{REPO}/git/ref/heads/develop".freeze
+  DEVELOP_SHA = ("7" * 40).freeze
+  NOT_ON_DEVELOP = "repos/#{REPO}/compare/#{DEVELOP_SHA}...#{HEAD}".freeze
+
+  def develop_range(missing: ["c1"], total: missing.size, pull: {}, reviews: [review("coderabbitai[bot]", "APPROVED")], shas: ["c2"])
+    a = shas.reduce(answers) do |range, sha|
+      number = 89 + sha.delete("c").to_i
+      with_commit(range, sha, author: "someone", files: ["app/Feature.kt"],
+                              pulls: [{ "number" => number, "base" => { "ref" => "develop" }, "merged_at" => "t", "merge_commit_sha" => sha,
+                                        "head" => { "ref" => "feat/x", "sha" => OLD } }.merge(pull)])
+        .merge("repos/#{REPO}/pulls/#{number}/reviews" => [reviews])
+    end
+    a.merge(DEVELOP_REF => { "object" => { "sha" => DEVELOP_SHA } },
+            NOT_ON_DEVELOP => { "total_commits" => total, "commits" => missing.map { |sha| { "sha" => sha } } })
+  end
+
+  def test_the_release_judge_accepts_the_commits_the_branch_got_from_develop
+    assert_equal :approvable, verdict_of("7", develop_range)
+    assert_equal :refused, verdict_of("7", develop_range(missing: %w[c1 c2])), "not on develop"
+    assert_equal :refused, verdict_of("7", develop_range(reviews: [])), "nobody approved it"
+    assert_equal :refused, verdict_of("7", develop_range(reviews: [review("ann", "APPROVED"), review("ann", "CHANGES_REQUESTED")]))
+    assert_equal :refused, verdict_of("7", develop_range(pull: { "merged_at" => nil }))
+    assert_equal :refused, verdict_of("7", develop_range(pull: { "merge_commit_sha" => "c9" }))
+  end
+
+  # A listing that is cut, or that has no numbers, cannot say a commit is on develop.
+  def test_an_incomplete_comparison_with_develop_leaves_the_release_pr_unjudged
+    assert_equal :unjudged, verdict_of("7", develop_range(total: 300))
+    assert_equal :unjudged, verdict_of("7", develop_range.merge(NOT_ON_DEVELOP => {}))
+    assert_equal :unjudged, verdict_of("7", develop_range.merge(DEVELOP_REF => { "object" => {} }))
+  end
+
+  def test_develop_is_read_once_for_the_whole_range
+    ok, gh = judge(develop_range(shas: %w[c2 c3 c4]))
+    assert_equal true, ok
+    assert_equal [1, 1], [DEVELOP_REF, NOT_ON_DEVELOP].map { |path| gh.calls.count { |args| args.last == path } }
+    # A failed one is not asked again for every commit either.
+    broken = develop_range(shas: %w[c2 c3 c4]).reject { |path, _| path == DEVELOP_REF }
+    gh = FakeGh.new(broken)
+    assert_raises(RuntimeError) { ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    assert_equal 1, gh.calls.count { |args| args.last == DEVELOP_REF }
+  end
+
+  # The App's forward into develop, approved by the approver App alone, counts as one into a release branch does: judged again.
+  def test_the_approver_apps_forward_into_develop_is_judged_again
+    forward_pull = { "number" => 91, "head" => { "ref" => "forward/pr-1534-to-develop", "sha" => FWD_HEAD, "repo" => { "full_name" => REPO } },
+                     "base" => { "ref" => "develop", "sha" => FWD_BASE }, "user" => { "login" => "#{APP}[bot]" }, "draft" => false }
+    a = release_judgement_answers(approver_reviews: []).merge(develop_range(pull: forward_pull, reviews: [approver_review("APPROVED", FWD_HEAD)]))
+    assert_equal :approvable, verdict_of("7", a, release_judgement_diffs, approver: APPROVER)
+    other = release_judgement_diffs.merge("repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => FORWARD_PATCH.sub("+new line", "+newer line"))
+    refute_equal :approvable, verdict_of("7", a, other, approver: APPROVER)
+  end
+
   def test_the_release_judge_returns_a_confirmed_refusal_before_any_read_that_cannot_change_it
-    files = "repos/#{REPO}/commits/c1/files?per_page=100"
+    files = "repos/#{REPO}/commits/c1?per_page=100"
     pulls = "repos/#{REPO}/commits/c1/pulls"
     reviews = "repos/#{REPO}/pulls/90/reviews"
     checks = "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100"
@@ -2185,7 +2310,7 @@ class ReleaseApprovalTest < Minitest::Test
       a.merge(pulls => [a[pulls].first + [develop_pr]], "repos/#{REPO}/pulls/91/reviews" => [[]])
     end
     c2 = ->(a) { with_commit(a, "c2", author: "someone", files: ["app/Other.kt"], pulls: []) }
-    c2_files = "repos/#{REPO}/commits/c2/files?per_page=100"
+    c2_files = "repos/#{REPO}/commits/c2?per_page=100"
     assert_read_order("7", [
       ["another commit's files, c1 refused", c2.call(refused), {}, c2_files, :refused],
       ["another commit's files, c1 approvable", c2.call(clean), {}, c2_files, :unjudged],
@@ -2198,6 +2323,10 @@ class ReleaseApprovalTest < Minitest::Test
       ["the reviews of the PR merged into the branch", fix, {}, reviews, :unjudged],
       ["another PR's reviews, the fix unapproved", with_other.call(refused), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
       ["another PR's reviews, the fix approved", with_other.call(fix), {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
+      ["develop's tip, a commit from develop", develop_range, {}, DEVELOP_REF, :unjudged],
+      ["what is not on develop, a commit from develop", develop_range, {}, NOT_ON_DEVELOP, :unjudged],
+      ["the reviews of a PR into develop, its commit not there", develop_range(missing: %w[c1 c2]), {}, "repos/#{REPO}/pulls/91/reviews", :refused],
+      ["the reviews of a PR into develop, its commit there", develop_range, {}, "repos/#{REPO}/pulls/91/reviews", :unjudged],
       ["the head's checks, a commit refused", refused, {}, checks, :refused],
       ["the head's checks, every commit approvable", clean, {}, checks, :unjudged],
       ["the head's statuses, a check red", answers(checks: [RED_CHECK]), {}, STATUS_READ, :refused],
@@ -2510,10 +2639,13 @@ class ApprovalExitStatusTest < Minitest::Test
     elsif path.include?("/compare/")
       puts JSON.generate("commits" => [{ "sha" => "c1", "author" => { "login" => "release-app[bot]" } }], "total_commits" => 1,
                          "files" => [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }])
-    elsif path.end_with?("/commits/c1/files?per_page=100")
+    elsif path.match?(%r{/commits/[^/]+/files(\\?|\\z)})
+      warn "gh: No commit found for SHA (HTTP 422)"
+      exit 1
+    elsif path.end_with?("/commits/c1?per_page=100")
       files = [{ "filename" => "fastlane/release-notes/v1.8.0/en-US.txt" }]
       files << { "filename" => "app/Main.kt" } if ENV["STUB_CODE"] == "1"
-      puts JSON.generate([files])
+      puts JSON.generate([{ "sha" => "c1", "files" => files }])
     elsif path.end_with?("/commits/c1/pulls")
       puts JSON.generate([[]])
     elsif path.end_with?("/pulls/7/reviews")

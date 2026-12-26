@@ -18,6 +18,8 @@ kotlin {
             implementation(libs.koin.core)
             implementation(libs.kotlinx.coroutinesCore)
             implementation(libs.kotlinx.serializationJson)
+            // The desktop update notice's GitHub request (#82, ADR 0041) runs on the shared client, so it needs Ktor's types.
+            implementation(libs.ktor.clientCore)
             implementation(libs.sqldelight.coroutinesExtensions)
         }
         commonTest.dependencies {

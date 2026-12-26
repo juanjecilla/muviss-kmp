@@ -1,6 +1,8 @@
 package com.codingpit.muviss.feature.nextpick.data
 
+import com.codingpit.muviss.feature.collection.api.CollectionSummary
 import com.codingpit.muviss.models.Genre
+import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -11,7 +13,8 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Maps the genre *names* a library snapshot stores back to TMDB ids (#547, ADR 0031, ADR 0032), so Muted
- * Genres and mood matching reach library titles. No schema change: the names are already on the snapshot.
+ * Genres and mood matching reach library titles. This is the fallback for a row without stored ids (#565):
+ * a row added since then carries its ids (`collectionEntry.genreIds`) and never reaches this mapping.
  *
  * Lookup order per [MediaType], first hit wins:
  * 1. the live catalogue in the current language, when the device is online. Memoised per language and
@@ -49,6 +52,23 @@ internal class LibraryGenreIds(
         // language's names. Use them for this pick, but never store them under the old language's key.
         if (language() == key.first) mutex.withLock { fetched[key] = genres }
         return genres
+    }
+}
+
+/**
+ * The TMDB genre ids of each library title in [summaries] (#565). A row that carries its ids (written on add, or backfilled
+ * by a refresh) is used as stored: no lookup, no network, and no language involved. Only a row without them is mapped from
+ * its names through [LibraryGenreIds], and a name index is built only for a type that has such a row.
+ */
+internal suspend fun List<CollectionSummary>.genreIdsByTitle(
+    genreIds: LibraryGenreIds,
+    online: Boolean,
+): Map<MediaId, List<String>> {
+    val indexes = mutableMapOf<MediaType, GenreNameIndex>()
+    return associate { summary ->
+        summary.mediaId to summary.genreIds.ifEmpty {
+            indexes.getOrPut(summary.mediaId.type) { genreIds.index(summary.mediaId.type, online) }.idsOf(summary.genres)
+        }
     }
 }
 

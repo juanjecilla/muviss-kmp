@@ -33,7 +33,9 @@ internal class AppFunctionLibrary(
 ) {
 
     suspend fun watchNext(): List<WatchNextEntry> = withContext(Dispatchers.IO) {
-        progress.observeWatchNext().first().map { it.toEntry() }
+        // The agent's list has no "specials left" state yet (#842 covers only the app's surfaces), so those titles
+        // stay out of it as they always did. Their nextEpisode is null, which an agent would read as caught up.
+        progress.observeWatchNext().first().filterNot { it.hasOnlySpecialsLeft }.map { it.toEntry() }
     }
 
     /**
