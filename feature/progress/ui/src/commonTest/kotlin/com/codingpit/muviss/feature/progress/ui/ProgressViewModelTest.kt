@@ -351,6 +351,25 @@ class ProgressViewModelTest {
         assertEquals(true, vm.state.value.items.single().hasOnlySpecialsLeft)
     }
 
+    /** #842. With the switch off the specials-left row leaves the screen, but the tick must still read the specials left. */
+    @Test
+    fun a_last_regular_tick_with_an_aired_special_left_and_the_switch_off_is_still_plain() = runTest {
+        val withSpecial = seasons + Season(0, "Specials", listOf(episode(0, 1, 40)))
+        val flags = FakeFeatureFlags().apply { showSpecialsLeft.value = false }
+        val (vm, _) = viewModel(
+            FakeCollectionApi(listOf(summary(show))),
+            FakeProgressRepository(),
+            FakeEpisodeCatalogSource(mapOf(show to withSpecial)),
+            flags = flags,
+            countSpecials = flowOf(true),
+        )
+        advanceUntilIdle()
+        vm.tick(vm.state.value.items.single())
+
+        assertEquals(TickOutcome.Plain, vm.tick(vm.state.value.items.single()))
+        assertEquals(emptyList(), vm.state.value.items)
+    }
+
     @Test
     fun a_row_with_no_next_episode_has_nothing_to_tick() = runTest {
         val (vm, _) = viewModel(

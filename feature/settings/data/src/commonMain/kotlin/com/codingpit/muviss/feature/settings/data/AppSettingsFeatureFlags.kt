@@ -11,6 +11,7 @@ import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.AppSettingsQueries
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -138,11 +139,10 @@ class AppSettingsFeatureFlags(
 
     // The app and both widgets render this, so a switch wakes the widgets, the same as a progress write does.
     override suspend fun setShowSpecialsLeft(enabled: Boolean) {
-        withContext(dispatchers.io) {
+        widgets.refreshingAfter(dispatchers.io) {
             ensureRow()
             queries.updateShowSpecialsLeft(enabled)
         }
-        widgets.refresh()
     }
 
     override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = withContext(dispatchers.io) {
