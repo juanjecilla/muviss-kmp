@@ -14,6 +14,16 @@ cat > "$repo/gradlew" <<'FAKE'
 #!/usr/bin/env bash
 # Logs every invocation; fails when FAKE_FAIL occurs in its arguments.
 echo "$*" >> "$BUILD_ALL_CALLS"
+# Stands in for the packaged app: records the data directory it was given and whether that
+# directory existed, then opens a "database" in it unless FAKE_NO_DB says the app ignored it.
+if [[ "$*" == *runDistributable* ]]; then
+  dir="${MUVISS_DATA_DIR:-}"
+  if [ -n "$dir" ] && [ -d "$dir" ]; then
+    echo "$dir" > "$BUILD_ALL_CALLS.data-dir"
+    [ -n "${FAKE_NO_DB:-}" ] || : > "$dir/muviss.db"
+  fi
+  [ -z "${FAKE_FIRST_FRAME:-}" ] || echo "muviss: first frame composed"
+fi
 if [ -n "${FAKE_FAIL:-}" ] && [[ "$*" == *"$FAKE_FAIL"* ]]; then exit 1; fi
 exit 0
 FAKE
@@ -131,23 +141,47 @@ run web
 if [ "$code" -eq 0 ] && has "$out" "done (web)" && has "$calls" "wasmJsBrowserDistribution"; then r=0; else r=1; fi
 report "a clean kotlin-js-store lets the web lane finish, with CI's production Wasm distribution" $r
 
-# The desktop smoke launch opens the developer's real app-data directory (#1398),
-# so a default run must skip it and only --desktop-smoke may run it.
+# The desktop smoke launch is a full launch of the packaged app, so a default run
+# skips it and only --desktop-smoke runs it.
 run desktop
 if [ "$code" -eq 0 ] && has "$out" "desktop smoke launch skipped" && ! has "$calls" "runDistributable" && has "$calls" "verifyJlinkModules"; then r=0; else r=1; fi
 report "default desktop lane skips the smoke launch and runs its Gradle steps" $r
 
 run --dry-run --desktop-smoke desktop
-if [ "$code" -eq 0 ] && has "$out" "would run: MUVISS_EXIT_AFTER_FIRST_FRAME=1" && ! has "$out" "desktop smoke launch skipped"; then r=0; else r=1; fi
+if [ "$code" -eq 0 ] && has "$out" "would run: MUVISS_DATA_DIR=<temp dir> MUVISS_EXIT_AFTER_FIRST_FRAME=1" && ! has "$out" "desktop smoke launch skipped"; then r=0; else r=1; fi
 report "--desktop-smoke dry-run prints the smoke launch instead of skipping it" $r
 
-if [ "$is_macos" -eq 1 ]; then
-  # The fake gradlew prints no "first frame composed", so the real run must reach
-  # runDistributable and then fail the grep, proving the flag runs the launch.
+# Off macOS the launch goes through xvfb-run; this one drops its -a and runs the rest.
+cat > "$tmp/bin/xvfb-run" <<'FAKE'
+#!/usr/bin/env bash
+[ "${1:-}" = -a ] && shift
+exec "$@"
+FAKE
+chmod +x "$tmp/bin/xvfb-run"
+
+# The launch must get a data directory of its own that exists while it runs and is
+# gone afterwards, or it opens and migrates the developer's real library (#1398).
+smoke() { # sets $data_dir to the directory the launch was given, empty when it got none
+  rm -f "$BUILD_ALL_CALLS.data-dir"
   run --desktop-smoke desktop
-  if [ "$code" -eq 1 ] && has "$calls" "runDistributable"; then r=0; else r=1; fi
-  report "--desktop-smoke runs the packaged launch and fails without a first frame" $r
-fi
+  data_dir="$(cat "$BUILD_ALL_CALLS.data-dir" 2>/dev/null)"
+}
+
+export FAKE_FIRST_FRAME=1
+smoke
+if [ "$code" -eq 0 ] && has "$calls" "runDistributable" && [ -n "$data_dir" ] && [ ! -e "$data_dir" ]; then r=0; else r=1; fi
+report "--desktop-smoke launches against a temp data directory and removes it" $r
+
+export FAKE_NO_DB=1
+smoke
+unset FAKE_NO_DB
+if [ "$code" -eq 1 ] && has "$out" "did not open its database in" && [ -n "$data_dir" ] && [ ! -e "$data_dir" ]; then r=0; else r=1; fi
+report "a launch that ignores the temp data directory fails" $r
+unset FAKE_FIRST_FRAME
+
+smoke
+if [ "$code" -eq 1 ] && has "$out" "did not reach a first frame" && [ -n "$data_dir" ] && [ ! -e "$data_dir" ]; then r=0; else r=1; fi
+report "a launch without a first frame fails and still removes its data directory" $r
 
 if [ "$is_macos" -eq 0 ]; then
   run --dry-run

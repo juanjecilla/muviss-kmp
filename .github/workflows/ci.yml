@@ -594,13 +594,19 @@ jobs:
       # Gradle does not forward system properties to the JVM it forks, so
       # `-Dmuviss...` would set it on the daemon, the app would never see it, and
       # this step would hang until the job timed out.
+      #
+      # MUVISS_DATA_DIR keeps scripts/build-all.sh's launch out of a developer's
+      # library (#1398). The runner has no library to protect; it is set here so
+      # the packaged app is proven to honour it, by the database it leaves there.
       - name: Smoke-launch the packaged desktop app (headless)
         env:
           MUVISS_EXIT_AFTER_FIRST_FRAME: '1'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          export MUVISS_DATA_DIR="$RUNNER_TEMP/muviss-smoke-data"
           xvfb-run -a ./gradlew :app:desktopApp:runDistributable --stacktrace | tee run.log
           grep -q "first frame composed" run.log
+          test -f "$MUVISS_DATA_DIR/muviss.db"
 
   # The production Wasm bundle (#851). `build` compiles and bundles the development
   # targets on every PR, but nothing built wasmJsBrowserDistribution, so the
