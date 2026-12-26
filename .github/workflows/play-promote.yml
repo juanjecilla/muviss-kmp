@@ -148,7 +148,10 @@ jobs:
       # (#1572). upload asks about its tag's version; promote names none, so it asks about the version of beta's newest
       # build, the build the lane promotes. Fail CLOSED: only an answer of `false` goes on, so a retired version, an
       # unreadable marker or an unreadable track stops the run before Play changes. The job's issues: write covers the read.
+      # For promote it hands the lane the versionCode it asked about (#1641): the lane promotes that build or refuses, where
+      # without a code Supply picks beta's release by status, which can be another version's.
       - name: Refuse to promote a retired version
+        id: retirement
         if: inputs.action == 'promote' || inputs.action == 'upload'
         shell: bash
         env:
@@ -169,6 +172,9 @@ jobs:
           fi
           RETIRED="$(ruby fastlane/release_promote.rb retired "$VERSION")"
           [ "$RETIRED" = false ] || { echo "::error::$VERSION was retired, or its retirement could not be read ('$RETIRED'). Nothing is promoted."; exit 1; }
+          if [ "$ACTION" = promote ]; then
+            echo "version_code=$(tr -d '[:space:]' < "$RUNNER_TEMP/beta-latest")" >> "$GITHUB_OUTPUT"
+          fi
 
       # The approval names the snapshot attempt it was given against. A rerun, of failed jobs or of one job, reruns the
       # jobs that depend on the rerun ones: rerunning the snapshot reruns the approval with the new attempt, and rerunning
@@ -205,11 +211,14 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           TRACK: ${{ inputs.track }}
           BRANCH: ${{ inputs.branch }}
+          CHECKED_CODE: ${{ steps.retirement.outputs.version_code }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           case "$ACTION" in
-            promote) bundle exec fastlane android promote "rollout:$FRACTION" ;;
+            promote)
+              [[ "$CHECKED_CODE" =~ ^[0-9]+$ ]] || { echo "::error::no build was checked for retirement (got '$CHECKED_CODE'); nothing is promoted"; exit 1; }
+              bundle exec fastlane android promote "rollout:$FRACTION" "version_code:$CHECKED_CODE" ;;
             rollout) bundle exec fastlane android rollout "fraction:$FRACTION" ;;
             halt|resume) bundle exec fastlane android "$ACTION" ;;
             upload)
