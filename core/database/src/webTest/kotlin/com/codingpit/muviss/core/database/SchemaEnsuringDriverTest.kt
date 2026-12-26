@@ -7,6 +7,7 @@ import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -83,6 +84,7 @@ class SchemaEnsuringDriverTest {
      * opened. The worker has already set `inTransaction`, so a transaction the caller never receives is never ended,
      * and every later export waits for it. The schema is reported as current, so only the `BEGIN` reply is gated.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun a_caller_cancelled_while_begin_is_pending_still_receives_the_transaction() = runTest {
         val delegate = BeginGate()
