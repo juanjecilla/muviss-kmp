@@ -29,7 +29,8 @@
 -- matching do not depend on the language the names were stored in. It is provider data, so it is written by the
 -- snapshot paths only: `upsert` on add (the one synced write that carries it), `updateSnapshot` on refresh (a
 -- backfill for rows added before this column, which never dirties the row). An empty value means "not known" and
--- is what every older row holds; readers fall back to matching `genres` by name.
+-- is what every older row holds; readers fall back to matching `genres` by name. A refresh that returns no ids keeps
+-- the stored ones rather than erasing them, so the same rule holds on both snapshot paths.
 --
 -- `revisitWillingness` (nullable) and `coWatchPinned` were added for EPIC 41
 -- (co-watch, ADR 0022). Both are user-authored, so they sit with favorite /
@@ -236,7 +237,7 @@ SET title = :title,
     airedEpisodes = MAX(:airedEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0))),
     genres = :genres,
     runtimeMinutes = :runtimeMinutes,
-    genreIds = :genreIds
+    genreIds = CASE WHEN :genreIds = '' THEN genreIds ELSE :genreIds END
 -- Only a row whose provider values actually change is matched. SQLite counts a
 -- matched row as changed even when every value is the same, and the web worker
 -- reads that count as this tab's own write (#841): a Library visit that changes
@@ -249,7 +250,7 @@ WHERE mediaId = :mediaId AND deleted = 0
     OR totalEpisodes IS NOT MAX(:totalEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0)))
     OR airedEpisodes IS NOT MAX(:airedEpisodes, (SELECT COUNT(*) FROM episodeProgress WHERE episodeProgress.mediaId = collectionEntry.mediaId AND episodeProgress.seen = 1 AND (episodeProgress.seasonNumber <> 0 OR episodeProgress.episodeNumber = 0)))
     OR genres IS NOT :genres
-    OR genreIds IS NOT :genreIds
+    OR genreIds IS NOT CASE WHEN :genreIds = '' THEN genreIds ELSE :genreIds END
     OR runtimeMinutes IS NOT :runtimeMinutes);
 
 -- A pulled row that wins last-write-wins against an existing local one takes

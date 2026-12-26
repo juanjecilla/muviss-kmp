@@ -255,6 +255,29 @@ class SnapshotRefreshSyncSafetyTest {
         assertEquals(2_000L, after.updatedAtEpochMs)
     }
 
+    /** #565: an empty id list means "not known" (see `CollectionEntry.sq`), so a refresh that returns none keeps the ids. */
+    @Test
+    fun a_refresh_that_returns_no_genre_ids_keeps_the_stored_ones() = runTest {
+        seedSyncedRow()
+        val withIds = MediaDetails(
+            MediaSummary(matrix, "The Matrix", year = 1999, genreIds = listOf("878", "28")),
+            productionStatus = ProductionStatus.RELEASED,
+        )
+        repository.refreshSnapshot(withIds)
+
+        repository.refreshSnapshot(
+            MediaDetails(
+                MediaSummary(matrix, "The Matrix", year = 1999, genreIds = emptyList()),
+                productionStatus = ProductionStatus.RELEASED,
+            ),
+        )
+
+        val after = row()
+        assertEquals("878,28", after.genreIds)
+        assertFalse(after.isDirty)
+        assertEquals(2_000L, after.updatedAtEpochMs)
+    }
+
     /** #565: an add is the one synced write that carries the ids, so it is stamped and dirty like any add. */
     @Test
     fun a_new_title_carries_its_genre_ids_and_is_dirty() = runTest {
