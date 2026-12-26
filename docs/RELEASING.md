@@ -685,8 +685,7 @@ one of three things:
 - a fix merged into the branch through an **approved** PR (its base is the
   branch, and it has an approving review);
 - on a `release/*` branch, a commit it was cut from **`develop`** with (#1990): the
-  commit is on `develop`, by SHA, and it is the squash or merge commit of an
-  **approved** PR into `develop`. When `develop` cannot be read, nothing is
+  commit is on `develop`, by SHA, and an **approved** PR merged it there. When `develop` cannot be read, nothing is
   approved. A `hotfix/*` branch is cut from `main`, so this never counts there;
 - a **bot notes commit**: authored by `github-actions[bot]` or the release App,
   touching only `fastlane/release-notes/vX.Y.Z/*.txt`, its `.generated` ledger
@@ -716,7 +715,7 @@ still requires the checks before any merge. The release App never approves its o
 
 | PR | Opened by | Approved when | Refused |
 |---|---|---|---|
-| `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, a commit the `release/*` branch took from `develop` (it is on `develop`, as the merge of an approved PR, #1990; never on a hotfix), or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
+| `release/*` or `hotfix/*` into `main` | release App | every commit is an approved fix merged into the branch, a commit the `release/*` branch took from `develop` (it is on `develop`, by SHA, through an approved merged PR, #1990; never on a hotfix), or a bot notes commit, and every check on the head has finished and passed | the refused commit is named, or the unfinished or failed check |
 | `back-merge/vX.Y.Z` into `develop` | release App | its file list is only the release notes of `vX.Y.Z` (`fastlane/release-notes/vX.Y.Z/*.txt` and its `.generated`, `docs/changelog/X.Y.Z.md`, `CHANGELOG.md`), it merges cleanly, and its checks are green | the first file that is not notes, or the check. The file list is the head's change since the merge base, so a rename made on `develop` after it is not seen (#1625) |
 | `forward/pr-N-to-TARGET` into `develop` or `release/*` | release App | it is one commit beyond its base (not empty, and no second commit), that commit's recorded committer is the release App (the identity the commit names, not a verified signature: the patch match and the original's approval are what bound it, #1624), it changes the same lines, in the same order and with the same file operations, in the same files as the merged PR #N, it merges cleanly, and its checks are green | an **empty** forward is never approved: the workflow posts one comment per judged commit, starting "Empty forward at commit `<sha>`", and logs the refusal as `refused: empty forward: close`; a new head that is still empty gets its own comment; the approver does not close it |
 | a merge of `develop` into a release PR's head | a person | never by this rule: develop's approved commits count on a release branch, but the merge commit itself has no PR | the develop merge commit is named |
