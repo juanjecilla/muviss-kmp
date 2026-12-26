@@ -1,0 +1,26 @@
+# Golden path 1: a fresh install opens the introduction, Skip lands on Search, and the introduction
+# stays gone after a restart (#484).
+#
+# Selectors are what a screen reader announces: visible text or accessibility label. Never an index
+# or a coordinate. The emulator's language must be English.
+appId: com.codingpit.muviss
+---
+- launchApp:
+    clearState: true
+# A cold first start on a slow emulator takes well over Maestro's default wait.
+- extendedWaitUntil:
+    visible: "Track what you watch"
+    timeout: 60000
+- tapOn: "Skip"
+# "Search movies & TV" is the search field's own label; the bottom bar's "Search" would not prove
+# that the introduction is gone.
+- extendedWaitUntil:
+    visible: "Search movies & TV"
+    timeout: 30000
+- assertNotVisible: "Track what you watch"
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Search movies & TV"
+    timeout: 60000
+- assertNotVisible: "Track what you watch"

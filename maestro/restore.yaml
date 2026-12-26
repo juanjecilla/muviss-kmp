@@ -1,0 +1,57 @@
+# Golden path 3: restore a Muviss backup through the Android file picker, restart, and find its
+# titles and its ticks in the Library (#484).
+#
+# The backup is the checked-in v1 fixture (feature/settings/data/src/jvmTest/resources/backups),
+# which maestro/run.sh pushes to the emulator's Downloads as muviss-restore-fixture.json. It holds
+# a movie nobody has watched and a show with two watched episodes.
+#
+# The picker is Android's own (DocumentsUI), so its labels can change with the Android version.
+appId: com.codingpit.muviss
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Skip"
+    timeout: 60000
+- tapOn: "Skip"
+- extendedWaitUntil:
+    visible: "Search movies & TV"
+    timeout: 30000
+- tapOn: "Settings"
+- scrollUntilVisible:
+    element: "Import"
+- tapOn: "Import"
+- tapOn: "Choose file"
+- extendedWaitUntil:
+    visible: "Show roots"
+    timeout: 30000
+# The picker remembers where it was last, so it may already be showing the file.
+- runFlow:
+    when:
+      notVisible: "muviss-restore-fixture.json"
+    commands:
+      - tapOn: "Show roots"
+      - tapOn: "Downloads"
+- tapOn: "muviss-restore-fixture.json"
+- extendedWaitUntil:
+    visible: "2 episodes watched"
+    timeout: 30000
+- tapOn: "Restore"
+- extendedWaitUntil:
+    visible: "Backup restored"
+    timeout: 30000
+# Restart, so that what follows is read back from the database.
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Search movies & TV"
+    timeout: 60000
+- tapOn: "Library"
+- extendedWaitUntil:
+    visible: "Not started 1"
+    timeout: 30000
+- assertVisible: "The Matrix"
+# The show is there and its ticks came back: it counts under a status other than "Not started". Which of
+# the two depends on whether the Library has refreshed its episode count from TMDB yet, and that can
+# happen while the flow is looking, so this reads the chips' counts and does not open one.
+- assertVisible: "(Watching|Finished) 1"

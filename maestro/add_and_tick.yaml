@@ -1,0 +1,52 @@
+# Golden path 2: find a show, add it to the Library, tick its next episode, restart the app, and find
+# it in the Library with the tick kept (#484).
+#
+# Needs a build with a TMDB credential (CLAUDE.md, "Setup gotchas") and network access, because
+# search and episode data come from TMDB. Without one, search fails and so does this flow.
+#
+# Breaking Bad because it has ended (its episodes do not change) and no other show has its name.
+# The query is a partial one on purpose: the search field then does not read "Breaking Bad", so
+# the tap on that label can only reach the result card.
+appId: com.codingpit.muviss
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Skip"
+    timeout: 60000
+- tapOn: "Skip"
+- tapOn: "Search movies & TV"
+- inputText: "breaking ba"
+- hideKeyboard
+- extendedWaitUntil:
+    visible: "Breaking Bad"
+    timeout: 60000
+- tapOn: "Breaking Bad"
+- extendedWaitUntil:
+    visible: "Add to Library"
+    timeout: 60000
+- tapOn: "Add to Library"
+- extendedWaitUntil:
+    visible: "Mark season 1 episode 1 as seen"
+    timeout: 60000
+- tapOn: "Mark season 1 episode 1 as seen"
+# The button moving on to episode 2 is the tick taking effect.
+- extendedWaitUntil:
+    visible: "Mark season 1 episode 2 as seen"
+    timeout: 30000
+# Restart, so that what follows is read back from the database.
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Search movies & TV"
+    timeout: 60000
+- tapOn: "Library"
+# The status chip counts its titles: one show, being watched.
+- extendedWaitUntil:
+    visible: "Watching 1"
+    timeout: 30000
+- tapOn: "Watching 1"
+- tapOn: "Breaking Bad"
+- extendedWaitUntil:
+    visible: "Mark season 1 episode 2 as seen"
+    timeout: 60000
