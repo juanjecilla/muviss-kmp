@@ -313,7 +313,9 @@ class ReplacedRunsCliTest < Minitest::Test
 
   def test_the_notice_for_a_merge_says_to_rerun_the_promotion_not_dispatch_it
     text = ReplacedRuns.notice(merge_run(7, promote_started: false))
-    assert_includes text, "gh run rerun 7 --failed"
+    # A rerun of the promotion alone would reuse the old approval, which release.yml refuses (#1983).
+    assert_includes text, "re-running the `approve-production` job of that run"
+    refute_includes text, "--failed"
     assert_includes text, "before its production step began"
   end
 

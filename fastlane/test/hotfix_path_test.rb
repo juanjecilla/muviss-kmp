@@ -124,9 +124,79 @@ class HotfixPathTest < Minitest::Test
     assert_equal "${{ needs.tag.outputs.rc_version_code }}", env["VERSION_CODE"]
   end
 
-  def test_the_hotfix_step_still_needs_the_production_environment
-    promote = workflow("release.yml").dig("jobs", "promote")
-    assert_equal "production", promote["environment"]
+  # release.yml's approval is a job of its own (#1983), so a promotion waiting for it holds nothing. These tests are the
+  # gate: nothing in the workflow reaches Play without that job having passed, in the same attempt.
+  def test_the_release_promotion_needs_the_production_approval_job
+    jobs = workflow("release.yml")["jobs"]
+    assert_equal %w[approve-production], jobs.select { |_, j| j.key?("environment") }.keys
+    assert_equal "production", jobs.dig("approve-production", "environment")
+    promote = jobs.fetch("promote")
+    assert_equal %w[tag approve-production], promote["needs"]
+    # Without a status function GitHub adds success() over every needed job, so a rejected, cancelled or skipped
+    # approval skips the promotion. A status function would drop that.
+    refute_match(/\b(always|cancelled|failure|success)\s*\(/, promote["if"])
+    assert_includes promote["if"], "needs.approve-production.result == 'success' &&"
+    refute promote.key?("continue-on-error")
+    refute jobs["approve-production"].key?("continue-on-error")
+  end
+
+  def test_the_release_approval_is_asked_exactly_when_the_promotion_would_run_and_holds_no_group
+    jobs = workflow("release.yml")["jobs"]
+    approve = jobs.fetch("approve-production")
+    refute approve.key?("concurrency"), "a promotion waiting for approval must not hold play-promote"
+    assert_equal "tag", approve["needs"]
+    assert_equal approve["if"], jobs.dig("promote", "if").sub("needs.approve-production.result == 'success' && ", "")
+    assert_equal({ "contents" => "read" }, approve["permissions"])
+  end
+
+  def test_only_the_approved_job_of_the_release_workflow_can_reach_play
+    jobs = workflow("release.yml")["jobs"]
+    reaching = jobs.select { |_, j| YAML.dump(j).match?(/PLAY_SERVICE_ACCOUNT_JSON|fastlane android/) }.keys
+    assert_equal %w[promote], reaching
+    assert_equal "none", jobs.dig("android-dispatch", "with", "upload_track"), "the dispatch build uploads nothing"
+  end
+
+  # A rerun of failed jobs keeps the approval of the earlier attempt. While the environment was on the promotion itself
+  # every attempt asked again, so an approval from another attempt is refused, before anything else runs.
+  def test_the_release_promotion_refuses_an_approval_from_another_attempt
+    jobs = workflow("release.yml")["jobs"]
+    check = steps(jobs.fetch("promote")).first
+    assert_equal "Check the approval was given in this attempt", check["name"]
+    refute check.key?("if")
+    refute check.key?("continue-on-error")
+    assert_equal "${{ needs.approve-production.outputs.attempt }}", check.dig("env", "APPROVED_ATTEMPT")
+    assert_equal "${{ github.run_attempt }}", check.dig("env", "RUN_ATTEMPT")
+    assert_equal "${{ steps.approved.outputs.attempt }}", jobs.dig("approve-production", "outputs", "attempt")
+    { %w[1 1] => true, %w[2 2] => true, %w[1 2] => false, ["", "1"] => false, ["", ""] => false }.each do |(approved, run), ok|
+      _out, err, status = Open3.capture3({ "APPROVED_ATTEMPT" => approved, "RUN_ATTEMPT" => run }, "bash", "-e", "-c", check["run"])
+      assert_equal ok, status.success?, "approved in #{approved.inspect}, running #{run.inspect}"
+      assert_includes err, "approve-production" unless ok
+    end
+  end
+
+  def test_the_release_approval_job_records_its_attempt
+    step = steps(workflow("release.yml").dig("jobs", "approve-production")).find { |s| s["id"] == "approved" }
+    assert_equal "${{ github.run_attempt }}", step.dig("env", "RUN_ATTEMPT")
+    Dir.mktmpdir do |dir|
+      out = File.join(dir, "out")
+      _o, _e, status = Open3.capture3({ "RUN_ATTEMPT" => "3", "GITHUB_OUTPUT" => out }, "bash", "-e", "-c", step["run"])
+      assert status.success?
+      assert_equal "attempt=3\n", File.read(out)
+    end
+  end
+
+  # A job holding the group while it waits for a reviewer holds back a halt (#1983). For a workflow-level group that is
+  # any job of the workflow.
+  def test_no_member_of_the_play_promote_group_waits_for_an_environment
+    Dir[File.join(REPO, ".github/workflows/*.{yml,yaml}")].sort.each do |path|
+      wf = YAML.load_file(path, aliases: true)
+      whole = wf["concurrency"].is_a?(Hash) && wf["concurrency"]["group"] == "play-promote"
+      wf.fetch("jobs").each do |name, job|
+        next unless whole || (job["concurrency"].is_a?(Hash) && job["concurrency"]["group"] == "play-promote")
+
+        refute job.key?("environment"), "#{File.basename(path)}##{name} would hold play-promote while it waits for approval"
+      end
+    end
   end
 
   def test_the_upload_lane_checks_the_track_before_uploading
@@ -788,7 +858,7 @@ class HotfixPathTest < Minitest::Test
   end
 
   # The routine release paths are not gated (their approval is the owner's, or none): only play-promote.yml's gated
-  # job and release.yml's existing production job may name an environment.
+  # approval job and release.yml's may name an environment.
   def test_no_routine_release_workflow_gains_an_environment
     %w[release-promote.yml release-train.yml release-forward.yml ship-release.yml release-rc.yml].each do |name|
       refute_match(/^\s*environment:/, File.read(File.join(REPO, ".github/workflows", name)), "#{name} must stay automatic")

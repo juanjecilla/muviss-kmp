@@ -100,7 +100,8 @@ module ReplacedRuns
       "before its production step began, by hand or because a newer run took its place in the production group. What it " \
       "was going to do (the Sunday merge and promotion, or the daily rollout raise) did not happen, and nothing was " \
       "retried. A person decides whether it is still due: a production dispatch is re-run with `gh workflow run`, a " \
-      "merge's promotion is re-run with `gh run rerun #{run.id} --failed` (the merge itself is not repeated). Nothing " \
+      "merge's promotion is re-run by re-running the `approve-production` job of that run, which asks for the approval " \
+      "again (the merge itself is not repeated). Nothing " \
       "is dispatched automatically."
   end
 

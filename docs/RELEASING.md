@@ -405,15 +405,19 @@ consequences:
 
 - **A halt waits for everything queued before it**, a production change included. Before,
   it would have cancelled the one pending run. To stop a rollout sooner, cancel the waiting
-  runs in the Actions tab, or halt in the Play Console. The same goes for `release.yml`'s
-  `promote` job, the one member that also asks for the `production` approval itself: while
-  it waits for that click it may hold the queue, so reject or cancel it to let a halt in.
+  runs in the Actions tab, or halt in the Play Console. No member waits
+  for an approval while it holds the queue: each approval is a job of its own outside the
+  group, `release.yml`'s included (#1983), and `hotfix_path_test.rb` checks it.
 - **A run uses the workflow file of its own ref.** `release.yml` runs from the pull request
   into `main`, so a release or hotfix branch cut before this change, or `main` until it
   ships there, still has the old behaviour, and its promotion could replace a pending
   halt. After a halt, check that its run finished.
 
-**Reruns of a failed run.** A rerun of failed jobs keeps the outputs of the jobs that
+**Rerunning `release.yml`'s promotion (#1983).** Each attempt needs its own approval. Re-run
+the `approve-production` job: it asks again, and `promote` follows it. "Re-run failed jobs"
+after `promote` failed reruns it with the old approval, and it refuses before it does anything.
+
+**Reruns of a failed `play-promote.yml` run.** A rerun of failed jobs keeps the outputs of the jobs that
 succeeded, and reruns the failed jobs and the jobs that depend on them. Two cases, and
 neither produces an attempt mismatch:
 
@@ -1303,8 +1307,8 @@ Two checks read the retirement afterwards, and they answer differently when the 
   that cannot be read answers `false`, so the upload goes on as before, and a stalled iOS job cannot hold Play.
 - **The production job's promote step** asks `retired` before either promote path (`release.yml`, step "Refuse to promote
   a retired version"). It replays a candidate tagged earlier, and a retirement recorded after the tag must stop it. A
-  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
-  again. A version with no release issue is not retired. No permission is added for either check.
+  marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning
+  `approve-production` asks again. A version with no release issue is not retired. No permission is added for either check.
 
 **Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
 repository's CI holds, so a retirement is run from the manual workflow `retire-release.yml`, not from a laptop. Dispatch it
@@ -1644,7 +1648,7 @@ where the table says so.
 
 | Event | Automatic | A person |
 |---|---|---|
-| A release or hotfix merged into `main` | `release.yml` ships a manual merge; its promotion waits on the `production` environment. The Sunday step's merge (labelled `auto-release`) is promoted by `release-promote.yml` with no environment, on the stage gates | Approves the `production` deployment for a manual merge, the only approval the routine flow needs; the Sunday path asks for none |
+| A release or hotfix merged into `main` | `release.yml` ships a manual merge; its promotion waits on the `production` environment (the `approve-production` job). The Sunday step's merge (labelled `auto-release`) is promoted by `release-promote.yml` with no environment, on the stage gates | Approves the `production` deployment for a manual merge, the only approval the routine flow needs; the Sunday path asks for none |
 | A push to `release/*` or `hotfix/*` | `release-rc.yml` builds the RC. A release still in internal or beta uploads it to **its own track** (beta stays beta, internal stays internal), refusing a candidate below its track's or production's newest by name. A hotfix, or a release already in production, gets a pre-release with no Play upload (track `none`). A branch whose version is already tagged builds nothing, because its tag job refuses the version (see "Present or not") | Nothing |
 | A fix merged into `release/*` or `hotfix/*` | `release-forward.yml` forwards it; a line that already has it gets no PR and no RC; a clean forward that meets every criterion (see Forward PRs below) is approved and merged by `forward-auto.yml`, and its merge is a new RC on a release line (none on `develop`) | Nothing for a clean forward that meets the criteria; a person approves or resolves the rest |
 | A fork's release or hotfix PR merged into `main` (the guard admits no other head) | `release-forward.yml` forwards it to every open `release/*` line and `develop`, by the same presence rule (this repository's own merges are skipped). `forward-auto.yml` does not approve these: it approves only originals merged into a release or hotfix branch (#1559) | Approves and merges each clean forward |
