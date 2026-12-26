@@ -2121,6 +2121,160 @@ class ReleasePromotionTest < Minitest::Test
     assert ReleasePromotion.unrecorded_play?(outcomes)
   end
 
+  # ---- #1646: one bad version, or one failed request, does not stop the others -----------------------------------------
+
+  # A version no sort can order used to raise before any version had its turn.
+  def test_an_invalid_marker_version_is_held_and_the_others_have_their_turn
+    ["not-a-version", nil, 7, "1.0"].each do |bad|
+      setup
+      add_version("1.0.0", "internal", "version" => bad)
+      outcomes = run_on(SUNDAY_BETA)
+      assert_equal :held, outcome_for(outcomes, "1.0.0").status, bad.inspect
+      assert_equal :done, outcome_for(outcomes, "1.1.0").status, bad.inspect
+      number = issue_for("1.0.0")["number"]
+      assert_empty(@github.calls.select { |c| %i[update_issue comment].include?(c.first) && c[1] == number })
+    end
+  end
+
+  # Title and marker agree, and neither is a version.
+  def test_a_title_and_marker_that_agree_on_an_invalid_version_are_held
+    add_version("next", "internal")
+    outcomes = run_on(SUNDAY_BETA)
+    assert_match(/version that is not X\.Y\.Z/, outcome_for(outcomes, "next").reasons.first)
+    assert_equal :done, outcome_for(outcomes, "1.1.0").status
+  end
+
+  # The beta track is reserved under the version the issue is for, whatever its marker names.
+  def test_an_invalid_marker_version_on_beta_keeps_the_track_reserved
+    [nil, "1.1.0"].each do |named|
+      setup
+      add_version("1.0.0", "beta", "version" => named, "beta_done_on" => "2026-10-18")
+      later = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+      assert_equal :held, later.status, named.inspect
+      assert_includes later.reasons, "1.0.0 is still on the beta track; it moves to production first"
+    end
+  end
+
+  # Play took 1.1.0 to production and its record never landed, so its marker still reads beta: it is off the beta track.
+  def test_a_version_play_took_to_production_does_not_hold_beta_through_a_stale_marker
+    @github.issues.clear
+    add_version("1.1.0", "beta", "beta_done_on" => "2026-10-18", "rc_tag" => "v1.1.0-rc3")
+    add_rc("1.1.0", rc: 3, code: 1_010_003)
+    beta_candidate("1.2.0", 1_020_001)
+    github = @github
+    @play.define_singleton_method(:promote_to_production) do |code|
+      calls << [:production, code]
+      github.fail_once(:update_issue)
+    end
+    outcomes = run_on(Date.new(2026, 10, 25))
+    first = outcome_for(outcomes, "1.1.0")
+    assert_equal "beta", state_of("1.1.0")["stage"]
+    assert_equal :held, first.status
+    assert first.unrecorded_play
+    assert_match(/Play accepted the promotion to production/, first.reasons.first)
+    assert_equal :done, outcome_for(outcomes, "1.2.0").status
+    assert_equal [1_020_001], beta_promotions
+  end
+
+  # A candidate that was already on beta holds the track too when its record is refused, although this run never asked Play.
+  def test_a_candidate_already_on_beta_keeps_the_track_when_its_record_is_refused
+    @github.issues.clear
+    beta_candidate("1.1.0", 1_010_001)
+    issue = issue_for("1.1.0")
+    issue["body"] = ReleaseStages.render(ReleaseStages.parse(issue["body"]).merge("rc_track" => { "tag" => "v1.1.0-rc1", "track" => "beta" }))
+    beta_candidate("1.2.0", 1_020_001)
+    # The first read is the check before Play; the hand edit lands on the record's own read.
+    @github.foreign_write = lambda do |_github|
+      rewrite_on_next_read("1.1.0", ->(st) { st.merge("version" => "9.9.9") })
+    end
+    outcomes = run_on(SUNDAY_BETA)
+    assert_equal :held, outcome_for(outcomes, "1.1.0").status
+    later = outcome_for(outcomes, "1.2.0")
+    assert_equal :held, later.status
+    assert_includes later.reasons, "1.1.0 is still on the beta track; it moves to production first"
+    assert_empty beta_promotions
+  end
+
+  # The marker is saved, so the step is recorded: a lost comment is a warning, not a failed step.
+  def test_a_failed_comment_after_a_saved_record_does_not_stop_the_run
+    beta_candidate("1.2.0", 1_020_001)
+    @github.fail_once(:comment, ReleasePromotionAdapters::Shell::Failed.new("gh exited 1", "HTTP 502"))
+    outcomes = run_on(SUNDAY_BETA)
+    assert_equal :done, outcome_for(outcomes, "1.1.0").status
+    assert_equal "beta", state_of("1.1.0")["stage"]
+    assert_match(/::warning::1\.1\.0: the marker was saved, but its comment could not be posted/, @out.string)
+    assert outcome_for(outcomes, "1.2.0"), "the later version has its turn"
+    refute ReleasePromotion.failed?(outcomes)
+  end
+
+  # A request that fails before Play is asked: that version is held, the next has its turn, the run is red, and nothing
+  # says Play took a promotion.
+  def test_an_ordinary_failure_before_play_holds_that_version_only_and_fails_the_run
+    beta_candidate("1.2.0", 1_020_001)
+    @git.codes.delete("v1.1.0-rc3") # 1.1.0 is held on a gate, and the hold's save fails
+    @github.fail_once(:update_issue, ReleasePromotionAdapters::Shell::Failed.new("gh exited 1", "HTTP 502"))
+    outcomes = run_on(SUNDAY_BETA)
+    first = outcome_for(outcomes, "1.1.0")
+    assert_equal :held, first.status
+    assert_match(/HTTP 502/, first.reasons.first)
+    refute first.unrecorded_play
+    assert ReleasePromotion.failed?(outcomes)
+    refute ReleasePromotion.unrecorded_play?(outcomes)
+    assert_equal :done, outcome_for(outcomes, "1.2.0").status, "1.1.0 never reached beta, so it reserves nothing"
+  end
+
+  def test_the_reason_of_an_unexpected_failure_carries_no_exception_message
+    @git.codes.delete("v1.1.0-rc3")
+    @github.fail_once(:update_issue, RuntimeError.new("https://example.test/?key=secret"))
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    refute_includes outcome.reasons.join + @out.string, "secret"
+  end
+
+  # ---- #1641: a beta release whose marker was already unreadable when the run started ----------------------------------
+
+  def unreadable_issue(version, body = "<!-- muviss-release: {broken -->", state: "open")
+    @github.issues << { "number" => 300, "title" => "Release #{version}", "body" => body, "state" => state }
+  end
+
+  def test_an_unreadable_marker_holds_the_beta_step_while_play_has_its_build_on_beta
+    unknown_stage = ReleaseStages.render(ReleaseStages.new_state("1.0.0", CUT).merge("stage" => "Beta"))
+    ["<!-- muviss-release: {broken -->", "no marker", unknown_stage].each do |body|
+      setup
+      unreadable_issue("1.0.0", body)
+      @play.newest_codes = { "beta" => 1_000_002, "production" => 990_001 }
+      @play.beta_latest = 1_000_002
+      outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+      assert_equal :held, outcome.status, body
+      assert_match(/release marker of 1\.0\.0 cannot be read, and Play has its build 1000002 on the beta track/, outcome.reasons.join)
+      assert_empty beta_promotions
+    end
+  end
+
+  def test_an_unreadable_marker_holds_nothing_once_play_shows_the_track_is_not_its
+    [{ "beta" => 990_002 }, { "beta" => 1_000_002, "production" => 1_000_002 }, {}].each do |codes|
+      setup
+      unreadable_issue("1.0.0")
+      @play.newest_codes = codes
+      assert_equal :done, outcome_for(run_on(SUNDAY_BETA), "1.1.0").status, codes.inspect
+    end
+  end
+
+  def test_an_unreadable_marker_holds_the_beta_step_when_play_cannot_be_read
+    unreadable_issue("1.0.0")
+    @play.newest_error = RuntimeError.new("fastlane exited 1")
+    outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
+    assert_equal :held, outcome.status
+    assert_match(/1\.0\.0 cannot be read, and Play could not say/, outcome.reasons.join)
+  end
+
+  # Every release issue ever made is listed, so a closed one with an old body, and an issue that is no release, are not asked about.
+  def test_a_closed_or_unrelated_issue_without_a_marker_never_asks_play
+    unreadable_issue("1.0.0", state: "closed")
+    unreadable_issue("notes")
+    @play.newest_error = RuntimeError.new("not asked")
+    assert_equal :done, outcome_for(run_on(SUNDAY_BETA), "1.1.0").status
+  end
+
   # #1642: a run is red when a Play change could not be recorded, whatever else it did; a refusal before Play is not.
   def test_the_run_is_flagged_only_for_a_play_change_that_could_not_be_recorded
     flagged = ReleasePromotion::Outcome.new("1.1.0", :production, :retired, ["x"], true)
@@ -2942,7 +3096,8 @@ class ReleasePromotionTest < Minitest::Test
     add_version("1.1.0", "internal", "rc_track" => { "tag" => "v1.1.0-rc3", "track" => "beta" })
     add_rc("1.1.0", rc: 3, code: 1_010_003)
     @github.fail_once(:update_issue)
-    assert_raises(RuntimeError) { run_on(SUNDAY_BETA) } # the persist fails after Play was asked
+    failed = run_on(SUNDAY_BETA) # the persist fails; the run goes on and is red (#1646)
+    assert ReleasePromotion.failed?(failed)
     assert_equal "internal", state_of("1.1.0")["stage"], "nothing was saved"
     outcome = outcome_for(run_on(SUNDAY_BETA), "1.1.0")
     assert_equal :done, outcome.status
@@ -3080,9 +3235,12 @@ class ManualProductionRetirementPinTest < Minitest::Test
         printf '%s' "$FAKE_BETA" > "$TRACK_RESULT_FILE"
       SH
       File.chmod(0o755, File.join(bin, "ruby"), File.join(bin, "bundle"))
-      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "ACTION" => action, "TAG" => tag, "RUNNER_TEMP" => dir,
+      @step_output = File.join(dir, "github_output")
+      File.write(@step_output, "")
+      env = { "PATH" => "#{bin}:#{ENV['PATH']}", "ACTION" => action, "TAG" => tag, "RUNNER_TEMP" => dir, "GITHUB_OUTPUT" => @step_output,
               "FAKE_ANSWER" => answer, "FAKE_STATUS" => status.to_s, "FAKE_BETA" => beta }
       _out, err, st = Open3.capture3(env, "bash", "-c", check_step["run"], chdir: ROOT)
+      @step_output = File.read(@step_output)
       [st.success?, File.exist?(log) ? File.read(log).strip : nil, err]
     end
   end
@@ -3102,6 +3260,30 @@ class ManualProductionRetirementPinTest < Minitest::Test
   def test_a_retired_version_fails
     refute run_check(action: "upload", tag: "v1.8.0-rc2", answer: "true").first
     refute run_check(action: "promote", answer: "true").first
+    assert_empty @step_output, "a refused build is not handed to the lane"
+  end
+
+  # #1641: the build that was checked is the build that is promoted. Without a code, Supply picks beta's release by status.
+  def test_promote_hands_the_checked_build_to_the_lane
+    assert run_check(action: "promote", beta: "1080002").first
+    assert_equal "version_code=1080002\n", @step_output
+    lane = jobs.fetch("promote-production").fetch("steps").find { |s| s["name"] == "Run fastlane" }
+    assert_equal "retirement", check_step["id"]
+    assert_equal "${{ steps.retirement.outputs.version_code }}", lane["env"]["CHECKED_CODE"]
+    assert_equal ["android promote rollout:0.2 version_code:1080002", true], run_lane(lane, "1080002")
+    assert_equal [nil, false], run_lane(lane, ""), "no checked build, no promotion"
+  end
+
+  # The lane step's script with a bundle that records how it was called.
+  def run_lane(lane, code)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "bundle"), "#!/usr/bin/env bash\nshift 2\necho \"$*\" > \"#{dir}/called\"\n")
+      File.chmod(0o755, File.join(dir, "bundle"))
+      env = { "PATH" => "#{dir}:#{ENV['PATH']}", "ACTION" => "promote", "FRACTION" => "0.2", "CHECKED_CODE" => code }
+      _out, _err, st = Open3.capture3(env, "bash", "-e", "-c", lane["run"], chdir: dir)
+      called = File.join(dir, "called")
+      [File.exist?(called) ? File.read(called).strip : nil, st.success?]
+    end
   end
 
   def test_an_unreadable_marker_or_an_unexpected_answer_fails_closed

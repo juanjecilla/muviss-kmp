@@ -453,14 +453,20 @@ an approval and a snapshot from different attempts ever reach it.
     Play itself before merging, that beta's newest build is the RC (#349). Within
     one run the track is also reserved: a version the run found on beta, or put on
     beta, keeps it until Play takes it to production or a retirement refuses it,
-    even if its marker turns unreadable or its record cannot be confirmed (#1622);
+    even if its marker turns unreadable or its record cannot be confirmed (#1622).
+    An open release issue whose marker was already unreadable, or has no known
+    stage, is checked against Play before a beta step: the step holds while beta's
+    newest build is that version's and production has not passed it, or when Play
+    cannot be read (#1641). Fix the marker to clear it;
   - for production: the version has not had its full week on beta. A held beta
     step pushes production back with it.
 - **A retirement is checked before the beta step too, and a Play change the marker does not record fails the run (#1642,
   #1644).** The beta step asks the marker before it calls Play, as the production steps do. Where a marker save refuses
   or cannot be confirmed after Play accepted a promotion, the outcome says so and the run exits non-zero, after every
   other version has had its turn. A refusal before Play, or a merge record that could not be written, does not fail the
-  run: nothing changed on Play, and the next Sunday retries it.
+  run: nothing changed on Play, and the next Sunday retries it. An unexpected error, a GitHub request that failed say,
+  holds that version alone and also fails the run at its end (#1646). A comment that cannot be posted after its marker was
+  saved is only a warning: the marker is the record.
 - **A beta step run by hand early in the week keeps the cadence.** Promoted on a
   Monday or Tuesday (a Sunday held on its gates, then dispatched), it is recorded
   as the Sunday before, so production stays due the Sunday a week later. Counted
@@ -1174,7 +1180,8 @@ Two checks read the retirement afterwards, and they answer differently when the 
   marker that cannot be read **fails closed**: the step fails, nothing reaches production, and rerunning the job asks
   again. A version with no release issue is not retired. No permission is added for either check.
 - **The other two production paths** fail closed the same way (#1600, #1606): `play-promote.yml`'s production job asks
-  `retired` before a promote (about beta's newest build) or an upload (about its tag), and the Sunday step re-reads the
+  `retired` before a promote (about beta's newest build, which is then the only build the lane may promote, #1641) or an
+  upload (about its tag), and the Sunday step re-reads the
   marker before its merge into main, before it records a merge it finds unrecorded, and again before Play, refusing a
   version retired since the run chose it. A refusal before Play says the merge into main stands; only one before the
   merge says nothing was merged. Each production-path marker save (the merge record, the production record, a hold,
@@ -1183,7 +1190,7 @@ Two checks read the retirement afterwards, and they answer differently when the 
   checked before a retirement is believed, so a retirement on a marker naming another version is not this one's); that
   attempt writes nothing and posts no comment. A record
   refused or left unconfirmed after Play says Play accepted the promotion and its record could not be confirmed (an
-  earlier attempt may have written it). The beta step has no such gate yet (#1644). The window between a save's fresh
+  earlier attempt may have written it). The beta step asks the marker the same way (#1644). The window between a save's fresh
   read and its PATCH stays open (#647).
 
 **Running it by hand: the retire workflow.** The command needs the Play and App Store Connect credentials, which only the
