@@ -36,10 +36,12 @@ abstract class BaseMuvissAppFunctionService :
     }
 
     /**
-     * Lists the titles the user is part-way through, each with its next unseen aired episode, in the order
-     * Muviss shows them on Progress. Read-only; works offline and signed out.
+     * Lists the titles the user is part-way through, in the order Muviss shows them on Progress. Most rows carry
+     * their next unseen aired episode. A row with specialsLeft set has only aired specials left, so it has no
+     * episodeId: it can be reported or recommended, but tickEpisode cannot be called for it. Read-only; works offline
+     * and signed out.
      *
-     * @return The watch-next titles, with the episodeId to pass to tickEpisode.
+     * @return The watch-next titles. nextEpisodeId is the episodeId to pass to tickEpisode, or null when specialsLeft is set.
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun getWatchNext(): List<WatchNextEntry> = guardAppFunction { library.watchNext() }
