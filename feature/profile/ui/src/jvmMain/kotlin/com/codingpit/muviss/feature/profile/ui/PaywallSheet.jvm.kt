@@ -1,8 +1,7 @@
 package com.codingpit.muviss.feature.profile.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 
-/** Desktop has no app store to buy through; the fallback sheet is the permanent answer here, not a placeholder. */
+/** No store SDK here: the browser checkout (a RevenueCat Web Purchase Link) when the build has one, the fallback sheet otherwise. */
 @Composable
-actual fun rememberPaywallPresenter(): PaywallPresenter = remember { HandRolledPaywall() }
+actual fun rememberPaywallPresenter(): PaywallPresenter = rememberWebCheckoutPresenter()

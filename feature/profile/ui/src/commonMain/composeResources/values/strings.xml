@@ -57,6 +57,9 @@
     <string name="paywall_confirming">Confirming your purchase…</string>
     <string name="paywall_unlocked">Sync is unlocked. Thank you!</string>
     <string name="paywall_processing">Your purchase went through. It can take a minute to reach your account; sync unlocks by itself.</string>
+    <string name="paywall_web_continue">Continue in browser</string>
+    <string name="paywall_web_waiting">Finish paying in your browser. This unlocks by itself once it reaches your account.</string>
+    <string name="paywall_web_check_now">Check again</string>
     <string name="sync_unlock">Unlock sync</string>
     <string name="sign_out">Sign out</string>
     <string name="account">Account</string>

@@ -5,11 +5,11 @@ import com.codingpit.muviss.core.billing.EntitlementProvider
 import com.codingpit.muviss.core.billing.EntitlementSource
 import com.codingpit.muviss.core.billing.MuvissBuildConfig
 import com.codingpit.muviss.core.billing.NoEntitlementProvider
-import com.codingpit.muviss.core.billing.NoPurchaseGateway
 import com.codingpit.muviss.core.billing.PaywallSwitch
 import com.codingpit.muviss.core.billing.PurchaseGateway
 import com.codingpit.muviss.core.billing.RemotePaywallSwitch
 import com.codingpit.muviss.core.billing.SupabaseEntitlementProvider
+import com.codingpit.muviss.core.billing.WebCheckoutGateway
 import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -34,9 +34,10 @@ val billingModule: Module = module {
         }
     }
 
-    // Nothing is sold unless a host binds a store SDK over this (Android: `androidPurchaseGateway()`), as
-    // the secret store is. Koin's last binding wins, so the host's comes after this one.
-    single<PurchaseGateway> { NoPurchaseGateway }
+    // The default is the browser checkout, which only desktop and web ever use: the phone hosts bind their store
+    // SDK over this (Android: `androidPurchaseGateway()`), as the secret store is, and Koin's last binding wins.
+    // With no `REVENUECAT_WEB_CHECKOUT_URL` compiled in it is unavailable, and nothing is sold.
+    single<PurchaseGateway> { WebCheckoutGateway(MuvissBuildConfig.REVENUECAT_WEB_CHECKOUT_URL) }
 
     // Remote Config's `paywallEnabled`; with no Remote Config in the graph nothing is sold.
     single<PaywallSwitch> { getOrNull<RemoteConfig>()?.let { RemotePaywallSwitch(it) } ?: PaywallSwitch.AlwaysOff }

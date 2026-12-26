@@ -106,7 +106,7 @@ Whether the user currently holds the paid feature. Distinct from whether the bui
 _Avoid_: subscription, purchase, licence (those are how an Entitlement is acquired, and vendors behind that seam); premium, pro (those name a tier this app does not have).
 
 **Purchase Gateway**:
-The seam to the store SDK (`:core:billing`): who the store knows the buyer as, and restoring what they bought. It does not answer whether the user holds the Entitlement — the server does (ADR 0019) — so it has no such question. Absent where there is nothing to sell: a build with no store key, a platform without the SDK, or the paywall switched off.
+The seam to the store SDK (`:core:billing`): who the store knows the buyer as, and restoring what they bought. It does not answer whether the user holds the Entitlement — the server does (ADR 0019) — so it has no such question. On desktop and web the buyer is known by a hosted Web Purchase Link instead of an SDK. Absent where there is nothing to sell: a build with no store key or link, or the paywall switched off.
 _Avoid_: billing client, store client (vendors behind this seam); entitlement provider (that is the answer to "has the user paid", read from the server).
 
 **Sync Switch**:
