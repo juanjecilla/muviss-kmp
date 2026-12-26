@@ -24,6 +24,7 @@ class IosPromotion
   Outcome = Struct.new(:version, :step, :status, :reasons)
 
   BUNDLE_ID = "com.codingpit.muviss".freeze
+  VERSION_FORMAT = /\A\d+\.\d+\.\d+\z/.freeze
 
   # `github`, `git`, `asc`, `lanes` and `sentry` are the adapters (real or fake).
   def initialize(github:, git:, asc:, lanes:, sentry:, today:, apply:, out: $stdout)
@@ -41,8 +42,9 @@ class IosPromotion
   # The Sunday step: the due iOS step of every live version, oldest first, so
   # an older version's supersede happens before the newer one is submitted.
   def run(only: nil)
-    records = live_records.sort_by { |_, state| Gem::Version.new(state["version"]) }
-    records.map do |issue, state|
+    valid, invalid = live_records.partition { |_, state| state["version"].to_s.match?(VERSION_FORMAT) }
+    records = valid.sort_by { |_, state| Gem::Version.new(state["version"]) }
+    hold_invalid_versions(invalid, only) + records.map do |issue, state|
       next nil if only && state["version"] != only
 
       unreadable = ReleaseStages.unreadable_dates_reason(state, ReleaseStages::IOS_DATE_KEYS)
@@ -185,6 +187,19 @@ class IosPromotion
   end
 
   private
+
+  # A marker version that is not X.Y.Z cannot be sorted or looked up, so that version is held under its issue's title and
+  # reported, and nothing is written to its marker (#2001). The CLI's outcome lines omit reasons, hence the warning.
+  def hold_invalid_versions(records, only)
+    records.filter_map do |issue, state|
+      titled = issue["title"].to_s.delete_prefix(ReleaseStages::TITLE_PREFIX)
+      next if only && titled != only
+
+      reason = "the release marker names version #{state['version'].inspect}, which is not X.Y.Z; fix it in issue ##{issue['number']}"
+      @out.puts "::warning::iOS #{titled} held: #{reason}"
+      Outcome.new(titled, nil, :held, [reason])
+    end
+  end
 
   # A recorded retirement (release_promote.rb retire) is never selected again: its iOS track was ended with it, and a
   # retired version must not hold or post on its closed issue.
