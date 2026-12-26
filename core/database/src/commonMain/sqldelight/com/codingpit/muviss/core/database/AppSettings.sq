@@ -281,7 +281,7 @@ UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch WHERE id = 0;
 updateCountSpecialsTowardProgress:
 UPDATE appSettings SET countSpecialsTowardProgress = :countSpecialsTowardProgress WHERE id = 0;
 
--- Specials-left Watch Next switches (#842, `36.sqm`). Per device, not synced, not exported.
+-- Specials-left Watch Next switches (#842, `36.sqm`). Not synced, not exported; Device Backup restores them with the database (ADR 0034).
 updateShowSpecialsLeft:
 UPDATE appSettings SET showSpecialsLeft = :showSpecialsLeft WHERE id = 0;
 

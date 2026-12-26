@@ -170,14 +170,17 @@ interface FeatureFlags {
 
     /**
      * Whether a title whose only unseen aired episodes are specials keeps its Watch Next row in the app and both widgets
-     * (#842). On by default, which is what that row has always done. Per device and never synced: it decides what this
-     * device shows, not what the library holds. Read at render time, so the filtering stays in one place per surface.
+     * (#842). On by default, which is what that row has always done. Never synced: it decides what this device shows,
+     * not what the library holds. Android Device Backup restores it with the database, like every appSettings value.
+     * Read at render time, so the filtering stays in one place per surface.
      */
     val showSpecialsLeft: Flow<Boolean>
 
     /**
      * Whether the assistant's Watch Next list (AppFunctions, #1459) includes those same titles. Off by default, which is
-     * what the list has always done: an entry with no next episode reads as caught up to an agent. Per device, not synced.
+     * what the list has always done: an entry with no next episode reads as caught up to an agent. Never synced. Device
+     * Backup restores a backed-up value to a new device, so the choice carries over; whether a restore should reset it is
+     * open (#1977).
      */
     val specialsLeftInAssistant: Flow<Boolean>
 
