@@ -187,6 +187,23 @@ class ReleaseMergeRepoTest < Minitest::Test
     assert_equal "from the branch", git("show", "#{result[:commit]}:feature.txt")
   end
 
+  # #1735: merge-tree refuses unrelated histories with exit 128. The builder says why instead, and the empty conflict
+  # list is not read as a clean merge.
+  def test_unrelated_histories_give_no_commit_and_a_reason
+    git("switch", "-q", "--orphan", "unrelated")
+    write("other.txt", "unrelated\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "unrelated root")
+    unrelated = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    result = repo.merge_commit(@main, unrelated, message: "m")
+    assert_nil result[:commit]
+    assert_match(/no merge base/, result[:reason])
+    union = ReleaseMerge.verified_union(repo, main: @main, head: unrelated, message: "m")
+    assert_equal :unverified, union[:status]
+    assert_match(/no merge base/, union[:reason])
+  end
+
   def test_building_the_commit_moves_no_ref
     before = git("rev-parse", "refs/heads/main")
     repo.merge_commit(@main, @branch, message: "m")
@@ -889,6 +906,23 @@ class ReleaseMergeCliTest < Minitest::Test
     assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main"), "main does not move"
   end
 
+  # #1735: a branch with no history in common with main is held with the reason, by the union and by the rehearsal.
+  def test_a_branch_with_no_history_in_common_with_main_is_held_with_the_reason
+    git("switch", "-q", "--orphan", "release/1.6.0")
+    write("other.txt", "unrelated\n")
+    git("add", "-A"); git("commit", "-q", "-m", "unrelated root")
+    git("push", "-q", "origin", "release/1.6.0")
+    head = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    code, _out, err = cli("union", "release/1.6.0", head)
+    assert_equal 2, code
+    assert_match(/no merge base/, err)
+    code, out, _err = cli("rehearse", "1.6.0")
+    assert_equal 2, code
+    assert_match(/verdict: held, .*no merge base/, out)
+    assert_equal @main, git_in(@origin, "rev-parse", "refs/heads/main")
+  end
+
   def test_union_holds_a_branch_that_moved_since_it_was_read_and_pushes_nothing
     code, _out, err = cli("union", "release/1.4.0", @base)
     assert_equal 2, code
@@ -1281,6 +1315,19 @@ class SyncMergeTest < Minitest::Test
     result = repo.sync_merge(release, main, message: "sync")
     assert_nil result[:commit]
     assert_match(/app\.txt/, result[:reason])
+  end
+
+  # #1726: `merge=union` is built into git, so an attribute alone could settle a code conflict before the path rules.
+  def test_a_merge_attribute_does_not_settle_a_code_conflict
+    release, main = diverge({ "app.txt" => "release\n" }, { "app.txt" => "main\n" })
+    write(".gitattributes", "app.txt merge=union\n")
+    driven = git("merge-tree", "--write-tree", release, main)
+    result = repo.sync_merge(release, main, message: "sync")
+    assert_nil result[:commit]
+    assert_equal ["app.txt"], result[:conflicts]
+    assert_equal ["app.txt"], repo.merge_commit(main, release, message: "m")[:conflicts]
+    commit = git("commit-tree", driven, "-p", release, "-p", main, "-m", "settled by the attribute")
+    assert_match(/app\.txt/, repo.verify_sync(commit, release: release, main: main))
   end
 
   def test_a_conflicting_release_note_takes_the_release_branch_side
