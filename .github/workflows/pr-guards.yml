@@ -258,7 +258,7 @@ jobs:
         run: ruby fastlane/test/ios_train_test.rb && ruby fastlane/test/ios_promote_test.rb && ruby fastlane/test/app_store_connect_test.rb && ruby fastlane/test/release_stages_test.rb
       # The forward's approval names its base (#1621); this test was run by no job before.
       - name: Forward approval names its base (#1621)
-        run: ruby fastlane/test/forward_approval_base_test.rb
+        run: ruby fastlane/test/forward_approval_base_test.rb && ruby fastlane/test/back_merge_auto_test.rb
       # The guards above are keyed on their base, and this file's own shape is what
       # keeps that true on the PRs that now reach it (#522).
       - name: PR guards run on the bases they are for (#522)

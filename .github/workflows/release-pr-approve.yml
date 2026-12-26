@@ -199,7 +199,7 @@ jobs:
             # unmarked one, say): the summary says only the pending verdict withdrew nothing (review on #1558, round 24).
             if [ "$status" -eq 6 ]; then
               {
-                echo "- #$number: GitHub had not computed whether it merges cleanly yet, so it was not approved. The pending verdict withdrew no approval; the cleanup before judging still removed any approval the live target does not stand behind, as on every judged PR."
+                echo "- #$number: GitHub had not computed its merge with the current base yet, so it was not approved. The pending verdict withdrew no approval; the cleanup before judging still removed any approval the live target does not stand behind, as on every judged PR."
                 echo "  Rerun its checks to have it judged again."
               } >> "$GITHUB_STEP_SUMMARY"
               continue

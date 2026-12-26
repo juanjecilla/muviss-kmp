@@ -11,9 +11,11 @@ name: Back-merge
 # statement that the PR is the release that already shipped, not a code review,
 # so it is given only to an untouched back-merge: the PR head is still the
 # commit the release tag is on (scripts/release/back-merge.sh decide). A branch
-# a person pushed to, to resolve a conflict, waits for that person; so does a
-# conflicting PR, which gets no CI run and so never reaches this workflow. The
-# nightly train run flags a back-merge PR open for more than a day.
+# a person pushed to, to resolve a conflict, is left alone here: the approval rule
+# (release-pr-approve.yml, fastlane/release_approval.rb) judges it, and a
+# resolution that rule refuses waits for a person. A conflicting PR waits for a
+# person too: it gets no CI run and so never reaches this workflow. The nightly
+# train run flags a back-merge PR open for more than a day.
 #
 # Who approves, and why not GITHUB_TOKEN. The release App is the PR's author, so
 # its approval does not count. Letting Actions approve pull requests is a
@@ -103,7 +105,7 @@ jobs:
           fi
           # --limit: the fork filter runs after the list, so a capped list could drop the same-repo PR.
           pr="$(gh pr list --head "$BRANCH" --base develop --state open --limit 100 \
-            --json number,author,baseRefName,headRefName,headRefOid,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)] | .[0] // empty')"
+            --json number,author,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft --jq '[.[] | select((.isCrossRepository | not) and (.isDraft | not))] | .[0] // empty')"
           [ -n "$pr" ] || { echo "no open PR into develop for $BRANCH; nothing to do"; exit 0; }
           number="$(jq -r .number <<<"$pr")"
           verdict="$(HEAD_REF="$(jq -r .headRefName <<<"$pr")" BASE_REF="$(jq -r .baseRefName <<<"$pr")" \
@@ -136,6 +138,13 @@ jobs:
               echo "::error::could not read the required checks of #$number; rerun this workflow"
               exit 1 ;;
           esac
+          # The lookup reads the checks of the PR's current head. A push after the verdict would make them the newer
+          # commit's, so re-read the head, as forward-auto.yml does (#1590).
+          head_now="$(GH_REPO="$GH_REPO" gh pr view "$number" --json headRefOid --jq .headRefOid)"
+          if [ "$head_now" != "$TESTED_SHA" ]; then
+            echo "#$number moved to $head_now while its checks were read; the next run decides"
+            exit 0
+          fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - name: Mint an approver App token
@@ -162,12 +171,14 @@ jobs:
           APPROVER_LOGIN: ${{ steps.approver.outputs.app-slug }}[bot]
         run: |
           set -euo pipefail
-          # An approval already on this commit, not dismissed, is enough.
-          have="$(gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
+          # An approval already on this commit, not dismissed, is enough. Its id still goes to review_id, so the last step can
+          # withdraw it if the merge fails (#1590).
+          existing="$(gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/reviews" \
             --jq '.[] | select(.user.login == env.APPROVER_LOGIN and .state == "APPROVED" and .commit_id == env.TESTED_SHA) | .id' \
-            | wc -l)"
-          if [ "$have" -gt 0 ]; then
-            echo "#$NUMBER is already approved on $TESTED_SHA"; exit 0
+            | sed -n '1p')"
+          if [ -n "$existing" ]; then
+            echo "#$NUMBER is already approved on $TESTED_SHA"
+            echo "review_id=$existing" >> "$GITHUB_OUTPUT"; exit 0
           fi
           review="$(gh api -X POST "repos/$GH_REPO/pulls/$NUMBER/reviews" \
             -f commit_id="$TESTED_SHA" -f event=APPROVE \
@@ -183,8 +194,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NUMBER: ${{ steps.decide.outputs.number }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          APP_LOGIN: app/${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
+          # Asked again on the PR as it is now: a retarget since Decide would send the merge to another branch, and
+          # --match-head-commit does not bind the base (#1590). This narrows that window to this read; it cannot close it.
+          pr="$(gh pr view "$NUMBER" --json author,baseRefName,headRefName,headRefOid,isCrossRepository)"
+          verdict="$(HEAD_REF="$(jq -r .headRefName <<<"$pr")" BASE_REF="$(jq -r .baseRefName <<<"$pr")" \
+            AUTHOR="$(jq -r .author.login <<<"$pr")" \
+            SAME_REPO="$(jq -r 'if .isCrossRepository then "false" else "true" end' <<<"$pr")" \
+            HEAD_SHA="$(jq -r .headRefOid <<<"$pr")" scripts/release/back-merge.sh decide)"
+          if [ "$verdict" != merge ]; then
+            echo "::error::#$NUMBER no longer qualifies ($verdict); not merging"
+            exit 1
+          fi
           # Never a squash: it would copy the release without its history, and
           # the next release PR into main would conflict with itself.
           # --match-head-commit refuses if a person pushed since the approval.

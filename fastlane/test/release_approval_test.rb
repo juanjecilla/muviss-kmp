@@ -646,6 +646,74 @@ class ReleaseApprovalTest < Minitest::Test
     assert_equal true, result, err
   end
 
+  # #1625: develop moved the note since the merge base, so git applies the back-merge's edit to the new path. The head's own
+  # file list names the old path only; the merge's list names the new one.
+  NOTE_180 = "docs/changelog/1.8.0.md".freeze
+  ARCHIVED = "docs/changelog/archive/1.8.0.md".freeze
+
+  def check_merged(merged: [NOTE_180], change: {}, pr: {}, mergeable: [true])
+    gh = FakeGh.new(back_merge_answers(live_files: [], compared: [NOTE_180], merged: merged)
+                      .merge("repos/#{REPO}/git/matching-refs/tags/v1.8.0" => []).merge(change))
+    reads = -1
+    runner = lambda do |args|
+      next gh.call(args) unless args.last == "repos/#{REPO}/pulls/7"
+
+      JSON.generate(back_merge_pr_json.merge("mergeable" => mergeable.fetch(reads += 1, mergeable.last)).merge(pr))
+    end
+    ENV["RELEASE_APP_SLUG"] = APP
+    result = nil
+    _out, err = capture_io do
+      result = ReleaseApproval::Cli.new(repo: REPO, runner: runner, sleeper: ->(_seconds) {}, deadline: Time.now.to_i + 1000)
+                                   .check("7", HEAD, expected_base: "develop", expected_base_sha: BASE_SHA)
+    end
+    [result, err]
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
+  end
+
+  def test_a_back_merge_is_judged_on_what_its_merge_changes_in_develop
+    # Known at once, computed on the final read, and computed while the judge waits: none approves without the merge's list.
+    [[true], [nil, true], [nil, nil, true]].each do |mergeable|
+      result, err = check_merged(mergeable: mergeable)
+      assert_equal true, result, err
+      result, err = check_merged(merged: [ARCHIVED], mergeable: mergeable)
+      assert_equal false, result, mergeable.inspect
+      assert_includes err, "refused: merged into develop, the back-merge changes #{ARCHIVED}, which is not release notes for 1.8.0"
+    end
+    # Nothing left to change (develop already has the notes) is no refusal; a listing at its cap is.
+    assert_equal true, check_merged(merged: []).first
+    result, err = check_merged(merged: Array.new(ReleaseApproval::COMPARE_FILE_CAP, NOTE_180))
+    assert_equal false, result
+    assert_includes err, ReleaseApproval::INCOMPLETE_LISTING
+  end
+
+  def test_a_file_the_merge_renames_is_judged_on_both_paths
+    renamed = { MERGED_FILES => { "files" => [{ "filename" => NOTE_180, "previous_filename" => "app/Feature.kt" }] } }
+    result, err = check_merged(change: renamed)
+    assert_equal false, result
+    assert_includes err, "changes app/Feature.kt"
+  end
+
+  # A test merge that is missing, or is not this head merged into develop as it is now, says nothing: withheld, not refused.
+  def test_a_back_merge_whose_merge_is_not_known_yet_is_pending
+    parents = ->(*shas) { { change: { MERGE_READ => { "parents" => shas.map { |sha| { "sha" => sha } } } } } }
+    [{ pr: { "merge_commit_sha" => nil } }, parents.call(BASE_SHA, HEAD), parents.call(DEVELOP_TIP, OLD),
+     parents.call(DEVELOP_TIP), parents.call(DEVELOP_TIP, HEAD, OLD)].each do |unknown|
+      result, err = check_merged(merged: [ARCHIVED], **unknown)
+      assert_equal :pending, result, unknown.inspect
+      refute_includes err, "refused:"
+    end
+  end
+
+  def test_a_merge_that_cannot_be_read_leaves_the_back_merge_unjudged
+    fine = back_merge_answers(live_files: [], compared: [NOTE_180]).merge("repos/#{REPO}/git/matching-refs/tags/v1.8.0" => [])
+    code = back_merge_answers(live_files: [], compared: ["app/Feature.kt"]).merge("repos/#{REPO}/git/matching-refs/tags/v1.8.0" => [])
+    assert_equal :approvable, verdict_of("7", fine)
+    assert_read_order("7", [TIP_READ, MERGE_READ, MERGED_FILES].flat_map do |read|
+      [["unreadable, nothing refused", fine, {}, read, :unjudged], ["unreadable, already refused", code, {}, read, :refused]]
+    end)
+  end
+
   def test_a_draft_back_merge_is_refused
     assert_includes back_merge_reasons(back_merge(draft: true)), "the PR is a draft"
   end
@@ -713,6 +781,9 @@ class ReleaseApprovalTest < Minitest::Test
      context after
   PATCH
 
+  # The forward's entry in a file listing: GitHub counts the lines FORWARD_PATCH adds and removes.
+  FASTFILE_ENTRY = { "filename" => "fastlane/Fastfile", "additions" => 2, "deletions" => 1 }.freeze
+
   # The release App's committer, as GitHub resolves its noreply address (release-forward.yml commits with it).
   APP_BOT_ID = 4242
   APP_COMMITTER = { login: "#{APP}[bot]", type: "Bot", id: APP_BOT_ID,
@@ -735,9 +806,36 @@ class ReleaseApprovalTest < Minitest::Test
     { number: 1534, base_ref: "hotfix/1.7.1", merged: true, trusted: 1, other: 0 }.merge(overrides)
   end
 
-  def forward_reasons(pr = forward(), orig = original(), fwd: FORWARD_PATCH, orig_patch: ORIGINAL_PATCH, checks: GREEN)
-    ReleaseApproval.forward_refusals(pr: pr, original: orig, forward_patch: fwd, original_patch: orig_patch,
-                                     checks: checks, release_app_slug: APP)
+  # The line counts are the ones GitHub would list for fwd, unless the PR's facts give their own.
+  def forward_reasons(pr = forward(), orig = original(), fwd: FORWARD_PATCH, orig_patch: ORIGINAL_PATCH, checks: GREEN, entries: {})
+    ReleaseApproval.forward_refusals(pr: { line_counts: listed_counts(fwd) }.merge(pr), original: orig, forward_patch: fwd,
+                                     original_patch: orig_patch, checks: checks, release_app_slug: APP, entries: entries)
+  end
+
+  def listed_counts(patch)
+    ReleaseApproval.changed_lines(patch).transform_values { |lines| [lines.grep(/\A\+/).size, lines.grep(/\A-/).size] }
+  end
+
+  # #1595: a diff cut inside a file still names it. GitHub's own line counts for the file show that lines are missing.
+  def test_a_diff_that_does_not_show_every_changed_line_of_a_file_is_refused
+    cut = FORWARD_PATCH.sub("+another line\n context after\n", "")
+    whole = { "fastlane/Fastfile" => [2, 1] }
+    reason = ["the diff does not show every changed line of fastlane/Fastfile, so it cannot be judged whole"]
+    # Both diffs cut at the same place read as the same change, so only the counts tell.
+    assert_equal [], forward_reasons(fwd: cut, orig_patch: cut)
+    assert_equal reason, forward_reasons(forward(line_counts: whole), fwd: cut, orig_patch: cut)
+    assert_equal [], forward_reasons(forward(line_counts: whole))
+    [{}, nil, { "fastlane/Fastfile" => [nil, nil] }].each do |unknown|
+      assert_equal reason, forward_reasons(forward(line_counts: unknown)), "a listing without counts proves nothing"
+    end
+  end
+
+  # A removed line that starts with "-- " prints as "--- ", and an added "++ " as "+++ ": they are lines, not headers.
+  def test_changed_lines_that_look_like_file_headers_are_counted
+    patch = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n a\n--- old\n+++ new\n"
+    assert_nil ReleaseApproval.cut_file(patch, { "q.sql" => [1, 1] })
+    assert_equal "q.sql", ReleaseApproval.cut_file(patch, { "q.sql" => [0, 0] })
+    assert_nil ReleaseApproval.cut_file(BINARY_PATCH, ReleaseApproval.diff_paths(BINARY_PATCH).to_h { |path| [path, [0, 0]] })
   end
 
   def test_a_clean_cherry_pick_of_a_merged_fix_is_approvable
@@ -1259,7 +1357,7 @@ class ReleaseApprovalTest < Minitest::Test
   # #1558, round 9).
   def test_a_forward_with_a_second_empty_commit_is_refused_through_the_judgement
     answers_hash = forward_answers(reviews: [{ "user" => { "login" => "owner" }, "state" => "APPROVED", "body" => "" }])
-    answers_hash["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 2 }
+    answers_hash["repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"] = { "files" => [FASTFILE_ENTRY], "total_commits" => 2 }
     diffs = { "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => FORWARD_PATCH,
               "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => ORIGINAL_PATCH }
     gh = FakeGh.new(answers_hash, diffs)
@@ -1539,13 +1637,24 @@ class ReleaseApprovalTest < Minitest::Test
     ENV.delete("RELEASE_APP_SLUG")
   end
 
+  # develop's own tip, ahead of the PR's base.sha as GitHub reports it, and the test merge GitHub makes on that tip.
+  DEVELOP_TIP = ("7" * 40).freeze
+  TEST_MERGE = ("8" * 40).freeze
+  TIP_READ = "repos/#{REPO}/git/ref/heads/develop".freeze
+  MERGE_READ = "repos/#{REPO}/commits/#{TEST_MERGE}".freeze
+  MERGED_FILES = "repos/#{REPO}/compare/#{DEVELOP_TIP}...#{TEST_MERGE}".freeze
+
   def back_merge_pr_json
     { "head" => { "sha" => HEAD, "ref" => "back-merge/v1.8.0" }, "base" => { "ref" => "develop", "sha" => BASE_SHA },
-      "user" => { "login" => "#{APP}[bot]" }, "draft" => false, "mergeable" => true, "merged_at" => nil }
+      "user" => { "login" => "#{APP}[bot]" }, "draft" => false, "mergeable" => true, "merged_at" => nil, "merge_commit_sha" => TEST_MERGE }
   end
 
-  def back_merge_answers(live_files:, compared:)
+  # merged: what the test merge changes in develop, the same files unless develop moved one.
+  def back_merge_answers(live_files:, compared:, merged: compared)
     {
+      TIP_READ => { "object" => { "sha" => DEVELOP_TIP } },
+      MERGE_READ => { "parents" => [{ "sha" => DEVELOP_TIP }, { "sha" => HEAD }] },
+      MERGED_FILES => { "files" => merged.map { |f| { "filename" => f } } },
       "repos/#{REPO}/pulls/7" => back_merge_pr_json,
       "repos/#{REPO}/pulls/7/files" => [live_files.map { |f| { "filename" => f } }],
       "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => compared.map { |f| { "filename" => f } } },
@@ -1564,7 +1673,7 @@ class ReleaseApprovalTest < Minitest::Test
     parent = ORIG_PARENT
     {
       "repos/#{REPO}/pulls/1535" => forward_pr_json,
-      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1,
+      "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}" => { "files" => [FASTFILE_ENTRY], "total_commits" => 1,
                                                        "commits" => [listed_commit(HEAD)] },
       "repos/#{REPO}/commits/#{HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
@@ -1583,11 +1692,75 @@ class ReleaseApprovalTest < Minitest::Test
                "similarity index 100%\nrename from fastlane/release-notes/v1.8.0/en-US.txt\n" \
                "rename to fastlane/release-notes/v1.8.0/en-GB.txt\n".freeze
 
-  def test_a_rename_of_another_versions_notes_into_a_release_is_refused_with_its_reason
-    to_release = forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0")
-    reasons = forward_reasons(to_release, original(), fwd: FORWARD_PATCH, orig_patch: ORIGINAL_PATCH + CROSS_RENAME)
+  # What forward-fix.sh leaves of CROSS_RENAME on release/1.8.0: the destination as a file of its own, the source untouched.
+  KEPT_RENAME = "diff --git a/docs/changelog/1.8.0.md b/docs/changelog/1.8.0.md\nnew file mode 100644\nindex 0000000..1111111\n" \
+                "--- /dev/null\n+++ b/docs/changelog/1.8.0.md\n@@ -0,0 +1 @@\n+changelog\n".freeze
+  # The other direction: this version's notes become another version's.
+  LOST_RENAME = "diff --git a/docs/changelog/1.8.0.md b/docs/changelog/1.7.1.md\nsimilarity index 100%\n" \
+                "rename from docs/changelog/1.8.0.md\nrename to docs/changelog/1.7.1.md\n".freeze
+  NOTE_ENTRY = ["100644", "blob", "1" * 40].freeze
+
+  def to_release(files)
+    forward(head_ref: "forward/pr-1534-to-release-1.8.0", base_ref: "release/1.8.0", files: files)
+  end
+
+  def test_a_rename_of_the_releases_notes_into_another_version_is_refused_with_its_reason
+    reasons = forward_reasons(to_release(["fastlane/Fastfile"]), original(), orig_patch: ORIGINAL_PATCH + LOST_RENAME)
     assert_equal 1, reasons.size
     assert_match(/renames release notes across versions/, reasons.first)
+  end
+
+  # #1593: a rename out of another version's notes is judged by the file at its destination, and the rest line for line.
+  def test_a_rename_out_of_another_versions_notes_is_judged_by_its_destination
+    note = "docs/changelog/1.8.0.md"
+    same = { note => [NOTE_ENTRY, NOTE_ENTRY] }
+    both = to_release(["fastlane/Fastfile", note])
+    assert_equal [], forward_reasons(both, fwd: FORWARD_PATCH + KEPT_RENAME, orig_patch: ORIGINAL_PATCH + CROSS_RENAME, entries: same)
+    assert_equal [], forward_reasons(to_release([note]), fwd: KEPT_RENAME, orig_patch: CROSS_RENAME, entries: same)
+    [[NOTE_ENTRY, ["100644", "blob", "2" * 40]], [NOTE_ENTRY, ["100755", "blob", "1" * 40]], [NOTE_ENTRY, nil], [nil, nil], nil].each do |pair|
+      assert_equal ["the forward's #{note} is not the file the original renames to that path"],
+                   forward_reasons(to_release([note]), fwd: KEPT_RENAME, orig_patch: CROSS_RENAME, entries: { note => pair })
+    end
+  end
+
+  # Only the destination is judged by its content: everything else the forward does, or leaves out, is still a difference.
+  def test_a_kept_destination_hides_no_other_difference
+    note = "docs/changelog/1.8.0.md"
+    same = { note => [NOTE_ENTRY, NOTE_ENTRY] }
+    different = ["the forward is not the same change as #1534"]
+    rename = ORIGINAL_PATCH + CROSS_RENAME
+    assert_equal different, forward_reasons(to_release([note]), fwd: KEPT_RENAME, orig_patch: rename, entries: same)
+    assert_equal different, forward_reasons(to_release(["fastlane/Fastfile", note]), fwd: FORWARD_PATCH + KEPT_RENAME, orig_patch: CROSS_RENAME, entries: same)
+    # The forward made the rename itself, so it also deleted the other version's note.
+    assert_equal different, forward_reasons(to_release(CROSS_RENAME_FILES), fwd: CROSS_RENAME, orig_patch: CROSS_RENAME, entries: same)
+    assert_equal different, forward_reasons(to_release(["fastlane/Fastfile"] + CROSS_RENAME_FILES), fwd: FORWARD_PATCH + CROSS_RENAME, orig_patch: rename, entries: same)
+  end
+
+  # The same through the Cli, which reads both trees, one directory at a time, by commit.
+  def note_trees(commit, blob, truncated: false)
+    trees = "repos/#{REPO}/git/trees"
+    docs, changelog = "#{commit[0]}1" * 20, "#{commit[0]}2" * 20
+    directory = ->(name, sha) { { "truncated" => false, "tree" => [{ "path" => name, "mode" => "040000", "type" => "tree", "sha" => sha }] } }
+    { "#{trees}/#{commit}" => directory.call("docs", docs), "#{trees}/#{docs}" => directory.call("changelog", changelog),
+      "#{trees}/#{changelog}" => { "truncated" => truncated, "tree" => [{ "path" => "1.8.0.md", "mode" => "100644", "type" => "blob", "sha" => blob }] } }
+  end
+
+  def renamed_forward(blob_on_forward: "1" * 40, truncated: false)
+    answers = forward_answers(reviews: [review("muviss", "APPROVED")])
+    compared = "repos/#{REPO}/compare/#{BASE_SHA}...#{HEAD}"
+    answers[compared] = answers[compared].merge("files" => [{ "filename" => "docs/changelog/1.8.0.md", "additions" => 1, "deletions" => 0 }])
+    answers.merge!(note_trees(ORIG_MERGE, "1" * 40), note_trees(HEAD, blob_on_forward, truncated: truncated))
+    diffs = { compared => KEPT_RENAME, "repos/#{REPO}/compare/#{ORIG_PARENT}...#{ORIG_MERGE}" => CROSS_RENAME }
+    pr = forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" }, "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA })
+    forward_judgement_of(FakeGh.new(answers, diffs), pr)
+  end
+
+  def test_the_cli_compares_the_destination_on_both_trees
+    assert_equal [], renamed_forward
+    refused = renamed_forward(blob_on_forward: "2" * 40)
+    assert_equal ["the forward's docs/changelog/1.8.0.md is not the file the original renames to that path"], refused
+    assert_kind_of ReleaseApproval::KeepsVerified, refused.first, "the tree rule can still approve it"
+    assert_raises(RuntimeError) { renamed_forward(truncated: true) }
   end
 
   OWN_RENAME_FILES = ["fastlane/release-notes/v1.8.0/en-US.txt", "fastlane/release-notes/v1.8.0/en-GB.txt"].freeze
@@ -1625,6 +1798,13 @@ class ReleaseApprovalTest < Minitest::Test
   def test_an_original_opened_by_a_bot_is_refused_and_a_person_s_is_not
     assert_equal ["original #1534 was opened by a bot, not a person"], forward_reasons(forward(), original(bot: true))
     assert_equal [], forward_reasons(forward(), original(bot: false))
+  end
+
+  # #1590: GitHub gives a null user for a deleted account. Unknown, it could be a bot, or the approver of its own fix.
+  def test_an_original_whose_author_is_unknown_is_refused
+    answers_hash = forward_answers(reviews: [review("muviss", "APPROVED")])
+    answers_hash["repos/#{REPO}/pulls/1534"] = answers_hash["repos/#{REPO}/pulls/1534"].merge("user" => nil)
+    assert_equal ["the author of original #1534 is not known"], forward_judgement_of(FakeGh.new(answers_hash))
   end
 
   def test_a_bot_author_is_recognised_by_type_or_login
@@ -1782,7 +1962,7 @@ class ReleaseApprovalTest < Minitest::Test
       "repos/#{REPO}/commits/#{HEAD}/status?per_page=100" => NO_STATUSES,
       "repos/#{REPO}/commits/#{FWD_HEAD}/check-runs?per_page=100" => [{ "check_runs" => GREEN.map(&:dup) }],
       "repos/#{REPO}/commits/#{FWD_HEAD}/status?per_page=100" => NO_STATUSES,
-      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [{ "filename" => "fastlane/Fastfile" }], "total_commits" => 1,
+      "repos/#{REPO}/compare/#{FWD_BASE}...#{FWD_HEAD}" => { "files" => [FASTFILE_ENTRY], "total_commits" => 1,
                                                          "commits" => [listed_commit(FWD_HEAD)] },
       "repos/#{REPO}/pulls/1534" => { "number" => 1534, "base" => { "ref" => "hotfix/1.7.1" }, "user" => original_author,
                                       "merged_at" => "t", "merge_commit_sha" => ORIG_MERGE },
@@ -2153,12 +2333,19 @@ class ReleaseApprovalTest < Minitest::Test
     unapproved = forward_answers(reviews: [])
     red = approved.merge(checks => [{ "check_runs" => [{ "name" => "build", "status" => "completed", "conclusion" => "failure" }] }])
     binary = diffs.merge(original_diff => BINARY_PATCH)
-    # A forward into a release branch whose original renames another version's notes into it: refused on the original's
-    # patch alone.
+    # A forward into a release branch whose original renames that branch's notes into another version's: refused on the
+    # original's patch alone.
     to_release = approved.merge(pr_read => forward_pr_json.merge("head" => { "sha" => HEAD, "ref" => "forward/pr-1534-to-release-1.8.0" },
                                                                  "base" => { "ref" => "release/1.8.0", "sha" => BASE_SHA }))
-    cross = diffs.merge(original_diff => ORIGINAL_PATCH + CROSS_RENAME)
+    cross = diffs.merge(original_diff => ORIGINAL_PATCH + LOST_RENAME)
     assert_equal :refused_keep_verified, verdict_of("1535", to_release, cross)
+    # The other direction needs the destination's tree entry on both commits, read only once the diff is accepted (#1593).
+    note = "docs/changelog/1.8.0.md"
+    renamed = to_release.merge(compare => approved[compare].merge("files" => [FASTFILE_ENTRY, { "filename" => note, "additions" => 1, "deletions" => 0 }]),
+                               **note_trees(ORIG_MERGE, "1" * 40), **note_trees(HEAD, "1" * 40))
+    kept = { forward_diff => FORWARD_PATCH + KEPT_RENAME, original_diff => ORIGINAL_PATCH + CROSS_RENAME }
+    other_edit = kept.merge(forward_diff => FORWARD_PATCH.sub("+new line", "+newer line") + KEPT_RENAME)
+    assert_equal :approvable, verdict_of("1535", renamed, kept)
     assert_read_order("1535", [
       ["the comparison of a conflicting forward", conflict, diffs, compare, :refused],
       ["the comparison of a draft forward", draft, diffs, compare, :draft],
@@ -2180,6 +2367,9 @@ class ReleaseApprovalTest < Minitest::Test
       ["the forward's diff, the original's change binary", approved, binary, [:diff, forward_diff], :refused_keep_verified],
       ["the forward's diff, the original renaming notes across versions", to_release, cross, [:diff, forward_diff], :refused_keep_verified],
       ["the forward's diff, the original's change comparable", approved, diffs, [:diff, forward_diff], :unjudged],
+      ["the original's tree, with another edit beside the rename", renamed, other_edit, "repos/#{REPO}/git/trees/#{ORIG_MERGE}", :refused_keep_verified],
+      ["the original's tree, nothing else refused", renamed, kept, "repos/#{REPO}/git/trees/#{ORIG_MERGE}", :unjudged],
+      ["the forward's tree, nothing else refused", renamed, kept, "repos/#{REPO}/git/trees/#{HEAD}", :unjudged],
     ])
   end
 end
