@@ -542,6 +542,39 @@ target_entry() {
 # check fails closed: a lookup that fails, or a path the fix adds or changes that the
 # target lacks, is not present. A fix whose only changes are other versions' notes has
 # nothing to compare, so it is never present.
+# The changed lines of A..B on the given paths, one signature (#1491): file names and +/- lines, no hunk positions and no
+# context, so the same change at another place or beside other lines gives the same value. Empty when nothing is
+# comparable (a binary change shows no lines), and an empty signature never matches.
+change_signature() { # A B PATH...
+  local a="$1" b="$2"
+  shift 2
+  git diff -U0 --no-color --no-renames "$a" "$b" -- "$@" | grep -E '^(\+\+\+ |--- |[-+])' | LC_ALL=C sort | git hash-object --stdin
+}
+
+# Prints the number of an open PR into $target (not a forward) whose change to the paths of the fix is the same change
+# as the fix's own, if there is one. A hotfix whose fix a release branch already has in an open PR would otherwise forward
+# into that branch as a conflict and hold its promotion (#1491). Nothing is printed when no PR matches or a read fails:
+# the forward goes on as before.
+sibling_pr_with_fix() { # TARGET SHA
+  local target="$1" sha="$2" paths=() path fix_sig="" n="" ref="" base="" sig="" numbers=""
+  while IFS= read -r -d '' path; do paths+=("$path"); done < <(git diff --name-only -z --no-renames "$sha^1" "$sha")
+  [ "${#paths[@]}" -gt 0 ] || return 0
+  fix_sig="$(change_signature "$sha^1" "$sha" "${paths[@]}")" || return 0
+  [ "$fix_sig" != "$(printf '' | git hash-object --stdin)" ] || return 0
+  numbers="$(gh pr list --repo "$GH_REPO" --base "$target" --state open --limit 100 --json number,headRefName \
+    --jq '.[] | select(.headRefName | startswith("forward/") | not) | .number')" || return 0
+  for n in $numbers; do
+    ref="refs/remotes/sibling/pr-$n"
+    git fetch --quiet --no-tags origin "+refs/pull/$n/head:$ref" 2>/dev/null || continue
+    base="$(git merge-base "origin/$target" "$ref" 2>/dev/null)" || continue
+    sig="$(change_signature "$base" "$ref" "${paths[@]}")" || continue
+    if [ "$sig" = "$fix_sig" ]; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done
+}
+
 fix_present() {
   local target="$1" sha="$2" records meta path m_new b_new have
   local counted=0 present=1
@@ -636,7 +669,7 @@ forward() {
   local pr="$1" source="$2" sha="$3" target="$4"
   local branch="forward/pr-$pr-to-${target//\//-}"
   local existing body title status="clean" flags notes="" skipped_line="" docs_union="" text_paths="" binary_paths="" one_side_paths="" rec="" code="" p=""
-  local skip_rc=0 collision="" picked_clean="" labels
+  local skip_rc=0 collision="" picked_clean="" labels sibling=""
   # Scoped to this target: `all` forwards to several, and develop skips nothing.
   SKIPPED_NOTES=()
 
@@ -722,6 +755,15 @@ forward() {
     fi
     return 0
   else
+    # A sibling PR into the target that carries the same change makes this forward a duplicate that conflicts with it and
+    # holds the promotion for nothing (#1491). It is skipped, and the sibling is named so the change is not lost if that PR
+    # is closed unmerged: a later merge into the hotfix line forwards again.
+    sibling="$(sibling_pr_with_fix "$target" "$sha")"
+    if [ -n "$sibling" ]; then
+      git cherry-pick --abort >/dev/null 2>&1 || true
+      echo "forward #$pr to $target: open PR #$sibling already carries the same change, skipped (no forward PR, no hold); if #$sibling is closed unmerged, forward #$pr again"
+      return 0
+    fi
     # A code conflict, or a file the target lacks: the branch carries the pick with its conflict markers in place, so
     # the PR shows the change and a person resolves it there. Never an empty commit: a forward with nothing in it is
     # the placeholder that was closed as nothing to do (2026-12-13), which left the line without the fix.

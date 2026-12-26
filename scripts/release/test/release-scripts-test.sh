@@ -353,6 +353,7 @@ cat >"$ffbin/gh" <<'FAKEGH'
 #!/bin/bash
 echo "gh $*" >>"$FAKE_GH_LOG"
 case "$*" in
+  "pr list"*--base*) printf '%s' "${FAKE_SIBLING_PRS:-}" ;;
   "pr list"*) printf '%s' "${FAKE_OPEN_PR:-}" ;;
   "pr view"*) printf '%s' "${FAKE_CROSS:-false}" ;;
 esac
@@ -596,6 +597,25 @@ must git -C "$bn" switch -q -c bn-fix develop; must eval 'printf "picked\0\n" >"
 : >"$FAKE_GH_LOG"; bn_out="$(cd "$bn" && PATH="$ffbin:$PATH" "$bn/scripts/release/forward-fix.sh" forward 37 bn-fix "$BN_FIX" release/3.6.0 2>&1)"
 expect_eq "a binary incoming side is named as binary" "$(grep -c 'Binary conflicts.* mixed.dat have no markers' "$FAKE_GH_LOG")" "1"
 expect_eq "and is not listed among the text conflicts" "$(grep -c 'markers in:.*mixed.dat' "$FAKE_GH_LOG")" "0"
+
+# (d) #1491: a hotfix whose fix a release branch already has in an open PR. The pick conflicts (the line before it differs on
+# the target), but the sibling PR into that branch makes the same change, so no forward is opened. A sibling that does
+# something else, and no sibling at all, still get the conflicting forward.
+sb="$(new_repo)"; mkdir -p "$sb/scripts/release"; cp "$SCRIPTS/forward-fix.sh" "$sb/scripts/release/"
+must eval 'printf "a\nb\nc\nd\ne\n" >"$sb/f.txt"'; must git -C "$sb" add -A; commit "$sb" "chore: init"
+sbo="$(mktemp -d)"; git -C "$sbo" init -q --bare -b develop; git -C "$sb" remote add origin "$sbo"; git -C "$sb" push -q origin develop
+must git -C "$sb" switch -q -c release/5.0.0 develop; must eval 'printf "a\nB-target\nc\nd\ne\n" >"$sb/f.txt"'; must git -C "$sb" add -A; must git -C "$sb" commit -q -m "chore: a line next to the fix"; must git -C "$sb" push -q origin release/5.0.0
+must git -C "$sb" switch -q -c sib-same; must eval 'printf "a\nB-target\nC-fix\nd\ne\n" >"$sb/f.txt"'; must git -C "$sb" add -A; must git -C "$sb" commit -q -m "fix: C"; must git -C "$sb" push -q origin sib-same:refs/pull/9/head
+must git -C "$sb" switch -q release/5.0.0; must git -C "$sb" switch -q -c sib-other; must eval 'printf "a\nB-target\nC-different\nd\ne\n" >"$sb/f.txt"'; must git -C "$sb" add -A; must git -C "$sb" commit -q -m "fix: other"; must git -C "$sb" push -q origin sib-other:refs/pull/10/head
+must git -C "$sb" switch -q -c sb-fix develop; must eval 'printf "a\nb\nC-fix\nd\ne\n" >"$sb/f.txt"'; must git -C "$sb" add -A; must git -C "$sb" commit -q -m "fix: C"; SB_FIX="$(git -C "$sb" rev-parse HEAD)"; must git -C "$sb" push -q origin sb-fix; must git -C "$sb" switch -q develop
+sbf() { : >"$FAKE_GH_LOG"; (cd "$sb" && FAKE_SIBLING_PRS="$1" PATH="$ffbin:$PATH" "$sb/scripts/release/forward-fix.sh" forward 51 sb-fix "$SB_FIX" release/5.0.0 2>&1); }
+sb_out="$(sbf 9)"
+expect_eq "an open sibling PR with the same change skips the forward" "$(grep -c 'open PR #9 already carries the same change' <<<"$sb_out")" "1"
+expect_eq "and opens no PR" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "0"
+sbf 10 >/dev/null
+expect_eq "a sibling PR making another change does not stop the forward" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "1"
+sbf "" >/dev/null
+expect_eq "with no sibling PR the conflicting forward is opened as before" "$(grep -c 'pr create' "$FAKE_GH_LOG")" "1"
 
 # Round 9 of #1575: git's binary boundary is the first 8000 bytes, the configured marker size is read, and an untracked file
 # at a path the pick names (the source of a rename the target made) is not staged.
