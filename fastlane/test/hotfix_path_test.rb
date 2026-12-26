@@ -149,10 +149,13 @@ class HotfixPathTest < Minitest::Test
     assert_equal({ "contents" => "read" }, approve["permissions"])
   end
 
-  def test_only_the_approved_job_of_the_release_workflow_can_reach_play
+  # The approval job reads production once it is approved, and nothing else: a lane that changes Play runs in promote only.
+  def test_only_the_approved_job_of_the_release_workflow_can_change_play
     jobs = workflow("release.yml")["jobs"]
     reaching = jobs.select { |_, j| YAML.dump(j).match?(/PLAY_SERVICE_ACCOUNT_JSON|fastlane android/) }.keys
-    assert_equal %w[promote], reaching
+    assert_equal %w[approve-production promote], reaching
+    lanes = steps(jobs["approve-production"]).flat_map { |s| s["run"].to_s.scan(/fastlane (\S+ \S+)/).flatten }.uniq
+    assert_equal ["android production_state"], lanes
     assert_equal "none", jobs.dig("android-dispatch", "with", "upload_track"), "the dispatch build uploads nothing"
   end
 
@@ -172,6 +175,68 @@ class HotfixPathTest < Minitest::Test
       assert_equal ok, status.success?, "approved in #{approved.inspect}, running #{run.inspect}"
       assert_includes err, "approve-production" unless ok
     end
+  end
+
+  # Both run the step's own shell. A `bundle` on PATH stands in for the Play read; `ruby` records what it was asked.
+  def run_release_step(job, name, env, play: '{"newest":1,"staged":null}', play_status: 0, ruby_status: 0)
+    script = step_named(steps(workflow("release.yml").dig("jobs", job)), name)["run"]
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      File.write(File.join(bin, "bundle"), <<~SH)
+        #!/bin/bash
+        echo read >> "$RUNNER_TEMP/reads"
+        last="${!#}"
+        printf '%s\\n' '#{play}' > "${last#out:}"
+        exit #{play_status}
+      SH
+      File.write(File.join(bin, "ruby"), %(#!/bin/bash\necho "$1 $(cat "$2") $(cat "$3")" >> "$RUNNER_TEMP/checked"\nexit #{ruby_status}\n))
+      File.write(File.join(bin, "sleep"), "#!/bin/bash\n")
+      Dir.children(bin).each { |f| File.chmod(0o755, File.join(bin, f)) }
+      out = File.join(dir, "out")
+      File.write(out, "")
+      base = { "PATH" => "#{bin}:#{ENV['PATH']}", "RUNNER_TEMP" => dir, "GITHUB_OUTPUT" => out }
+      _o, _e, status = Open3.capture3(base.merge(env), "bash", "-e", "-c", script, chdir: dir)
+      read = ->(f) { File.exist?(File.join(dir, f)) ? File.read(File.join(dir, f)) : "" }
+      return { ok: status.success?, out: File.read(out), reads: read.call("reads").lines.size, checked: read.call("checked") }
+    end
+  end
+
+  def test_the_release_approval_job_reads_production_after_the_approval
+    result = run_release_step("approve-production", "Read production at the approval", { "PLAY_SERVICE_ACCOUNT_JSON" => "x" })
+    assert result[:ok]
+    assert_equal %(state={"newest":1,"staged":null}\n), result[:out]
+    failed = run_release_step("approve-production", "Read production at the approval", { "PLAY_SERVICE_ACCOUNT_JSON" => "x" }, play_status: 1)
+    refute failed[:ok], "no baseline, no promotion: promote needs this job to succeed"
+    assert_equal 2, failed[:reads], "one retry: another edit may have invalidated this one (#1635)"
+    none = run_release_step("approve-production", "Read production at the approval", { "PLAY_SERVICE_ACCOUNT_JSON" => "" })
+    assert none[:ok], "without a Play credential the promotion is skipped later, as before"
+    assert_equal 0, none[:reads]
+    assert_equal "${{ steps.baseline.outputs.state }}", workflow("release.yml").dig("jobs", "approve-production", "outputs", "state")
+  end
+
+  def test_the_release_promotion_checks_for_a_halt_after_its_approval_before_it_changes_play
+    name = "Refuse if the staged release was halted after the approval"
+    env = { "PLAY_SERVICE_ACCOUNT_JSON" => "x", "BASELINE" => "BASE" }
+    assert_equal "fastlane/approval_halt.rb BASE {\"newest\":1,\"staged\":null}\n", run_release_step("promote", name, env)[:checked]
+    assert run_release_step("promote", name, env)[:ok]
+    refute run_release_step("promote", name, env, ruby_status: 1)[:ok]
+    refute run_release_step("promote", name, env, play_status: 1)[:ok]
+    missing = run_release_step("promote", name, env.merge("PLAY_SERVICE_ACCOUNT_JSON" => ""))
+    assert missing[:ok]
+    assert_empty missing[:checked]
+
+    promote = workflow("release.yml").dig("jobs", "promote")
+    list = steps(promote)
+    check = list.index { |s| s["name"] == name }
+    refute list[check].key?("if")
+    refute list[check].key?("continue-on-error")
+    assert_equal "${{ needs.approve-production.outputs.state }}", list[check].dig("env", "BASELINE")
+    changes = list.each_index.select { |i| list[i]["run"].to_s.match?(/fastlane android (promote|upload)/) }
+    assert_equal 2, changes.size
+    assert changes.all? { |i| i > check }
+    # deployments: read is the approval's time, actions: read the halt runs' times. Both read only.
+    assert_equal({ "contents" => "read", "issues" => "write", "actions" => "read", "deployments" => "read" }, promote["permissions"])
   end
 
   def test_the_release_approval_job_records_its_attempt

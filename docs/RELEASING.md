@@ -418,6 +418,25 @@ consequences:
 the `approve-production` job: it asks again, and `promote` follows it. "Re-run failed jobs"
 after `promote` failed reruns it with the old approval, and it refuses before it does anything.
 
+**A halt after `release.yml`'s approval stops the promotion** (owner, 2026-12-26). A hotfix
+approved after the halt ships over it, as before; one approved before it does not, since the
+approver did not know. Play records no halt time, so `fastlane/approval_halt.rb` finds the
+order in two ways. `approve-production` reads production as soon as it is approved, and
+`promote`, holding the queue, reads it again:
+
+- nothing is halted now: it goes ahead;
+- the release is halted now and was not at the approval: refused, a halt made in the Play
+  Console included;
+- the same release is halted in both: the halt may still have landed in the minute between
+  the approval and that first read, so the time of the approval is compared with the times
+  of `play-promote.yml`'s halts, and a halt that ended after the approval refuses.
+
+A state or a time that cannot be read refuses too. To ship over the halt, re-run
+`approve-production` and approve again. What it cannot see: a halt made in the Play Console
+in that same minute, which counts as before the approval; a halt in the Console between the
+check and the change; and a release halted at the approval that the Console resumed and
+halted again.
+
 **Reruns of a failed `play-promote.yml` run.** A rerun of failed jobs keeps the outputs of the jobs that
 succeeded, and reruns the failed jobs and the jobs that depend on them. Two cases, and
 neither produces an attempt mismatch:
