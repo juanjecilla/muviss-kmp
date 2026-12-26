@@ -163,7 +163,7 @@ module ReplacedRuns
           ReplacedRuns::Run.new(id: row.fetch("id"), workflow: workflow, conclusion: row["conclusion"],
                                 created_at: created, url: row["html_url"], event: row["event"],
                                 title: row["display_title"], started: jobs.any? { |job| started_job?(job) },
-                                promote_skipped: jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" },
+                                promote_skipped: promote_skipped?(jobs),
                                 promote_started: jobs.any? { |job| promote_began?(job) })
         end
       end
@@ -181,6 +181,14 @@ module ReplacedRuns
 
     def started_job?(job)
       !job["started_at"].nil? && job["conclusion"] != "skipped"
+    end
+
+    # Whether the run was never going to promote: a rehearsal, or an auto-release merge. A promote that release.yml
+    # skipped because its approval was cancelled while it waited (#1983) was due, so it does not count as skipped.
+    def promote_skipped?(jobs)
+      return false if jobs.any? { |job| job["name"] == "approve-production" && job["conclusion"] == "cancelled" }
+
+      jobs.any? { |job| job["name"] == "promote" && job["conclusion"] == "skipped" }
     end
 
     # Whether a release.yml promote job began executing. The Jobs API gives a job a started_at even when it was

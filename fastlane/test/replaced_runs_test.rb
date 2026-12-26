@@ -355,6 +355,26 @@ class ReplacedRunsCliTest < Minitest::Test
     assert_empty posts, "its runner took the promote job, so it began and is not replaced"
   end
 
+  # The approval is a job of its own (#1983): a run cancelled while it waits for it has a cancelled approval and a
+  # skipped promote. The promotion was due and did not happen, so it is still reported.
+  def test_a_merge_cancelled_while_it_waited_for_approval_is_reported
+    waiting = [real_job("job_cancelled_while_queued.json", name: "approve-production"),
+               { "name" => "promote", "conclusion" => "skipped", "started_at" => "2026-10-01T00:00:00Z", "runner_id" => nil }]
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(33)] }, jobs: { 33 => waiting }, issues: [release(1)])
+    run_cli(gh)
+    assert_equal 1, posts.size
+  end
+
+  # An auto-release merge skips both: the Sunday step promotes it.
+  def test_a_merge_that_skips_the_approval_and_the_promotion_is_not_reported
+    skipped = %w[approve-production promote].map do |name|
+      { "name" => name, "conclusion" => "skipped", "started_at" => "2026-10-01T00:00:00Z", "runner_id" => nil }
+    end
+    gh, posts = fake_gh(runs: { "release.yml" => [release_run(34)] }, jobs: { 34 => skipped }, issues: [release(1)])
+    run_cli(gh)
+    assert_empty posts
+  end
+
   def test_the_real_queued_cancelled_job_carries_a_started_at_but_did_not_begin
     job = real_job("job_cancelled_while_queued.json")
     refute_nil job["started_at"], "the API gives it a started_at (the premise of the finding)"

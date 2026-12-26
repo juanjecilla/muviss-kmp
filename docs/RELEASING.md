@@ -405,13 +405,14 @@ consequences:
 
 - **A halt waits for everything queued before it**, a production change included. Before,
   it would have cancelled the one pending run. To stop a rollout sooner, cancel the waiting
-  runs in the Actions tab, or halt in the Play Console. No member waits
-  for an approval while it holds the queue: each approval is a job of its own outside the
+  runs in the Actions tab, or halt in the Play Console. No member of
+  this version waits for an approval while it holds the queue: each approval is a job of its own outside the
   group, `release.yml`'s included (#1983), and `hotfix_path_test.rb` checks it.
 - **A run uses the workflow file of its own ref.** `release.yml` runs from the pull request
   into `main`, so a release or hotfix branch cut before this change, or `main` until it
-  ships there, still has the old behaviour, and its promotion could replace a pending
-  halt. After a halt, check that its run finished.
+  ships there, still has the old behaviour. Its promotion could replace a pending halt,
+  and it still holds the queue while it waits for the `production` approval: reject or
+  cancel that run to let a halt in. After a halt, check that its run finished.
 
 **Rerunning `release.yml`'s promotion (#1983).** Each attempt needs its own approval. Re-run
 the `approve-production` job: it asks again, and `promote` follows it. "Re-run failed jobs"
