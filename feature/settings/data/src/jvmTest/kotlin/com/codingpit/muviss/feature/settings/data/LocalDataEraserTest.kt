@@ -64,7 +64,7 @@ class LocalDataEraserTest {
     fun `after deleting everything the export is a fresh install's`() = runTest {
         val database = inMemoryDatabase()
         val repository = SqlDelightSettingsRepository(
-            database.appSettingsQueries,
+            database,
             ExportQueries(database),
             dispatchers,
             FakeClock(1L),
@@ -128,7 +128,7 @@ class LocalDataEraserTest {
             override val io = default
         }
         val repository = SqlDelightSettingsRepository(
-            database.appSettingsQueries,
+            database,
             ExportQueries(database),
             queuedIo,
             FakeClock(1L),

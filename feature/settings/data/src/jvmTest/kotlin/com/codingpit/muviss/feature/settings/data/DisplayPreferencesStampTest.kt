@@ -34,7 +34,7 @@ class DisplayPreferencesStampTest {
         override val io = dispatcher
     }
     private val repository = SqlDelightSettingsRepository(
-        database.appSettingsQueries,
+        database,
         ExportQueries(database),
         dispatchers,
         clock,

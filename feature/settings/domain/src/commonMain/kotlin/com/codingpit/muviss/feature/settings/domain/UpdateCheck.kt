@@ -84,11 +84,12 @@ interface UpdateNoticeStore {
 
     /**
      * Claims today's check in one atomic write, and returns the claim's token, or null when nothing was claimed. A
-     * claim needs the switch on and one of these: no check yet (missing), a stamp at or before [dueBefore], or a stamp
-     * greater than [futureAfter] (a clock set back). A claim stamps [now] before the request, so a failure is not
-     * retried until the next day, and two overlapping checks cannot both claim.
+     * claim needs the switch on and one of these: no check yet, a stamp at least [intervalMs] old, or a stamp more
+     * than [intervalMs] ahead (a clock set back). The clock is read inside the write, so the stamp is never older
+     * than one already there because the caller waited (#1935). The stamp is written before the request, so a failure
+     * is not retried until the next day, and two overlapping checks cannot both claim.
      */
-    suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long?
+    suspend fun claimAttempt(intervalMs: Long): Long?
 
     /** True while [claim] is still the stored claim and the switch is on: no Off, erase or newer claim since, in any process. */
     suspend fun isClaimCurrent(claim: Long): Boolean

@@ -8,7 +8,6 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
-import com.codingpit.muviss.core.database.AppSettingsQueries
 import com.codingpit.muviss.core.database.CollectionEntryQueries
 import com.codingpit.muviss.core.database.DeviceBackupExclusion
 import com.codingpit.muviss.core.database.EpisodePlayQueries
@@ -65,7 +64,7 @@ import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
  * throws on web's async one — see `DatabaseFactory.web.kt`.
  */
 class SqlDelightSettingsRepository(
-    private val settingsQueries: AppSettingsQueries,
+    private val database: MuvissDatabase,
     private val exportQueries: ExportQueries,
     private val dispatchers: AppDispatchers,
     private val clock: AppClock,
@@ -73,6 +72,7 @@ class SqlDelightSettingsRepository(
     private val deviceBackupWrites: DeviceBackupWrites = DeviceBackupWrites(),
 ) : SettingsRepository {
 
+    private val settingsQueries = database.appSettingsQueries
     private val json = Json { prettyPrint = true }
     private val mutedGenresLock = Mutex()
 
@@ -118,18 +118,19 @@ class SqlDelightSettingsRepository(
     // NonCancellable: the caller is a view model's scope, and leaving Settings (or the introduction) clears it.
     // A backup choice the person made must still land, column and OS exclusion together, once it has started.
     override suspend fun setDeviceBackupEnabled(enabled: Boolean) {
-        // Taken before the hop to io: a choice made before Delete all data must not land after it.
+        // Both taken before the hop to io: a choice made before Delete all data must not land after it. The count
+        // sees an erase in this process, the tap time one in another process on the same profile (#1943).
         val requestedAt = deviceBackupWrites.request()
+        val tappedAt = clock.nowEpochMs()
         withContext(dispatchers.io + NonCancellable) {
             deviceBackupWrites.write(requestedAt) {
-                ensureRow()
                 // The column and the OS exclusion move together (ADR 0034), ordered so a failure on either side
                 // leaves the library excluded and the switch reading what the OS does: off excludes first and
                 // stores after; on stores first, and puts both back if the OS refuses to include it (a refusal can
                 // come after some paths were already cleared, and a main file included without its -wal is the
                 // failure to avoid, so the exclusion is re-applied too, best effort).
                 if (enabled) {
-                    settingsQueries.updateDeviceBackupEnabled(true)
+                    if (!storeDeviceBackupOn(tappedAt)) return@write
                     runCatching { DeviceBackupExclusion.apply(true) }.onFailure { error ->
                         runCatching { DeviceBackupExclusion.apply(false) }
                         settingsQueries.updateDeviceBackupEnabled(false)
@@ -137,10 +138,19 @@ class SqlDelightSettingsRepository(
                     }
                 } else {
                     DeviceBackupExclusion.apply(false)
+                    // Never fenced by the clock, and no ensureRow: a missing row already reads as off.
                     settingsQueries.updateDeviceBackupEnabled(false)
                 }
             }
         }
+    }
+
+    // One transaction, so an erase in another process lands wholly before or wholly after it. False when it came first.
+    private suspend fun storeDeviceBackupOn(tappedAt: Long): Boolean = database.transactionWithResult {
+        if (database.localEraseQueries.erasedSince(tappedAt, clock.nowEpochMs())) return@transactionWithResult false
+        settingsQueries.ensureRow()
+        settingsQueries.updateDeviceBackupEnabled(true)
+        true
     }
 
     override suspend fun setGenreMuted(key: GenreKey, name: String, muted: Boolean) = withContext(dispatchers.io) {

@@ -6,6 +6,7 @@ import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.database.LocalEraseQueries
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeState
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
@@ -23,6 +24,12 @@ import kotlin.random.Random
  * no part: a pending On is refused by any erase or newer tap, however late it is written.
  */
 internal const val CLOCK_SKEW_TOLERANCE_MS: Long = 5L * 60 * 1000
+
+/** Whether Delete all data, in any process, ran at or after a choice made at [tappedAt] (see [CLOCK_SKEW_TOLERANCE_MS]). */
+internal suspend fun LocalEraseQueries.erasedSince(tappedAt: Long, now: Long): Boolean {
+    val lastErase = selectLastErase().awaitAsOneOrNull() ?: return false
+    return lastErase >= tappedAt && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS
+}
 
 /**
  * The desktop update notice's columns on the singleton `appSettings` row (#82, ADR 0041). Per device: it is never
@@ -70,8 +77,7 @@ class SqlDelightUpdateNoticeStore(
     // One transaction, so an erase or a tap in another process lands wholly before or wholly after this.
     private suspend fun writeOn(request: UpdateSwitchRequest) = database.transaction {
         val now = clock.nowEpochMs()
-        val lastErase = database.localEraseQueries.selectLastErase().awaitAsOneOrNull()
-        if (lastErase != null && lastErase >= request.atEpochMs && lastErase <= now + CLOCK_SKEW_TOLERANCE_MS) return@transaction
+        if (database.localEraseQueries.erasedSince(request.atEpochMs, now)) return@transaction
         settingsQueries.ensureRow()
         settingsQueries.enableUpdateCheck(tappedAt = request.atEpochMs, now = now, tolerance = CLOCK_SKEW_TOLERANCE_MS)
     }
@@ -83,10 +89,15 @@ class SqlDelightUpdateNoticeStore(
 
     // NonCancellable for the claim and the answer: a claim made before the request must stick even if the Settings
     // screen is left while it runs, so a closed window does not ask again within the day. Neither creates the row.
-    override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = withContext(dispatchers.io + NonCancellable) {
+    // The clock is read inside the transaction: after the dispatcher hop and, on desktop, under the database's write
+    // lock (`BEGIN IMMEDIATE`), so a claim cannot write a stamp older than one committed while it waited (#1935).
+    override suspend fun claimAttempt(intervalMs: Long): Long? = withContext(dispatchers.io + NonCancellable) {
         val claim = random.nextLong()
-        val claimed = settingsQueries.claimUpdateCheck(now = now, claim = claim, dueBefore = dueBefore, futureAfter = futureAfter) > 0L
-        if (claimed) claim else null
+        database.transactionWithResult {
+            val now = clock.nowEpochMs()
+            val claimed = settingsQueries.claimUpdateCheck(now = now, claim = claim, dueBefore = now - intervalMs, futureAfter = now + intervalMs) > 0L
+            if (claimed) claim else null
+        }
     }
 
     override suspend fun isClaimCurrent(claim: Long): Boolean = withContext(dispatchers.io) {

@@ -42,6 +42,12 @@ class SqlDelightUpdateNoticeStoreTest {
         setEnabled(enabled, switchRequest())
     }
 
+    /** A check that reaches its claim when the clock reads [now]. */
+    private suspend fun SqlDelightUpdateNoticeStore.claimAt(now: Long): Long? {
+        clock.epochMs = now
+        return claimAttempt(intervalMs = day)
+    }
+
     // What Delete all data does to these tables in another process: its in-memory fence is not ours.
     private suspend fun MuvissDatabase.eraseElsewhere(at: Long) = transaction {
         appSettingsQueries.deleteRow()
@@ -60,7 +66,7 @@ class SqlDelightUpdateNoticeStoreTest {
     fun the_switch_and_the_last_check_persist_on_the_device() = runTest {
         val store = store()
         store.toggle(true)
-        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAt(1_000L)
         assertNotNull(claim)
         assertTrue(store.recordLatestVersion(claim = claim, version = "v1.7.0"))
         val state = store.observe().first()
@@ -73,11 +79,11 @@ class SqlDelightUpdateNoticeStoreTest {
     fun a_later_failed_attempt_keeps_the_version_GitHub_gave_last_time() = runTest {
         val store = store()
         store.toggle(true)
-        val first = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val first = store.claimAt(1_000L)
         store.recordLatestVersion(claim = first!!, version = "1.7.0")
-        assertNotNull(store.claimAttempt(now = 2_000L, dueBefore = 1_000L, futureAfter = 2_000L + day))
+        assertNotNull(store.claimAt(1_000L + day))
         val state = store.observe().first()
-        assertEquals(2_000L, state.checkedAtEpochMs)
+        assertEquals(1_000L + day, state.checkedAtEpochMs)
         assertEquals("1.7.0", state.latestVersion)
     }
 
@@ -87,7 +93,7 @@ class SqlDelightUpdateNoticeStoreTest {
         val store = store(db)
         // A disabled row exists (the person switched it off), then the same store is asked to claim.
         store.toggle(false)
-        assertNull(store.claimAttempt(now = 5 * day, dueBefore = 4 * day, futureAfter = 6 * day))
+        assertNull(store.claimAt(5 * day))
         assertNull(store.observe().first().checkedAtEpochMs)
     }
 
@@ -95,35 +101,57 @@ class SqlDelightUpdateNoticeStoreTest {
     fun overlapping_checks_claim_the_day_once() = runTest {
         val store = store()
         store.toggle(true)
-        assertNotNull(store.claimAttempt(now = 5 * day, dueBefore = 4 * day, futureAfter = 6 * day))
+        assertNotNull(store.claimAt(5 * day))
         // A second check that read the same state before the first stamped it: its claim is refused.
-        assertNull(store.claimAttempt(now = 5 * day, dueBefore = 4 * day, futureAfter = 6 * day))
-        assertNull(store.claimAttempt(now = 5 * day + 1, dueBefore = 4 * day, futureAfter = 6 * day + 1))
+        assertNull(store.claimAt(5 * day))
+        assertNull(store.claimAt(5 * day + 1))
     }
 
     @Test
     fun a_check_that_read_its_clock_a_moment_earlier_cannot_claim_over_a_newer_stamp() = runTest {
         val store = store()
         store.toggle(true)
-        assertNotNull(store.claimAttempt(now = 5 * day + 5, dueBefore = 4 * day + 5, futureAfter = 6 * day + 5))
-        assertNull(store.claimAttempt(now = 5 * day, dueBefore = 4 * day, futureAfter = 6 * day))
+        assertNotNull(store.claimAt(5 * day + 5))
+        assertNull(store.claimAt(5 * day))
+    }
+
+    // #1935: the clock is read by the write itself, not when the check was asked for.
+    @Test
+    fun the_claim_is_stamped_with_the_time_it_is_written_not_the_time_it_was_asked_for() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val db = inMemoryDatabase()
+        store(db).toggle(true)
+        val waiting = SqlDelightUpdateNoticeStore(
+            db,
+            object : AppDispatchers {
+                override val default: CoroutineDispatcher = io
+                override val io: CoroutineDispatcher = io
+            },
+            DeviceBackupWrites(),
+            clock,
+        )
+        clock.epochMs = 1_000L
+        val claim = launch(start = CoroutineStart.UNDISPATCHED) { waiting.claimAttempt(intervalMs = day) }
+        clock.epochMs = 2 * day
+        claim.join()
+        assertEquals(2 * day, store(db).observe().first().checkedAtEpochMs)
     }
 
     @Test
     fun a_check_exactly_a_day_old_is_claimable_again_and_a_stamp_more_than_a_day_ahead_is_too() = runTest {
         val store = store()
         store.toggle(true)
-        store.claimAttempt(now = 5 * day, dueBefore = 4 * day, futureAfter = 6 * day)
-        assertNotNull(store.claimAttempt(now = 6 * day, dueBefore = 5 * day, futureAfter = 7 * day))
+        store.claimAt(5 * day)
+        assertNotNull(store.claimAt(6 * day))
         // The stored time is now 6 days; a clock moved back to 2 days, more than a day behind it, must not be blocked.
-        assertNotNull(store.claimAttempt(now = 2 * day, dueBefore = day, futureAfter = 3 * day))
+        assertNotNull(store.claimAt(2 * day))
     }
 
     @Test
     fun an_off_switch_during_the_request_discards_the_answer() = runTest {
         val store = store()
         store.toggle(true)
-        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAt(1_000L)
         store.toggle(false)
         assertFalse(store.recordLatestVersion(claim = claim!!, version = "1.7.0"))
         assertNull(store.observe().first().latestVersion)
@@ -133,7 +161,7 @@ class SqlDelightUpdateNoticeStoreTest {
     fun an_off_then_on_during_the_request_still_discards_the_answer() = runTest {
         val store = store()
         store.toggle(true)
-        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAt(1_000L)
         store.toggle(false)
         store.toggle(true)
         // The row says "on" and the stamp still matches, but the answer belongs to a switch that was turned off.
@@ -146,10 +174,10 @@ class SqlDelightUpdateNoticeStoreTest {
         val db = inMemoryDatabase()
         val store = store(db)
         store.toggle(true)
-        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val claim = store.claimAt(1_000L)
         db.appSettingsQueries.deleteRow()
         assertFalse(store.recordLatestVersion(claim = claim!!, version = "1.7.0"))
-        assertNull(store.claimAttempt(now = 2_000L, dueBefore = 1_000L, futureAfter = 2_000L + day))
+        assertNull(store.claimAt(2_000L))
         val state = store.observe().first()
         assertFalse(state.enabled)
         assertNull(state.checkedAtEpochMs)
@@ -161,11 +189,11 @@ class SqlDelightUpdateNoticeStoreTest {
         val db = inMemoryDatabase()
         val store = store(db)
         store.toggle(true)
-        val old = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)
+        val old = store.claimAt(1_000L)
         db.appSettingsQueries.deleteRow()
         store.toggle(true)
         // The clock repeats the same millisecond: the new claim has the same stamp, but a claim of its own.
-        assertNotNull(store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day))
+        assertNotNull(store.claimAt(1_000L))
         assertFalse(store.recordLatestVersion(claim = old!!, version = "1.7.0"))
         assertNull(store.observe().first().latestVersion)
     }
@@ -208,7 +236,7 @@ class SqlDelightUpdateNoticeStoreTest {
         clock.epochMs = 300L
         tapping.setEnabled(true, requested)
         assertFalse(tapping.observe().first().enabled)
-        assertNull(tapping.claimAttempt(now = 300L, dueBefore = 0L, futureAfter = 300L + day))
+        assertNull(tapping.claimAt(300L))
     }
 
     @Test
@@ -238,7 +266,7 @@ class SqlDelightUpdateNoticeStoreTest {
         val checking = store(db)
         val other = store(db)
         checking.toggle(true)
-        val claim = checking.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        val claim = checking.claimAt(1_000L)!!
         assertTrue(checking.isClaimCurrent(claim))
         other.toggle(false)
         assertFalse(checking.isClaimCurrent(claim))
@@ -252,14 +280,14 @@ class SqlDelightUpdateNoticeStoreTest {
         val checking = store(db)
         val other = store(db)
         checking.toggle(true)
-        val claim = checking.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        val claim = checking.claimAt(1_000L)!!
         other.toggle(false)
         other.toggle(true)
         assertFalse(checking.isClaimCurrent(claim))
         assertFalse(checking.recordLatestVersion(claim = claim, version = "1.7.0"))
         assertNull(other.observe().first().latestVersion)
         // Off kept the stamp: switching back on inside the day does not make a second request.
-        assertNull(other.claimAttempt(now = 2_000L, dueBefore = 2_000L - day, futureAfter = 2_000L + day))
+        assertNull(other.claimAt(2_000L))
     }
 
     @Test
@@ -267,7 +295,7 @@ class SqlDelightUpdateNoticeStoreTest {
         val db = inMemoryDatabase()
         val checking = store(db)
         checking.toggle(true)
-        val claim = checking.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        val claim = checking.claimAt(1_000L)!!
         db.eraseElsewhere(at = 1_500L)
         clock.epochMs = 2_000L
         store(db).toggle(true)
@@ -336,7 +364,7 @@ class SqlDelightUpdateNoticeStoreTest {
         db.eraseElsewhere(at = 10_000L)
         clock.epochMs = 10_001L
         store.toggle(true)
-        val claim = store.claimAttempt(now = 10_002L, dueBefore = 10_002L - day, futureAfter = 10_002L + day)!!
+        val claim = store.claimAt(10_002L)!!
         // The clock moves back a minute; the person turns the switch off.
         clock.epochMs = 10_000L - 60_000L
         store.toggle(false)
@@ -394,7 +422,7 @@ class SqlDelightUpdateNoticeStoreTest {
         val erasures = DeviceBackupWrites()
         val store = SqlDelightUpdateNoticeStore(db, dispatchers, erasures, clock)
         store.toggle(true)
-        val claim = store.claimAttempt(now = 1_000L, dueBefore = 0L, futureAfter = 1_000L + day)!!
+        val claim = store.claimAt(1_000L)!!
         val off = store.switchRequest()
         // The erase counts itself before its transaction, then fails: the row and the claim are still there.
         runCatching { erasures.erase { error("disk full") } }

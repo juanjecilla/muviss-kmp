@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOne
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import app.cash.turbine.test
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -34,6 +36,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class ImmediateDispatchers(d: CoroutineDispatcher) : AppDispatchers {
@@ -50,7 +53,7 @@ class SqlDelightSettingsRepositoryTest {
     fun setUp() {
         database = inMemoryDatabase()
         repository = SqlDelightSettingsRepository(
-            database.appSettingsQueries,
+            database,
             ExportQueries(database),
             ImmediateDispatchers(UnconfinedTestDispatcher()),
             FakeClock(1_000L),
@@ -125,12 +128,55 @@ class SqlDelightSettingsRepositoryTest {
         }
     }
 
+    // #1943: two desktop processes share only the database file, so an erase in the other one must be seen there.
+    private fun TestScope.queuedRepository(clock: FakeClock) = SqlDelightSettingsRepository(
+        database,
+        ExportQueries(database),
+        ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
+        clock,
+        AppVersion("1.2.3", 42L),
+    )
+
+    private suspend fun eraseInAnotherProcess(at: Long) = database.transaction {
+        database.appSettingsQueries.deleteRow()
+        database.localEraseQueries.recordErase(at)
+    }
+
+    @Test
+    fun a_backup_tap_made_before_an_erase_in_another_process_neither_recreates_the_row_nor_turns_backup_on() = runTest {
+        val clock = FakeClock(100L)
+        val tapping = queuedRepository(clock)
+        val tap = launch(start = CoroutineStart.UNDISPATCHED) { tapping.setDeviceBackupEnabled(true) }
+        eraseInAnotherProcess(at = 200L)
+        clock.epochMs = 300L
+        tap.join()
+        assertNull(database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+    }
+
+    @Test
+    fun an_off_tap_after_an_erase_in_another_process_does_not_recreate_the_row() = runTest {
+        val clock = FakeClock(100L)
+        val tapping = queuedRepository(clock)
+        val tap = launch(start = CoroutineStart.UNDISPATCHED) { tapping.setDeviceBackupEnabled(false) }
+        eraseInAnotherProcess(at = 200L)
+        tap.join()
+        assertNull(database.appSettingsQueries.selectSettings().awaitAsOneOrNull())
+    }
+
+    @Test
+    fun a_backup_tap_made_after_an_erase_in_another_process_is_written() = runTest {
+        eraseInAnotherProcess(at = 200L)
+        val tapping = queuedRepository(FakeClock(300L))
+        tapping.setDeviceBackupEnabled(true)
+        assertTrue(tapping.observeSettings().first().deviceBackupEnabled)
+    }
+
     @Test
     fun a_backup_choice_still_lands_when_the_screen_that_made_it_is_closed() = runTest {
         // The io dispatcher queues, so the write is in flight when its caller's scope is cancelled
         // (leaving Settings clears the view model).
         val queued = SqlDelightSettingsRepository(
-            database.appSettingsQueries,
+            database,
             ExportQueries(database),
             ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
             FakeClock(1_000L),
@@ -360,7 +406,7 @@ private object NoGenres : GenreCatalog {
 class MutedGenresSettingsTest {
     private val database = inMemoryDatabase()
     private val repository = SqlDelightSettingsRepository(
-        database.appSettingsQueries,
+        database,
         ExportQueries(database),
         ImmediateDispatchers(UnconfinedTestDispatcher()),
         FakeClock(1_000L),

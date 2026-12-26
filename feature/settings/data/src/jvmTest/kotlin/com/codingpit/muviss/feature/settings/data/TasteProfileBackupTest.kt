@@ -38,7 +38,7 @@ class TasteProfileBackupTest {
     }
 
     private fun exporter(database: MuvissDatabase) = SqlDelightSettingsRepository(
-        database.appSettingsQueries,
+        database,
         ExportQueries(database),
         dispatchers,
         FakeClock(9_000L),
