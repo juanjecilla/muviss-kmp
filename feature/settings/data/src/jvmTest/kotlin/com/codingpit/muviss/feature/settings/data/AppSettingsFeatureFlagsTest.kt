@@ -179,7 +179,7 @@ class AppSettingsFeatureFlagsTest {
 
     /** Changing what the widgets show wakes them, so a live widget and a stopped one both show the new answer. */
     @Test
-    fun setShowSpecialsLeft_redraws_the_widgets_without_retiring_their_Undo() = runTest {
+    fun a_specials_switch_redraws_the_widgets_without_retiring_their_Undo() = runTest {
         var refreshes = 0
         var redraws = 0
         val dispatcher = UnconfinedTestDispatcher()
@@ -207,5 +207,9 @@ class AppSettingsFeatureFlagsTest {
         assertEquals(0, refreshes)
         woken.setSpecialsLeftInAssistant(true)
         assertEquals(1, redraws)
+        // Counting specials changes which rows the widgets list and what they count, so it redraws too (#1999).
+        woken.setCountSpecialsTowardProgress(true)
+        assertEquals(2, redraws)
+        assertEquals(0, refreshes)
     }
 }
