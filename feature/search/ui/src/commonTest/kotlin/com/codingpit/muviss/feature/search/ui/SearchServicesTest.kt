@@ -230,6 +230,24 @@ class SearchServicesTest {
     }
 
     @Test
+    fun a_failed_shelf_refresh_shows_no_shelf_rather_than_the_old_filters_titles() = runTest {
+        var failing = false
+        val repo = object : SearchRepository by FakeRepo() {
+            override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> = if (failing) Result.failure(IllegalStateException("offline")) else Result.success(PagedResult(listOf(movie), page = 1, totalPages = 1))
+        }
+        val vm = viewModel(repo, tasteItems = listOf(netflix))
+        advanceUntilIdle()
+        assertEquals(listOf(movie, movie), vm.state.value.serviceShelf)
+
+        failing = true
+        vm.retry()
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.serviceShelf.isEmpty(), "a failed refresh must not keep the previous shelf")
+        assertNull(vm.state.value.error, "the shelf reports no error of its own")
+    }
+
+    @Test
     fun removing_every_service_while_browsing_returns_to_discover() = runTest {
         val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
         val taste = MutableStateFlow(listOf(netflix))

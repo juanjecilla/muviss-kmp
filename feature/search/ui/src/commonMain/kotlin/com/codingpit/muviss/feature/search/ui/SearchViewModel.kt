@@ -454,9 +454,14 @@ class SearchViewModel(
         // The shelf on screen is re-filtered for the new muting now, so a failed refresh cannot keep a title it now excludes.
         _state.update { it.copy(serviceShelf = it.serviceShelf.filterNot(mutedNow::hides)) }
         shelfJob = viewModelScope.launchReporting {
-            val shelf = listOf(MediaType.MOVIE, MediaType.TV).flatMap { type ->
-                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type)).getOrNull()
-                    ?.items?.filterNot(mutedNow::hides).orEmpty().take(SERVICE_SHELF_PER_TYPE)
+            val results = listOf(MediaType.MOVIE, MediaType.TV).map { type ->
+                discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type))
+            }
+            // A failed refresh leaves no shelf rather than the old one: a title from the previous filters must not show as current.
+            val shelf = if (results.any { it.isFailure }) {
+                emptyList()
+            } else {
+                results.flatMap { it.getOrThrow().items.filterNot(mutedNow::hides).take(SERVICE_SHELF_PER_TYPE) }
             }
             _state.update { it.copy(serviceShelf = shelf) }
         }
