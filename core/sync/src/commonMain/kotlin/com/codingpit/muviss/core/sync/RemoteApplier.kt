@@ -133,6 +133,16 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * removal by the person is final and outside the set, and it makes the
      * episode's merge tombstones final too (`finalizeMergedForEpisode`).
      *
+     * That only reaches the tombstones the removing device already had. So the
+     * person's removals also take part in the clustering, and a cluster that
+     * holds one is the viewing the person removed: its other unmarked plays
+     * recorded no later than the removal (live, or the merge's tombstones,
+     * however late they arrived here) become final removals too, and do not
+     * take part in the merge after it. A play recorded after the removal is
+     * a new viewing, such as ticking an episode again a minute after
+     * un-ticking it, and is left to the merge. A marked play is never removed
+     * this way (#1709).
+     *
      * Both devices sort the same rows the same way, so they reach the same
      * answer independently. Convergence comes from that determinism, not from
      * a race over whose stamp is newer — see `tombstoneDuplicatePlay`'s KDoc
@@ -140,11 +150,15 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      */
     private suspend fun mergeDuplicatePlays(mediaIds: List<String>) {
         val candidates = database.episodePlayQueries.selectMergeCandidatesForMediaIds(mediaIds).awaitAsList()
+        val removals = database.episodePlayQueries.selectPersonRemovalsForMediaIds(mediaIds).awaitAsList().groupBy { it.episodeId }
         val now = clock.nowEpochMs()
-        candidates.groupBy { it.episodeId }.values.forEach { plays ->
+        candidates.groupBy { it.episodeId }.forEach { (episodeId, episodePlays) ->
+            val removed = removedWithPersonRemoval(episodePlays, removals[episodeId].orEmpty())
+            removed.forEach { database.episodePlayQueries.finalizeRemovedPlay(updatedAtEpochMs = now, id = it) }
+            val plays = episodePlays.filter { it.id !in removed }
             // An episode with no live viewing is left alone: the merge only ever folds one viewing into another.
             if (plays.all { it.deleted }) return@forEach
-            val kept = keptPlays(plays.sortedWith(compareBy({ it.watchedAtEpochMs }, { it.id })))
+            val kept = keptPlays(plays.sortedWith(MERGE_ORDER))
             plays.forEach { play ->
                 when {
                     play.id in kept && play.deleted -> database.episodePlayQueries.reviveMergedPlay(updatedAtEpochMs = now, id = play.id)
@@ -154,19 +168,36 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         }
     }
 
+    /**
+     * The ids among [candidates] (one episode's) that belong to a viewing the person removed: unmarked plays in the
+     * same cluster as one of [removals], recorded no later than that removal was. See [mergeDuplicatePlays].
+     */
+    private fun removedWithPersonRemoval(candidates: List<EpisodePlayRow>, removals: List<EpisodePlayRow>): Set<String> {
+        if (removals.isEmpty()) return emptySet()
+        val anchors = anchorsOf((candidates + removals).sortedWith(MERGE_ORDER))
+        val removalStamp = removals.groupBy { anchors.getValue(it.id) }.mapValues { (_, rows) -> rows.maxOf { it.updatedAtEpochMs } }
+        return candidates.filter { play ->
+            val stamp = removalStamp[anchors.getValue(play.id)]
+            !play.rewatch && stamp != null && play.watchedAtEpochMs <= stamp
+        }.mapTo(mutableSetOf()) { it.id }
+    }
+
     /** The ids of [sorted] (one episode's plays, in merge order) that survive the merge; see [mergeDuplicatePlays]. */
-    private fun keptPlays(sorted: List<EpisodePlayRow>): Set<String> {
-        val kept = mutableSetOf(sorted.first().id)
-        var anchorTime = sorted.first().watchedAtEpochMs
-        var unmarkedKept = !sorted.first().rewatch
-        sorted.drop(1).forEach { play ->
-            if (play.rewatch || !unmarkedKept || play.watchedAtEpochMs - anchorTime > MERGE_WINDOW_MS) {
-                kept += play.id
-                anchorTime = play.watchedAtEpochMs
+    private fun keptPlays(sorted: List<EpisodePlayRow>): Set<String> = anchorsOf(sorted).filter { (id, anchor) -> id == anchor }.keys
+
+    /** Each of [sorted]'s ids (one episode's plays, in merge order) to the id of the anchor of its cluster. */
+    private fun anchorsOf(sorted: List<EpisodePlayRow>): Map<String, String> {
+        val anchors = mutableMapOf<String, String>()
+        var anchor = sorted.first()
+        var unmarkedKept = !anchor.rewatch
+        sorted.forEach { play ->
+            if (play.rewatch || !unmarkedKept || play.watchedAtEpochMs - anchor.watchedAtEpochMs > MERGE_WINDOW_MS) {
+                anchor = play
                 unmarkedKept = unmarkedKept || !play.rewatch
             }
+            anchors[play.id] = anchor.id
         }
-        return kept
+        return anchors
     }
 
     private suspend fun raiseAiredToSeen(mediaIds: Set<String>) {
@@ -337,7 +368,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * [remoteWins], after the precedence the server enforces (#1709): a removal by the person beats a row the merge
      * wrote, whichever stamp is newer. So a pending local removal survives a pulled merge revival (a sent one is on the
      * server already, which then holds no merge write over it), and a removal the server kept over this device's own
-     * revival is adopted even though its stamp is older.
+     * revival is adopted even though its stamp is older. A restore applies the same precedence
+     * (`SqlDelightBackupRestorer.playWins`).
      */
     private fun episodePlayRemoteWins(local: EpisodePlayRow, change: EpisodePlayChange): Boolean = when {
         local.isDirty && local.deleted && !local.merged && change.merged -> false
@@ -348,5 +380,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
     private companion object {
         /** How close two devices' plays of the same episode have to land to be treated as one viewing — see [mergeDuplicatePlays]. */
         const val MERGE_WINDOW_MS = 5 * 60 * 1000L
+
+        /** The merge's order: by time, ties broken by `id`, as `rewatchCountsByMedia` does. */
+        val MERGE_ORDER = compareBy<EpisodePlayRow>({ it.watchedAtEpochMs }, { it.id })
     }
 }

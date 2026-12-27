@@ -17,6 +17,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val MINUTE = 60_000L
+private const val DAY = 86_400_000L
 
 /**
  * Two devices, each with its own real database and the app's real repositories,
@@ -439,6 +440,70 @@ class SyncIntegrationTest {
         listOf(a, b).forEach { assertViewings(it, MINUTE, 5 * MINUTE) }
     }
 
+    /**
+     * #1709: A logs a viewing at 10:00 and "watched again" three days later. B ticked at 12:00 before it pulled A's
+     * tick, so the merge folds B's into A's. A removes its 10:00 viewing without having pulled B's. When B's arrives,
+     * it is part of the viewing the person removed and must not come back, whether it arrives folded away or live.
+     */
+    private fun aDuplicateOfARemovedViewingStaysRemoved(foldedBeforeArrival: Boolean) = runTest {
+        val (server, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.sync()
+        b.sync()
+
+        a.at(10 * MINUTE)
+        a.progress.setSeen(episode, true)
+        a.at(3 * DAY)
+        a.progress.recordPlay(episode)
+        a.sync()
+        b.at(12 * MINUTE)
+        b.progress.setSeen(episode, true)
+        b.at(3 * DAY + MINUTE)
+        b.sync()
+        if (foldedBeforeArrival) b.sync()
+
+        a.at(4 * DAY)
+        a.progress.removePlay("$episode@${TODAY_EPOCH_DAY * DAY + 10 * MINUTE}")
+        repeat(2) {
+            a.sync()
+            b.sync()
+        }
+        val c = AppDevice(server).apply { at(5 * DAY) }
+        c.sync()
+
+        listOf(a, b, c).forEach { assertViewings(it, 3 * DAY) }
+    }
+
+    @Test
+    fun a_duplicate_folded_into_a_removed_viewing_stays_removed_when_it_arrives_after_the_removal() = aDuplicateOfARemovedViewingStaysRemoved(foldedBeforeArrival = true)
+
+    @Test
+    fun a_live_duplicate_of_a_removed_viewing_arriving_after_the_removal_is_removed_too() = aDuplicateOfARemovedViewingStaysRemoved(foldedBeforeArrival = false)
+
+    @Test
+    fun ticking_an_episode_again_a_minute_after_unticking_it_keeps_the_new_viewing() = runTest {
+        val (_, a, b) = newSetup()
+        val episode = episodeIds(1).single()
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        a.at(10 * MINUTE)
+        a.progress.setSeen(episode, true)
+        a.sync()
+        b.sync()
+        a.at(11 * MINUTE)
+        a.progress.setSeen(episode, false)
+        a.at(12 * MINUTE)
+        a.progress.setSeen(episode, true)
+        repeat(2) {
+            a.sync()
+            b.sync()
+        }
+
+        listOf(a, b).forEach { assertViewings(it, 12 * MINUTE) }
+    }
+
     private fun assertViewings(device: AppDevice, vararg watchedAt: Long) = assertEquals(
         watchedAt.map { TODAY_EPOCH_DAY * 86_400_000L + it },
         device.device.livePlays(SHOW.toString()).map { it.watchedAtEpochMs }.sorted(),
@@ -656,7 +721,12 @@ class SyncIntegrationTest {
         }
     }
 
-    /** A viewing the person removes takes with it the ones the merge had folded into it: no merge brings them back. */
+    /**
+     * A viewing the person removes takes with it the ones the merge had folded into it: no merge brings them back. That
+     * includes C's tick, dated inside the removed viewing's window and before the removal, which A meets only after
+     * removing it (#1709). A tick dated after the removal is a new viewing; see
+     * [ticking_an_episode_again_a_minute_after_unticking_it_keeps_the_new_viewing].
+     */
     @Test
     fun removing_a_viewing_keeps_the_ticks_merged_into_it_removed() = runTest {
         val (a, b, c) = threeDevices()
@@ -677,6 +747,6 @@ class SyncIntegrationTest {
         c.sync()
         repeat(3) { listOf(a, b, c).forEach { it.sync() } }
 
-        listOf(a, b, c).forEach { assertEquals(listOf(150L, 3 * 86_400L), it.viewingsInSeconds()) }
+        listOf(a, b, c).forEach { assertEquals(listOf(3 * 86_400L), it.viewingsInSeconds()) }
     }
 }

@@ -5,6 +5,7 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.common.widget.refreshingAfter
+import com.codingpit.muviss.core.database.EpisodePlay
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.BackupSummary
@@ -156,12 +157,24 @@ class SqlDelightBackupRestorer(
         return true
     }
 
+    /**
+     * [wins], after the precedence the server and a pull enforce (#1709, `RemoteApplier.episodePlayRemoteWins`): a
+     * removal by the person beats a row the merge wrote, whichever stamp is newer. Unlike a pull's, this holds for a
+     * local removal already sent too: with sync off there is no server to restore it.
+     */
+    private fun playWins(row: EpisodePlayExport, stamp: Long, local: EpisodePlay?): Boolean = when {
+        local == null -> true
+        local.deleted && !local.merged && row.merged -> false
+        row.deleted && !row.merged && local.merged -> true
+        else -> wins(stamp, local.updatedAtEpochMs)
+    }
+
     /** The id is derived (ADR 0013), so the same viewing restored twice lands on the same row. */
     private suspend fun restorePlay(row: EpisodePlayExport): Boolean {
         val id = "${row.episodeId}@${row.watchedAtEpochMs}"
         val stamp = row.updatedAtEpochMs ?: row.watchedAtEpochMs
         val local = database.episodePlayQueries.selectById(id).awaitAsOneOrNull()
-        if (!wins(stamp, local?.updatedAtEpochMs)) {
+        if (!playWins(row, stamp, local)) {
             // The mark still lands, dirty, as on the server (#1680): the reconciliation below could otherwise merge the
             // rewatch away, and the server may not have it yet. Not counted as restored: only the mark changed.
             if (row.rewatch && local?.rewatch == false) database.episodePlayQueries.markRewatchDirty(id)
@@ -172,7 +185,8 @@ class SqlDelightBackupRestorer(
             episodeId = row.episodeId,
             mediaId = row.mediaId,
             watchedAtEpochMs = row.watchedAtEpochMs,
-            updatedAtEpochMs = stamp,
+            // A removal that won on precedence alone keeps the newer stamp, so a second restore of this file is a no-op.
+            updatedAtEpochMs = maxOf(stamp, local?.updatedAtEpochMs ?: stamp),
             isDirty = true,
             deleted = row.deleted,
             // Only ever set, as in a pull: an older file does not carry the mark and must not clear it (#1680).

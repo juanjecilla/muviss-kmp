@@ -75,8 +75,10 @@ class EpisodePlayConvergenceTest {
 
         val stored = backend.row("episode_play", "alice", PLAY) ?: return "no server row"
         val onServer = State(stored.flag("deleted"), stored.flag("merged"), stored.flag("rewatch"))
-        val onDevice = device.device.database.episodePlayQueries.selectById(PLAY).executeAsOne().let { State(it.deleted, it.merged, it.rewatch) }
+        val deviceRow = device.device.database.episodePlayQueries.selectById(PLAY).executeAsOne()
+        val onDevice = State(deviceRow.deleted, deviceRow.merged, deviceRow.rewatch)
         return when {
+            deviceRow.isDirty -> "device row still dirty"
             onDevice != onServer -> "device holds $onDevice, server $onServer"
             onServer.deleted && onServer.merged && onServer.rewatch -> "a marked merge tombstone"
             (server.rewatch || (dirty && local.rewatch)) && !onServer.rewatch -> "the mark was lost"

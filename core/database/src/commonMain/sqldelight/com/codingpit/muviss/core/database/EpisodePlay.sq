@@ -346,6 +346,21 @@ FROM episodePlay
 WHERE mediaId IN :mediaIds AND (deleted = 0 OR merged = 1)
 ORDER BY episodeId, watchedAtEpochMs, id;
 
+-- The person's removals among the same titles (#1709): the merge clusters them with the candidates, so a duplicate
+-- folded into a removed viewing stays removed even when it arrives after the removal (`RemoteApplier.mergeDuplicatePlays`).
+selectPersonRemovalsForMediaIds:
+SELECT *
+FROM episodePlay
+WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 0
+ORDER BY episodeId, watchedAtEpochMs, id;
+
+-- A play of a viewing the person removed (#1709): a final removal now, live or a merge tombstone before, so the server
+-- keeps it removed against another device's merge. Stamped past the row's own, as `tombstoneDuplicatePlay` is.
+finalizeRemovedPlay:
+UPDATE episodePlay
+SET deleted = 1, merged = 0, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
+WHERE id = :id AND (deleted = 0 OR merged = 1);
+
 -- After a restore (#1709): a merge tombstone that carries the mark is live again, as the server would have it. The
 -- merge never deletes a marked viewing, and a restore runs no merge to repair one, nor does a build without sync.
 reviveMarkedMergeTombstones:

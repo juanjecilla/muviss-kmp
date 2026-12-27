@@ -275,6 +275,17 @@ viewing, clearing history, an un-tick) writes `merged = 0`, which is final, and
 makes the episode's merge tombstones final too (`finalizeMergedForEpisode`), so
 no later merge brings back what was folded into the viewing just removed.
 
+That only reaches the tombstones the removing device already holds, so the
+merge also clusters the person's removals with the plays it decides over. A
+cluster holding one is the viewing the person removed, and its other unmarked
+plays recorded no later than the removal become final removals
+(`finalizeRemovedPlay`), whether they were live or merge tombstones and however
+late they arrived. A play recorded after the removal (ticking an episode again a
+minute after un-ticking it) is a new viewing and is left to the merge; a marked
+play is never removed this way. The cut-off compares a play's time with the
+removal's stamp, so a device clock far enough behind can still read a later
+tick on another phone as part of the removed viewing.
+
 The server enforces the two rules a device cannot see from where it stands
 (`discard_stale_episode_play_write()`): a merge tombstone on a marked row leaves
 it live, and a marked write onto a merge tombstone, stale or not, puts the row in
@@ -291,7 +302,14 @@ leaves the removal, with a new `server_seq` so the sender pulls it back.
   a row without moving its stamp.
 - **A restore runs no merge**, so it puts back a marked merge tombstone itself
   (`reviveMarkedMergeTombstones`), as the server would; a build without sync
-  has nothing else that would.
+  has nothing else that would. It applies the pull's precedence too: a removal
+  by the person, in the file or on the device, beats a row the merge wrote
+  whichever stamp is newer, sent or not.
+- **Every writer must send `merged`.** The column defaults keep inserts and reads
+  working for a build that predates them, but an upsert without `merged` keeps
+  the stored value, so such a build's removal of a row the merge wrote would
+  stay provisional. Mixed-version writers are not supported: sync is offered
+  only to builds that send both columns.
 - **The server keeps provenance through an upsert.** PostgREST's upsert is
   `INSERT ... ON CONFLICT DO UPDATE`, and `BEFORE INSERT` runs on the proposed
   row first, so the insert-time rule that turns a marked merge tombstone live

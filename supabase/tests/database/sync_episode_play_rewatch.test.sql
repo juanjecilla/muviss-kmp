@@ -4,7 +4,7 @@
 -- by hand: a failure here means the SQL or that model is wrong. Keep the two in step.
 begin;
 
-select plan(30);
+select plan(32);
 
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-0000-0000-00000000000a', 'authenticated', 'authenticated', 'alice@example.test');
@@ -98,10 +98,12 @@ insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, 
 values ('e9@1000', 'e9', 'm1', 1000, 5000, true, true, true)
 on conflict (user_id, id) do update set updated_at_epoch_ms = excluded.updated_at_epoch_ms, deleted = excluded.deleted, merged = excluded.merged, rewatch = excluded.rewatch;
 select is((select deleted from public.episode_play where id = 'e9@1000'), true, 'an upserted merge write keeps the person''s removal');
+select is((select merged from public.episode_play where id = 'e9@1000'), false, 'and it stays the person''s, not the merge''s');
 
 insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted) values ('e10@1000', 'e10', 'm1', 1000, 2000, true);
 update public.episode_play set updated_at_epoch_ms = 5000, deleted = true, merged = true, rewatch = true where id = 'e10@1000';
 select is((select deleted from public.episode_play where id = 'e10@1000'), true, 'as a direct update does');
+select is((select merged from public.episode_play where id = 'e10@1000'), false, 'leaving it the person''s too');
 
 select * from finish();
 rollback;

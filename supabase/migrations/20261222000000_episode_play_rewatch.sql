@@ -3,7 +3,9 @@
 -- Clients merge two viewings of one episode that are at most five minutes apart, because two devices ticking the same
 -- episode while offline produce exactly that. A marked viewing is never merged away.
 --
--- Defaulted false, so a push from a build that predates the columns still writes and leaves stored values alone.
+-- Defaulted false, which keeps inserts and reads working for a build that predates the columns. It does not make such a
+-- build a safe writer: an upsert without `merged` keeps the stored value, so its removal of a row the merge wrote stays
+-- the merge's. Mixed-version writers are not supported; sync is offered only to builds that send both columns.
 alter table public.episode_play add column if not exists rewatch boolean not null default false;
 
 -- `merged` says the merge wrote this row's state, not the person: on a tombstone, a duplicate folded into another
