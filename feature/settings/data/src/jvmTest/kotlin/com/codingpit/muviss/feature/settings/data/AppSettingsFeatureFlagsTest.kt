@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -226,6 +227,50 @@ class AppSettingsFeatureFlagsTest {
         assertEquals(false, fenced.specialsLeftInAssistant.first())
 
         // A choice made after the erase is not fenced.
+        fenced.setSpecialsLeftInAssistant(true)
+        assertEquals(true, fenced.specialsLeftInAssistant.first())
+    }
+
+    private fun queuedFlags(writes: DeviceBackupWrites, dispatcher: CoroutineDispatcher) = AppSettingsFeatureFlags(
+        inMemoryDatabase().appSettingsQueries,
+        object : AppDispatchers {
+            override val default: CoroutineDispatcher = dispatcher
+            override val io: CoroutineDispatcher = dispatcher
+        },
+        DefaultsRemoteConfig(RemoteValues(byokEnabled = false)),
+        FakeClock(epochMs = 1_000L),
+        deviceBackupWrites = writes,
+    )
+
+    /** #2008: a tap made while Delete all data runs is a choice about the old library, so it is dropped too. */
+    @Test
+    fun a_specials_assistant_tap_made_while_an_erase_runs_is_dropped() = runTest {
+        val writes = DeviceBackupWrites()
+        val fenced = queuedFlags(writes, StandardTestDispatcher(testScheduler))
+
+        writes.erase {
+            // The tap lands mid-erase and waits for the erase's lock.
+            launch(start = CoroutineStart.UNDISPATCHED) { fenced.setSpecialsLeftInAssistant(true) }
+        }
+        advanceUntilIdle()
+
+        assertEquals(false, fenced.specialsLeftInAssistant.first())
+    }
+
+    /** #2008: an Off waits for the erase but is never dropped, so an erase that failed cannot leave the switch on. */
+    @Test
+    fun a_specials_assistant_off_made_before_a_failed_erase_is_still_written() = runTest {
+        val writes = DeviceBackupWrites()
+        val fenced = queuedFlags(writes, StandardTestDispatcher(testScheduler))
+        fenced.setSpecialsLeftInAssistant(true)
+        assertEquals(true, fenced.specialsLeftInAssistant.first())
+
+        val off = launch(start = CoroutineStart.UNDISPATCHED) { fenced.setSpecialsLeftInAssistant(false) }
+        runCatching { writes.erase { error("disk full") } }
+        off.join()
+        assertEquals(false, fenced.specialsLeftInAssistant.first())
+
+        // The failed erase has ended, so a new choice is not fenced off.
         fenced.setSpecialsLeftInAssistant(true)
         assertEquals(true, fenced.specialsLeftInAssistant.first())
     }

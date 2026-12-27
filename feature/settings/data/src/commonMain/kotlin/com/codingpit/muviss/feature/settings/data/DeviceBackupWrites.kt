@@ -24,15 +24,23 @@ class DeviceBackupWrites(
     /** Called when the choice is made, before any dispatcher hop: the erase count it was made under. */
     fun request(): Long = generation.current()
 
-    /** Runs [block] unless Delete all data has run since [requestedAt]; reports whether it ran. */
+    /**
+     * Runs [block] unless Delete all data has run since [requestedAt]; reports whether it ran. A request taken while
+     * an erase was running never matches, because the erase moves the count again as it ends, under this lock.
+     */
     suspend fun write(requestedAt: Long, block: suspend () -> Unit): Boolean = lock.withLock {
         if (requestedAt != generation.current()) return@withLock false
         block()
         true
     }
 
+    /**
+     * Runs [block] after any erase in progress, and never drops it. For a choice that turns something off: it must
+     * land even when the erase it waited for failed and left the setting as it was.
+     */
+    suspend fun <T> serialized(block: suspend () -> T): T = lock.withLock { block() }
+
     suspend fun <T> erase(block: suspend () -> T): T = lock.withLock {
-        generation.begin()
-        block()
+        generation.running(block)
     }
 }

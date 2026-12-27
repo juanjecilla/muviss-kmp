@@ -41,15 +41,16 @@ internal class AppFunctionLibrary(
 ) {
 
     suspend fun watchNext(): List<WatchNextEntry> = withContext(Dispatchers.IO) {
-        // Captured first. The rows are read before the switch, and the erase count is compared after both: an erase that
-        // began during the read may have left its rows behind, and a switch turned on after it must not reach them.
-        // In that case the specials-only rows are dropped, as if the switch were off (#2008).
+        // Captured first. The rows are read before the switch, and the erase count is compared after both. An erase that
+        // was running at capture may not have deleted its rows yet, and one that began during the read may have left
+        // them behind; either way a switch turned on after it must not reach them. The specials-only rows are then
+        // dropped, as if the switch were off (#2008).
         val erasedSince = erasures.current()
         val items = progress.observeWatchNext().first()
         // A title whose only unseen aired episodes are specials has no next episode, which an agent would read as caught
         // up. It is left out unless the person has chosen to include it, and then carries specialsLeft so it can tell.
         val include = specialsLeftInAssistant.first()
-        val sameLibrary = erasures.current() == erasedSince
+        val sameLibrary = EraseGeneration.settled(erasedSince) && erasures.current() == erasedSince
         items.withSpecialsLeft(include && sameLibrary).map { it.toEntry() }
     }
 
