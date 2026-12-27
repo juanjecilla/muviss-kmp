@@ -274,7 +274,10 @@ keeps and revives what it now keeps. A removal by the person (removing a
 viewing, clearing history, an un-tick) writes `merged = 0`, which is final.
 Removing one viewing writes that row alone; clearing an episode's history or
 un-ticking it also makes its merge tombstones final, because the whole episode
-is what the person cleared.
+is what the person cleared. An episode that a sync finds unseen for another
+reason (its last viewing was removed) turns its merge tombstones into inferred
+removals instead (`tombstonePlaysForUnseen`), so a marked copy can still bring
+one back.
 
 A removal by the person also takes with it every unmarked play recorded within
 the merge window of the viewing removed and no later than it was removed
@@ -284,6 +287,11 @@ and leave the merge. That is how the merge tombstones folded into a removed
 viewing stay removed, on the removing device and every other. A play recorded
 after the removal (ticking an episode again a minute after un-ticking it) is a
 new viewing and is left to the merge; a marked play is never removed this way.
+A removed marked play removes nothing: the viewing it repeats is usually inside
+its window, on either side when clocks differ, and from the pair alone it looks
+the same as a duplicate of the rewatch. Removing the rewatch therefore leaves
+the original, and an unmarked duplicate of the rewatch is left to the merge (at
+worst one viewing too many, which the person can remove).
 The rule is pairwise against the person's removals only, never against a
 cluster or an earlier inference: both sides of a pair are fixed (the viewing
 time is in the id, a removal by the person is final), so a play that arrives

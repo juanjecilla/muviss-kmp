@@ -593,6 +593,10 @@ class FakeSupabaseServer(
     private fun Map<String, JsonElement>.flag(name: String): Boolean = (get(name) as? JsonPrimitive)?.booleanOrNull == true
 
     private fun clamp(row: MutableMap<String, JsonElement>) {
+        // episode_play (#1709 r8): a removal by the person that names no removal time takes its stamp as that time
+        // before the clamp can lower the stamp; a merge tombstone keeps none.
+        val personRemoval = row.flag(DELETED) && !row.flag(MERGED)
+        if (REMOVED_AT in row && personRemoval && row.removedAt() == null) row[REMOVED_AT] = JsonPrimitive(row.updatedAt())
         if (!clampFutureTimestamps) return
         val ceiling = serverClock() + clampSlackMs
         if (row.updatedAt() > ceiling) row[UPDATED_AT] = JsonPrimitive(ceiling)

@@ -303,6 +303,75 @@ class EpisodePlayConvergenceTest {
         assertEquals(live(removing), live(other))
     }
 
+    /**
+     * #1709 r7 (5068547307): removing a marked rewatch leaves the viewing it repeats, before it or after it (a slow
+     * clock on the device that recorded the rewatch).
+     */
+    @Test
+    fun removing_a_rewatch_keeps_the_viewing_it_repeats() = runTest {
+        listOf(0L to 2 * MINUTE, 2 * MINUTE to 0L).forEach { (original, rewatch) ->
+            val database = inMemoryDatabase()
+            database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, original, false)
+            localPlay(database, at = original)
+            localPlay(database, at = rewatch, updatedAt = 3 * MINUTE, deleted = true, rewatch = true, removedAt = 3 * MINUTE)
+
+            reconcile(database, now = DAY)
+
+            assertEquals(listOf(original), live(database), "original at $original, rewatch at $rewatch")
+        }
+    }
+
+    /**
+     * #1709 r8 (5068769470): removing the last viewing leaves the episode unseen, but the person removed that viewing
+     * alone. The merge tombstone folded into it becomes an inferred removal, not theirs: a later tick does not bring
+     * it back, and its mark, recorded on another device, does.
+     */
+    @Test
+    fun removing_the_last_viewing_infers_its_merge_tombstones_without_making_them_the_persons() = runTest {
+        val database = inMemoryDatabase()
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, 0L, false)
+        localPlay(database, at = 0L)
+        localPlay(database, at = MINUTE, updatedAt = 2 * MINUTE, deleted = true, merged = true)
+        database.episodePlayQueries.deleteById(updatedAtEpochMs = 10 * MINUTE, id = playId(0L))
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, false, 10 * MINUTE, true)
+
+        reconcile(database, now = DAY)
+
+        val folded = database.episodePlayQueries.selectById(playId(MINUTE)).awaitAsOne()
+        assertEquals(listOf(true, true), listOf(folded.deleted, folded.merged), "an inferred removal")
+        assertEquals(10 * MINUTE, folded.removedAtEpochMs)
+
+        localPlay(database, at = 2 * DAY)
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, 2 * DAY, true)
+        reconcile(database, now = 2 * DAY)
+        assertEquals(listOf(2 * DAY), live(database))
+
+        RemoteApplier(database, FakeClock(3 * DAY)).applyPage(markedPage(at = MINUTE))
+        reconcile(database, now = 3 * DAY)
+        assertEquals(listOf(MINUTE, 2 * DAY), live(database))
+    }
+
+    /** #1709 r8: a clear on another device reaches a merge tombstone only this one has, and it stays removed. */
+    @Test
+    fun a_clear_elsewhere_removes_a_merge_tombstone_it_never_saw() = runTest {
+        val database = inMemoryDatabase()
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, 0L, false)
+        localPlay(database, at = 0L)
+        localPlay(database, at = MINUTE, updatedAt = 2 * MINUTE, deleted = true, merged = true)
+        // What the clear sent: the viewing it had, the person's, and the un-tick.
+        localPlay(database, at = 0L, updatedAt = 10 * MINUTE, deleted = true, removedAt = 10 * MINUTE)
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, false, 10 * MINUTE, false)
+
+        reconcile(database, now = DAY)
+        assertEquals(emptyList(), live(database))
+        assertEquals(10 * MINUTE, database.episodePlayQueries.selectById(playId(MINUTE)).awaitAsOne().removedAtEpochMs)
+
+        localPlay(database, at = 2 * DAY)
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, 2 * DAY, true)
+        reconcile(database, now = 2 * DAY)
+        assertEquals(listOf(2 * DAY), live(database))
+    }
+
     private fun aheadRemoval(watchedAt: Long, removedAt: Long) = JsonObject(
         mapOf(
             "id" to JsonPrimitive(playId(watchedAt)),

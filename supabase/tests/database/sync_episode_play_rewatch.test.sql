@@ -4,7 +4,7 @@
 -- by hand: a failure here means the SQL or that model is wrong. Keep the two in step.
 begin;
 
-select plan(50);
+select plan(53);
 
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-0000-0000-00000000000a', 'authenticated', 'authenticated', 'alice@example.test');
@@ -159,6 +159,16 @@ values ('e18@1000', 'e18', 'm1', 1000, 5000, true, true, 3000);
 update public.episode_play set deleted = true, merged = false, removed_at_epoch_ms = 8000, updated_at_epoch_ms = 8000 where id = 'e18@1000';
 select is((select merged from public.episode_play where id = 'e18@1000'), false, 'a clear over an inferred removal is the person''s');
 select is((select removed_at_epoch_ms from public.episode_play where id = 'e18@1000'), 8000::bigint, 'at the time of the clear');
+
+-- A removal by the person with no removal time (#1709, round 8) takes its stamp as that time before the clamp lowers
+-- the stamp; a merge tombstone keeps none.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted)
+values ('e19@x', 'e19', 'm1', (extract(epoch from now()) * 1000)::bigint + 300000, (extract(epoch from now()) * 1000)::bigint + 360000, true);
+select ok((select updated_at_epoch_ms < removed_at_epoch_ms from public.episode_play where id = 'e19@x'), 'a removal with no removal time has its stamp clamped');
+select is((select removed_at_epoch_ms - watched_at_epoch_ms from public.episode_play where id = 'e19@x'), 60000::bigint, 'and keeps the unclamped stamp as its removal time');
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged)
+values ('e20@1000', 'e20', 'm1', 1000, 2000, true, true);
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e20@1000'), null::bigint, 'a merge tombstone takes no removal time');
 
 select * from finish();
 rollback;

@@ -49,7 +49,9 @@
 -- writes it 0. Removing one viewing writes that row alone; the merge
 -- tombstones folded into it become inferred removals at the next merge, on
 -- every device (`RemoteApplier.mergeDuplicatePlays`). Clearing an episode's
--- history, or un-ticking it, makes all its tombstones final (the queries below).
+-- history, or un-ticking it, makes all its tombstones final (`deleteAllForEpisode`,
+-- `deleteAllForMedia`); an episode found unseen at a sync makes its merge
+-- tombstones inferred removals (`tombstonePlaysForUnseen`).
 --
 -- `removedAtEpochMs` (#1709) is when the person removed the viewing, kept apart
 -- from `updatedAtEpochMs`, which sync moves for other reasons (a clock behind
@@ -336,16 +338,25 @@ WHERE p.mediaId IN :mediaIds
 -- tombstoned. Otherwise `recordPlaysForUnseen` sees a live play, skips the
 -- episode, and the title can never reach Watched. The tombstone's stamp is the
 -- newer of the play's and the un-tick's, so it wins last-write-wins on the
--- server and every device computes the same one. The un-tick is the person's,
--- so it makes the episode's merge tombstones final too (#1709), removed at the un-tick's time.
+-- server and every device computes the same one.
+--
+-- The episode's merge tombstones become inferred removals at the un-tick's time (#1709 r8), not removals by the
+-- person: an episode also ends up unseen when its last viewing is removed, and that removes the one viewing alone (its
+-- duplicates follow as inferred removals, `RemoteApplier.mergeDuplicatePlays`). A clear or an un-tick on this device
+-- has already made them the person's (`deleteAllForEpisode`, `deleteAllForMedia`); one on another device sent the rows
+-- it had, and the merge tombstones it never saw are duplicates of those. An inferred removal stays one, and a marked
+-- tombstone is left to the merge.
 tombstonePlaysForUnseen:
 UPDATE episodePlay
 SET deleted = 1,
-    merged = 0,
+    merged = CASE WHEN deleted = 0 THEN 0 ELSE 1 END,
     removedAtEpochMs = (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId),
     isDirty = 1,
-    updatedAtEpochMs = MAX(updatedAtEpochMs, (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId))
-WHERE (deleted = 0 OR merged = 1)
+    updatedAtEpochMs = MAX(
+        updatedAtEpochMs + CASE WHEN deleted = 0 THEN 0 ELSE 1 END,
+        (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId)
+    )
+WHERE (deleted = 0 OR (merged = 1 AND removedAtEpochMs IS NULL AND rewatch = 0))
   AND mediaId IN :mediaIds
   AND EXISTS (SELECT 1 FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId AND p.seen = 0);
 

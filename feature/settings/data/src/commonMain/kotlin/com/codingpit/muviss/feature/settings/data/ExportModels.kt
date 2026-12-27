@@ -11,6 +11,11 @@ import kotlinx.serialization.Serializable
  * every custom list, snoozes and the profile. Every field added since v1 is
  * defaulted, so a v1 file (which has no [formatVersion] at all, and so reads
  * as 1) still parses into this same class.
+ *
+ * Version 3 (#1709) adds what a viewing's tombstone means: `rewatch`, `merged` and `removedAtEpochMs` on
+ * [EpisodePlayExport]. The shape is otherwise version 2's, and a version 2 file restores as before. The number moved so
+ * that an app which knows only version 2 refuses the file (`NewerBackupVersion`) instead of restoring it without those
+ * fields and writing a backup in which a duplicate the merge folded away reads as a viewing the person removed.
  */
 @Serializable
 data class MuvissDataExport(
@@ -68,7 +73,7 @@ data class MuvissDataExport(
     val mutedGenres: List<MutedGenreExport> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_FORMAT_VERSION: Int = 2
+        const val CURRENT_FORMAT_VERSION: Int = 3
     }
 }
 

@@ -48,6 +48,12 @@ declare
   ceiling bigint := (extract(epoch from pg_catalog.clock_timestamp()) * 1000)::bigint + 60000;
   kept public.episode_play;
 begin
+  -- A removal by the person that names no removal time (one written before the column, through a restore) takes its
+  -- stamp as that time, before the clamp below can lower the stamp and move the cut-off earlier (#1709 r8). A merge
+  -- tombstone keeps none.
+  if new.deleted and not new.merged and new.removed_at_epoch_ms is null then
+    new.removed_at_epoch_ms := new.updated_at_epoch_ms;
+  end if;
   if new.updated_at_epoch_ms > ceiling then
     new.updated_at_epoch_ms := ceiling;
   end if;

@@ -145,8 +145,10 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * inferred removal never has to be taken back (#1709 r5). A play recorded
      * after the removal is a new viewing, such as ticking an episode again a
      * minute after un-ticking it, and is left to the merge. A marked play is
-     * never removed this way. Removing one viewing writes that viewing alone:
-     * the merge tombstones folded into it follow here, on every device.
+     * never removed this way, and a marked removal removes nothing: near a
+     * rewatch is the viewing it repeats, which removing the rewatch must not
+     * take. Removing one viewing writes that viewing alone: the merge
+     * tombstones folded into it follow here, on every device.
      *
      * "The removal" is when the person removed the viewing
      * (`removedAtEpochMs`, else the stamp), never when a later write moved the
@@ -155,8 +157,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * another device, and never removed it.
      *
      * An episode whose plays are all merge tombstones still goes through the
-     * merge, so the play it now keeps comes back. An un-tick has already made
-     * an unseen episode's tombstones final (`tombstonePlaysForUnseen` runs
+     * merge, so the play it now keeps comes back. An unseen episode's merge
+     * tombstones are already inferred removals (`tombstonePlaysForUnseen` runs
      * first), and an episode with no tick row is left alone.
      *
      * Both devices sort the same rows the same way, so they reach the same

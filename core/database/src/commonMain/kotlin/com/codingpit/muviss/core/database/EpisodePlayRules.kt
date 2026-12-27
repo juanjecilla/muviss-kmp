@@ -29,11 +29,19 @@ data class PlayState(val deleted: Boolean, val merged: Boolean, val rewatch: Boo
          * Pairwise, and only against removals by the person, never against what this inferred before: both inputs of
          * a pair are fixed (the viewing time is in the id, and a removal by the person is final), so a viewing that
          * arrives later can never change an earlier answer, and every arrival order reaches the same one.
+         *
+         * A removed viewing that carries the mark takes nothing with it (#1709 r7). A rewatch repeats an earlier
+         * viewing, which is usually within the window: before it, or after it when its clock was slow. Seen from the
+         * rewatch alone, that original and a duplicate of the rewatch look the same, so no pairwise rule can tell them
+         * apart, and removing the rewatch must not remove the original. An unmarked duplicate of the rewatch is left
+         * to the merge, which folds it into the original when it is within the window of it, and otherwise keeps it:
+         * one viewing too many, which the person can remove, rather than one lost.
          */
         fun inferredRemovals(candidates: List<PlayFacts>, removals: List<PlayFacts>, windowMs: Long): Map<String, Long> {
-            if (removals.isEmpty()) return emptyMap()
+            val unmarkedRemovals = removals.filterNot { it.rewatch }
+            if (unmarkedRemovals.isEmpty()) return emptyMap()
             return candidates.filterNot { it.rewatch }.mapNotNull { play ->
-                removals
+                unmarkedRemovals
                     .filter { abs(play.watchedAtEpochMs - it.watchedAtEpochMs) <= windowMs && play.watchedAtEpochMs <= it.removalTime }
                     .minOfOrNull { it.removalTime }
                     ?.let { play.id to it }

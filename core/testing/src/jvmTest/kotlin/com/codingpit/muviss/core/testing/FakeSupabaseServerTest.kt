@@ -225,6 +225,20 @@ class FakeSupabaseServerTest {
         assertEquals(serverNow + DAY + 5 * MINUTE, ahead.getValue("removed_at_epoch_ms").jsonPrimitive.long)
     }
 
+    @Test
+    fun a_removal_with_no_removal_time_keeps_its_unclamped_stamp_as_one() = runTest {
+        // #1709 r8: a removal written before the column (restored from a backup) reaches the server with none.
+        val watchedAt = serverNow + 14 * MINUTE
+        val removedAt = serverNow + 15 * MINUTE
+        upsert("episode_play", listOf(JsonObject(removal("e2@$watchedAt", watchedAt = watchedAt, removedAt = removedAt) + ("removed_at_epoch_ms" to JsonNull))))
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true, merged = true)))
+
+        val stored = server.row("episode_play", "alice", "e2@$watchedAt")!!
+        assertEquals(serverNow + 60_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long, "the stamp is clamped")
+        assertEquals(removedAt, stored.getValue("removed_at_epoch_ms").jsonPrimitive.long, "the removal time is the stamp it was sent with")
+        assertEquals(JsonNull, storedPlay()["removed_at_epoch_ms"] ?: JsonNull, "a merge tombstone takes none")
+    }
+
     private fun removal(id: String, watchedAt: Long, removedAt: Long): JsonObject = JsonObject(
         mapOf(
             "id" to JsonPrimitive(id),
