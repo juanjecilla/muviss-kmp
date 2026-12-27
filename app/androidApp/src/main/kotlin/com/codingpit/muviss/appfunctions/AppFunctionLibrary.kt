@@ -38,10 +38,13 @@ internal class AppFunctionLibrary(
 ) {
 
     suspend fun watchNext(): List<WatchNextEntry> = withContext(Dispatchers.IO) {
+        // The rows are read before the switch, so an erase that lands between the two reads cannot leave an earlier
+        // library's opt-in applied to the rebuilt rows: the switch read after it is the one the erase left (#2008).
+        val items = progress.observeWatchNext().first()
         // A title whose only unseen aired episodes are specials has no next episode, which an agent would read as caught
         // up. It is left out unless the person has chosen to include it, and then carries specialsLeft so it can tell.
         val include = specialsLeftInAssistant.first()
-        progress.observeWatchNext().first().withSpecialsLeft(include).map { it.toEntry() }
+        items.withSpecialsLeft(include).map { it.toEntry() }
     }
 
     /**

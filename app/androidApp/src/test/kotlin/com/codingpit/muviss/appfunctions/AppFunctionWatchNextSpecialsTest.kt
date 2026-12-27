@@ -9,6 +9,7 @@ import com.codingpit.muviss.models.Episode
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -60,6 +61,26 @@ class AppFunctionWatchNextSpecialsTest {
         val entries = library(assistant = false).watchNext()
 
         assertEquals(listOf("tmdb:tv:1399"), entries.map { it.mediaId })
+    }
+
+    /** #2008's family: an erase that lands while the rows are read turns the switch off; the rebuilt rows must not get the old opt-in. */
+    @Test
+    fun a_switch_turned_off_during_the_read_keeps_specials_left_titles_out() = runTest {
+        val assistant = MutableStateFlow(true)
+        val library = AppFunctionLibrary(
+            progress = object : ProgressApi by unusedApi(ProgressApi::class.java) {
+                override fun observeWatchNext() = flow {
+                    assistant.value = false
+                    emit(listOf(regularItem, specialsLeftItem))
+                }
+            },
+            collection = unusedApi(CollectionApi::class.java),
+            providers = MetadataProviderRegistry(emptyList()),
+            clock = unusedClock(),
+            specialsLeftInAssistant = assistant,
+        )
+
+        assertEquals(listOf("tmdb:tv:1399"), library.watchNext().map { it.mediaId })
     }
 
     @Test
