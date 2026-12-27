@@ -18,6 +18,9 @@ internal object DisplayPreferenceDefaults {
     const val TRIAGE_SNOOZE_PERIOD = "ONE_WEEK"
     const val TRIAGE_SNOOZE_PLACEMENT = "MIXED_IN"
     const val MUTED_GENRES_IN_SEARCH = false
+
+    /** The values `AppTheme` has (feature:settings:domain, which sync cannot see). Pinned by DisplayPreferencesSyncTest. */
+    val THEMES: Set<String> = setOf("LIGHT", "DARK", "SYSTEM")
 }
 
 /** The ten Display Preferences as one value, the shape the group's rows and `appSettings` share. */
