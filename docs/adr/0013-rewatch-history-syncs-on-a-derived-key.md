@@ -284,7 +284,11 @@ late they arrived. A play recorded after the removal (ticking an episode again a
 minute after un-ticking it) is a new viewing and is left to the merge; a marked
 play is never removed this way. The cut-off compares a play's time with the
 removal's stamp, so a device clock far enough behind can still read a later
-tick on another phone as part of the removed viewing.
+tick on another phone as part of the removed viewing. The cut-off is the
+cluster's earliest removal, because the removals this writes are stamped when
+they are written and would otherwise push it past a re-tick on the next sync; the
+cost is a second removal in the same window, whose late duplicate dated between
+the two removals stays.
 
 The server enforces the two rules a device cannot see from where it stands
 (`discard_stale_episode_play_write()`): a merge tombstone on a marked row leaves

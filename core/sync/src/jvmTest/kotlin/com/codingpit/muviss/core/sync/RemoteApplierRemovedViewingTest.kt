@@ -56,6 +56,20 @@ class RemoteApplierRemovedViewingTest {
     }
 
     @Test
+    fun `a removal written for a late duplicate does not catch a re-tick on the next sync`() = runTest {
+        val database = seeded()
+        removal(database, at = 10 * MINUTE, removedAt = 11 * MINUTE)
+        play(database, at = 12 * MINUTE)
+        // Another device's tick of the removed viewing, met here only now.
+        play(database, at = 10 * MINUTE + 30_000L)
+
+        reconcile(database)
+        RemoteApplier(database, FakeClock(6 * DAY)).reconcile(setOf(SERIES)) {}
+
+        assertEquals(listOf(12 * MINUTE, REWATCH_AT), live(database))
+    }
+
+    @Test
     fun `a marked play in a removed viewing's window stays`() = runTest {
         val database = seeded()
         removal(database, at = 0L, removedAt = DAY)

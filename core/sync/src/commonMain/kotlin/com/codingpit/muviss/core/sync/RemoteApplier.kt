@@ -170,12 +170,14 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
 
     /**
      * The ids among [candidates] (one episode's) that belong to a viewing the person removed: unmarked plays in the
-     * same cluster as one of [removals], recorded no later than that removal was. See [mergeDuplicatePlays].
+     * same cluster as one of [removals], recorded no later than the earliest of them was. See [mergeDuplicatePlays].
      */
     private fun removedWithPersonRemoval(candidates: List<EpisodePlayRow>, removals: List<EpisodePlayRow>): Set<String> {
         if (removals.isEmpty()) return emptySet()
         val anchors = anchorsOf((candidates + removals).sortedWith(MERGE_ORDER))
-        val removalStamp = removals.groupBy { anchors.getValue(it.id) }.mapValues { (_, rows) -> rows.maxOf { it.updatedAtEpochMs } }
+        // The earliest removal's stamp: the removals this writes are stamped now, and must not move the cut-off for a
+        // viewing recorded after the person's own removal.
+        val removalStamp = removals.groupBy { anchors.getValue(it.id) }.mapValues { (_, rows) -> rows.minOf { it.updatedAtEpochMs } }
         return candidates.filter { play ->
             val stamp = removalStamp[anchors.getValue(play.id)]
             !play.rewatch && stamp != null && play.watchedAtEpochMs <= stamp
