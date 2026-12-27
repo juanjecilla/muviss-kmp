@@ -15,6 +15,7 @@ import com.codingpit.muviss.feature.settings.data.DefaultSettingsApi
 import com.codingpit.muviss.feature.settings.data.DefaultTasteProfileApi
 import com.codingpit.muviss.feature.settings.data.DeviceBackupWrites
 import com.codingpit.muviss.feature.settings.data.ExportQueries
+import com.codingpit.muviss.feature.settings.data.GitHubLatestRelease
 import com.codingpit.muviss.feature.settings.data.MutedGenresSession
 import com.codingpit.muviss.feature.settings.data.OwnTmdbKeySettings
 import com.codingpit.muviss.feature.settings.data.RegistryImportMediaDetailsSource
@@ -24,11 +25,13 @@ import com.codingpit.muviss.feature.settings.data.SqlDelightLocalDataEraser
 import com.codingpit.muviss.feature.settings.data.SqlDelightReviewLedger
 import com.codingpit.muviss.feature.settings.data.SqlDelightSettingsRepository
 import com.codingpit.muviss.feature.settings.data.SqlDelightTasteProfileRepository
+import com.codingpit.muviss.feature.settings.data.SqlDelightUpdateNoticeStore
 import com.codingpit.muviss.feature.settings.data.TmdbExternalIdResolver
 import com.codingpit.muviss.feature.settings.data.TmdbGenreCatalog
 import com.codingpit.muviss.feature.settings.data.TmdbWatchProviderCatalog
 import com.codingpit.muviss.feature.settings.domain.ApplyImportUseCase
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
+import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
 import com.codingpit.muviss.feature.settings.domain.ClearTmdbKeyUseCase
 import com.codingpit.muviss.feature.settings.domain.DeleteAllDataUseCase
 import com.codingpit.muviss.feature.settings.domain.ExportDataUseCase
@@ -38,6 +41,7 @@ import com.codingpit.muviss.feature.settings.domain.GenreCatalog
 import com.codingpit.muviss.feature.settings.domain.ImportActions
 import com.codingpit.muviss.feature.settings.domain.ImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.domain.ImportParser
+import com.codingpit.muviss.feature.settings.domain.LatestReleaseSource
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
 import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.LocalDataEraser
@@ -46,6 +50,7 @@ import com.codingpit.muviss.feature.settings.domain.ObserveFeedbackLinksUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveSettingsUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveTasteProfileUseCase
 import com.codingpit.muviss.feature.settings.domain.ObserveTmdbDataSourceUseCase
+import com.codingpit.muviss.feature.settings.domain.ObserveUpdateNoticeUseCase
 import com.codingpit.muviss.feature.settings.domain.PreviewImportUseCase
 import com.codingpit.muviss.feature.settings.domain.SaveTmdbKeyUseCase
 import com.codingpit.muviss.feature.settings.domain.SetCrashReportsEnabledUseCase
@@ -55,14 +60,17 @@ import com.codingpit.muviss.feature.settings.domain.SetNotificationsEnabledUseCa
 import com.codingpit.muviss.feature.settings.domain.SetRegionUseCase
 import com.codingpit.muviss.feature.settings.domain.SetTasteItemUseCase
 import com.codingpit.muviss.feature.settings.domain.SetThemeUseCase
+import com.codingpit.muviss.feature.settings.domain.SetUpdateCheckEnabledUseCase
 import com.codingpit.muviss.feature.settings.domain.SettingsActions
 import com.codingpit.muviss.feature.settings.domain.SettingsObservations
 import com.codingpit.muviss.feature.settings.domain.SettingsRepository
 import com.codingpit.muviss.feature.settings.domain.TasteProfileRepository
 import com.codingpit.muviss.feature.settings.domain.TraktImportParser
 import com.codingpit.muviss.feature.settings.domain.TvTimeImportParser
+import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
 import com.codingpit.muviss.feature.settings.domain.WatchProviderCatalog
 import com.codingpit.muviss.models.GenreKey
+import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.koin.core.module.Module
@@ -96,6 +104,10 @@ val settingsDataModule: Module = module {
         )
     }
     single { DeviceBackupWrites() }
+    // The desktop update notice (#82, ADR 0041). Built everywhere, but only the desktop screen ever asks it anything.
+    single<UpdateNoticeStore> { SqlDelightUpdateNoticeStore(get(), get(), get(), get()) }
+    // Its own client, derived from the shared one and never added to it (ADR 0041): GitHub's status is read by the caller.
+    single<LatestReleaseSource> { GitHubLatestRelease(get<HttpClient>().config { expectSuccess = false }) }
     // The store-review counters (#410): per device, the same appSettings row as the switches above.
     single<ReviewLedger> { SqlDelightReviewLedger(get(), get()) }
     single { MutedGenresSession() }
@@ -105,7 +117,7 @@ val settingsDataModule: Module = module {
     factory { LoadServiceCatalogUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
-    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single<TmdbKeyApi> { OwnTmdbKeySettings(get()) }
     single<TasteProfileRepository> { SqlDelightTasteProfileRepository(get<MuvissDatabase>().tasteProfileQueries, get(), get()) }
     factory { ObserveTasteProfileUseCase(get(), mutedGenreKeys(get())) }
@@ -127,8 +139,11 @@ val settingsDataModule: Module = module {
     factory { SetNotificationsEnabledUseCase(get(), get()) }
     factory { SetCrashReportsEnabledUseCase(get()) }
     factory { SetDeviceBackupEnabledUseCase(get()) }
+    factory { ObserveUpdateNoticeUseCase(get(), get()) }
+    factory { SetUpdateCheckEnabledUseCase(get()) }
+    factory { CheckForUpdatesUseCase(get(), get(), get()) }
     factory { MutedGenresActions(get()) }
-    factory { ExportDataUseCase(get()) }
+    factory { ExportDataUseCase(get(), get()) }
     factory { ObserveTmdbDataSourceUseCase(get()) }
     factory { SaveTmdbKeyUseCase(get()) }
     factory { ClearTmdbKeyUseCase(get()) }

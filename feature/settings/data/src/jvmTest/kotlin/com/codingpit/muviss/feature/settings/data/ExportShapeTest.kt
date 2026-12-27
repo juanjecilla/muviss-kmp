@@ -5,6 +5,7 @@ package com.codingpit.muviss.feature.settings.data
 import kotlinx.serialization.descriptors.elementNames
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * The companion tripwire to `:core:sync`'s `SyncChangeSetShapeTest`.
@@ -47,6 +48,19 @@ class ExportShapeTest {
             ),
             TriageDecisionExport.serializer().descriptor.elementNames.toList(),
         )
+    }
+
+    /**
+     * #565: the TMDB genre ids of a library entry. Defaulted, so a backup from before it parses and restores with
+     * no ids (the mapping then falls back to the names). It sits before the tombstone, which must stay last.
+     */
+    @Test
+    fun `a library entry exports its genre ids as a defaulted field before its tombstone`() {
+        val descriptor = CollectionEntryExport.serializer().descriptor
+        val index = descriptor.getElementIndex("genreIds")
+        assertTrue(index >= 0, "genreIds is exported")
+        assertTrue(descriptor.isElementOptional(index), "an older backup has no genreIds and must still parse")
+        assertEquals("deleted", descriptor.elementNames.last())
     }
 
     /**

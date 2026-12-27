@@ -10,6 +10,7 @@ import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.WatchStatus
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -167,6 +168,37 @@ class SyncIntegrationTest {
         assertEquals(10L, a.device.entry(movie.toString())!!.rating, "the refresh did not outrank B's rating")
         assertTrue(a.device.entry(second.toString())!!.deleted, "and did not undo B's removal")
         assertEquals("The Matrix (refreshed)", a.device.entry(movie.toString())!!.title, "while A's own snapshot stayed as refreshed as it was")
+    }
+
+    /**
+     * #565. The ids are written on add and carried by every push; a device whose copy of the row has none (added before
+     * the column, never refreshed) must not erase the ids the server already holds when it edits the row. A pull never
+     * overwrites ids a device holds, so the stored set is the one every device converges on.
+     */
+    @Test
+    fun genre_ids_reach_another_device_on_add_and_an_empty_device_cannot_erase_them() = runTest {
+        val server = FakeSupabaseServer()
+        val a = AppDevice(server)
+        val b = AppDevice(server)
+        val c = AppDevice(server)
+        a.at(1_000)
+        a.collection.upsertSnapshot(MediaDetails(MediaSummary(movie, "The Matrix", genreIds = listOf("878", "28"))))
+        a.sync()
+        b.sync()
+        assertEquals("878,28", b.device.entry(movie.toString())!!.genreIds, "a device that pulls the add gets the ids")
+
+        // C added the title before the column existed, so its copy has no ids. Its edit is the newer write.
+        c.at(1_000)
+        c.collection.upsertSnapshot(MediaDetails(MediaSummary(movie, "The Matrix")))
+        c.sync()
+        c.at(5_000)
+        c.collection.setFavorite(movie, true)
+        c.sync()
+
+        assertEquals("878,28", server.row("collection_entry", "alice", movie.toString())!!.getValue("genre_ids").jsonPrimitive.content, "the server keeps the ids")
+        assertTrue(c.device.entry(movie.toString())!!.favorite, "and C's own edit still lands")
+        b.sync()
+        assertEquals("878,28", b.device.entry(movie.toString())!!.genreIds, "B keeps the ids it already had")
     }
 
     // --- invariants the app throws on -------------------------------------------

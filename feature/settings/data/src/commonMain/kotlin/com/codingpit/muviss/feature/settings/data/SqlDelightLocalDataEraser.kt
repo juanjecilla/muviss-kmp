@@ -1,7 +1,10 @@
 package com.codingpit.muviss.feature.settings.data
 
+import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.common.SystemClock
 import com.codingpit.muviss.core.common.erase.DataEraseFence
+import com.codingpit.muviss.core.common.erase.ExportedFiles
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.DeviceBackupExclusion
@@ -40,6 +43,9 @@ class SqlDelightLocalDataEraser(
     private val syncIdle: SyncIdleLock = SyncIdleLock.None,
     // Fences the erase against the writers of fetched local data (For you, Discover) that may still be in flight (#965).
     private val erasures: DataEraseFence,
+    private val exportedFiles: ExportedFiles = ExportedFiles.None,
+    // Stamps `localErase`, which a settings write requested before this erase compares against, in any process (#82).
+    private val clock: AppClock = SystemClock(),
 ) : LocalDataEraser {
 
     // Signs out first, so once the erase starts nothing can pull the library back (#645), and does
@@ -66,16 +72,36 @@ class SqlDelightLocalDataEraser(
         // store and its key material, which on iOS is a Keychain item that outlives an uninstall.
         // Both sit inside the fence with the rows: a key save or a fetch requested before this
         // erase is then dropped by it, and cannot store its answer after the store is wiped (#1056).
+        // Every step runs even when an earlier one fails, and the first failure is thrown once they have all
+        // run, with the later ones attached to it. The last export is a full copy of the library (#1547), so
+        // it goes first, inside the fence: an export requested after the erase count moves cannot lose its
+        // file to this cleanup, and a process death after the rows commit cannot strand a copy behind an
+        // empty library (the copy is gone before the rows are).
+        var failure: Throwable? = null
+        var rowsErased = false
         erasures.erase {
-            eraseRows()
-            ownTmdbKey.clear()
-            secrets.clearAll()
+            failure = attempt(failure) { exportedFiles.clear() }
+            failure = attempt(failure) {
+                eraseRows()
+                rowsErased = true
+            }
+            failure = attempt(failure) { ownTmdbKey.clear() }
+            failure = attempt(failure) { secrets.clearAll() }
         }
-        widgetRefresher.refresh()
-        // The settings row is gone, so Device Backup is back to its default, off (ADR 0034). The OS
-        // exclusion follows it: an iOS directory left un-excluded would back a deleted library up. Last,
-        // because it can throw; the data is already gone by then, and the next open applies it again.
-        DeviceBackupExclusion.apply(enabled = false)
+        // After the fence, and run even when a step above failed, so a failed file cleanup cannot skip them.
+        failure = attempt(failure) { widgetRefresher.refresh() }
+        // The OS exclusion follows the settings row, which only went with the rows. A failed row erase keeps
+        // the stored setting, so the exclusion is left as it was. An iOS directory left un-excluded would back
+        // a deleted library up, so this step runs before the failure is thrown.
+        if (rowsErased) failure = attempt(failure) { DeviceBackupExclusion.apply(enabled = false) }
+        failure?.let { throw it }
+    }
+
+    // Runs one step of the erase even when an earlier one failed. Keeps the first failure; a later one is
+    // attached to it, so the caller sees the original exception and nothing is lost.
+    private suspend fun attempt(failure: Throwable?, step: suspend () -> Unit): Throwable? {
+        val thrown = runCatching { step() }.exceptionOrNull() ?: return failure
+        return failure?.also { it.addSuppressed(thrown) } ?: thrown
     }
 
     private suspend fun eraseRows() {
@@ -96,6 +122,9 @@ class SqlDelightLocalDataEraser(
             database.mutedGenreChoiceQueries.deleteAll()
             database.profileQueries.deleteRow()
             database.appSettingsQueries.deleteRow()
+            // Kept, not deleted: when this erase ran, so a switch tapped before it, in this process or another on the
+            // same profile, cannot put the settings row back afterwards (#82, `LocalErase.sq`).
+            database.localEraseQueries.recordErase(clock.nowEpochMs())
             // Co-watch's local copies (EPIC 41).
             database.companionLinkQueries.deleteAll()
             database.companionPoolQueries.deleteAllOut()

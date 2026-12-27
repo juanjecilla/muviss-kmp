@@ -222,6 +222,16 @@ class DetailViewModel(
     /** A reconnection came while nothing was failing yet; see the init block. */
     private var reconnectedBeforeFailure = false
 
+    /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
+    private var membershipObservation: Job? = null
+
+    /** The seen episodes of this title. Replaces any earlier collector; [DetailUiState.progressLoaded] stays false until one emits. */
+    private var progressObservation: Job? = null
+
+    // Declared above init on purpose: init runs load(), which starts both collectors synchronously when the
+    // reads are immediate, and a property initializer declared after init would run afterwards and reset the
+    // Job it just stored, leaving that collector uncancellable (#1296).
+
     /** "Today" for aired-vs-unaired decisions in the season list. */
     val todayEpochDay: Long get() = clock.todayEpochDay()
 
@@ -352,13 +362,12 @@ class DetailViewModel(
         loadMoreLikeThisRow()
     }
 
-    /** The library's read of this title (membership, status, user fields). Replaces any earlier collector, so there is never more than one. */
-    private var membershipObservation: Job? = null
-
     private fun observeMembership() {
         membershipObservation?.cancel()
+        var reportedThisRun = false
         membershipObservation = collectionApi.observeMembership(mediaId)
             .onEach { membership ->
+                reportedThisRun = true
                 _state.update {
                     it.copy(
                         membershipLoaded = true,
@@ -377,21 +386,22 @@ class DetailViewModel(
                 }
             }
             .catch { e ->
-                failedBeforeReporting(e) { it.membershipLoaded }
+                failedBeforeReporting(e, reportedThisRun)
                 throw e
             }
             .launchInReporting(viewModelScope)
     }
 
-    /** The seen episodes of this title. Replaces any earlier collector; [DetailUiState.progressLoaded] stays false until one emits. */
-    private var progressObservation: Job? = null
-
     private fun observeProgress() {
         progressObservation?.cancel()
+        var reportedThisRun = false
         progressObservation = progressApi.observeSeenEpisodes(mediaId)
-            .onEach { seen -> _state.update { it.copy(seenEpisodes = seen, progressLoaded = true) } }
+            .onEach { seen ->
+                reportedThisRun = true
+                _state.update { it.copy(seenEpisodes = seen, progressLoaded = true) }
+            }
             .catch { e ->
-                failedBeforeReporting(e) { it.progressLoaded }
+                failedBeforeReporting(e, reportedThisRun)
                 throw e
             }
             .launchInReporting(viewModelScope)
@@ -399,11 +409,13 @@ class DetailViewModel(
 
     /**
      * A read that dies before it has reported leaves its button on Loading for good, with nothing to retry from. So
-     * it shows the error page instead, and Retry re-subscribes through [load]. Once the read has reported, a later
-     * failure keeps the last answer: that is stale, not broken.
+     * it shows the error page instead, and Retry re-subscribes through [load]. Once this read has reported, a later
+     * failure keeps the last answer: that is stale, not broken. [reported] is per subscription, not per title: a
+     * restarted read that fails before its own first emission must not hide behind the previous subscription's answer.
      */
-    private fun failedBeforeReporting(e: Throwable, reported: (DetailUiState) -> Boolean) {
-        _state.update { if (reported(it)) it else it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
+    private fun failedBeforeReporting(e: Throwable, reported: Boolean) {
+        if (reported) return
+        _state.update { it.copy(loading = false, error = e.toUiText(UiText.Resource(Res.string.error_generic))) }
     }
 
     /** The snapshot of a removed title plus its stored catalog (#1256), or null when it is not removed. */
