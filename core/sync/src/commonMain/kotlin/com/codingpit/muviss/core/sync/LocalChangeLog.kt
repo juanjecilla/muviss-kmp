@@ -196,6 +196,8 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.appSettingsQueries.resetDisplayPreferences()
         // Muted Genres are the account's choices too: the marker and every decision go, and the account's copy is pulled.
         database.mutedGenreQueries.deleteAll()
+        // The legacy string is dead, but a discarded choice must not be converted again from it (#644).
+        database.appSettingsQueries.resetMutedGenres()
         database.mutedGenreChoiceQueries.deleteAll()
     }
 }
