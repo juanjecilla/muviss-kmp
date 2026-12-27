@@ -42,7 +42,8 @@ class UpdateBannerViewModel(
             .launchInReporting(viewModelScope)
     }
 
-    fun dismiss() {
-        dismissed.value = available.value
+    /** Dismisses the version the banner shows, so a newer one that arrived before the tap still appears. */
+    fun dismiss(shownVersion: String) {
+        dismissed.value = shownVersion
     }
 }

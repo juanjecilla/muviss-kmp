@@ -60,7 +60,7 @@ fun UpdateBanner(viewModel: UpdateBannerViewModel) {
         TextButton(onClick = { uriHandler.openUri(UpdateNoticeLinks.releasePage(current)) }) {
             Text(stringResource(Res.string.update_banner_open), style = MaterialTheme.typography.labelLarge)
         }
-        IconButton(onClick = viewModel::dismiss) {
+        IconButton(onClick = { viewModel.dismiss(current) }) {
             Icon(
                 MuvissIcons.Close,
                 contentDescription = stringResource(Res.string.update_banner_dismiss),

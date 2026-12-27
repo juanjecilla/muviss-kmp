@@ -95,4 +95,10 @@ interface UpdateNoticeStore {
 
     /** Stores [version] only while [claim] is still current (see [isClaimCurrent]). Returns false, and writes nothing, otherwise. */
     suspend fun recordLatestVersion(claim: Long, version: String): Boolean
+
+    /**
+     * Gives back [claim]'s daily stamp when its answer could not be stored, so the next Settings visit checks again
+     * instead of waiting a day for a version that was already received. Does nothing if [claim] is no longer current.
+     */
+    suspend fun releaseClaim(claim: Long)
 }

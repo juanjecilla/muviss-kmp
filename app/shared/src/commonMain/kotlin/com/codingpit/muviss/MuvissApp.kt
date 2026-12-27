@@ -498,7 +498,8 @@ private fun MuvissScaffold(
                     actionLabel = warning?.actionLabel,
                     onAction = persistence::reloadPage,
                 )
-                // The desktop update notice (#1348): app-wide, so a person who never opens Settings still hears of a new version.
+                // The desktop update notice (#1348): a version a Settings visit has already found is shown on every screen,
+                // not only in Settings. It does not discover releases for someone who never opens Settings.
                 // Not on the full-screen routes (onboarding, the Image Viewer), which take the whole window on purpose.
                 // Composed only where the platform checks; the view model is not even created anywhere else.
                 if (platformCanCheckForUpdates && layoutType != NavigationSuiteType.None) UpdateBanner(koinViewModel<UpdateBannerViewModel>())

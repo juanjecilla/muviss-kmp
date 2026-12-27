@@ -6,6 +6,7 @@ import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.feature.settings.domain.ObserveUpdateNoticeUseCase
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeState
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
+import com.codingpit.muviss.feature.settings.domain.UpdateSwitchRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -31,9 +32,12 @@ class UpdateBannerViewModelTest {
     private class FakeStore(initial: UpdateNoticeState) : UpdateNoticeStore {
         val state = MutableStateFlow(initial)
         override fun observe() = state
-        override suspend fun setEnabled(enabled: Boolean) = Unit
-        override suspend fun recordAttempt(checkedAtEpochMs: Long) = Unit
-        override suspend fun recordLatestVersion(version: String) = Unit
+        override fun switchRequest() = UpdateSwitchRequest(erasures = 0L, atEpochMs = 0L)
+        override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) = Unit
+        override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = null
+        override suspend fun isClaimCurrent(claim: Long) = false
+        override suspend fun recordLatestVersion(claim: Long, version: String) = false
+        override suspend fun releaseClaim(claim: Long) = Unit
     }
 
     private fun viewModel(store: FakeStore, platformCanCheck: Boolean) = UpdateBannerViewModel(
@@ -67,10 +71,20 @@ class UpdateBannerViewModelTest {
         val store = FakeStore(UpdateNoticeState(enabled = true, latestVersion = "2.0.0"))
         val vm = viewModel(store, platformCanCheck = true)
 
-        vm.dismiss()
+        vm.dismiss("2.0.0")
         assertNull(vm.version.first())
 
         store.state.value = UpdateNoticeState(enabled = true, latestVersion = "2.1.0")
+        assertEquals("2.1.0", vm.version.first())
+    }
+
+    @Test
+    fun dismissing_the_shown_version_does_not_hide_a_newer_one_that_arrived_before_the_tap() = runTest {
+        val store = FakeStore(UpdateNoticeState(enabled = true, latestVersion = "2.1.0"))
+        val vm = viewModel(store, platformCanCheck = true)
+
+        vm.dismiss("2.0.0")
+
         assertEquals("2.1.0", vm.version.first())
     }
 

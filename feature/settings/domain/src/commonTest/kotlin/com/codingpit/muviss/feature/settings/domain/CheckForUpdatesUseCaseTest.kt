@@ -40,10 +40,19 @@ private class StoreFake(initial: UpdateNoticeState = UpdateNoticeState()) : Upda
     }
     override suspend fun isClaimCurrent(claim: Long): Boolean = state.value.enabled && this.claim == claim
     override suspend fun recordLatestVersion(claim: Long, version: String): Boolean {
+        check(!writesFail) { "disk full" }
         if (!isClaimCurrent(claim)) return false
         state.update { it.copy(latestVersion = version) }
         return true
     }
+    override suspend fun releaseClaim(claim: Long) {
+        if (this.claim != claim) return
+        this.claim = null
+        state.update { it.copy(checkedAtEpochMs = null) }
+    }
+
+    /** Makes the answer's write fail, as a database error would. */
+    var writesFail = false
     fun snapshot(): UpdateNoticeState = state.value
 
     /** What another screen, another process or Delete all data does to the row while a check is in flight. */
@@ -246,5 +255,19 @@ class CheckForUpdatesUseCaseTest {
 
         assertEquals(false, notice.enabled)
         assertNull(notice.availableVersion)
+    }
+
+    @Test
+    fun an_answer_that_cannot_be_stored_gives_the_day_back_so_the_next_visit_checks_again() = runTest {
+        val store = StoreFake(UpdateNoticeState(enabled = true))
+        store.writesFail = true
+        val source = SourceFake("v1.7.0")
+        useCase(store, source).invoke()
+        assertNull(store.snapshot().checkedAtEpochMs)
+
+        store.writesFail = false
+        useCase(store, source).invoke()
+        assertEquals(2, source.requests)
+        assertEquals("v1.7.0", store.snapshot().latestVersion)
     }
 }

@@ -3,6 +3,7 @@ package com.codingpit.muviss.feature.settings.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -61,6 +62,13 @@ class CheckForUpdatesUseCase(
         // the wire cannot be recalled; the write below is refused after any of them, so such an answer is not kept.
         if (!store.isClaimCurrent(claim)) return
         val tag = UpdateVersions.validTag(source.latestStableVersion()) ?: return
-        store.recordLatestVersion(claim = claim, version = tag)
+        // The answer arrived but could not be written: give the day's stamp back so a later visit asks again.
+        try {
+            store.recordLatestVersion(claim = claim, version = tag)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            store.releaseClaim(claim)
+        }
     }
 }
