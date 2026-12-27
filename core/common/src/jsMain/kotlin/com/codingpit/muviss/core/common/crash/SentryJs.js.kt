@@ -64,10 +64,12 @@ private fun injectScript(url: String, onLoad: () -> Unit): Unit = js(
  * the TMDB key riding along as a `?api_key=` query parameter (the exact leak
  * `CrashScrubber` exists for) before `beforeBreadcrumb` even runs.
  *
- * `event`/`breadcrumb` fields scrubbed below mirror `SentryBackend.scrubbed()`
- * (`SentryBackend.kt`) field-for-field — `message`, `exception[].value`,
- * `tags`, `contexts` and `extra`, at any depth. The `trace` context is skipped
- * for the reason `CrashScrubber.scrubContexts` gives.
+ * `event`/`breadcrumb` fields scrubbed below cover what `SentryBackend.scrubbed()`
+ * (`SentryBackend.kt`) covers — `message`, `exception[].value`, `tags`,
+ * `contexts` and `extra`, at any depth — and, specific to web, each exception's
+ * `type`, its stack frames' `filename`/`abs_path`, and its `mechanism.data`
+ * (keys and values). Those web additions are not in `SentryBackend`. The `trace`
+ * context is skipped for the reason `CrashScrubber.scrubContexts` gives.
  *
  * The SDK records no requests by itself (#1668): fetch/XHR breadcrumbs are
  * switched off at the integration and refused again in `beforeBreadcrumb`,
@@ -172,6 +174,7 @@ private fun sentryInit(
                 event.exception.values.forEach(function (ex) {
                     if (ex.value) ex.value = scrubText(ex.value);
                     if (ex.type) ex.type = scrubText(ex.type);
+                    if (ex.mechanism && ex.mechanism.data) ex.mechanism.data = scrubCopy(ex.mechanism.data);
                     if (ex.stacktrace && ex.stacktrace.frames) {
                         ex.stacktrace.frames.forEach(function (f) {
                             if (f.filename) f.filename = scrubText(f.filename);

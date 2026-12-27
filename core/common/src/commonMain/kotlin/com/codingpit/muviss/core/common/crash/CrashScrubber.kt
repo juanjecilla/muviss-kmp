@@ -64,22 +64,28 @@ object CrashScrubber {
      * dictionary's booleans into numbers. A platform whose own collections must stay its own passes [containers]
      * to say how a changed one is rebuilt from the original.
      */
-    fun scrubValue(value: Any?, containers: ContainerRebuilder = KotlinContainers): Any? = scrubNode(value, containers, ArrayList())
+    fun scrubValue(value: Any?): Any? = scrubValue(value, KotlinContainers)
+
+    /** [scrubValue] with the containers rebuilt by [containers] (see [ContainerRebuilder]). */
+    fun scrubValue(value: Any?, containers: ContainerRebuilder): Any? = scrubNode(value, containers, ArrayList())
 
     /** How [scrubValue] rebuilds a map or list in which something changed. */
     interface ContainerRebuilder {
-        /** [original] with each key in [changes] replaced by its pair's key and value; the other entries as they were. */
-        fun map(original: Map<*, *>, changes: Map<Any?, Pair<Any?, Any?>>): Any
+        /**
+         * [original] with the entries at the positions in [changes] (their order in [original]) replaced by the pair's
+         * key and value; the others as they were. Positions, not keys, so a key is never hashed to find its change.
+         */
+        fun map(original: Map<*, *>, changes: Map<Int, Pair<Any?, Any?>>): Any
 
         /** [original] with the elements at the indexes in [changes] replaced; the others as they were. */
         fun list(original: List<*>, changes: Map<Int, Any?>): Any
     }
 
     private object KotlinContainers : ContainerRebuilder {
-        override fun map(original: Map<*, *>, changes: Map<Any?, Pair<Any?, Any?>>): Any {
+        override fun map(original: Map<*, *>, changes: Map<Int, Pair<Any?, Any?>>): Any {
             val rebuilt = LinkedHashMap<Any?, Any?>()
-            original.forEach { (key, value) ->
-                val change = changes[key]
+            original.entries.forEachIndexed { i, (key, value) ->
+                val change = changes[i]
                 if (change != null) rebuilt[change.first] = change.second else rebuilt[key] = value
             }
             return rebuilt
@@ -112,14 +118,24 @@ object CrashScrubber {
         }
     }
 
+    // A scrubbed key that another entry already holds gets a `#2`, `#3`… suffix, the later one in order, so no entry is
+    // lost. Only String keys are compared: a scrubbed key is a String, and a non-String key cannot equal one.
     private fun scrubMapEntries(map: Map<*, *>, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any {
-        val changes = LinkedHashMap<Any?, Pair<Any?, Any?>>()
-        map.forEach { (key, nested) ->
-            val newKey = if (key is String) scrub(key) else key
+        val changes = LinkedHashMap<Int, Pair<Any?, Any?>>()
+        val taken = HashSet<String>()
+        map.entries.forEachIndexed { i, (key, nested) ->
+            val newKey = if (key is String) uniqueKey(scrub(key), taken) else key
             val newValue = scrubNode(nested, containers, ancestors)
-            if (differs(key, newKey) || differs(nested, newValue)) changes[key] = newKey to newValue
+            if (differs(key, newKey) || differs(nested, newValue)) changes[i] = newKey to newValue
         }
         return if (changes.isEmpty()) map else containers.map(map, changes)
+    }
+
+    private fun uniqueKey(key: String, taken: MutableSet<String>): String {
+        var candidate = key
+        var n = 2
+        while (!taken.add(candidate)) candidate = "$key #${n++}"
+        return candidate
     }
 
     private fun scrubListElements(list: List<*>, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any {
@@ -138,7 +154,14 @@ object CrashScrubber {
      * [scrubValue] over an event's contexts, except [TRACE_CONTEXT]: the SDK fills that one itself, and its
      * `trace_id` is 32 hex characters, which [scrub] would take for a key.
      */
-    fun scrubContexts(contexts: Map<String, Any>): Map<String, Any> = contexts.mapValues { (name, value) -> if (name == TRACE_CONTEXT) value else scrubValue(value) ?: value }
+    fun scrubContexts(contexts: Map<String, Any>): Map<String, Any> {
+        val taken = HashSet<String>()
+        val scrubbed = LinkedHashMap<String, Any>()
+        contexts.forEach { (name, value) ->
+            scrubbed[uniqueKey(scrub(name), taken)] = if (name == TRACE_CONTEXT) value else scrubValue(value) ?: value
+        }
+        return scrubbed
+    }
 
     private const val TRACE_CONTEXT = "trace"
 }

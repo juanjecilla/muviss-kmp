@@ -152,4 +152,31 @@ class CrashScrubberTest {
             "/system/lib64/libc.so" to "/system/lib64/libc.so",
         ).forEach { (path, sent) -> assertEquals(sent, CrashScrubber.scrubInstallPath(path)) }
     }
+
+    @Test
+    fun colliding_scrubbed_keys_keep_every_entry_with_a_suffix_on_the_later_one() {
+        val value = linkedMapOf<String, Any>("token=a" to 1, "token=b" to 2, "token=c" to 3)
+
+        assertEquals(
+            linkedMapOf<String, Any>("token=[redacted]" to 1, "token=[redacted] #2" to 2, "token=[redacted] #3" to 3),
+            CrashScrubber.scrubValue(value),
+        )
+    }
+
+    @Test
+    fun an_unchanged_key_colliding_with_a_scrubbed_one_is_the_one_suffixed() {
+        val value = linkedMapOf<String, Any>("token=a" to 1, "token=[redacted]" to 2)
+
+        assertEquals(linkedMapOf<String, Any>("token=[redacted]" to 1, "token=[redacted] #2" to 2), CrashScrubber.scrubValue(value))
+    }
+
+    @Test
+    fun context_names_are_scrubbed_and_colliding_names_keep_both() {
+        val contexts = linkedMapOf<String, Any>("token=abc" to mapOf("k" to 1), "token=def" to mapOf("k" to 2))
+
+        assertEquals(
+            linkedMapOf<String, Any>("token=[redacted]" to mapOf("k" to 1), "token=[redacted] #2" to mapOf("k" to 2)),
+            CrashScrubber.scrubContexts(contexts),
+        )
+    }
 }

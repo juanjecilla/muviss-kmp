@@ -10,6 +10,7 @@ import io.sentry.kotlin.multiplatform.SentryEvent
 import io.sentry.kotlin.multiplatform.SentryOptions
 import io.sentry.kotlin.multiplatform.SentryPlatformOptions
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSCopyingProtocol
 import platform.Foundation.NSMutableArray
 import platform.Foundation.NSMutableDictionary
 import platform.Foundation.NSNull
@@ -127,12 +128,18 @@ private fun CocoaBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): CocoaBreadcr
 /** Rebuilds a changed map or list as a Foundation collection holding the original objects, so a boolean stays one. */
 private object FoundationContainers : CrashScrubber.ContainerRebuilder {
     @Suppress("UNCHECKED_CAST") // Passed to Foundation as it is.
-    override fun map(original: Map<*, *>, changes: Map<Any?, Pair<Any?, Any?>>): Any = NSMutableDictionary().also { rebuilt ->
+    override fun map(original: Map<*, *>, changes: Map<Int, Pair<Any?, Any?>>): Any = NSMutableDictionary().also { rebuilt ->
         rebuilt.addEntriesFromDictionary(original as Map<Any?, *>)
-        changes.forEach { (oldKey, change) ->
-            rebuilt.removeObjectForKey(oldKey)
-            // Only a String key changes, and a value that was there is not null.
-            rebuilt.setValue(change.second, forKey = change.first as String)
+        original.entries.forEachIndexed { i, (oldKey, _) ->
+            val change = changes[i] ?: return@forEachIndexed
+            val (newKey, newValue) = change
+            if (oldKey !is String) {
+                // Only a String key is scrubbed, so this key is unchanged and may be any object: it is never cast.
+                rebuilt.setObject(newValue ?: NSNull(), forKey = oldKey as NSCopyingProtocol)
+            } else {
+                if (newKey != oldKey) rebuilt.removeObjectForKey(oldKey)
+                rebuilt.setValue(newValue, forKey = newKey as String)
+            }
         }
     }
 
