@@ -337,11 +337,14 @@ class LocalDataEraserTest {
             override suspend fun clear(name: String) = throw locked("own key store")
             override suspend fun clearAll() = throw locked("keychain")
         }
+        val writes = DeviceBackupWrites()
+        val requestedBefore = writes.request()
         val eraser = SqlDelightLocalDataEraser(
             database,
             dispatchers,
             OwnTmdbKey(failingStore, HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), DataEraseFence()),
             failingStore,
+            writes,
             widgetRefresher = WidgetRefresher {},
             syncBackend = NoOpSyncBackend(),
             erasures = DataEraseFence(),
@@ -353,6 +356,8 @@ class LocalDataEraserTest {
         assertEquals("own key store is locked", failure.message)
         assertEquals(listOf("keychain is locked"), failure.suppressed.map { it.message })
         assertNull(database.syncStateQueries.selectState().awaitAsOneOrNull(), "the rows were erased before both failures")
+        // The erase failed, but its rows went: a settings choice made before it was about the deleted row (#2008).
+        assertEquals(false, writes.write(requestedBefore) { error("a choice for the deleted row must not run") })
     }
 
     @Test

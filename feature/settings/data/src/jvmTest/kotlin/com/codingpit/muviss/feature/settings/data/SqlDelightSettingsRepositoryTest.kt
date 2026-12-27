@@ -144,6 +144,27 @@ class SqlDelightSettingsRepositoryTest {
         assertEquals(true, repository.observeSettings().first().deviceBackupEnabled)
     }
 
+    /** #2008: a backup Off waits for Delete all data but is never dropped, so a failed erase cannot leave backup on. */
+    @Test
+    fun a_backup_off_made_before_a_failed_erase_is_still_written() = runTest {
+        val writes = DeviceBackupWrites()
+        val queued = SqlDelightSettingsRepository(
+            database.appSettingsQueries,
+            ExportQueries(database),
+            ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
+            FakeClock(1_000L),
+            AppVersion("1.2.3", 42L),
+            writes,
+        )
+        queued.setDeviceBackupEnabled(true)
+
+        val off = launch(start = CoroutineStart.UNDISPATCHED) { queued.setDeviceBackupEnabled(false) }
+        runCatching { writes.erase { error("disk full") } }
+        off.join()
+
+        assertEquals(false, repository.observeSettings().first().deviceBackupEnabled)
+    }
+
     @Test
     fun device_backup_defaults_to_off_and_persists() = runTest {
         repository.observeSettings().test {

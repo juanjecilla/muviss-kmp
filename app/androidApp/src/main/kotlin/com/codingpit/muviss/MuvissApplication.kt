@@ -3,6 +3,7 @@ package com.codingpit.muviss
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import com.codingpit.muviss.backup.RestoredChoices
 import com.codingpit.muviss.core.common.connectivity.AndroidConnectivityMonitor
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
@@ -14,6 +15,7 @@ import com.codingpit.muviss.core.common.review.ReviewPrompter
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.network.tmdb.TmdbFailureTrace
 import com.codingpit.muviss.core.secrets.androidSecretStore
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
@@ -109,6 +111,20 @@ class MuvissApplication : Application() {
         NewEpisodesScheduler.schedule(this)
         WidgetMidnightRefresh.schedule(this)
         startAutomaticSync()
+        finishRestoredChoices()
+    }
+
+    /**
+     * Confirms the assistant switch for this install (#2011): on the first start of an install, and on the first one
+     * after a Device Backup restore, it turns the switch off in the database and then records that it did. Until
+     * then the assistant treats the switch as off. A plain UPDATE, not the settings setter: it must not create the
+     * settings row on a fresh install, and writing off needs no erase fence.
+     */
+    private fun finishRestoredChoices() {
+        val choices = RestoredChoices.inDirectory(noBackupFilesDir)
+        if (choices.confirmed()) return
+        val database = GlobalContext.get().get<MuvissDatabase>()
+        applicationScope.launch { choices.confirm { database.appSettingsQueries.updateSpecialsLeftInAssistant(false) } }
     }
 
     private fun isDebuggable(): Boolean = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
