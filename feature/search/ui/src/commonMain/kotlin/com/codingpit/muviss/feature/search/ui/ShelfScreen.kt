@@ -55,6 +55,11 @@ fun ShelfScreen(viewModel: ShelfViewModel, onBack: () -> Unit, onOpenDetail: (Me
             Text(state.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = MuvissSpacing.s).semantics { heading() })
         }
         val error = state.error
+        // A page with no title left after muting leaves the grid empty, and an empty grid has nothing to scroll: ask on.
+        LaunchedEffect(state.items.isEmpty(), state.loading, error, state.hasMore) {
+            val idle = !state.loading && error == null
+            if (state.items.isEmpty() && idle && state.hasMore) viewModel.loadMore()
+        }
         when {
             state.items.isNotEmpty() -> ShelfGrid(state, viewModel::loadMore, viewModel::retry, onOpenDetail)
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }

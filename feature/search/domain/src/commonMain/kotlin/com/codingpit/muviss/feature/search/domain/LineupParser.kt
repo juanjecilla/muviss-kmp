@@ -38,6 +38,12 @@ object LineupParser {
     private const val YEARLY_PARTS = 2
     private const val DATE_PARTS = 3
 
+    /**
+     * The most shelves a Lineup may render. Only the first [MAX_SHELVES] entries of its `shelves` array are read, valid or
+     * not, so a published file cannot ask for more shelves, nor for more set files, than this. The rest are ignored.
+     */
+    const val MAX_SHELVES = 24
+
     /** Any leap year, so 29 February is a real yearly date. */
     private const val LEAP_YEAR = 2024
     private val FILTER_KEYS = setOf("genreIds", "keywordIds", "watchProviderIds", "originalLanguage", "releasedOnOrAfter", "releasedOnOrBefore", "minVoteCount", "sort")
@@ -48,12 +54,12 @@ object LineupParser {
         val file = objectOf(text) ?: return LineupResult.Unreadable
         val format = file.int("schemaVersion") ?: return LineupResult.Unreadable
         if (format > FORMAT) return LineupResult.NewerFormat
-        val shelves = file.array("shelves").orEmpty().mapNotNull { shelf(it as? JsonObject, set) }.distinctBy { it.id }
+        val shelves = file.array("shelves").orEmpty().take(MAX_SHELVES).mapNotNull { shelf(it as? JsonObject, set) }.distinctBy { it.id }
         return if (shelves.isEmpty()) LineupResult.Unreadable else LineupResult.Readable(Lineup(shelves))
     }
 
     /** The set files [text] refers to. */
-    fun setRefs(text: String): Set<String> = objectOf(text)?.array("shelves").orEmpty()
+    fun setRefs(text: String): Set<String> = objectOf(text)?.array("shelves").orEmpty().take(MAX_SHELVES)
         .mapNotNullTo(linkedSetOf()) { ((it as? JsonObject)?.get("source") as? JsonObject)?.string("setRef")?.takeIf(SET_REF::matches) }
 
     /** Whether [text] is a set file a shelf could draw from. */

@@ -97,6 +97,18 @@ class HttpLineupRepositoryTest {
     }
 
     @Test
+    fun a_forced_refresh_asks_again_inside_the_six_hours() = runTest {
+        served[URL] = file("one") to null
+        lineups.refreshIfStale()
+        assertEquals(1, requests.size)
+
+        served[URL] = file("two") to null
+        lineups.refreshIfStale(force = true)
+        assertEquals(2, requests.size)
+        assertEquals(listOf("two"), ids())
+    }
+
+    @Test
     fun the_request_says_nothing_about_the_person() = runTest {
         served[URL] = file("one") to null
 

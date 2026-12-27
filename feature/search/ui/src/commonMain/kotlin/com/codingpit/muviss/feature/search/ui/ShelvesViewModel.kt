@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.common.connectivity.reconnections
+import com.codingpit.muviss.core.common.crash.CrashReporter
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
+import com.codingpit.muviss.core.common.localTodayEpochDay
 import com.codingpit.muviss.feature.search.domain.BuiltinShelf
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverShelves
@@ -17,6 +19,8 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MutedGenres
 import com.codingpit.muviss.models.PersonId
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +29,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 /** One row of Discover, in the Lineup's order. */
 sealed interface DiscoverRow {
@@ -50,6 +53,9 @@ sealed interface DiscoverRow {
     }
 }
 
+/** The one event a failed shelf load reports: a fixed message, so no exception text or URL reaches the report (EPIC 27). */
+private class ShelfLoadFailure : Exception("Discover shelves failed to load")
+
 /**
  * Discover's rows, as the Lineup orders them (EPIC 54), and the titles of the shelves only the Lineup has. Apart from
  * [SearchViewModel], which keeps filling the built-in sections: a shelf that fails is simply not there, and must not
@@ -72,8 +78,13 @@ class ShelvesViewModel(
     private var muted: MutedGenres? = null
     private var onShow: List<Shelf> = emptyList()
     private var readAtEpochMs = 0L
-    private var readFor: Pair<String, String>? = null
+
+    /** The language, region and local day the shelves were last read for: a new one reads them again. */
+    private var readFor: Triple<String, String, Long>? = null
     private var failed = false
+
+    /** The failures already reported, so one failure is one event for the life of this view model. */
+    private var reportedFailures: String? = null
 
     /** What a load still owes: a cancelled one leaves its debt to the load that replaced it. */
     private var owesRead = true
@@ -96,14 +107,20 @@ class ShelvesViewModel(
             .launchInReporting(viewModelScope)
     }
 
-    /** Discover came to the foreground: read the Lineup again if the last reading is old, then fetch a newer one for next time. */
+    /**
+     * Discover came to the foreground: fetch a newer Lineup if one is due, then read the Lineup again if the last reading is
+     * old or the day changed. The fetch comes first, so the read sees a save that was in flight.
+     */
     fun onForeground() {
-        val old = clock.nowEpochMs() - readAtEpochMs !in 0..DiscoverFeed.TTL_MS || readFor != shelves.language() to shelves.region()
-        if (old) {
-            owesRead = true
-            load()
+        viewModelScope.launchReporting {
+            shelves.refreshLineup()
+            val today = clock.localTodayEpochDay()
+            val old = clock.nowEpochMs() - readAtEpochMs !in 0..DiscoverFeed.TTL_MS || readFor != Triple(shelves.language(), shelves.region(), today)
+            if (old) {
+                owesRead = true
+                load()
+            }
         }
-        viewModelScope.launchReporting { shelves.refreshLineup() }
     }
 
     /** The person's own refresh or Retry: a newer Lineup shows at once, and every shelf is asked for again. */
@@ -118,7 +135,7 @@ class ShelvesViewModel(
         val forced = owesRequest
         loadJob?.cancel()
         loadJob = viewModelScope.launchReporting {
-            if (forced) shelves.refreshLineup()
+            if (forced) shelves.refreshLineup(force = true)
             if (owesRead) read()
             failed = false
             val titled = onShow.filter { it.source !is ShelfSource.Builtin }
@@ -127,33 +144,54 @@ class ShelvesViewModel(
                 val stored = shelves.stored(shelf, muted)
                 show(shelf) { it.copy(items = stored, loading = true) }
             }
-            coroutineScope {
-                titled.forEach { shelf ->
-                    launch {
+            val failures = coroutineScope {
+                titled.map { shelf ->
+                    async {
                         val loaded = shelves.load(shelf, muted, forced)
-                        if (loaded.isFailure) failed = true
                         show(shelf) { it.copy(items = loaded.getOrDefault(it.items), loading = false) }
+                        shelf.id.takeIf { loaded.isFailure }
                     }
-                }
+                }.awaitAll().filterNotNull()
             }
+            failed = failures.isNotEmpty()
+            if (failed) reportFailures(failures)
             owesRequest = false
         }
+    }
+
+    /** One event for the whole load, not one per shelf, and none again for the same set of failed shelves. */
+    private fun reportFailures(ids: List<String>) {
+        val signature = ids.sorted().joinToString(",")
+        if (signature == reportedFailures) return
+        reportedFailures = signature
+        CrashReporter.recordException(ShelfLoadFailure())
     }
 
     private suspend fun read() {
         val language = shelves.language()
         val region = shelves.region()
+        val today = clock.localTodayEpochDay()
+        val previous = readFor
+        val previousShelves = onShow.associateBy { it.id }
         onShow = shelves.onShow()
         owesRead = false
-        readFor = language to region
+        readFor = Triple(language, region, today)
         readAtEpochMs = clock.nowEpochMs()
         val before = _rows.value.filterIsInstance<DiscoverRow.Titles>().associateBy { it.id }
         _rows.value = onShow.map { shelf ->
             when (val source = shelf.source) {
                 is ShelfSource.Builtin -> DiscoverRow.Builtin(shelf.id, source.section)
 
-                // The parser keeps no such shelf without a title.
-                else -> DiscoverRow.Titles(shelf.id, shelf.title(language).orEmpty(), before[shelf.id]?.items.orEmpty(), person = (source as? ShelfSource.Person)?.id)
+                // The parser keeps no such shelf without a title. Titles carry over only for the same source, language and region.
+                else -> {
+                    val same = previous != null && previous.first == language && previous.second == region && previousShelves[shelf.id]?.source == source
+                    DiscoverRow.Titles(
+                        id = shelf.id,
+                        title = shelf.title(language).orEmpty(),
+                        items = if (same) before[shelf.id]?.items.orEmpty() else emptyList(),
+                        person = (source as? ShelfSource.Person)?.id,
+                    )
+                }
             }
         }
     }

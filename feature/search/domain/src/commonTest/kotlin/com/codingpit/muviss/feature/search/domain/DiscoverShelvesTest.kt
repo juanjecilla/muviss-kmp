@@ -31,7 +31,7 @@ class DiscoverShelvesTest {
     private class Lineups(var shelves: List<Shelf>, var region: String = "ES") : LineupRepository {
         override fun region(): String = region
         override suspend fun lineup() = Lineup(shelves)
-        override suspend fun refreshIfStale() = Unit
+        override suspend fun refreshIfStale(force: Boolean) = Unit
     }
 
     private class Cache : DiscoverCache {

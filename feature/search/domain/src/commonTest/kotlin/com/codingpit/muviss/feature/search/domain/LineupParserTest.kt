@@ -41,6 +41,18 @@ class LineupParserTest {
     }
 
     @Test
+    fun only_the_first_max_shelf_entries_are_read_and_only_their_sets_are_asked_for() {
+        val titles = """{"kind":"titles","items":[{"mediaType":"movie","tmdbId":850}]}"""
+        val entries = (1..LineupParser.MAX_SHELVES + 1).map { shelf(titles, id = "s$it") }
+        val read = (LineupParser.parse(lineup(*entries.toTypedArray())) as LineupResult.Readable).lineup.shelves
+        assertEquals((1..LineupParser.MAX_SHELVES).map { "s$it" }, read.map { it.id })
+
+        val sets = (1..LineupParser.MAX_SHELVES + 1).map { """{"id":"s$it","category":"editorial","title":{"en":"A"},"source":{"kind":"set","setRef":"sets/set-$it.json"}}""" }
+        val refs = LineupParser.setRefs(lineup(*sets.toTypedArray()))
+        assertEquals((1..LineupParser.MAX_SHELVES).map { "sets/set-$it.json" }.toSet(), refs)
+    }
+
+    @Test
     fun a_shelf_this_build_cannot_show_is_skipped_and_the_rest_are_kept() {
         val unreadable = listOf(
             shelf("""{"kind":"peopleRow"}"""),

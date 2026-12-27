@@ -264,7 +264,7 @@ internal class ShelvesRig {
             gate?.await()
             return Lineup(fetched)
         }
-        override suspend fun refreshIfStale() {
+        override suspend fun refreshIfStale(force: Boolean) {
             next?.let { fetched = it }
         }
     }

@@ -140,6 +140,9 @@ interface LineupRepository {
     /** The Lineup to show now. Reads local copies only. */
     suspend fun lineup(): Lineup
 
-    /** Fetches the published Lineup unless it was checked recently. Never throws for a failure: the last copy stays. */
-    suspend fun refreshIfStale()
+    /**
+     * Fetches the published Lineup unless it was checked recently, or always when [force] (the person's own Refresh). A
+     * call made during another fetch waits for it. Never throws for a failure: the last copy stays.
+     */
+    suspend fun refreshIfStale(force: Boolean = false)
 }

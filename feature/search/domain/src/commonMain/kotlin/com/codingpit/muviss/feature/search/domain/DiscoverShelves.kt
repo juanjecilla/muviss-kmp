@@ -48,8 +48,11 @@ class DiscoverShelves(
      */
     suspend fun shelf(id: String): Shelf? = shown.firstOrNull { it.id == id } ?: lineups.lineup().shelves.firstOrNull { it.id == id }
 
-    /** Fetches a newer Lineup if one is due. It shows the next time [onShow] is read, never under the person's finger. */
-    suspend fun refreshLineup() = lineups.refreshIfStale()
+    /**
+     * Fetches a newer Lineup if one is due, or always when [force]. It shows the next time [onShow] is read, never under
+     * the person's finger.
+     */
+    suspend fun refreshLineup(force: Boolean = false) = lineups.refreshIfStale(force)
 
     /** [shelf]'s row from the stored copy alone, of any age. Empty when there is none, or too little of it to show. */
     suspend fun stored(shelf: Shelf, muted: MutedGenres): List<MediaSummary> {
