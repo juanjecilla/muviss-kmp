@@ -7,6 +7,7 @@ import com.codingpit.muviss.models.MediaId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The widget's decisions, tested where they can be reached.
@@ -280,6 +281,31 @@ class WatchNextWidgetStateTest {
         assertNull(rows.last().undoable)
     }
 
+    /** A title the Off setting hides is still in the shared list, so its Undo row must not bring it back. */
+    @Test
+    fun a_hidden_specials_left_title_gets_no_undo_row_back() {
+        val doctorWho = MediaId.tmdbTv("1399")
+        val specialsLeft = WatchNextItem(
+            doctorWho,
+            "Doctor Who",
+            posterUrl = null,
+            nextEpisode = null,
+            seenCount = 4,
+            airedCount = 5,
+            catalogLoaded = true,
+        )
+
+        val ui = watchNextWidgetUi(
+            listOf(specialsLeft),
+            WidgetSize.MEDIUM,
+            justTicked = EpisodeId(doctorWho, 1, 5),
+            justTickedTitle = "Doctor Who",
+            showSpecialsLeft = false,
+        )
+
+        assertEquals(WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS, ui)
+    }
+
     /** #888. A completing tick takes the title out of WATCHING, so it is absent from the list the same way. */
     @Test
     fun `a completing tick keeps the title row with Undo instead of the empty state`() {
@@ -373,5 +399,26 @@ class WatchNextWidgetStateTest {
         val rows = (ui as WatchNextWidgetUi.Rows).rows
         assertEquals(2, rows.size)
         assertEquals(1, rows.count { it.undoable != null })
+    }
+
+    /** #842 and its switch: a title with only specials left is a row when the switch is on, and gone when it is off. */
+    @Test
+    fun specials_left_is_a_row_when_shown_and_gone_when_the_switch_is_off() {
+        val specialsLeft = WatchNextItem(
+            MediaId.tmdbTv("1399"),
+            "Doctor Who",
+            posterUrl = null,
+            nextEpisode = null,
+            seenCount = 4,
+            airedCount = 5,
+            catalogLoaded = true,
+        )
+
+        val shown = watchNextWidgetUi(listOf(specialsLeft), WidgetSize.MEDIUM, showSpecialsLeft = true)
+        assertTrue(shown is WatchNextWidgetUi.Rows)
+        assertEquals(
+            WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS,
+            watchNextWidgetUi(listOf(specialsLeft), WidgetSize.MEDIUM, showSpecialsLeft = false),
+        )
     }
 }

@@ -50,6 +50,7 @@ import com.codingpit.muviss.core.common.flags.SnoozePeriod
 import com.codingpit.muviss.core.common.flags.SnoozePlacement
 import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
+import com.codingpit.muviss.core.common.notifications.platformHasAppFunctions
 import com.codingpit.muviss.core.designsystem.component.ErrorState
 import com.codingpit.muviss.core.designsystem.icon.MuvissIcons
 import com.codingpit.muviss.core.designsystem.text.label
@@ -113,8 +114,12 @@ import com.codingpit.muviss.feature.settings.ui.generated.resources.section_priv
 import com.codingpit.muviss.feature.settings.ui.generated.resources.section_triage
 import com.codingpit.muviss.feature.settings.ui.generated.resources.settings_title
 import com.codingpit.muviss.feature.settings.ui.generated.resources.show_introduction
+import com.codingpit.muviss.feature.settings.ui.generated.resources.show_specials_left
+import com.codingpit.muviss.feature.settings.ui.generated.resources.show_specials_left_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.snooze_period
 import com.codingpit.muviss.feature.settings.ui.generated.resources.snooze_placement
+import com.codingpit.muviss.feature.settings.ui.generated.resources.specials_left_in_assistant
+import com.codingpit.muviss.feature.settings.ui.generated.resources.specials_left_in_assistant_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.swipe_animations
 import com.codingpit.muviss.feature.settings.ui.generated.resources.swipe_animations_body
 import com.codingpit.muviss.feature.settings.ui.generated.resources.swipe_controls
@@ -155,6 +160,8 @@ fun SettingsScreen(
     canBackUp: Boolean = platformCanBackUp,
     // The desktop "new version available" notice (#82, ADR 0041). Null hides its rows: Android, iOS and web never build it.
     updates: UpdateNoticeViewModel? = null,
+    // Whether the assistant switch (#1459) is offered. Android only; a parameter so a test can show it anywhere.
+    assistantSpecials: Boolean = platformHasAppFunctions,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val updateNotice: UpdateNotice? = updates?.state?.collectAsStateWithLifecycle()?.value
@@ -260,6 +267,22 @@ fun SettingsScreen(
             checked = state.countSpecialsTowardProgress,
             onToggle = viewModel::onCountSpecialsToggled,
         )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        SwitchRow(
+            label = stringResource(Res.string.show_specials_left),
+            description = stringResource(Res.string.show_specials_left_body),
+            checked = state.showSpecialsLeft,
+            onToggle = viewModel::onShowSpecialsLeftToggled,
+        )
+        if (assistantSpecials) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SwitchRow(
+                label = stringResource(Res.string.specials_left_in_assistant),
+                description = stringResource(Res.string.specials_left_in_assistant_body),
+                checked = state.specialsLeftInAssistant,
+                onToggle = viewModel::onSpecialsLeftInAssistantToggled,
+            )
+        }
         if (tmdbKey != null) {
             val keyState by tmdbKey.state.collectAsStateWithLifecycle()
             if (keyState.visible) {
