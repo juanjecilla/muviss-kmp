@@ -23,7 +23,7 @@ on:
 # a reader keyed by check name reports as a failure. These checks take seconds, so
 # a run for a superseded commit finishing is cheaper than a stale rollup.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.event.action }}-${{ github.event.label.name }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.event.action }}-${{ github.event.label.name }}-${{ github.run_id }}
   cancel-in-progress: false
 
 permissions:
