@@ -3,13 +3,18 @@ package com.codingpit.muviss.feature.settings.domain
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.common.update.platformCanCheckForUpdates
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 /** At most one request per this many milliseconds (#82: "at most daily"). */
 const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60 * 60 * 1000
 
-/** Settings' view of the notice: whether it is on, and the newer version to link, if there is one. */
+/**
+ * Settings' view of the notice: whether it is on, and the newer version to announce, if there is one. A switched-off
+ * notice announces nothing, so no version is offered while it is off, whatever an earlier check stored (the banner
+ * and the Settings row both read [UpdateNotice.availableVersion]).
+ */
 class ObserveUpdateNoticeUseCase(
     private val store: UpdateNoticeStore,
     private val appVersion: AppVersion,
@@ -19,7 +24,8 @@ class ObserveUpdateNoticeUseCase(
     operator fun invoke(): Flow<UpdateNotice> = store.observe().map { state ->
         UpdateNotice(
             enabled = state.enabled,
-            availableVersion = state.latestVersion?.takeIf { UpdateVersions.isNewer(it, appVersion.versionName) },
+            availableVersion = state.latestVersion
+                ?.takeIf { state.enabled && UpdateVersions.isNewer(it, appVersion.versionName) },
         )
     }
 }
@@ -56,6 +62,13 @@ class CheckForUpdatesUseCase(
         // the wire cannot be recalled; the write below is refused after any of them, so such an answer is not kept.
         if (!store.isClaimCurrent(claim)) return
         val tag = UpdateVersions.validTag(source.latestStableVersion()) ?: return
-        store.recordLatestVersion(claim = claim, version = tag)
+        // The answer arrived but could not be written: give the day's stamp back so a later visit asks again.
+        try {
+            store.recordLatestVersion(claim = claim, version = tag)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            store.releaseClaim(claim)
+        }
     }
 }

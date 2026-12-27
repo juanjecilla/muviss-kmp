@@ -153,7 +153,9 @@ copy is yours, not Muviss's.
    opens and when you turn the switch on; nothing schedules one at launch or
    periodically. A check that has started can finish after you leave Settings.
    When a newer version exists, Settings shows a notice that links to its
-   download page; the app does not download or install anything. The
+   download page, and a banner at the top of the app shows it too until you
+   dismiss it (the dismissal is kept for this session only); the app does not
+   download or install anything. The
    request carries no identifier, no library and no settings: only a generic
    `Muviss` user agent, the same as any HTTP client. It does expose your **IP
    address** to GitHub, as any request to a server does, and GitHub's own

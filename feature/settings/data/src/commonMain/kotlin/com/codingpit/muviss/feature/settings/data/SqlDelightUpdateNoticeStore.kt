@@ -96,4 +96,8 @@ class SqlDelightUpdateNoticeStore(
     override suspend fun recordLatestVersion(claim: Long, version: String): Boolean = withContext(dispatchers.io + NonCancellable) {
         settingsQueries.recordUpdateLatestVersion(latestVersion = version, claim = claim) > 0L
     }
+
+    override suspend fun releaseClaim(claim: Long) {
+        withContext(dispatchers.io + NonCancellable) { settingsQueries.releaseUpdateClaim(claim = claim) }
+    }
 }

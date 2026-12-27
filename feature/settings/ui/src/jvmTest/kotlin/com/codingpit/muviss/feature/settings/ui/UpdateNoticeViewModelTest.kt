@@ -43,6 +43,7 @@ class UpdateNoticeViewModelTest {
         override suspend fun claimAttempt(now: Long, dueBefore: Long, futureAfter: Long): Long? = null
         override suspend fun isClaimCurrent(claim: Long) = false
         override suspend fun recordLatestVersion(claim: Long, version: String) = false
+        override suspend fun releaseClaim(claim: Long) = Unit
     }
 
     private val store = OtherProcessStore()

@@ -48,6 +48,12 @@ class GitHubLatestReleaseTest {
     }
 
     @Test
+    fun a_transport_failure_while_offline_is_silent_null() = runTest {
+        val unreachable = clientAnswering { throw java.net.UnknownHostException("api.github.com") }
+        assertNull(GitHubLatestRelease(unreachable).latestStableVersion())
+    }
+
+    @Test
     fun the_request_goes_to_the_latest_release_endpoint_with_only_the_generic_user_agent() = runTest {
         var seen: HttpRequestData? = null
         val client = HttpClient(
