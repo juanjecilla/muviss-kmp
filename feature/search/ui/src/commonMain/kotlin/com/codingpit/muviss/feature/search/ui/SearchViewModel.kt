@@ -266,7 +266,19 @@ class SearchViewModel(
             .distinctUntilChanged()
             .onEach { ids ->
                 services = ids
-                _state.update { it.copy(servicesAvailable = ids.isNotEmpty() && online) }
+                // The shelf was filtered by the old services: clear it rather than show those titles while the new one loads.
+                _state.update { it.copy(servicesAvailable = ids.isNotEmpty() && online, serviceShelf = emptyList()) }
+                // A browse open on the old services restarts on the new ones, from its first page; no services left means no browse.
+                val browsing = _state.value
+                if (browsing.mode == SearchMode.SERVICE_BROWSE) {
+                    val type = browsing.selectedGenreType
+                    if (type == null || ids.isEmpty() || !online) {
+                        clearGenre()
+                    } else {
+                        _state.update { it.copy(genreResults = emptyList(), genrePage = 1, genreTotalPages = 1) }
+                        selectServices(type)
+                    }
+                }
                 reloadServiceShelf()
             }
             .launchInReporting(viewModelScope)
@@ -401,8 +413,18 @@ class SearchViewModel(
         loadJob?.cancel()
         restartPaging()
         loadJob = viewModelScope.launchReporting {
-            _state.update { it.copy(mode = SearchMode.SERVICE_BROWSE, selectedGenre = null, selectedGenreType = type, loading = true, error = null) }
             val muted = muting.effective.without(type, null)
+            // Results already on screen are re-filtered now, so a muting change that the refresh then fails to answer cannot leave them.
+            _state.update {
+                it.copy(
+                    mode = SearchMode.SERVICE_BROWSE,
+                    selectedGenre = null,
+                    selectedGenreType = type,
+                    loading = true,
+                    error = null,
+                    genreResults = it.genreResults.filterNot(muted::hides),
+                )
+            }
             discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = muted.forType(type)).fold(
                 onSuccess = { page ->
                     _state.update {
@@ -429,6 +451,8 @@ class SearchViewModel(
         // Like every Discover load, the shelf waits for the first muting; the settings collector calls this again then.
         if (!mutingKnown) return
         val mutedNow = muting.effective
+        // The shelf on screen is re-filtered for the new muting now, so a failed refresh cannot keep a title it now excludes.
+        _state.update { it.copy(serviceShelf = it.serviceShelf.filterNot(mutedNow::hides)) }
         shelfJob = viewModelScope.launchReporting {
             val shelf = listOf(MediaType.MOVIE, MediaType.TV).flatMap { type ->
                 discoverMedia.onServices(type, page = 1, services = ids, excludedGenreIds = mutedNow.forType(type)).getOrNull()
@@ -673,7 +697,8 @@ class SearchViewModel(
     private fun loadMoreServiceResults(current: SearchUiState) {
         val type = current.selectedGenreType ?: return
         val ids = services
-        if (ids.isEmpty()) return
+        // Offline there is no next page to ask for: the browse keeps what it shows (#1136).
+        if (ids.isEmpty() || !online) return
         pageJob = viewModelScope.launchReporting {
             _state.update { it.copy(loadingMore = true) }
             val muted = muting.effective.without(type, null)

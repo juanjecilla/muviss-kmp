@@ -59,9 +59,12 @@ class SearchServicesTest {
     private class ServicesRepo(private val base: FakeRepo, private val onServices: (MediaType, Set<Int>, Set<String>) -> List<MediaSummary>) : SearchRepository by base {
         val requests = mutableListOf<Triple<MediaType, Set<Int>, Set<String>>>()
 
+        /** The page count every answer reports; null means the requested page is the last one. */
+        var pagesTotal: Int? = null
+
         override suspend fun discoverOnServices(type: MediaType, page: Int, services: Set<Int>, excludedGenreIds: Set<String>): Result<PagedResult<MediaSummary>> {
             requests += Triple(type, services, excludedGenreIds)
-            return Result.success(PagedResult(onServices(type, services, excludedGenreIds), page = page, totalPages = page))
+            return Result.success(PagedResult(onServices(type, services, excludedGenreIds), page = page, totalPages = pagesTotal ?: page))
         }
     }
 
@@ -76,6 +79,7 @@ class SearchServicesTest {
         muted: MutedGenres = MutedGenres(),
         tasteItems: List<TasteItem>,
         connectivity: ConnectivityMonitor = ConnectivityMonitor.AlwaysOnline,
+        taste: Flow<List<TasteItem>>? = null,
     ) = SearchViewModel(
         SearchMediaUseCase(repo),
         DiscoverMediaUseCase(repo),
@@ -86,7 +90,7 @@ class SearchServicesTest {
         DiscoverFeed(repo, NoDiscoverCache, FakeClock(epochMs = 0L)),
         connectivity,
         flowOf(false),
-        flowOf(tasteItems),
+        taste ?: flowOf(tasteItems),
     )
 
     @Test
@@ -163,7 +167,9 @@ class SearchServicesTest {
 
     @Test
     fun the_chip_browses_one_type_on_the_services_and_leaves_muted_genres_out() = runTest {
-        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> listOf(if (type == MediaType.MOVIE) movie else show) })
+        // An action movie: its genre is muted, so it must be gone from both the browse grid and the shelf.
+        val actionMovie = movie.copy(id = MediaId.tmdbMovie("3"), title = "Action on Netflix", genreIds = listOf(action.id))
+        val repo = ServicesRepo(FakeRepo(), { type, _, _ -> if (type == MediaType.MOVIE) listOf(movie, actionMovie) else listOf(show) })
         val vm = viewModel(repo, muted = MutedGenres(setOf(GenreKey(MediaType.MOVIE, action.id))), tasteItems = listOf(netflix))
         advanceUntilIdle()
 
@@ -173,9 +179,70 @@ class SearchServicesTest {
         assertEquals(SearchMode.SERVICE_BROWSE, vm.state.value.mode)
         assertEquals(MediaType.MOVIE, vm.state.value.selectedGenreType)
         assertEquals(listOf(movie), vm.state.value.genreResults)
+        assertEquals(listOf(movie, show), vm.state.value.serviceShelf)
         val last = repo.requests.last()
         assertEquals(MediaType.MOVIE, last.first)
+        assertEquals(setOf(8), last.second, "the browse asks for the Taste Profile's services")
         assertEquals(setOf(action.id), last.third)
+    }
+
+    @Test
+    fun offline_a_browse_does_not_ask_for_its_next_page() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        repo.pagesTotal = 3
+        val connectivity = FakeConnectivity(initial = true)
+        val vm = viewModel(repo, tasteItems = listOf(netflix), connectivity = connectivity)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.canLoadMoreGenreResults)
+        val requestsBefore = repo.requests.size
+
+        connectivity.online.value = false
+        advanceUntilIdle()
+        vm.loadMore()
+        advanceUntilIdle()
+
+        assertEquals(requestsBefore, repo.requests.size, "no page request while offline")
+        assertEquals(SearchMode.SERVICE_BROWSE, vm.state.value.mode)
+        assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun a_services_change_restarts_an_open_browse_on_the_new_services() = runTest {
+        val other = TasteItem(TasteKind.SERVICE, "9", "Prime")
+        val primeMovie = MediaSummary(MediaId.tmdbMovie("4"), "Movie on Prime")
+        val taste = MutableStateFlow(listOf(netflix))
+        val repo = ServicesRepo(FakeRepo(), { _, ids, _ -> if (9 in ids) listOf(primeMovie) else listOf(movie) })
+        val vm = viewModel(repo, tasteItems = emptyList(), taste = taste)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+        assertEquals(listOf(movie), vm.state.value.genreResults)
+
+        taste.value = listOf(other)
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.SERVICE_BROWSE, vm.state.value.mode)
+        assertEquals(listOf(primeMovie), vm.state.value.genreResults, "only the new services' titles remain")
+        assertEquals(setOf(9, 119), repo.requests.last().second, "the new services, with the id another region lists for them")
+        assertTrue(vm.state.value.serviceShelf.none { it == movie }, "the shelf no longer shows the old services' titles")
+    }
+
+    @Test
+    fun removing_every_service_while_browsing_returns_to_discover() = runTest {
+        val repo = ServicesRepo(FakeRepo(), { _, _, _ -> listOf(movie) })
+        val taste = MutableStateFlow(listOf(netflix))
+        val vm = viewModel(repo, tasteItems = emptyList(), taste = taste)
+        advanceUntilIdle()
+        vm.selectServices(MediaType.MOVIE)
+        advanceUntilIdle()
+
+        taste.value = emptyList()
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.DISCOVER, vm.state.value.mode)
+        assertTrue(vm.state.value.genreResults.isEmpty())
     }
 
     @Test

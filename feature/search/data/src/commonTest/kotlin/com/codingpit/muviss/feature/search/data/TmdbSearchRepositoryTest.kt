@@ -3,6 +3,7 @@
 package com.codingpit.muviss.feature.search.data
 
 import com.codingpit.muviss.core.common.AppDispatchers
+import com.codingpit.muviss.core.network.DiscoverFilters
 import com.codingpit.muviss.core.network.MetadataLocale
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
@@ -40,6 +41,7 @@ private class FakeProvider(
     var lastWatchProvidersRegion: String? = null
     var lastDiscoverGenreId: String? = null
     var lastDiscoverExcluded: Set<String> = emptySet()
+    var filteredCalls = 0
     var lastRecommendationsPage: Int? = null
     var lastSimilarPage: Int? = null
 
@@ -57,6 +59,11 @@ private class FakeProvider(
         lastDiscoverGenreId = genreId
         lastDiscoverExcluded = excludedGenreIds
         return PagedResult(discoverResults, page = page, totalPages = page + 1)
+    }
+
+    override suspend fun discoverFiltered(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> {
+        filteredCalls++
+        return PagedResult(emptyList(), page = page, totalPages = page)
     }
 
     override suspend fun genres(type: MediaType, fresh: Boolean): List<Genre> = genreList
@@ -131,6 +138,24 @@ class TmdbSearchRepositoryTest {
         assertTrue(result.isSuccess)
         assertEquals(listOf(summary), result.getOrThrow().items)
         assertEquals("878", provider.lastDiscoverGenreId)
+    }
+
+    @Test
+    fun discover_on_no_services_sends_no_request_rather_than_an_unrestricted_one() = runTest {
+        val provider = FakeProvider()
+        val result = repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = emptySet(), excludedGenreIds = emptySet())
+
+        assertTrue(result.isSuccess)
+        assertTrue(result.getOrThrow().items.isEmpty())
+        assertEquals(0, provider.filteredCalls)
+    }
+
+    @Test
+    fun discover_on_services_sends_one_filtered_request() = runTest {
+        val provider = FakeProvider()
+        repo(provider).discoverOnServices(MediaType.MOVIE, page = 1, services = setOf(8), excludedGenreIds = emptySet())
+
+        assertEquals(1, provider.filteredCalls)
     }
 
     @Test
