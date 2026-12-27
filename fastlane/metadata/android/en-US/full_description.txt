@@ -11,7 +11,7 @@ TRACK WHAT YOU WATCH
 • Rate titles, write yourself a note, mark favorites, and build your own lists.
 
 KNOW WHAT'S NEXT
-• Watch next: every show you're following, with its next unseen episode and a one-tap tick. With counting specials on, a show with only specials left stays in the list; Settings can hide those, and on Android you can let an assistant see them too (off by default).
+• Watch next: every show you're following, with its next unseen episode and a one-tap tick. With counting specials on, a show with only specials left stays in the list; you can hide those in Settings.
 • Upcoming: air dates for your shows, day by day.
 • New-episode notifications when something you follow airs — off until you turn them on, in a short first-run introduction or in Settings.
 • A home-screen widget so the next episode is one tap away.
