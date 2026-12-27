@@ -31,6 +31,8 @@
     <string name="back_to_discover">Back to discover</string>
     <string name="genre_empty_title">No titles found</string>
     <string name="genre_empty_body">Try another genre.</string>
+    <string name="shelf_empty_title">Nothing on this shelf</string>
+    <string name="shelf_empty_body">There are no titles to show right now. Check back later.</string>
     <string name="search_empty_title">No results</string>
     <string name="search_empty_body">Check the spelling or try a different title.</string>
 

@@ -20,6 +20,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -51,29 +52,28 @@ class HttpLineupRepository(
     }
 
     /**
-     * Asks for the file at most once per [CHECK_EVERY_MS]. Only an answer counts as a check, so an app that was offline
-     * asks again the next time. A second call while one is running does nothing.
+     * Asks for the file at most once per [CHECK_EVERY_MS], unless [force] (the person's own Refresh). A call made while
+     * another is fetching waits for it, then checks again: a check the other one just made is not repeated, so the
+     * caller reads the copy that fetch saved. Only an answer counts as a check, so an app that was offline asks again the
+     * next time. Never throws for a failure: the copy in hand stays.
      */
-    override suspend fun refreshIfStale() {
-        if (!refreshing.tryLock()) return
+    override suspend fun refreshIfStale(force: Boolean) = refreshing.withLock {
         try {
-            withContext(dispatchers.io) { refresh() }
+            withContext(dispatchers.io) { refresh(force) }
         } catch (e: CancellationException) {
             throw e
         } catch (@Suppress("TooGenericExceptionCaught", "SwallowedException") e: Exception) {
             // Offline, a slow server, a full disk: the copy in hand stays, and the next foreground asks again.
-        } finally {
-            refreshing.unlock()
         }
     }
 
-    private suspend fun refresh() {
+    private suspend fun refresh(force: Boolean) {
         val requestedAt = erasures.request()
         val url = remoteConfig.awaitStored().lineupUrl ?: return
         val now = clock.nowEpochMs()
         val held = row(url)
         // A stamp from the future (the clock was set back) is not a recent check.
-        if (held != null && now - held.checkedAtEpochMs in 0 until CHECK_EVERY_MS) return
+        if (!force && held != null && now - held.checkedAtEpochMs in 0 until CHECK_EVERY_MS) return
         val lineup = fetch(url, held, now) { LineupParser.parse(it) !is LineupResult.Unreadable || LineupParser.setRefs(it).isNotEmpty() } ?: return
         // A later format is a check like any other, but the copy in hand is worth more than one nobody here can read.
         val newer = lineup.json?.let { LineupParser.parse(it) } is LineupResult.NewerFormat

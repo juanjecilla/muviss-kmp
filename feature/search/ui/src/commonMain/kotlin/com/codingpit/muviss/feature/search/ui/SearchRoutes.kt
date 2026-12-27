@@ -25,3 +25,7 @@ data class ImageViewerRoute(val mediaId: String, val kind: String, val seedUrl: 
 /** One person's page; carries the [com.codingpit.muviss.models.PersonId] as its string form. */
 @Serializable
 data class PersonRoute(val personId: String)
+
+/** Every title of one Lineup shelf (EPIC 54), by the shelf's id. */
+@Serializable
+data class ShelfRoute(val shelfId: String)

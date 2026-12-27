@@ -2853,7 +2853,7 @@ A second row, **Report a problem**, sits under **Request a feature** in Settings
 
 ## 14. Discover Lineup URL (EPIC 54, ADR 0040)
 
-Remote Config `lineupUrl` says where the Discover Lineup is published. **Nothing reads it yet** (#1132).
+Remote Config `lineupUrl` says where the Discover Lineup is published. The app fetches it when Discover comes to the foreground, at most once in 6 hours, and shows a new one the next time Discover loads.
 
 - Compiled default: `LINEUP_URL` in `local.properties` / CI, else `https://muvissapp.com/lineup/v1.json`. `off` means the copy shipped in the app only; a blank value counts as unset.
 - ConfigCat: text setting **`lineupUrl`**. An `https://` URL replaces the default, `off` turns it off, anything else (including a missing setting) keeps the default.

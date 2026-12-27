@@ -29,6 +29,7 @@ import com.codingpit.muviss.feature.onboarding.api.OnboardingApi
 import com.codingpit.muviss.feature.onboarding.ui.OnboardingViewModel
 import com.codingpit.muviss.feature.profile.api.ProfileApi
 import com.codingpit.muviss.feature.progress.api.ProgressApi
+import com.codingpit.muviss.feature.search.ui.ShelvesViewModel
 import com.codingpit.muviss.feature.settings.api.SettingsApi
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.feature.settings.ui.NextPickSettingsViewModel
@@ -155,6 +156,12 @@ class AppGraphTest {
         assertNotNull(koin.get<CompletionPromptStore>())
         // EPIC 51 (#403): the Next Pick preferences are bound by settings:data and read by the Pick Session (#400).
         assertNotNull(koin.get<NextPickPreferences>())
+    }
+
+    /** EPIC 54: Discover's shelves are built with the first screen, from the Lineup's fetch, cache and schedule. */
+    @Test
+    fun `the discover shelves view model resolves from the assembled graph`() {
+        assertNotNull(startGraph().get<ShelvesViewModel>())
     }
 
     /** The Next Pick section of Settings (#403): its view model takes two contracts, so it resolves from the real graph. */

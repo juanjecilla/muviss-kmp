@@ -1,6 +1,6 @@
 # Privacy Policy — Muviss
 
-_Last updated: 2026-12-03._
+_Last updated: 2026-12-22._
 
 Muviss is a personal, offline-first tracker for movies and TV shows. There are
 no user accounts, no social features, and no analytics/advertising SDKs. This
@@ -123,6 +123,21 @@ copy is yours, not Muviss's.
    The last file received is kept in the local database so the app works
    offline; **Delete all data** removes it. See
    [ConfigCat's privacy policy](https://configcat.com/privacy/).
+
+4. **muvissapp.com (the shelves on Discover)** — when Discover opens or you
+   return to it, Muviss downloads a small public file from its own website that
+   says which shelves to show, such as seasonal films, and when. It normally
+   does this at most once every 6 hours; a download that failed is tried again
+   sooner. Everyone gets the same file and **nothing about you is sent**: no
+   identifier, no library, no settings. Which shelves suit today's date and your
+   region is worked out on your device. The website is hosted on GitHub Pages,
+   so the request exposes your **IP address** to GitHub, as any request to a
+   server does; see [GitHub's privacy
+   statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+   The titles on each shelf then come from TMDB (above), and some of those
+   requests carry your region, to show what is in cinemas or on a streaming
+   service there. The last file received is kept in the local database so
+   Discover works offline; **Delete all data** removes it.
 
 **Feature requests and bug reports.** Settings → About → **Request a feature**
 and **Report a problem** each open a form in your browser, hosted by [Tally](https://tally.so/help/privacy-policy) (or by

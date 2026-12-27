@@ -31,6 +31,9 @@ import coil3.asImage
 import coil3.compose.AsyncImagePreviewHandler
 import coil3.compose.LocalAsyncImagePreviewHandler
 import com.codingpit.muviss.MuvissApp
+import com.codingpit.muviss.core.common.remoteconfig.DefaultsRemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteConfig
+import com.codingpit.muviss.core.common.remoteconfig.RemoteValues
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
@@ -127,6 +130,8 @@ class StoreShotTest {
                     single<SecretStore> { InMemorySecretStore() }
                     // Overrides networkModule's TmdbProvider: nothing reaches TMDB.
                     single<MetadataProvider> { catalog.provider() }
+                    // No Lineup URL: Discover shows the built-in Lineup, and nothing reaches muvissapp.com (EPIC 54).
+                    single<RemoteConfig> { DefaultsRemoteConfig(RemoteValues(byokEnabled = false)) }
                     // The release build's gate: sync and co-watch are paid and
                     // compiled out of v1 (ADR 0018, ADR 0024), so the store must
                     // never show their UI — even when this machine's

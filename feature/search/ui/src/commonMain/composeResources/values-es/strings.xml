@@ -29,6 +29,8 @@
     <string name="back_to_discover">Volver a descubrir</string>
     <string name="genre_empty_title">No hay títulos</string>
     <string name="genre_empty_body">Prueba con otro género.</string>
+    <string name="shelf_empty_title">Nada en esta lista</string>
+    <string name="shelf_empty_body">No hay títulos que mostrar ahora. Vuelve a mirar más tarde.</string>
     <string name="search_empty_title">Sin resultados</string>
     <string name="search_empty_body">Revisa cómo lo has escrito o prueba con otro título.</string>
 

@@ -51,5 +51,5 @@ val searchDataModule: Module = module {
     // The Lineup (EPIC 54): one instance, so two callers cannot fetch it at once.
     single { get<MuvissDatabase>().lineupCacheQueries }
     single<LineupRepository> { HttpLineupRepository(get(), get(), get(), get(), get(), get(), get()) }
-    factory { DiscoverShelves(get(), get(), get(), get(), get()) }
+    single { DiscoverShelves(get(), get(), get(), get(), get()) }
 }

@@ -2,6 +2,8 @@ package com.codingpit.muviss.feature.search.ui
 
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -34,8 +36,16 @@ fun NavGraphBuilder.searchSection(
         val viewModel = koinViewModel<SearchViewModel>()
         val intro = koinViewModel<DiscoverIntroViewModel>()
         val introVisible by intro.visible.collectAsStateWithLifecycle()
+        val shelves = koinViewModel<ShelvesViewModel>()
+        val rows by shelves.rows.collectAsStateWithLifecycle()
+        LifecycleEventEffect(Lifecycle.Event.ON_START) { shelves.onForeground() }
         SearchScreen(
             viewModel = viewModel,
+            shelves = DiscoverShelfRows(
+                rows = rows,
+                onRefresh = shelves::refresh,
+                onSeeAll = { row -> navController.navigate(row.person?.let { PersonRoute(it.toString()) } ?: ShelfRoute(row.id)) },
+            ),
             introVisible = introVisible,
             onIntroDismissed = intro::dismiss,
             refreshRequests = refreshRequests,
@@ -92,6 +102,14 @@ fun NavGraphBuilder.searchSection(
             parametersOf(ImageViewerArgs(MediaId.parse(route.mediaId), route.episodeId?.let(EpisodeId::parse), ImageKind.valueOf(route.kind), TitleImage(route.seedUrl)))
         }
         ImageViewerScreen(viewModel, onClose = { navController.popBackStack() })
+    }
+    composable<ShelfRoute> { entry ->
+        val shelfId = entry.toRoute<ShelfRoute>().shelfId
+        ShelfScreen(
+            koinViewModel<ShelfViewModel> { parametersOf(shelfId) },
+            onBack = { navController.popBackStack() },
+            onOpenDetail = { id -> navController.navigate(DetailRoute(id.toString())) },
+        )
     }
     composable<PersonRoute> { entry ->
         val personId = PersonId.parse(entry.toRoute<PersonRoute>().personId)
