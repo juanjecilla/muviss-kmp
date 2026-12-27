@@ -15,12 +15,14 @@ import com.codingpit.muviss.feature.settings.domain.TasteRules
 import com.codingpit.muviss.models.Genre
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 
@@ -45,6 +47,7 @@ data class TasteProfileUiState(
  * region, #585) and fall back to fixed lists offline; what is liked and what is muted are both read
  * live, so a genre muted in another part of Settings shows as disabled here without a reload.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class TasteProfileViewModel(
     private val api: TasteProfileApi,
     private val observeSettings: ObserveSettingsUseCase,
@@ -63,8 +66,12 @@ class TasteProfileViewModel(
     private var genresFailed = false
     private var loaded = false
 
-    /** The region's services, or null while unknown or unavailable (then the fixed list is offered). */
+    /**
+     * The region's services, or null when TMDB could not supply them (then the fixed list is offered). Only
+     * meaningful while [servicesLoading] is false: while a region's list is in flight nothing is offered from it.
+     */
     private var serviceCatalog: List<TasteItem>? = null
+    private var servicesLoading = true
 
     init {
         api.observe()
@@ -85,7 +92,18 @@ class TasteProfileViewModel(
         observeSettings()
             .map { it.region }
             .distinctUntilChanged()
-            .onEach { region -> loadServiceCatalog(region) }
+            .onEach {
+                servicesLoading = true
+                serviceCatalog = null
+                publish()
+            }
+            // mapLatest cancels the load for a region the person has already left, so its answer never publishes.
+            .mapLatest { region -> serviceListFor(region) }
+            .onEach { catalog ->
+                serviceCatalog = catalog
+                servicesLoading = false
+                publish()
+            }
             .launchInReporting(viewModelScope)
         viewModelScope.launchReporting { loadCatalog() }
     }
@@ -100,11 +118,8 @@ class TasteProfileViewModel(
         viewModelScope.launchReporting { loadCatalog() }
     }
 
-    /** The services TMDB lists for [region]. A failure keeps the fixed list. Regions load one at a time, as the flow emits them. */
-    private suspend fun loadServiceCatalog(region: String) {
-        serviceCatalog = loadServices(region).getOrNull()
-        publish()
-    }
+    /** The services TMDB lists for [region], or null when it could not: the fixed list is offered then. */
+    private suspend fun serviceListFor(region: String): List<TasteItem>? = loadServices(region).getOrNull()
 
     private suspend fun loadCatalog() {
         val movies = loadGenres(MediaType.MOVIE)
@@ -150,7 +165,12 @@ class TasteProfileViewModel(
      * so it can be unliked; dropping it would silently lose a choice.
      */
     private fun serviceOptions(): List<TasteOption> {
-        val offered = serviceCatalog ?: TasteCatalog.services
+        // Nothing is offered from a region's list until it has arrived: the fixed list or the previous region's
+        // would otherwise be selectable for a region TMDB may not sell through.
+        val offered = when {
+            servicesLoading -> emptyList()
+            else -> serviceCatalog ?: TasteCatalog.services
+        }
         val offeredIds = offered.mapTo(hashSetOf()) { it.id }
         val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in offeredIds }
         return (offered + savedOnly).map { option(it) }
