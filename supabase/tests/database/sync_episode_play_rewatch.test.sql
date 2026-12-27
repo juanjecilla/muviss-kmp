@@ -4,7 +4,7 @@
 -- by hand: a failure here means the SQL or that model is wrong. Keep the two in step.
 begin;
 
-select plan(32);
+select plan(44);
 
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-0000-0000-00000000000a', 'authenticated', 'authenticated', 'alice@example.test');
@@ -104,6 +104,37 @@ insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, 
 update public.episode_play set updated_at_epoch_ms = 5000, deleted = true, merged = true, rewatch = true where id = 'e10@1000';
 select is((select deleted from public.episode_play where id = 'e10@1000'), true, 'as a direct update does');
 select is((select merged from public.episode_play where id = 'e10@1000'), false, 'leaving it the person''s too');
+
+-- The removal's time (#1709, round 4): a stale removal by the person over a merge write keeps the stored stamp and
+-- takes the removal's own time.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, merged) values ('e11@1000', 'e11', 'm1', 1000, 5000, true);
+update public.episode_play set deleted = true, merged = false, updated_at_epoch_ms = 4000 where id = 'e11@1000';
+select is((select updated_at_epoch_ms from public.episode_play where id = 'e11@1000'), 5000::bigint, 'a stale removal keeps the stored stamp');
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e11@1000'), 4000::bigint, 'and records when the person removed it');
+
+-- An inferred removal: the person's against an unmarked merge write, the merge's against a marked one.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged, removed_at_epoch_ms)
+values ('e12@1000', 'e12', 'm1', 1000, 5000, true, true, 3000);
+update public.episode_play set deleted = false, merged = true, updated_at_epoch_ms = 6000 where id = 'e12@1000';
+select is((select deleted from public.episode_play where id = 'e12@1000'), true, 'an unmarked merge revival leaves an inferred removal');
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e12@1000'), 3000::bigint, 'with its removal time');
+update public.episode_play set deleted = false, merged = false, rewatch = true, updated_at_epoch_ms = 2000 where id = 'e12@1000';
+select is((select deleted from public.episode_play where id = 'e12@1000'), false, 'a stale marked write brings it back');
+select is((select rewatch from public.episode_play where id = 'e12@1000'), true, 'marked');
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e12@1000'), null::bigint, 'and live, with no removal time');
+
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged, removed_at_epoch_ms)
+values ('e13@1000', 'e13', 'm1', 1000, 5000, true, true, 3000);
+update public.episode_play set deleted = false, merged = true, rewatch = true, updated_at_epoch_ms = 6000 where id = 'e13@1000';
+select is((select deleted from public.episode_play where id = 'e13@1000'), false, 'so does a newer marked merge revival');
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e13@1000'), null::bigint, 'clearing the removal time');
+
+-- A stale inferred removal over a merge revival stays an inferred removal, with its removal time.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, merged) values ('e14@1000', 'e14', 'm1', 1000, 5000, true);
+update public.episode_play set deleted = true, merged = true, removed_at_epoch_ms = 3000, updated_at_epoch_ms = 4000 where id = 'e14@1000';
+select is((select deleted from public.episode_play where id = 'e14@1000'), true, 'a stale inferred removal outranks a merge revival');
+select is((select merged from public.episode_play where id = 'e14@1000'), true, 'and stays inferred');
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e14@1000'), 3000::bigint, 'with its removal time');
 
 select * from finish();
 rollback;

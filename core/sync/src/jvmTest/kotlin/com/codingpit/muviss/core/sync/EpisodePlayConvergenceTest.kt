@@ -1,11 +1,19 @@
 package com.codingpit.muviss.core.sync
 
+import app.cash.sqldelight.async.coroutines.awaitAsList
+import app.cash.sqldelight.async.coroutines.awaitAsOne
+import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
+import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -20,13 +28,17 @@ import kotlin.test.assertTrue
  */
 class EpisodePlayConvergenceTest {
 
-    private data class State(val deleted: Boolean, val merged: Boolean, val rewatch: Boolean) {
+    /** [removedAt] on a merged tombstone is an inferred removal (#1709): the person's against an unmarked merge write. */
+    private data class State(val deleted: Boolean, val merged: Boolean, val rewatch: Boolean, val removedAt: Long? = null) {
         val personRemoval get() = deleted && !merged
-        override fun toString() = "deleted=$deleted merged=$merged rewatch=$rewatch"
+        val inferredRemoval get() = deleted && merged && removedAt != null && !rewatch
+        val unmarkedMerge get() = merged && !rewatch && removedAt == null
+        override fun toString() = "deleted=$deleted merged=$merged rewatch=$rewatch removedAt=$removedAt"
     }
 
     private val flags = listOf(false, true)
-    private val states = flags.flatMap { d -> flags.flatMap { m -> flags.map { r -> State(d, m, r) } } }
+    private val states = flags.flatMap { d -> flags.flatMap { m -> flags.map { r -> State(d, m, r) } } } +
+        State(deleted = true, merged = true, rewatch = false, removedAt = 500L)
 
     @Test
     fun every_disagreement_over_one_viewing_converges_to_the_rules() = sweep(midPull = false)
@@ -57,7 +69,9 @@ class EpisodePlayConvergenceTest {
         device.sync()
         backend.seed("episode_play", "alice", row(server, 2_000L))
         val writeLocal: suspend () -> Unit = {
-            device.device.database.episodePlayQueries.upsert(PLAY, EPISODE, SHOW.toString(), 1_000L, localStamp, dirty, local.deleted, local.rewatch, local.merged)
+            device.device.database.episodePlayQueries.upsertFromElsewhere(
+                PLAY, EPISODE, SHOW.toString(), 1_000L, localStamp, dirty, local.deleted, local.rewatch, local.merged, local.removedAt,
+            )
         }
         if (midPull) {
             var written = false
@@ -74,9 +88,9 @@ class EpisodePlayConvergenceTest {
         repeat(3) { device.sync() }
 
         val stored = backend.row("episode_play", "alice", PLAY) ?: return "no server row"
-        val onServer = State(stored.flag("deleted"), stored.flag("merged"), stored.flag("rewatch"))
+        val onServer = State(stored.flag("deleted"), stored.flag("merged"), stored.flag("rewatch"), stored.long("removed_at_epoch_ms"))
         val deviceRow = device.device.database.episodePlayQueries.selectById(PLAY).executeAsOne()
-        val onDevice = State(deviceRow.deleted, deviceRow.merged, deviceRow.rewatch)
+        val onDevice = State(deviceRow.deleted, deviceRow.merged, deviceRow.rewatch, deviceRow.removedAtEpochMs)
         return when {
             deviceRow.isDirty -> "device row still dirty"
             onDevice != onServer -> "device holds $onDevice, server $onServer"
@@ -84,9 +98,141 @@ class EpisodePlayConvergenceTest {
             (server.rewatch || (dirty && local.rewatch)) && !onServer.rewatch -> "the mark was lost"
             server.personRemoval && local.merged && !onServer.personRemoval -> "the merge overrode the server's removal"
             dirty && local.personRemoval && server.merged && !onServer.personRemoval -> "the merge overrode the device's removal"
+            server.inferredRemoval && dirty && local.unmarkedMerge && !onServer.deleted -> "the merge overrode the server's inferred removal"
+            dirty && local.inferredRemoval && server.unmarkedMerge && !onServer.deleted -> "the merge overrode the device's inferred removal"
             else -> null
         }
     }
+
+    // --- Several viewings of one episode: the removal's time, not a stamp, is what a later viewing is compared with. ---
+
+    /** #1709 r4: an inferred removal keeps the person's removal time, so a regrouping does not catch a later viewing. */
+    @Test
+    fun a_regrouped_inferred_removal_still_compares_with_the_persons_removal() = runTest {
+        val database = seededWithRewatch()
+        localPlay(database, at = 600 * SECOND, updatedAt = 660 * SECOND, deleted = true)
+        localPlay(database, at = 630 * SECOND, deleted = true, merged = true)
+        localPlay(database, at = 720 * SECOND)
+        reconcile(database, now = 5 * DAY)
+        assertEquals(660 * SECOND, database.episodePlayQueries.selectById(playId(630 * SECOND)).awaitAsOne().removedAtEpochMs)
+
+        // An offline tick lands before the removed viewing: it now anchors that one, and 630 s anchors 720 s.
+        localPlay(database, at = 315 * SECOND)
+        reconcile(database, now = 6 * DAY)
+
+        assertEquals(listOf(720 * SECOND, REWATCH_AT), live(database))
+    }
+
+    /** #1709 r4: a merge tombstone left alone once its live anchor is found removed comes back. */
+    @Test
+    fun the_merge_tombstone_left_after_a_removed_anchor_comes_back() = runTest {
+        val database = inMemoryDatabase()
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, 12 * MINUTE, false)
+        localPlay(database, at = 10 * MINUTE, updatedAt = 11 * MINUTE, deleted = true)
+        localPlay(database, at = 10 * MINUTE + 30 * SECOND)
+        localPlay(database, at = 12 * MINUTE, updatedAt = 14 * MINUTE, deleted = true, merged = true)
+
+        reconcile(database, now = 15 * MINUTE)
+
+        assertEquals(listOf(12 * MINUTE), live(database))
+    }
+
+    /** #1709 r4: a removal whose stamp moved past the removal (a restore or the server) keeps its time. */
+    @Test
+    fun a_removal_stamped_later_than_it_happened_does_not_catch_a_later_viewing() = runTest {
+        val database = seededWithRewatch()
+        localPlay(database, at = 9 * MINUTE, updatedAt = 20 * MINUTE, deleted = true, removedAt = 10 * MINUTE)
+        localPlay(database, at = 11 * MINUTE)
+
+        reconcile(database, now = DAY)
+
+        assertEquals(listOf(11 * MINUTE, REWATCH_AT), live(database))
+
+        // The server takes the same time when it lets an older removal win over a newer merge write.
+        val backend = FakeSupabaseServer()
+        backend.seed("episode_play", "alice", serverPlay(stamp = 20 * MINUTE, deleted = false, merged = true))
+        backend.seed("episode_play", "alice", serverPlay(stamp = 10 * MINUTE, deleted = true, merged = false))
+        val stored = backend.row("episode_play", "alice", PLAY)!!
+        assertEquals(20 * MINUTE, stored.long("updated_at_epoch_ms"))
+        assertEquals(10 * MINUTE, stored.long("removed_at_epoch_ms"))
+    }
+
+    /** #1709 r4 (the review's body): a rewatch rebuilt unmarked and inferred removed comes back with its mark. */
+    @Test
+    fun an_inferred_removal_comes_back_when_its_mark_arrives() = runTest {
+        val database = seededWithRewatch()
+        localPlay(database, at = 0L, updatedAt = 3 * MINUTE, deleted = true)
+        localPlay(database, at = 2 * MINUTE)
+        reconcile(database, now = DAY)
+        assertEquals(listOf(REWATCH_AT), live(database))
+
+        // The marked copy, stamped before the inferred removal: the pull keeps the local row and takes the mark.
+        RemoteApplier(database, FakeClock(DAY)).applyPage(markedPage(at = 2 * MINUTE))
+        reconcile(database, now = 2 * DAY)
+
+        assertEquals(listOf(2 * MINUTE, REWATCH_AT), live(database))
+        val revived = database.episodePlayQueries.selectById(playId(2 * MINUTE)).awaitAsOne()
+        assertTrue(revived.rewatch && revived.isDirty && revived.removedAtEpochMs == null)
+
+        // On the server: an unmarked merge write does not bring the inferred removal back, a stale marked one does.
+        val backend = FakeSupabaseServer()
+        backend.seed("episode_play", "alice", serverPlay(stamp = DAY, deleted = true, merged = true, removedAt = 3 * MINUTE))
+        backend.seed("episode_play", "alice", serverPlay(stamp = 2 * DAY, deleted = false, merged = true))
+        assertEquals(true, backend.row("episode_play", "alice", PLAY)!!.flag("deleted"))
+        backend.seed("episode_play", "alice", serverPlay(stamp = 1_000L, deleted = false, merged = false, rewatch = true))
+        val stored = backend.row("episode_play", "alice", PLAY)!!
+        assertEquals(listOf(false, true), listOf(stored.flag("deleted"), stored.flag("rewatch")))
+        assertEquals(JsonNull, stored.getValue("removed_at_epoch_ms"))
+    }
+
+    /** Seen, with a marked rewatch days later that keeps it seen whatever happens to the first viewing. */
+    private suspend fun seededWithRewatch(): MuvissDatabase = inMemoryDatabase().also { database ->
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, REWATCH_AT, false)
+        localPlay(database, at = REWATCH_AT, rewatch = true)
+    }
+
+    @Suppress("LongParameterList") // a row builder: every column is a named default a test may override
+    private suspend fun localPlay(
+        database: MuvissDatabase,
+        at: Long,
+        updatedAt: Long = at,
+        deleted: Boolean = false,
+        merged: Boolean = false,
+        rewatch: Boolean = false,
+        removedAt: Long? = null,
+    ) = database.episodePlayQueries.upsertFromElsewhere(playId(at), EPISODE, SHOW.toString(), at, updatedAt, false, deleted, rewatch, merged, removedAt)
+
+    private suspend fun reconcile(database: MuvissDatabase, now: Long) = RemoteApplier(database, FakeClock(now)).reconcile(setOf(SHOW.toString())) {}
+
+    private suspend fun live(database: MuvissDatabase): List<Long> = database.episodePlayQueries.selectAll().awaitAsList().filter { it.episodeId == EPISODE }.map { it.watchedAtEpochMs }.sorted()
+
+    private fun markedPage(at: Long) = SyncPage(
+        SyncTable.EPISODE_PLAY,
+        SyncChangeSet(
+            episodePlays = listOf(
+                EpisodePlayChange(playId(at), EPISODE, SHOW.toString(), at, updatedAtEpochMs = at, deleted = false, rewatch = true),
+            ),
+        ),
+        SyncCursor(0L),
+    )
+
+    private fun serverPlay(stamp: Long, deleted: Boolean, merged: Boolean, rewatch: Boolean = false, removedAt: Long? = null) = JsonObject(
+        mapOf(
+            "id" to JsonPrimitive(PLAY),
+            "episode_id" to JsonPrimitive(EPISODE),
+            "media_id" to JsonPrimitive(SHOW.toString()),
+            "watched_at_epoch_ms" to JsonPrimitive(1_000L),
+            "updated_at_epoch_ms" to JsonPrimitive(stamp),
+            "deleted" to JsonPrimitive(deleted),
+            "merged" to JsonPrimitive(merged),
+            "rewatch" to JsonPrimitive(rewatch),
+            "removed_at_epoch_ms" to (removedAt?.let { JsonPrimitive(it) } ?: JsonNull),
+        ),
+    )
+
+    private fun JsonObject.long(name: String) = getValue(name).jsonPrimitive.longOrNull
+
+    private fun playId(at: Long) = "$EPISODE@$at"
 
     private fun row(state: State, stamp: Long) = JsonObject(
         mapOf(
@@ -98,6 +244,7 @@ class EpisodePlayConvergenceTest {
             "deleted" to JsonPrimitive(state.deleted),
             "merged" to JsonPrimitive(state.merged),
             "rewatch" to JsonPrimitive(state.rewatch),
+            "removed_at_epoch_ms" to (state.removedAt?.let { JsonPrimitive(it) } ?: JsonNull),
         ),
     )
 
@@ -106,5 +253,9 @@ class EpisodePlayConvergenceTest {
     private companion object {
         val EPISODE = "$SHOW/1/1"
         val PLAY = "$EPISODE@1000"
+        const val SECOND = 1_000L
+        const val MINUTE = 60 * SECOND
+        const val DAY = 86_400_000L
+        const val REWATCH_AT = 3 * DAY
     }
 }

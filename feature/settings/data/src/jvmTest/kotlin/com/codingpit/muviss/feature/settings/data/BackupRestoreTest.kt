@@ -559,6 +559,7 @@ class BackupRestoreTest {
         assertTrue(local.rewatch)
         assertTrue(local.isDirty)
         assertEquals(3_000L, local.updatedAtEpochMs)
+        assertEquals(1_500L, local.removedAtEpochMs, "when the person removed it, which the merge compares later viewings with")
         assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
     }
 

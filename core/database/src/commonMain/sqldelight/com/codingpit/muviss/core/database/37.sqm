@@ -13,6 +13,10 @@ ALTER TABLE episodePlay ADD COLUMN rewatch INTEGER AS kotlin.Boolean NOT NULL DE
 -- treated as the person's: nothing recorded which wrote it, and final is the safe reading.
 ALTER TABLE episodePlay ADD COLUMN merged INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;
 
+-- When the person removed the viewing, apart from the stamp sync moves (#1709). Null on every existing row: its stamp is
+-- that time, since nothing here has moved one yet.
+ALTER TABLE episodePlay ADD COLUMN removedAtEpochMs INTEGER;
+
 UPDATE episodePlay
 SET rewatch = 1, isDirty = 1
 WHERE deleted = 0

@@ -160,11 +160,13 @@ class SqlDelightBackupRestorer(
     /**
      * [wins], after the precedence the server and a pull enforce (#1709, `RemoteApplier.episodePlayRemoteWins`): a
      * removal by the person beats a row the merge wrote, whichever stamp is newer. Unlike a pull's, this holds for a
-     * local removal already sent too: with sync off there is no server to restore it.
+     * local removal already sent too: with sync off there is no server to restore it. An unmarked inferred removal
+     * (`deleted`, `merged` and a `removedAtEpochMs`) outranks an unmarked merge row the same way.
      */
     private fun playWins(row: EpisodePlayExport, stamp: Long, local: EpisodePlay?): Boolean = when {
         local == null -> true
         local.deleted && !local.merged && row.merged -> false
+        local.deleted && local.merged && local.removedAtEpochMs != null && !local.rewatch && row.merged && !row.rewatch -> false
         row.deleted && !row.merged && local.merged -> true
         else -> wins(stamp, local.updatedAtEpochMs)
     }
@@ -180,18 +182,26 @@ class SqlDelightBackupRestorer(
             if (row.rewatch && local?.rewatch == false) database.episodePlayQueries.markRewatchDirty(id)
             return false
         }
-        database.episodePlayQueries.upsert(
+        val updatedAt = maxOf(stamp, local?.updatedAtEpochMs ?: stamp)
+        database.episodePlayQueries.upsertFromElsewhere(
             id = id,
             episodeId = row.episodeId,
             mediaId = row.mediaId,
             watchedAtEpochMs = row.watchedAtEpochMs,
             // A removal that won on precedence alone keeps the newer stamp, so a second restore of this file is a no-op.
-            updatedAtEpochMs = maxOf(stamp, local?.updatedAtEpochMs ?: stamp),
+            updatedAtEpochMs = updatedAt,
             isDirty = true,
             deleted = row.deleted,
             // Only ever set, as in a pull: an older file does not carry the mark and must not clear it (#1680).
             rewatch = row.rewatch || local?.rewatch == true,
             merged = row.merged,
+            // When the person removed it, which that newer stamp is not: the merge compares later viewings with this.
+            removedAtEpochMs = when {
+                !row.deleted -> null
+                row.removedAtEpochMs != null -> row.removedAtEpochMs
+                !row.merged && updatedAt != stamp -> stamp
+                else -> null
+            },
         )
         return true
     }

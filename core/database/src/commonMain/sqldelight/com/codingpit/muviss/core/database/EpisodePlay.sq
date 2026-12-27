@@ -50,6 +50,19 @@
 -- (`finalizeMergedForEpisode` and the queries below), so a merge never brings
 -- back what the person removed.
 --
+-- `removedAtEpochMs` (#1709) is when the person removed the viewing, kept apart
+-- from `updatedAtEpochMs`, which sync moves for other reasons. Null means the
+-- stamp is that time. The merge compares later viewings with it, so a viewing
+-- recorded after the removal is never folded into it. Two rows carry it:
+--
+--   * a removal by the person whose stamp moved past the removal: a restore or
+--     the server let it win over a newer write the merge made;
+--   * an inferred removal (`finalizeRemovedPlay`): `deleted = 1, merged = 1`, a
+--     duplicate of a removed viewing, holding that removal's time. Like a merge
+--     tombstone, a marked copy of it brings it back: a rewatch the person
+--     recorded on another device was never what they removed. Unlike one, an
+--     unmarked merge write cannot, here or on the server.
+--
 -- The accepted cost is that two viewings of one episode recorded in the same
 -- millisecond collapse into a single row. That is not reachable by tapping.
 CREATE TABLE episodePlay (
@@ -61,7 +74,8 @@ CREATE TABLE episodePlay (
     isDirty INTEGER AS kotlin.Boolean NOT NULL DEFAULT 1,
     deleted INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
     rewatch INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
-    merged INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
+    merged INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    removedAtEpochMs INTEGER
 );
 
 CREATE INDEX episodePlay_episodeId ON episodePlay(episodeId);
@@ -83,6 +97,11 @@ CREATE INDEX episodePlay_dirty ON episodePlay(isDirty) WHERE isDirty = 1;
 upsert:
 INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch, merged)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- `upsert` with the removal's time (#1709), for a row that comes from elsewhere: a pull or a restore.
+upsertFromElsewhere:
+INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch, merged, removedAtEpochMs)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- Sets the `rewatch` mark alone, for a pull or a restore whose row otherwise loses last-write-wins (#1680). The mark is
 -- only ever set, so it travels even when the rest of the write does not. The stamp is left as it is. A pull uses
@@ -339,33 +358,38 @@ WHERE (deleted = 0 OR merged = 1)
 -- bundled SQLite, per ADR 0012's "No window functions" consequence).
 --
 -- It decides over every viewing the person has not removed, live or folded away by an earlier merge (#1709, replacing
--- `selectLiveForMediaIds`). That set does not depend on the order the rows arrived in, so neither does the answer.
+-- `selectLiveForMediaIds`). That set does not depend on the order the rows arrived in, so neither does the answer. An
+-- inferred removal is a candidate once it carries the mark, so the merge brings that rewatch back.
 selectMergeCandidatesForMediaIds:
 SELECT *
 FROM episodePlay
-WHERE mediaId IN :mediaIds AND (deleted = 0 OR merged = 1)
+WHERE mediaId IN :mediaIds AND (deleted = 0 OR (merged = 1 AND (removedAtEpochMs IS NULL OR rewatch = 1)))
 ORDER BY episodeId, watchedAtEpochMs, id;
 
 -- The person's removals among the same titles (#1709): the merge clusters them with the candidates, so a duplicate
 -- folded into a removed viewing stays removed even when it arrives after the removal (`RemoteApplier.mergeDuplicatePlays`).
+-- An unmarked inferred removal counts too: it holds the time of the removal it was inferred from.
 selectPersonRemovalsForMediaIds:
 SELECT *
 FROM episodePlay
-WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 0
+WHERE mediaId IN :mediaIds AND deleted = 1 AND (merged = 0 OR (removedAtEpochMs IS NOT NULL AND rewatch = 0))
 ORDER BY episodeId, watchedAtEpochMs, id;
 
--- A play of a viewing the person removed (#1709): a final removal now, live or a merge tombstone before, so the server
--- keeps it removed against another device's merge. Stamped past the row's own, as `tombstoneDuplicatePlay` is.
+-- A play of a viewing the person removed (#1709): an inferred removal now, live or a merge tombstone before. It holds
+-- the removal's time, not this write's, so a later regrouping still compares with when the person removed it. Still
+-- `merged`: the person did not remove this row, so a marked copy brings it back; the server refuses an unmarked merge
+-- write onto it. Stamped past the row's own, as `tombstoneDuplicatePlay` is.
 finalizeRemovedPlay:
 UPDATE episodePlay
-SET deleted = 1, merged = 0, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
-WHERE id = :id AND (deleted = 0 OR merged = 1);
+SET deleted = 1, merged = 1, removedAtEpochMs = :removedAtEpochMs, isDirty = 1,
+    updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
+WHERE id = :id AND (deleted = 0 OR merged = 1) AND rewatch = 0;
 
 -- After a restore (#1709): a merge tombstone that carries the mark is live again, as the server would have it. The
 -- merge never deletes a marked viewing, and a restore runs no merge to repair one, nor does a build without sync.
 reviveMarkedMergeTombstones:
 UPDATE episodePlay
-SET deleted = 0, merged = 1, isDirty = 1, updatedAtEpochMs = updatedAtEpochMs + 1
+SET deleted = 0, merged = 1, removedAtEpochMs = NULL, isDirty = 1, updatedAtEpochMs = updatedAtEpochMs + 1
 WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 1 AND rewatch = 1;
 
 -- A merge tombstone the merge no longer stands by: live again, and sent. Still `merged`, so the server can refuse it
@@ -373,7 +397,7 @@ WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 1 AND rewatch = 1;
 -- slow clock cannot make it a stale write.
 reviveMergedPlay:
 UPDATE episodePlay
-SET deleted = 0, merged = 1, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
+SET deleted = 0, merged = 1, removedAtEpochMs = NULL, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs + 1, :updatedAtEpochMs)
 WHERE id = :id AND deleted = 1 AND merged = 1;
 
 -- One row's half of `RemoteApplier.mergeDuplicatePlays`: soft-deletes a play

@@ -278,17 +278,27 @@ no later merge brings back what was folded into the viewing just removed.
 That only reaches the tombstones the removing device already holds, so the
 merge also clusters the person's removals with the plays it decides over. A
 cluster holding one is the viewing the person removed, and its other unmarked
-plays recorded no later than the removal become final removals
+plays recorded no later than the removal become inferred removals
 (`finalizeRemovedPlay`), whether they were live or merge tombstones and however
 late they arrived. A play recorded after the removal (ticking an episode again a
 minute after un-ticking it) is a new viewing and is left to the merge; a marked
-play is never removed this way. The cut-off compares a play's time with the
-removal's stamp, so a device clock far enough behind can still read a later
-tick on another phone as part of the removed viewing. The cut-off is the
-cluster's earliest removal, because the removals this writes are stamped when
-they are written and would otherwise push it past a re-tick on the next sync; the
-cost is a second removal in the same window, whose late duplicate dated between
-the two removals stays.
+play is never removed this way. The cut-off compares a play's time with when the
+person removed the viewing, so a device clock far enough behind can still read a
+later tick on another phone as part of the removed viewing. That time is
+`removedAtEpochMs`, or the stamp when it is null, because the stamp moves for
+other reasons: a restore or the server lets an older removal win over a newer
+merge write and keeps the newer stamp, and an inferred removal is stamped when it
+is written. An inferred removal (`deleted`, `merged`, with the removal's time)
+keeps the time of the removal it was inferred from, so a later regrouping that
+makes it an anchor of its own still compares with the person's removal. The
+cut-off is the cluster's earliest such time; the cost is a second removal in the
+same window, whose late duplicate dated between the two removals stays.
+
+An inferred removal is kept apart from the person's own because the person never
+removed that row: a rewatch that reached another device as a tick alone is
+rebuilt there unmarked, and can be inferred removed before its mark arrives. It
+counts as the person's against an unmarked merge write, here and on the server,
+and a marked copy brings it back.
 
 The server enforces the two rules a device cannot see from where it stands
 (`discard_stale_episode_play_write()`): a merge tombstone on a marked row leaves

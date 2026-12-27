@@ -8,7 +8,6 @@ import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -18,7 +17,7 @@ import kotlin.test.assertTrue
 class RemoteApplierRemovedViewingTest {
 
     @Test
-    fun `a merge tombstone in a removed viewing's window becomes a final removal instead of coming back`() = runTest {
+    fun `a merge tombstone in a removed viewing's window becomes an inferred removal instead of coming back`() = runTest {
         val database = seeded()
         removal(database, at = 0L, removedAt = DAY)
         play(database, at = 2 * MINUTE, deleted = true, merged = true)
@@ -27,7 +26,7 @@ class RemoteApplierRemovedViewingTest {
 
         val row = database.episodePlayQueries.selectById(id(2 * MINUTE)).awaitAsOne()
         assertTrue(row.deleted)
-        assertFalse(row.merged, "final, so the server refuses another device's revival")
+        assertEquals(DAY, row.removedAtEpochMs, "inferred: the server refuses an unmarked revival, a marked copy wins")
         assertTrue(row.isDirty)
         assertEquals(listOf(REWATCH_AT), live(database))
     }
@@ -41,7 +40,7 @@ class RemoteApplierRemovedViewingTest {
         reconcile(database)
 
         assertEquals(listOf(REWATCH_AT), live(database))
-        assertFalse(database.episodePlayQueries.selectById(id(0L)).awaitAsOne().merged)
+        assertEquals(DAY, database.episodePlayQueries.selectById(id(0L)).awaitAsOne().removedAtEpochMs)
     }
 
     @Test

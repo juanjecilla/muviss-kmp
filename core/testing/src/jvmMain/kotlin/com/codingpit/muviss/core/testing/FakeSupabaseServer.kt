@@ -525,8 +525,10 @@ class FakeSupabaseServer(
         candidate: MutableMap<String, JsonElement>,
         seq: Long,
     ): Pair<MutableMap<String, JsonElement>, Long> {
-        val oldFinalTombstone = existing.flag(DELETED) && !existing.flag(MERGED)
         val newMark = candidate.flag(REWATCH)
+        // A removal by the person, or an inferred one no write involved has marked: the merge does not override either.
+        val oldFinalTombstone = existing.flag(DELETED) &&
+            (!existing.flag(MERGED) || (existing.removedAt() != null && !existing.flag(REWATCH) && !newMark))
         if (candidate.updatedAt() < existing.updatedAt()) return episodePlayStaleWrite(existing, candidate, seq)
         if (oldFinalTombstone && candidate.flag(MERGED)) {
             val kept = existing.toMutableMap()
@@ -547,14 +549,17 @@ class FakeSupabaseServer(
         seq: Long,
     ): Pair<MutableMap<String, JsonElement>, Long> {
         val oldMergeTombstone = existing.flag(DELETED) && existing.flag(MERGED)
-        val personRemoval = candidate.flag(DELETED) && !candidate.flag(MERGED)
         val newMark = candidate.flag(REWATCH)
+        // The person's removal, or an inferred one (#1709): either outranks a write the merge made, whatever its stamp.
+        val personRemoval = candidate.flag(DELETED) &&
+            (!candidate.flag(MERGED) || (candidate.removedAt() != null && !newMark && !existing.flag(REWATCH)))
         val kept = existing.toMutableMap()
         when {
             existing.flag(MERGED) && personRemoval -> {
                 kept[DELETED] = JsonPrimitive(true)
-                kept[MERGED] = JsonPrimitive(false)
+                kept[MERGED] = JsonPrimitive(candidate.flag(MERGED))
                 kept[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+                kept[REMOVED_AT] = JsonPrimitive(candidate.removedAt() ?: candidate.updatedAt())
             }
 
             newMark && (!existing.flag(REWATCH) || oldMergeTombstone) -> {
@@ -562,6 +567,7 @@ class FakeSupabaseServer(
                 if (oldMergeTombstone) {
                     kept[DELETED] = JsonPrimitive(false)
                     kept[MERGED] = JsonPrimitive(candidate.flag(MERGED) && !candidate.flag(DELETED))
+                    kept[REMOVED_AT] = JsonNull
                 }
             }
 
@@ -571,13 +577,16 @@ class FakeSupabaseServer(
         return kept to seq + 1
     }
 
-    /** The merge never deletes a marked viewing: its tombstone on one leaves the row live (#1709). */
+    /** The merge never deletes a marked viewing: its tombstone on one leaves the row live (#1709). A live row carries no removal time. */
     private fun keepMarkedPlayLive(row: MutableMap<String, JsonElement>) {
         if (row.flag(DELETED) && row.flag(MERGED) && row.flag(REWATCH)) {
             row[DELETED] = JsonPrimitive(false)
             row[MERGED] = JsonPrimitive(false)
         }
+        if (!row.flag(DELETED)) row[REMOVED_AT] = JsonNull
     }
+
+    private fun Map<String, JsonElement>.removedAt(): Long? = (get(REMOVED_AT) as? JsonPrimitive)?.longOrNull
 
     private fun Map<String, JsonElement>.flag(name: String): Boolean = (get(name) as? JsonPrimitive)?.booleanOrNull == true
 
@@ -689,6 +698,7 @@ class FakeSupabaseServer(
         private const val SERVER_SEQ = "server_seq"
         private const val REWATCH = "rewatch"
         private const val MERGED = "merged"
+        private const val REMOVED_AT = "removed_at_epoch_ms"
         private const val DELETED = "deleted"
         private const val EPISODE_PLAY = "episode_play"
         private const val GENRE_IDS = "genre_ids"
@@ -838,6 +848,8 @@ class FakeSupabaseServer(
                     REWATCH to booleanDefault(false),
                     // #1709 (same migration): the merge wrote this state, not the person; see `episodePlayUpdate`.
                     MERGED to booleanDefault(false),
+                    // #1709 (same migration): when the person removed it; on a merged tombstone, an inferred removal.
+                    REMOVED_AT to nullableInteger,
                 ),
             ),
         ).associateBy { it.name }

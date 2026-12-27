@@ -116,6 +116,8 @@ data class EpisodePlayChange(
     val rewatch: Boolean = false,
     /** A tombstone the near-duplicate merge wrote, which a later merge may take back (#1709). Defaulted like [rewatch]. */
     val merged: Boolean = false,
+    /** When the person removed the viewing, kept apart from the stamp sync moves (#1709). Null: the stamp is that time. */
+    @SerialName("removed_at_epoch_ms") val removedAtEpochMs: Long? = null,
 )
 
 /** Mirrors `mediaList` (`MediaList.sq`). */

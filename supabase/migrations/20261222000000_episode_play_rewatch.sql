@@ -13,6 +13,12 @@ alter table public.episode_play add column if not exists rewatch boolean not nul
 -- removal by the person is a tombstone with `merged` false, and it is final.
 alter table public.episode_play add column if not exists merged boolean not null default false;
 
+-- When the person removed the viewing, kept apart from the stamp, which this function and a restore move for other
+-- reasons; null means the stamp is that time. Clients compare later viewings with it before folding them into the
+-- removal. On a tombstone that is also `merged`, it marks an inferred removal: a duplicate of a viewing the person
+-- removed, written by a client's merge. Live rows carry none.
+alter table public.episode_play add column if not exists removed_at_epoch_ms bigint;
+
 -- `discard_stale_write()` for this one table, plus three rules:
 --
 -- * The mark is only ever set. An accepted write keeps a stored mark: a device that pulled the tick before the
@@ -24,7 +30,9 @@ alter table public.episode_play add column if not exists merged boolean not null
 --   rewatch that reached another device without its mark, and was merged away there, from being lost (#1709).
 -- * The merge never overrides the person. Its write onto a row the person removed leaves the removal, with a new
 --   `server_seq` so the device that sent it pulls the removal back. And the person's removal of a row whose state the
---   merge wrote stands even when its stamp is older: the row becomes a final tombstone, keeping its stamp.
+--   merge wrote stands even when its stamp is older: the row becomes a final tombstone, keeping its stamp and taking
+--   the removal's time. So does an inferred removal, which stays inferred. An inferred removal counts as the person's against an unmarked merge write, and as the merge's
+--   against a marked one, which brings it back: the rewatch was recorded, and only its duplicate was removed.
 --
 -- A stale write that changes none of that is discarded exactly as before, with no new `server_seq`.
 --
@@ -45,11 +53,15 @@ begin
   end if;
   if tg_op = 'UPDATE' then
     if new.updated_at_epoch_ms < old.updated_at_epoch_ms then
-      if old.merged and new.deleted and not new.merged then
+      if old.merged and new.deleted and (
+        not new.merged
+        or (new.removed_at_epoch_ms is not null and not new.rewatch and not old.rewatch)
+      ) then
         kept := old;
         kept.deleted := true;
-        kept.merged := false;
+        kept.merged := new.merged;
         kept.rewatch := old.rewatch or new.rewatch;
+        kept.removed_at_epoch_ms := coalesce(new.removed_at_epoch_ms, new.updated_at_epoch_ms);
         kept.server_seq := nextval('public.sync_change_seq');
         return kept;
       end if;
@@ -59,13 +71,17 @@ begin
         if old.deleted and old.merged then
           kept.deleted := false;
           kept.merged := new.merged and not new.deleted;
+          kept.removed_at_epoch_ms := null;
         end if;
         kept.server_seq := nextval('public.sync_change_seq');
         return kept;
       end if;
       return old;
     end if;
-    if old.deleted and not old.merged and new.merged then
+    if old.deleted and new.merged and (
+      not old.merged
+      or (old.removed_at_epoch_ms is not null and not old.rewatch and not new.rewatch)
+    ) then
       kept := old;
       kept.rewatch := old.rewatch or new.rewatch;
       kept.server_seq := nextval('public.sync_change_seq');
@@ -82,6 +98,9 @@ begin
   ) then
     new.deleted := false;
     new.merged := false;
+  end if;
+  if not new.deleted then
+    new.removed_at_epoch_ms := null;
   end if;
   new.server_seq := nextval('public.sync_change_seq');
   return new;

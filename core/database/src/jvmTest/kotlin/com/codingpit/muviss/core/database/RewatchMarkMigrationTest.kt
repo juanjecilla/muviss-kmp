@@ -21,6 +21,7 @@ class RewatchMarkMigrationTest {
         return JdbcSqliteDriver("jdbc:sqlite:${working.absolutePath}").apply {
             execute(null, "ALTER TABLE episodePlay DROP COLUMN rewatch", 0)
             execute(null, "ALTER TABLE episodePlay DROP COLUMN merged", 0)
+            execute(null, "ALTER TABLE episodePlay DROP COLUMN removedAtEpochMs", 0)
             execute(null, "PRAGMA user_version = 37", 0)
         }
     }
