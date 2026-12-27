@@ -364,15 +364,24 @@ class ReleaseApprovalTest < Minitest::Test
     page1 = Array.new(300) { |i| notes_file(i) }
     a = answers(pulls: { "c1" => [[]] })
     a["repos/#{REPO}/commits/c1?per_page=100"] = commit_pages("c1", page1, [{ "filename" => "app/Feature.kt" }])
-    ok, = judge(a)
-    refute ok, "an unreviewed bot commit: no approved PR stands behind it"
+    gh = FakeGh.new(a)
+    ENV["RELEASE_APP_SLUG"] = APP
+    result = nil
+    _, err = capture_io { result = ReleaseApproval::Cli.new(repo: REPO, runner: gh.method(:call)).check("7", HEAD) }
+    refute result, "an unreviewed bot commit: no approved PR stands behind it"
+    # Page one is notes only, so the refusal can only come from the code file on page two: ignoring page two approves.
+    assert_match(%r{^refused: c1: bot commit changes app/Feature\.kt}, err, "the refusal names the page-two code file")
+  ensure
+    ENV.delete("RELEASE_APP_SLUG")
   end
 
   def test_a_bot_commit_whose_every_page_is_notes_is_approved_after_the_first_page_is_full
     page1 = Array.new(300) { |i| notes_file(i) }
     ok, gh = judge_with_file_pages([page1, [notes_file(300)]])
     assert_equal true, ok
-    assert(gh.calls.any? { |c| c.last == "repos/#{REPO}/commits/c1?per_page=100" }, "the file listing is paginated")
+    listing = gh.calls.select { |c| c.last == "repos/#{REPO}/commits/c1?per_page=100" }
+    assert_equal 1, listing.size, "the commit object is read once, as a paginated listing"
+    assert_includes listing.first, "--paginate", "every page of the file list is requested, not only the first"
   end
 
   # GitHub lists at most 3000 files for one commit. A listing that reaches the cap cannot be known to be whole, so the
