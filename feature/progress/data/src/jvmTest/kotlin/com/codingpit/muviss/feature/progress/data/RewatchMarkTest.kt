@@ -14,6 +14,7 @@ import com.codingpit.muviss.models.MediaId
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -59,5 +60,28 @@ class RewatchMarkTest {
         repository.recordFirstPlays(listOf(episode), watchedAtEpochMs = 2_000L, aired = null)
 
         assertTrue(markOf(2_000L))
+    }
+
+    /**
+     * #1709 r5 (the review's body): removing one viewing, by id or as the latest, writes that viewing alone. A merge
+     * tombstone elsewhere in the episode stays the merge's, so a marked copy of it can still bring it back.
+     */
+    @Test
+    fun `removing one viewing leaves the episode's other merge tombstones as they were`() = runTest {
+        repository.recordPlay(episode)
+        val folded = EpisodePlay.idOf(episode, 1_500L)
+        database.episodePlayQueries.upsert(folded, episode.toString(), episode.show.toString(), 1_500L, 1_600L, false, true, false, true)
+        val before = database.episodePlayQueries.selectById(folded).awaitAsOne()
+        clock.epochMs = 5_000L
+        repository.recordPlay(episode)
+        clock.epochMs = 6_000L
+        repository.recordPlay(episode)
+
+        clock.epochMs = 7_000L
+        repository.removePlay(EpisodePlay.idOf(episode, 5_000L))
+        clock.epochMs = 8_000L
+        repository.removeLatestPlay(episode)
+
+        assertEquals(before, database.episodePlayQueries.selectById(folded).awaitAsOne())
     }
 }

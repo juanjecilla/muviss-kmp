@@ -11,8 +11,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * #1709: the merge clusters the person's removals with the plays it decides over, so a play of a viewing the person
- * removed stays removed even when this device meets it after the removal, and nothing else is caught by it.
+ * #1709: a play within the merge window of a viewing the person removed, recorded no later than the removal, is that
+ * viewing (`PlayState.inferredRemovals`), so it stays removed even when this device meets it after the removal, and
+ * nothing else is caught by it.
  */
 class RemoteApplierRemovedViewingTest {
 

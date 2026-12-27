@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.EpisodePlay
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.PlayState
+import com.codingpit.muviss.core.database.playState
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.BackupSummary
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
@@ -158,17 +160,19 @@ class SqlDelightBackupRestorer(
     }
 
     /**
-     * [wins], after the precedence the server and a pull enforce (#1709, `RemoteApplier.episodePlayRemoteWins`): a
-     * removal by the person beats a row the merge wrote, whichever stamp is newer. Unlike a pull's, this holds for a
-     * local removal already sent too: with sync off there is no server to restore it. An unmarked inferred removal
-     * (`deleted`, `merged` and a `removedAtEpochMs`) outranks an unmarked merge row the same way.
+     * [wins], after the precedence the server and a pull enforce (#1709, `PlayState.dominates`): a removal by the person
+     * beats a row the merge wrote, and an unmarked inferred removal an unmarked merge write, whichever stamp is newer,
+     * in either direction: the file's version over the device's, or the device's over the file's. Unlike a pull's, this
+     * holds for a local removal already sent too: with sync off there is no server to restore it.
      */
-    private fun playWins(row: EpisodePlayExport, stamp: Long, local: EpisodePlay?): Boolean = when {
-        local == null -> true
-        local.deleted && !local.merged && row.merged -> false
-        local.deleted && local.merged && local.removedAtEpochMs != null && !local.rewatch && row.merged && !row.rewatch -> false
-        row.deleted && !row.merged && local.merged -> true
-        else -> wins(stamp, local.updatedAtEpochMs)
+    private fun playWins(row: EpisodePlayExport, stamp: Long, local: EpisodePlay?): Boolean {
+        if (local == null) return true
+        val incoming = PlayState(row.deleted, row.merged, row.rewatch, row.removedAtEpochMs)
+        return when {
+            local.playState.dominates(incoming) -> false
+            incoming.dominates(local.playState) -> true
+            else -> wins(stamp, local.updatedAtEpochMs)
+        }
     }
 
     /** The id is derived (ADR 0013), so the same viewing restored twice lands on the same row. */

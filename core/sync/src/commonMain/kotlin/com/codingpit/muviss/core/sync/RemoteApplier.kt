@@ -4,6 +4,9 @@ import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.PlayState
+import com.codingpit.muviss.core.database.playFacts
+import com.codingpit.muviss.core.database.playState
 import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 
 /**
@@ -130,26 +133,26 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * later arrival displaced comes back when it no longer falls in a window,
      * and one the merge would now keep is revived. The answer therefore
      * depends on which plays exist, never on the order they arrived in. A
-     * removal by the person is final and outside the set, and it makes the
-     * episode's merge tombstones final too (`finalizeMergedForEpisode`).
+     * removal by the person is final and outside the set.
      *
-     * That only reaches the tombstones the removing device already had. So the
-     * person's removals also take part in the clustering, and a cluster that
-     * holds one is the viewing the person removed: its other unmarked plays
-     * recorded no later than the removal (live, or the merge's tombstones,
-     * however late they arrived here) become inferred removals, and do not
-     * take part in the merge after it. A play recorded after the removal is
-     * a new viewing, such as ticking an episode again a minute after
-     * un-ticking it, and is left to the merge. A marked play is never removed
-     * this way (#1709).
+     * A removal by the person also takes with it the unmarked plays recorded
+     * within [MERGE_WINDOW_MS] of the viewing removed and no later than it was
+     * removed: live ones, or the merge's tombstones, however late they arrived
+     * here. They become inferred removals and leave the set
+     * (`PlayState.inferredRemovals`). The rule is pairwise against the
+     * person's removals, never against an earlier inference or a cluster, so
+     * a play that arrives later cannot change which ones it took, and an
+     * inferred removal never has to be taken back (#1709 r5). A play recorded
+     * after the removal is a new viewing, such as ticking an episode again a
+     * minute after un-ticking it, and is left to the merge. A marked play is
+     * never removed this way. Removing one viewing writes that viewing alone:
+     * the merge tombstones folded into it follow here, on every device.
      *
      * "The removal" is when the person removed the viewing
      * (`removedAtEpochMs`, else the stamp), never when a later write moved the
-     * stamp: an inferred removal keeps the time of the one it was inferred
-     * from, so a later regrouping that makes it an anchor of its own still
-     * compares with the person's removal. An inferred removal that a marked
-     * copy reaches is a candidate again, and the merge brings it back: the
-     * person recorded that rewatch on another device, and never removed it.
+     * stamp. An inferred removal that a marked copy reaches is a candidate
+     * again, and the merge brings it back: the person recorded that rewatch on
+     * another device, and never removed it.
      *
      * An episode whose plays are all merge tombstones still goes through the
      * merge, so the play it now keeps comes back. An un-tick has already made
@@ -166,7 +169,11 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         val removals = database.episodePlayQueries.selectPersonRemovalsForMediaIds(mediaIds).awaitAsList().groupBy { it.episodeId }
         val now = clock.nowEpochMs()
         candidates.groupBy { it.episodeId }.forEach { (episodeId, episodePlays) ->
-            val removed = removedWithPersonRemoval(episodePlays, removals[episodeId].orEmpty())
+            val removed = PlayState.inferredRemovals(
+                candidates = episodePlays.map { it.playFacts },
+                removals = removals[episodeId].orEmpty().map { it.playFacts },
+                windowMs = MERGE_WINDOW_MS,
+            )
             removed.forEach { (id, removedAt) ->
                 database.episodePlayQueries.finalizeRemovedPlay(removedAtEpochMs = removedAt, updatedAtEpochMs = now, id = id)
             }
@@ -183,24 +190,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         }
     }
 
-    /**
-     * The plays among [candidates] (one episode's) that belong to a viewing the person removed, by id, each with the
-     * time of that removal: unmarked plays in the same cluster as one of [removals], recorded no later than the earliest
-     * of them was removed. See [mergeDuplicatePlays].
-     */
-    private fun removedWithPersonRemoval(candidates: List<EpisodePlayRow>, removals: List<EpisodePlayRow>): Map<String, Long> {
-        if (removals.isEmpty()) return emptyMap()
-        val anchors = anchorsOf((candidates + removals).sortedWith(MERGE_ORDER))
-        // When the person removed it, not the stamp: a restore, the server or this step may have moved that since.
-        val removedAt = removals.groupBy { anchors.getValue(it.id) }.mapValues { (_, rows) -> rows.minOf { it.removalTime() } }
-        return candidates.mapNotNull { play ->
-            removedAt[anchors.getValue(play.id)]?.takeIf { !play.rewatch && play.watchedAtEpochMs <= it }?.let { play.id to it }
-        }.toMap()
-    }
-
     private suspend fun isSeen(episodeId: String): Boolean = database.episodeProgressQueries.selectByEpisodeId(episodeId).awaitAsOneOrNull()?.seen == true
-
-    private fun EpisodePlayRow.removalTime(): Long = removedAtEpochMs ?: updatedAtEpochMs
 
     /** The ids of [sorted] (one episode's plays, in merge order) that survive the merge; see [mergeDuplicatePlays]. */
     private fun keptPlays(sorted: List<EpisodePlayRow>): Set<String> = anchorsOf(sorted).filter { (id, anchor) -> id == anchor }.keys
@@ -386,21 +376,21 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
     }
 
     /**
-     * [remoteWins], after the precedence the server enforces (#1709): a removal by the person beats a row the merge
-     * wrote, whichever stamp is newer. So a pending local removal survives a pulled merge revival (a sent one is on the
-     * server already, which then holds no merge write over it), and a removal the server kept over this device's own
-     * revival is adopted even though its stamp is older. An unmarked inferred removal outranks the merge the same way,
-     * and a marked write does not lose to one. A restore applies the same precedence
-     * (`SqlDelightBackupRestorer.playWins`).
+     * [remoteWins], after the precedence the server enforces (#1709, `PlayState.dominates`): a removal by the person
+     * beats a row the merge wrote, and an unmarked inferred removal an unmarked merge write, whichever stamp is newer.
+     * So a pending local removal survives a pulled merge revival, and a removal the server kept over this device's own
+     * pending revival is adopted now, even though its stamp is older. A clean row takes whatever the server holds. A
+     * restore applies the same rule (`SqlDelightBackupRestorer.playWins`).
      */
-    private fun episodePlayRemoteWins(local: EpisodePlayRow, change: EpisodePlayChange): Boolean = when {
-        local.isDirty && local.deleted && !local.merged && change.merged -> false
-        local.isDirty && local.isInferredRemoval() && change.merged && !change.rewatch -> false
-        change.deleted && !change.merged && local.merged -> true
-        else -> remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)
+    private fun episodePlayRemoteWins(local: EpisodePlayRow, change: EpisodePlayChange): Boolean {
+        val incoming = PlayState(change.deleted, change.merged, change.rewatch, change.removedAtEpochMs)
+        return when {
+            !local.isDirty -> true
+            local.playState.dominates(incoming) -> false
+            incoming.dominates(local.playState) -> true
+            else -> remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)
+        }
     }
-
-    private fun EpisodePlayRow.isInferredRemoval(): Boolean = deleted && merged && removedAtEpochMs != null && !rewatch
 
     private companion object {
         /** How close two devices' plays of the same episode have to land to be treated as one viewing — see [mergeDuplicatePlays]. */

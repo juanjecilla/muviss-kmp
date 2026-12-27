@@ -271,28 +271,34 @@ wrote the row's state: `tombstoneDuplicatePlay` sets it on a tombstone, and
 decides over every play the person has not removed, live or merge-tombstoned,
 so its answer depends only on which plays exist; it tombstones what it no longer
 keeps and revives what it now keeps. A removal by the person (removing a
-viewing, clearing history, an un-tick) writes `merged = 0`, which is final, and
-makes the episode's merge tombstones final too (`finalizeMergedForEpisode`), so
-no later merge brings back what was folded into the viewing just removed.
+viewing, clearing history, an un-tick) writes `merged = 0`, which is final.
+Removing one viewing writes that row alone; clearing an episode's history or
+un-ticking it also makes its merge tombstones final, because the whole episode
+is what the person cleared.
 
-That only reaches the tombstones the removing device already holds, so the
-merge also clusters the person's removals with the plays it decides over. A
-cluster holding one is the viewing the person removed, and its other unmarked
-plays recorded no later than the removal become inferred removals
-(`finalizeRemovedPlay`), whether they were live or merge tombstones and however
-late they arrived. A play recorded after the removal (ticking an episode again a
-minute after un-ticking it) is a new viewing and is left to the merge; a marked
-play is never removed this way. The cut-off compares a play's time with when the
-person removed the viewing, so a device clock far enough behind can still read a
-later tick on another phone as part of the removed viewing. That time is
-`removedAtEpochMs`, or the stamp when it is null, because the stamp moves for
-other reasons: a restore or the server lets an older removal win over a newer
-merge write and keeps the newer stamp, and an inferred removal is stamped when it
-is written. An inferred removal (`deleted`, `merged`, with the removal's time)
-keeps the time of the removal it was inferred from, so a later regrouping that
-makes it an anchor of its own still compares with the person's removal. The
-cut-off is the cluster's earliest such time; the cost is a second removal in the
-same window, whose late duplicate dated between the two removals stays.
+A removal by the person also takes with it every unmarked play recorded within
+the merge window of the viewing removed and no later than it was removed
+(`PlayState.inferredRemovals` in `:core:database`): live or merge tombstones,
+however late they arrived. They become inferred removals (`finalizeRemovedPlay`)
+and leave the merge. That is how the merge tombstones folded into a removed
+viewing stay removed, on the removing device and every other. A play recorded
+after the removal (ticking an episode again a minute after un-ticking it) is a
+new viewing and is left to the merge; a marked play is never removed this way.
+The rule is pairwise against the person's removals only, never against a
+cluster or an earlier inference: both sides of a pair are fixed (the viewing
+time is in the id, a removal by the person is final), so a play that arrives
+later cannot change an earlier answer, an inferred removal never has to be taken
+back, and every arrival order reaches the same viewings. An earlier version
+clustered removals with the plays and inferred from inferences, and two arrival
+orders of the same five plays ended with different viewings.
+
+The cut-off compares a play's time with when the person removed the viewing,
+so a device clock far enough behind can still read a later tick on another
+phone as part of the removed viewing. That time is `removedAtEpochMs`, or the
+stamp when it is null, because the stamp moves for other reasons: a restore or
+the server lets an older removal win over a newer merge write and keeps the
+newer stamp. An inferred removal (`deleted`, `merged`, with the removal's time)
+records the earliest removal it was inferred from.
 
 An inferred removal is kept apart from the person's own because the person never
 removed that row: a rewatch that reached another device as a tick alone is
@@ -306,19 +312,21 @@ it live, and a marked write onto a merge tombstone, stale or not, puts the row i
 the state that write carries; and a `merged` write onto a removal by the person
 leaves the removal, with a new `server_seq` so the sender pulls it back.
 
-- **Devices apply the same precedence** when they pull (`RemoteApplier`): a
-  pending removal by the person survives a newer merge write, and a removal the
-  server kept over this device's own merge write is adopted though its stamp is
-  older.
+- **Devices apply the same precedence** when they pull (`RemoteApplier`): one
+  function, `PlayState.dominates` in `:core:database`, which the server's
+  trigger states in SQL. A removal by the person beats a merge write, and an
+  unmarked inferred removal an unmarked merge write, in either direction: a
+  pending local one survives a newer pulled merge write, and a pulled one
+  replaces a newer pending local merge write. Neither dominating, the stamps
+  decide.
 - **The change log acknowledges the whole version it sent**: `clearDirty`
   compares the mark, `deleted` and `merged` as well as the stamp, because a
   restore's mark and a removal stamped `MAX(updatedAtEpochMs, now)` can change
   a row without moving its stamp.
 - **A restore runs no merge**, so it puts back a marked merge tombstone itself
   (`reviveMarkedMergeTombstones`), as the server would; a build without sync
-  has nothing else that would. It applies the pull's precedence too: a removal
-  by the person, in the file or on the device, beats a row the merge wrote
-  whichever stamp is newer, sent or not.
+  has nothing else that would. It applies the same `PlayState.dominates`,
+  between the file's row and the device's, sent or not.
 - **Every writer must send `merged`.** The column defaults keep inserts and reads
   working for a build that predates them, but an upsert without `merged` keeps
   the stored value, so such a build's removal of a row the merge wrote would

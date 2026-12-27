@@ -110,8 +110,8 @@ class RemoteApplierRewatchMarkTest {
 
         LocalChangeLog(database).pushDirty { changes ->
             sent += changes.episodePlays.map { it.merged }
-            // Triage undo removes the viewing it was folded into, with the clock behind the row.
-            if (changes.episodePlays.isNotEmpty()) database.episodePlayQueries.finalizeMergedForEpisode(9_000L, EPISODE)
+            // The person clears the episode's history, with the clock behind the row.
+            if (changes.episodePlays.isNotEmpty()) database.episodePlayQueries.deleteAllForEpisode(9_000L, EPISODE)
             Result.success(Unit)
         }
         assertTrue(database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne().isDirty)

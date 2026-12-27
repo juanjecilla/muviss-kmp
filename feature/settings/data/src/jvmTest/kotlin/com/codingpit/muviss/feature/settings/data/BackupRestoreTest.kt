@@ -563,6 +563,40 @@ class BackupRestoreTest {
         assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
     }
 
+    /** #1709 r5 (5068009384): the file's inferred removal outranks the device's unmarked merge revival, as on the server. */
+    @Test
+    fun `an older inferred removal in a backup beats a newer unmarked merge revival`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf {
+            it.episodePlayQueries.upsertFromElsewhere(play, "$SHOW/1/1", SHOW, 1_100L, 4_000L, false, true, false, true, 3_000L)
+        }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 5_000L, false, false, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertTrue(local.merged, "still inferred: a marked copy may bring it back")
+        assertEquals(3_000L, local.removedAtEpochMs)
+        assertEquals(5_000L, local.updatedAtEpochMs)
+        assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
+    }
+
+    @Test
+    fun `an inferred removal in a backup does not beat a marked revival`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf {
+            it.episodePlayQueries.upsertFromElsewhere(play, "$SHOW/1/1", SHOW, 1_100L, 4_000L, false, true, false, true, 3_000L)
+        }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 5_000L, false, false, true, true)
+
+        restorer(database).restore(backup)
+
+        assertFalse(database.episodePlayQueries.selectById(play).awaitAsOne().deleted)
+    }
+
     @Test
     fun `a newer merge tombstone in a backup does not replace a marked removal by the person`() = runTest {
         val play = "$SHOW/1/1@1100"

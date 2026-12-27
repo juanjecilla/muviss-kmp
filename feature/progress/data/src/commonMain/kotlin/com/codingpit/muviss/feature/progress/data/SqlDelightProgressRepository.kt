@@ -223,7 +223,6 @@ class SqlDelightProgressRepository(
         if (row.deleted) return
         playQueries.deleteById(updatedAtEpochMs = now, id = playId)
         val episodeId = EpisodeId.parse(row.episodeId)
-        playQueries.finalizeMergedForEpisode(updatedAtEpochMs = now, episodeId = row.episodeId)
         upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
     }
 
@@ -236,8 +235,7 @@ class SqlDelightProgressRepository(
     private suspend fun dropLatestPlay(episodeId: EpisodeId, now: Long) {
         if (playCountOf(episodeId) == 0L) return
         playQueries.deleteLatestForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString())
-        // A removal is the person's, so the merge must not bring back what it had folded into this viewing (#1709).
-        playQueries.finalizeMergedForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString())
+        // This viewing alone (#1709 r5): what the merge folded into it is inferred removed at the next merge, everywhere.
         upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
     }
 

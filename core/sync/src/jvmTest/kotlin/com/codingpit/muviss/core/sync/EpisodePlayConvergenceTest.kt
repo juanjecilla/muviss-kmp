@@ -185,6 +185,97 @@ class EpisodePlayConvergenceTest {
         assertEquals(JsonNull, stored.getValue("removed_at_epoch_ms"))
     }
 
+    /**
+     * #1709 r5 (5068009370): the same plays reach the same viewings in every arrival order, with a merge after each.
+     * E 315 s, P 600 s removed at 660 s, Q 630 s and T 915 s. E and Q are within the window of P and recorded before
+     * its removal; T is not within it. An inference drawn from an earlier inference made Q's removal depend on the order.
+     */
+    @Test
+    fun inferred_removals_do_not_depend_on_arrival_order() = runTest {
+        val arrivals: List<suspend (MuvissDatabase) -> Unit> = listOf(
+            { localPlay(it, at = 315 * SECOND) },
+            { localPlay(it, at = 600 * SECOND, updatedAt = 660 * SECOND, deleted = true) },
+            { localPlay(it, at = 630 * SECOND) },
+            { localPlay(it, at = 915 * SECOND) },
+        )
+        val outcomes = permutations(arrivals.indices.toList()).associateWith { order ->
+            val database = seededWithRewatch()
+            order.forEachIndexed { step, index ->
+                arrivals[index](database)
+                reconcile(database, now = DAY + step)
+            }
+            live(database)
+        }
+        assertEquals(setOf(listOf(915 * SECOND, REWATCH_AT)), outcomes.values.toSet(), outcomes.toString())
+    }
+
+    /** #1709 r5 (5068009377): a pending, newer, unmarked merge revival gives way to a pulled inferred removal now. */
+    @Test
+    fun a_pulled_inferred_removal_beats_a_pending_unmarked_merge_revival() = runTest {
+        val database = inMemoryDatabase()
+        database.episodePlayQueries.upsertFromElsewhere(PLAY, EPISODE, SHOW.toString(), 1_000L, 5_000L, true, false, false, true, null)
+
+        RemoteApplier(database, FakeClock(DAY)).applyPage(inferredRemovalPage(rewatch = false))
+
+        val row = database.episodePlayQueries.selectById(PLAY).awaitAsOne()
+        assertEquals(listOf(true, true, false), listOf(row.deleted, row.merged, row.isDirty))
+        assertEquals(3_000L, row.removedAtEpochMs)
+    }
+
+    /** #1709 r5 (5068009377): a marked revival is a rewatch the person recorded, and an inferred removal never beats it. */
+    @Test
+    fun a_pending_marked_revival_keeps_over_a_pulled_inferred_removal() = runTest {
+        val database = inMemoryDatabase()
+        database.episodePlayQueries.upsertFromElsewhere(PLAY, EPISODE, SHOW.toString(), 1_000L, 5_000L, true, false, true, true, null)
+
+        RemoteApplier(database, FakeClock(DAY)).applyPage(inferredRemovalPage(rewatch = false))
+
+        val row = database.episodePlayQueries.selectById(PLAY).awaitAsOne()
+        assertEquals(listOf(false, true, true), listOf(row.deleted, row.rewatch, row.isDirty))
+    }
+
+    /**
+     * #1709 r5 (the review's body): removing one viewing writes that viewing alone, so a rewatch inferred removed in
+     * another viewing's window still comes back when its mark arrives.
+     */
+    @Test
+    fun removing_another_viewing_leaves_an_inferred_removal_its_mark_can_bring_back() = runTest {
+        val database = seededWithRewatch()
+        localPlay(database, at = 0L, updatedAt = 3 * MINUTE, deleted = true)
+        localPlay(database, at = 2 * MINUTE)
+        reconcile(database, now = DAY)
+        val inferred = database.episodePlayQueries.selectById(playId(2 * MINUTE)).awaitAsOne()
+
+        // The person removes the rewatch three days later: a viewing outside the inferred removal's window.
+        database.episodePlayQueries.deleteById(updatedAtEpochMs = 4 * DAY, id = playId(REWATCH_AT))
+        assertEquals(inferred, database.episodePlayQueries.selectById(playId(2 * MINUTE)).awaitAsOne())
+
+        database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, 5 * DAY, false)
+        RemoteApplier(database, FakeClock(5 * DAY)).applyPage(markedPage(at = 2 * MINUTE))
+        reconcile(database, now = 5 * DAY)
+
+        assertEquals(listOf(2 * MINUTE), live(database))
+    }
+
+    private fun inferredRemovalPage(rewatch: Boolean) = SyncPage(
+        SyncTable.EPISODE_PLAY,
+        SyncChangeSet(
+            episodePlays = listOf(
+                EpisodePlayChange(
+                    PLAY, EPISODE, SHOW.toString(), 1_000L, updatedAtEpochMs = 4_000L, deleted = true, rewatch = rewatch,
+                    merged = true, removedAtEpochMs = 3_000L,
+                ),
+            ),
+        ),
+        SyncCursor(0L),
+    )
+
+    private fun <T> permutations(items: List<T>): List<List<T>> = if (items.size <= 1) {
+        listOf(items)
+    } else {
+        items.flatMap { head -> permutations(items - head).map { listOf(head) + it } }
+    }
+
     /** Seen, with a marked rewatch days later that keeps it seen whatever happens to the first viewing. */
     private suspend fun seededWithRewatch(): MuvissDatabase = inMemoryDatabase().also { database ->
         database.episodeProgressQueries.upsert(EPISODE, SHOW.toString(), 1L, 1L, true, REWATCH_AT, false)
