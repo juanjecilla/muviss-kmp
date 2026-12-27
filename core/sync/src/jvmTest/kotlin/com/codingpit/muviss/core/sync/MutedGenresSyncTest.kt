@@ -110,8 +110,12 @@ class MutedGenresSyncTest {
 
         val b = device()
         b.convertedMarker()
+        server.clearRecordedRequests()
         b.sync()
 
+        // The account's marker is read before anything is written: no write to the marker table at all, so the
+        // stamp-0 copy never reaches the server to be discarded (the pre-push read, ADR 0036).
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.method != "GET" }, "a marker write before the pre-push read")
         assertEquals(1_000L, b.database.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs)
         assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
     }

@@ -37,13 +37,16 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
                 isDirty = true,
             )
         }
+        // A second write to the same genre must carry a later stamp than the first, or sync's clearDirty (which
+        // matches on the stamp) would clear a newer edit that was made in the same millisecond.
+        val previous = database.mutedGenreQueries.selectOne(key.type.wireName, key.id.toLong()).awaitAsOneOrNull()?.updatedAtEpochMs ?: 0L
         database.mutedGenreQueries.upsert(
             mediaType = key.type.wireName,
             genreId = key.id.toLong(),
             name = name,
             deleted = !muted,
             isDirty = true,
-            updatedAtEpochMs = nowEpochMs,
+            updatedAtEpochMs = maxOf(nowEpochMs, previous + 1),
         )
     }
 
@@ -54,12 +57,15 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
      */
     suspend fun convertLegacy(legacy: String) {
         if (hasChosen()) return
-        val entries = MutedGenresCodec.decode(legacy)
+        val entries = usable(MutedGenresCodec.decode(legacy))
         if (sameKeys(entries, MutedGenresCodec.DEFAULTS)) return
-        writeConverted(entries)
-        // The string is dead from here. Pinned to its default so a later "Replace with <account>'s library" cannot
-        // convert it a second time and bring back a list the person already moved on from.
-        database.appSettingsQueries.updateMutedGenres(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS))
+        // The string is dead from here. Pinned to its default in the same transaction as the marker, so a process
+        // that stopped between the two could not leave the string live for a later "Replace with <account>'s
+        // library" to convert a second time.
+        database.transaction {
+            writeConverted(entries)
+            database.appSettingsQueries.updateMutedGenres(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS))
+        }
     }
 
     /**
@@ -68,9 +74,13 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
      */
     suspend fun restoreLegacy(backupList: List<MutedGenreEntry>, deviceLegacy: String) {
         convertLegacy(deviceLegacy)
-        if (hasChosen() || sameKeys(backupList, MutedGenresCodec.DEFAULTS)) return
-        writeConverted(backupList)
+        val entries = usable(backupList)
+        if (hasChosen() || sameKeys(entries, MutedGenresCodec.DEFAULTS)) return
+        writeConverted(entries)
     }
+
+    /** An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036). */
+    private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries.filter { it.key.id.toLongOrNull() != null }
 
     private suspend fun hasChosen(): Boolean = database.mutedGenreChoiceQueries.select().awaitAsOneOrNull() != null
 

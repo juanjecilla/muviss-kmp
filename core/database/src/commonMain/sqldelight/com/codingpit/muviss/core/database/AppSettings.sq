@@ -274,6 +274,11 @@ UPDATE appSettings SET discoverIntroSeen = :discoverIntroSeen WHERE id = 0;
 updateMutedGenres:
 UPDATE appSettings SET mutedGenres = :mutedGenres WHERE id = 0;
 
+-- Puts the dead legacy string back to the column DEFAULT (the codec's defaults, as in the schema above), so a
+-- discarded choice cannot be converted again from it. Core:sync cannot name the codec, so the literal lives here.
+resetMutedGenres:
+UPDATE appSettings SET mutedGenres = 'tv:10767:Talk;tv:10763:News;tv:10764:Reality' WHERE id = 0;
+
 updateMutedGenresInSearch:
 UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch WHERE id = 0;
 
