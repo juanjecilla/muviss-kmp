@@ -131,6 +131,7 @@ class EpisodePlayMigrationTest {
                     isDirty = true,
                     deleted = false,
                     rewatch = false,
+                    merged = false,
                 )
             }
 
@@ -188,6 +189,7 @@ class EpisodePlayMigrationTest {
                 isDirty = true,
                 deleted = false,
                 rewatch = false,
+                merged = false,
             )
         }
         assertEquals(

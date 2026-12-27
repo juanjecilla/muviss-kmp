@@ -227,6 +227,7 @@ internal class TestDevice(
             isDirty = isDirty,
             deleted = deleted,
             rewatch = rewatch,
+            merged = false,
         )
     }
 

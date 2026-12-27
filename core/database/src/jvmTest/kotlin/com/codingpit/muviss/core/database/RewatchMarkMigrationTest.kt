@@ -8,15 +8,19 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Covers `37.sqm` (#1680): a second viewing already on the device is marked as the rewatch it was, and nothing else is. */
+/**
+ * Covers `37.sqm` (#1680, #1709): a second viewing already on the device is marked as the rewatch it was, and nothing
+ * else is; and no tombstone already here becomes a merge's.
+ */
 class RewatchMarkMigrationTest {
 
-    /** A v37 database: the v38 fixture with the column dropped and the version set back. */
+    /** A v37 database: the v38 fixture with the two columns dropped and the version set back. */
     private fun v37(): JdbcSqliteDriver {
         val working = File(createTempDirectory("muviss-rewatch-migration").toFile(), "muviss.db")
         File("src/commonMain/sqldelight/databases/38.db").copyTo(working)
         return JdbcSqliteDriver("jdbc:sqlite:${working.absolutePath}").apply {
             execute(null, "ALTER TABLE episodePlay DROP COLUMN rewatch", 0)
+            execute(null, "ALTER TABLE episodePlay DROP COLUMN merged", 0)
             execute(null, "PRAGMA user_version = 37", 0)
         }
     }
@@ -45,5 +49,7 @@ class RewatchMarkMigrationTest {
         assertEquals(7, rows.size)
         assertEquals(listOf("twice@2000"), rows.filter { it.rewatch }.map { it.id })
         assertEquals(listOf("twice@2000"), rows.filter { it.isDirty }.map { it.id })
+        // #1709: nothing recorded which tombstones the merge wrote, so every one already here is final.
+        assertEquals(emptyList(), rows.filter { it.merged }.map { it.id })
     }
 }

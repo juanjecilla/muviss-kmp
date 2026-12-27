@@ -9,6 +9,10 @@
 -- install that had already sent them unmarked.
 ALTER TABLE episodePlay ADD COLUMN rewatch INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;
 
+-- A tombstone written by the near-duplicate merge rather than by the person (#1709). Every tombstone already here is
+-- treated as the person's: nothing recorded which wrote it, and final is the safe reading.
+ALTER TABLE episodePlay ADD COLUMN merged INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0;
+
 UPDATE episodePlay
 SET rewatch = 1, isDirty = 1
 WHERE deleted = 0

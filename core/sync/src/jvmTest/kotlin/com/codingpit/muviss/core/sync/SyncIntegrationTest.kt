@@ -569,4 +569,114 @@ class SyncIntegrationTest {
 
         assertEquals(2, server.rows("episode_play", "alice").size)
     }
+
+    /**
+     * CodeRabbit's Major on round 1 (#1709): A's rewatch never reaches the server with its tick, B rebuilds it unmarked
+     * from the tick, and C's earlier tick makes B's merge tombstone it. The late marked write cannot revive it.
+     * The server puts it back when the marked write arrives (`merged`, #1709).
+     */
+    @Test
+    fun a_merge_on_a_rebuilt_rewatch_does_not_delete_it() = runTest {
+        val (server, a, b) = newSetup()
+        val c = AppDevice(server)
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        listOf(a, b, c).forEach { it.sync() }
+        val episode = episodeIds(1).single()
+        a.at(10_000)
+        a.progress.setSeen(episode, true)
+        a.at(130_000)
+        a.progress.recordPlay(episode)
+        server.failWith(503, times = 1) { it.isUpsert && it.table == "episode_play" }
+        assertTrue(a.sync() is SyncOutcome.Failed)
+        b.at(140_000)
+        b.sync()
+        c.at(125_000)
+        c.progress.setSeen(episode, true)
+        c.sync()
+        b.at(150_000)
+        b.sync()
+        a.at(160_000)
+        repeat(3) { listOf(a, b, c).forEach { it.sync() } }
+
+        listOf(a, b, c).forEach { assertEquals(2, it.livePlayCount(SHOW)) }
+    }
+
+    /** Three devices with the show in their library, each holding nothing else yet. */
+    private suspend fun threeDevices(): List<AppDevice> {
+        val (server, a, b) = newSetup()
+        val c = AppDevice(server)
+        a.at(1_000)
+        a.collection.upsertSnapshot(showDetails(aired = 1))
+        listOf(a, b, c).forEach { it.sync() }
+        return listOf(a, b, c)
+    }
+
+    private fun AppDevice.viewingsInSeconds(): List<Long> = device.livePlays(SHOW.toString()).map { (it.watchedAtEpochMs - TODAY_EPOCH_DAY * 86_400_000L) / 1_000 }.sorted()
+
+    /** #1709 (CodeRabbit, round 1): the merge's answer depends on which ticks exist, not on the order they arrived in. */
+    @Test
+    fun three_unsynced_ticks_merge_the_same_whichever_syncs_first() = listOf(true, false).forEach { lateFirstTick ->
+        runTest {
+            val (a, b, c) = threeDevices()
+            val episode = episodeIds(1).single()
+            a.at(30_000)
+            a.progress.setSeen(episode, true)
+            b.at(4 * MINUTE)
+            b.progress.setSeen(episode, true)
+            c.at(8 * MINUTE)
+            c.progress.setSeen(episode, true)
+            val order = if (lateFirstTick) listOf(b, c, a) else listOf(a, b, c)
+            order.forEach { it.sync() }
+            repeat(2) { order.forEach { it.sync() } }
+
+            listOf(a, b, c).forEach { assertEquals(listOf(30L, 480L), it.viewingsInSeconds(), "the 0:30 tick synced last: $lateFirstTick") }
+        }
+    }
+
+    /** CodeRabbit's case on round 1: a rewatch reaching the others late no longer changes how their ticks merge. */
+    @Test
+    fun a_late_rewatch_leaves_the_same_viewings_as_an_early_one() = listOf(true, false).forEach { rewatchLate ->
+        runTest {
+            val (a, b, c) = threeDevices()
+            val episode = episodeIds(1).single()
+            a.at(MINUTE)
+            a.progress.setSeen(episode, true)
+            a.at(5 * MINUTE)
+            a.progress.recordPlay(episode)
+            b.at(9 * MINUTE)
+            b.progress.setSeen(episode, true)
+            c.at(13 * MINUTE)
+            c.progress.setSeen(episode, true)
+            val order = if (rewatchLate) listOf(b, c, a) else listOf(a, b, c)
+            order.forEach { it.sync() }
+            repeat(2) { order.forEach { it.sync() } }
+
+            listOf(a, b, c).forEach { assertEquals(listOf(60L, 300L, 780L), it.viewingsInSeconds(), "the rewatch synced last: $rewatchLate") }
+        }
+    }
+
+    /** A viewing the person removes takes with it the ones the merge had folded into it: no merge brings them back. */
+    @Test
+    fun removing_a_viewing_keeps_the_ticks_merged_into_it_removed() = runTest {
+        val (a, b, c) = threeDevices()
+        val episode = episodeIds(1).single()
+        a.at(MINUTE)
+        a.progress.setSeen(episode, true)
+        b.at(2 * MINUTE)
+        b.progress.setSeen(episode, true)
+        a.sync()
+        b.sync()
+        a.sync()
+        a.at(3 * 86_400_000L)
+        a.progress.recordPlay(episode)
+        a.progress.removePlay("$episode@${TODAY_EPOCH_DAY * 86_400_000L + MINUTE}")
+        // C ticks just after the removed viewing, and it reaches the others before the removal does.
+        c.at(150_000)
+        c.progress.setSeen(episode, true)
+        c.sync()
+        repeat(3) { listOf(a, b, c).forEach { it.sync() } }
+
+        listOf(a, b, c).forEach { assertEquals(listOf(150L, 3 * 86_400L), it.viewingsInSeconds()) }
+    }
 }

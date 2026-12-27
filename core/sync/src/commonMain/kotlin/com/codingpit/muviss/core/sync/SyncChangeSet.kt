@@ -114,6 +114,8 @@ data class EpisodePlayChange(
     val deleted: Boolean,
     /** Recorded with "watched again" (#1680). Defaulted, so a row from a server without the column still decodes. */
     val rewatch: Boolean = false,
+    /** A tombstone the near-duplicate merge wrote, which a later merge may take back (#1709). Defaulted like [rewatch]. */
+    val merged: Boolean = false,
 )
 
 /** Mirrors `mediaList` (`MediaList.sq`). */

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -475,6 +476,7 @@ class FakeSupabaseServer(
             val existing = stored[storeKey]
             if (existing == null) {
                 schema.notNullViolation(proposed)?.let { return pgError("23502", it) }
+                if (schema.name == EPISODE_PLAY) keepMarkedPlayLive(proposed)
                 overlay[storeKey] = proposed
             } else {
                 if (!merge) return pgError("23505", "duplicate key value violates unique constraint \"${schema.name}_pkey\"")
@@ -488,18 +490,13 @@ class FakeSupabaseServer(
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
                 // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
                 clamp(candidate)
-                // `discard_stale_episode_play_write()`: the mark is only ever set. A write without it does not clear it,
-                // and a stale write that carries it still sets it on the stored row, with a new seq so it is pulled.
-                val incomingMark = candidate[REWATCH] == JsonPrimitive(true)
-                if (existing[REWATCH] == JsonPrimitive(true)) candidate[REWATCH] = JsonPrimitive(true)
-                if (candidate.updatedAt() < existing.updatedAt()) {
-                    val (kept, next) = staleWrite(existing, incomingMark, seq)
-                    overlay[storeKey] = kept
-                    seq = next
-                    continue
+                val (kept, next) = if (schema.name == EPISODE_PLAY) {
+                    episodePlayUpdate(existing, candidate, seq)
+                } else {
+                    discardStaleWrite(existing, candidate, seq)
                 }
-                candidate[SERVER_SEQ] = JsonPrimitive(seq++)
-                overlay[storeKey] = candidate
+                overlay[storeKey] = kept
+                seq = next
             }
         }
         nextSeq = seq
@@ -507,18 +504,82 @@ class FakeSupabaseServer(
         return null
     }
 
-    /**
-     * What a discarded write leaves stored, and the next free seq. Unchanged, with no new seq, unless it brings a
-     * `rewatch` mark the stored row lacks: then the stored row takes the mark alone and a new seq, so every device
-     * pulls it (#1680).
-     */
-    private fun staleWrite(existing: MutableMap<String, JsonElement>, incomingMark: Boolean, seq: Long): Pair<MutableMap<String, JsonElement>, Long> {
-        if (!incomingMark || existing[REWATCH] == JsonPrimitive(true)) return existing to seq
-        val marked = existing.toMutableMap()
-        marked[REWATCH] = JsonPrimitive(true)
-        marked[SERVER_SEQ] = JsonPrimitive(seq)
-        return marked to seq + 1
+    /** `discard_stale_write()`, after the clamp: a strictly older write leaves the old row and its seq. */
+    private fun discardStaleWrite(
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        if (candidate.updatedAt() < existing.updatedAt()) return existing to seq
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
     }
+
+    /**
+     * `discard_stale_episode_play_write()` (20261222000000, #1680, #1709), after the clamp: what an update leaves stored,
+     * and the next free seq. The mark is only ever set, even by a stale write; the merge never deletes a marked viewing,
+     * and a marked write puts back one it deleted; the merge never overrides a removal by the person.
+     */
+    private fun episodePlayUpdate(
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        val oldFinalTombstone = existing.flag(DELETED) && !existing.flag(MERGED)
+        val newMark = candidate.flag(REWATCH)
+        if (candidate.updatedAt() < existing.updatedAt()) return episodePlayStaleWrite(existing, candidate, seq)
+        if (oldFinalTombstone && candidate.flag(MERGED)) {
+            val kept = existing.toMutableMap()
+            kept[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+            kept[SERVER_SEQ] = JsonPrimitive(seq)
+            return kept to seq + 1
+        }
+        candidate[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+        keepMarkedPlayLive(candidate)
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
+    }
+
+    /** [episodePlayUpdate]'s stale branch: the stored row, changed only where the person or the mark outranks the merge. */
+    private fun episodePlayStaleWrite(
+        existing: MutableMap<String, JsonElement>,
+        candidate: MutableMap<String, JsonElement>,
+        seq: Long,
+    ): Pair<MutableMap<String, JsonElement>, Long> {
+        val oldMergeTombstone = existing.flag(DELETED) && existing.flag(MERGED)
+        val personRemoval = candidate.flag(DELETED) && !candidate.flag(MERGED)
+        val newMark = candidate.flag(REWATCH)
+        val kept = existing.toMutableMap()
+        when {
+            existing.flag(MERGED) && personRemoval -> {
+                kept[DELETED] = JsonPrimitive(true)
+                kept[MERGED] = JsonPrimitive(false)
+                kept[REWATCH] = JsonPrimitive(existing.flag(REWATCH) || newMark)
+            }
+
+            newMark && (!existing.flag(REWATCH) || oldMergeTombstone) -> {
+                kept[REWATCH] = JsonPrimitive(true)
+                if (oldMergeTombstone) {
+                    kept[DELETED] = JsonPrimitive(false)
+                    kept[MERGED] = JsonPrimitive(candidate.flag(MERGED) && !candidate.flag(DELETED))
+                }
+            }
+
+            else -> return existing to seq
+        }
+        kept[SERVER_SEQ] = JsonPrimitive(seq)
+        return kept to seq + 1
+    }
+
+    /** The merge never deletes a marked viewing: its tombstone on one leaves the row live (#1709). */
+    private fun keepMarkedPlayLive(row: MutableMap<String, JsonElement>) {
+        if (row.flag(DELETED) && row.flag(MERGED) && row.flag(REWATCH)) {
+            row[DELETED] = JsonPrimitive(false)
+            row[MERGED] = JsonPrimitive(false)
+        }
+    }
+
+    private fun Map<String, JsonElement>.flag(name: String): Boolean = (get(name) as? JsonPrimitive)?.booleanOrNull == true
 
     private fun clamp(row: MutableMap<String, JsonElement>) {
         if (!clampFutureTimestamps) return
@@ -627,6 +688,9 @@ class FakeSupabaseServer(
         private const val UPDATED_AT = "updated_at_epoch_ms"
         private const val SERVER_SEQ = "server_seq"
         private const val REWATCH = "rewatch"
+        private const val MERGED = "merged"
+        private const val DELETED = "deleted"
+        private const val EPISODE_PLAY = "episode_play"
         private const val GENRE_IDS = "genre_ids"
         private const val COLLECTION_ENTRY = "collection_entry"
         private val RESERVED_PARAMETERS = setOf("select", "order", "limit", "offset")
@@ -772,6 +836,8 @@ class FakeSupabaseServer(
                     "deleted" to booleanDefault(false),
                     // #1680 (20261222000000). Never cleared once set: see `discard_stale_episode_play_write()`.
                     REWATCH to booleanDefault(false),
+                    // #1709 (same migration): the merge wrote this state, not the person; see `episodePlayUpdate`.
+                    MERGED to booleanDefault(false),
                 ),
             ),
         ).associateBy { it.name }

@@ -288,6 +288,7 @@ class SqlDelightSettingsRepositoryTest {
                 isDirty = false,
                 deleted = false,
                 rewatch = false,
+                merged = false,
             )
         }
 

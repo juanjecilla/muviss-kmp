@@ -82,6 +82,7 @@ class RewatchPerformanceBudgetTest {
                         isDirty = false,
                         deleted = false,
                         rewatch = false,
+                        merged = false,
                     )
                 }
             }

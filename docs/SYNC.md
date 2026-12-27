@@ -387,6 +387,7 @@ create table episode_play (
   updated_at_epoch_ms bigint not null,
   deleted boolean not null default false,
   rewatch boolean not null default false, -- only ever set, even by a stale write (#1680); see 20261222000000
+  merged boolean not null default false, -- the merge wrote this state, not the person (#1709); see 20261222000000
   primary key (user_id, id)
 );
 
@@ -398,7 +399,8 @@ create trigger episode_play_lww
   before update on episode_play
   for each row execute function discard_stale_write();
 -- Since 20261222000000 (#1680) this trigger runs `discard_stale_episode_play_write()`
--- instead: the same rule, plus a `rewatch` mark that a stale write still sets.
+-- instead: the same rule, plus a `rewatch` mark that a stale write still sets, and the
+-- `merged` rules (#1709): no merge deletion of a marked play, no merge over a removal.
 ```
 
 Notes:
@@ -484,8 +486,11 @@ duplicate plays of one episode from different devices (within 5 minutes) are
 merged down to the earliest, so a race between two unsynced ticks does not
 read as a rewatch (issues #87/#97, ADR 0013's 2026-09-28 amendment), except a
 play recorded with "watched again", which always stays, and the earliest play
-without that mark, which a rewatch from a slow clock can precede (#1680); and
-`airedEpisodes` is raised to the number ticked. Only then do the six cursors
+without that mark, which a rewatch from a slow clock can precede (#1680). The
+merge's own tombstones are provisional (`merged`, #1709): it decides over every
+play the person has not removed, so the answer does not depend on which device
+synced first, and the server keeps it from deleting a marked play or undoing a
+removal by the person; and `airedEpisodes` is raised to the number ticked. Only then do the six cursors
 move, in one transaction. A pull that fails anywhere moves none of them.
 
 **Cursors** are `syncCursor(tableName, seq)`: one row per table, the last

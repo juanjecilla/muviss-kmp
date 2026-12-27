@@ -1,10 +1,10 @@
--- pgTAP tests for supabase/migrations/20261222000000_episode_play_rewatch.sql (#1680).
+-- pgTAP tests for supabase/migrations/20261222000000_episode_play_rewatch.sql (#1680, #1709).
 --
 -- Run with `supabase test db` against the local stack. `FakeSupabaseServer` in :core:testing models `discard_stale_episode_play_write()`
 -- by hand: a failure here means the SQL or that model is wrong. Keep the two in step.
 begin;
 
-select plan(11);
+select plan(28);
 
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-0000-0000-00000000000a', 'authenticated', 'authenticated', 'alice@example.test');
@@ -43,6 +43,53 @@ truncate seq_before;
 insert into seq_before select server_seq from public.episode_play where id = 'e2@1000';
 update public.episode_play set rewatch = true, updated_at_epoch_ms = 4000 where id = 'e2@1000';
 select is((select server_seq from public.episode_play where id = 'e2@1000'), (select server_seq from seq_before), 'a stale write that adds nothing is not pulled again');
+
+
+-- #1709: the merge never deletes a marked viewing, and never overrides the person.
+select col_not_null('public', 'episode_play', 'merged', 'merged is not null');
+
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, rewatch) values ('e3@1000', 'e3', 'm1', 1000, 1000, true);
+update public.episode_play set deleted = true, merged = true, updated_at_epoch_ms = 2000 where id = 'e3@1000';
+select is((select deleted from public.episode_play where id = 'e3@1000'), false, 'a merge tombstone on a marked viewing leaves it live');
+select is((select merged from public.episode_play where id = 'e3@1000'), false, 'and not provisional');
+
+-- Rebuilt unmarked elsewhere and merged away there; then the marked write arrives, older.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged) values ('e4@1000', 'e4', 'm1', 1000, 5000, true, true);
+update public.episode_play set rewatch = true, deleted = false, merged = false, updated_at_epoch_ms = 1000 where id = 'e4@1000';
+select is((select deleted from public.episode_play where id = 'e4@1000'), false, 'a stale marked write brings back a viewing the merge removed');
+select is((select rewatch from public.episode_play where id = 'e4@1000'), true, 'with its mark');
+
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged) values ('e5@1000', 'e5', 'm1', 1000, 5000, true, true);
+update public.episode_play set rewatch = true, deleted = true, merged = false, updated_at_epoch_ms = 1000 where id = 'e5@1000';
+select is((select deleted from public.episode_play where id = 'e5@1000'), true, 'a stale marked removal by the person stays a removal');
+select is((select merged from public.episode_play where id = 'e5@1000'), false, 'a final one');
+
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted) values ('e6@1000', 'e6', 'm1', 1000, 2000, true);
+truncate seq_before;
+insert into seq_before select server_seq from public.episode_play where id = 'e6@1000';
+update public.episode_play set deleted = false, merged = true, updated_at_epoch_ms = 3000 where id = 'e6@1000';
+select is((select deleted from public.episode_play where id = 'e6@1000'), true, 'the merge cannot bring back a viewing the person removed');
+select is((select updated_at_epoch_ms from public.episode_play where id = 'e6@1000'), 2000::bigint, 'the removal keeps its stamp');
+select ok((select server_seq from public.episode_play where id = 'e6@1000') > (select server_seq from seq_before), 'and is pulled again by the device that tried');
+update public.episode_play set deleted = true, merged = true, updated_at_epoch_ms = 4000 where id = 'e6@1000';
+select is((select merged from public.episode_play where id = 'e6@1000'), false, 'nor make the removal provisional');
+
+-- The person's removal stands over the merge's state even with an older stamp.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, merged) values ('e7@1000', 'e7', 'm1', 1000, 5000, true);
+truncate seq_before;
+insert into seq_before select server_seq from public.episode_play where id = 'e7@1000';
+update public.episode_play set deleted = true, merged = false, updated_at_epoch_ms = 4000 where id = 'e7@1000';
+select is((select deleted from public.episode_play where id = 'e7@1000'), true, 'a stale removal by the person deletes a viewing the merge brought back');
+select is((select merged from public.episode_play where id = 'e7@1000'), false, 'for good');
+select ok((select server_seq from public.episode_play where id = 'e7@1000') > (select server_seq from seq_before), 'and is pulled');
+
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged) values ('e8@1000', 'e8', 'm1', 1000, 5000, true, true);
+truncate seq_before;
+insert into seq_before select server_seq from public.episode_play where id = 'e8@1000';
+update public.episode_play set deleted = true, merged = false, updated_at_epoch_ms = 4000 where id = 'e8@1000';
+select is((select deleted from public.episode_play where id = 'e8@1000'), true, 'a stale removal by the person onto a merge tombstone');
+select is((select merged from public.episode_play where id = 'e8@1000'), false, 'makes it final');
+select ok((select server_seq from public.episode_play where id = 'e8@1000') > (select server_seq from seq_before), 'and is pulled');
 
 select * from finish();
 rollback;

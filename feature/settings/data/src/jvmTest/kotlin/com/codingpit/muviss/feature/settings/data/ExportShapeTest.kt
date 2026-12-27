@@ -51,9 +51,9 @@ class ExportShapeTest {
     }
 
     @Test
-    fun `a viewing exports the rewatch mark`() {
+    fun `a viewing exports the rewatch mark and whether the merge removed it`() {
         assertEquals(
-            listOf("episodeId", "mediaId", "watchedAtEpochMs", "updatedAtEpochMs", "rewatch", "deleted"),
+            listOf("episodeId", "mediaId", "watchedAtEpochMs", "updatedAtEpochMs", "rewatch", "merged", "deleted"),
             EpisodePlayExport.serializer().descriptor.elementNames.toList(),
         )
     }

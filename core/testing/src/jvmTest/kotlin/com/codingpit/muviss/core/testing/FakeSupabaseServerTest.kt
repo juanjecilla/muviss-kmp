@@ -119,7 +119,7 @@ class FakeSupabaseServerTest {
         assertEquals(seqBefore, stored.seq(), "a discarded write must not move the row in the change feed")
     }
 
-    private fun play(updatedAt: Long, rewatch: Boolean, deleted: Boolean = false): JsonObject = JsonObject(
+    private fun play(updatedAt: Long, rewatch: Boolean, deleted: Boolean = false, merged: Boolean = false): JsonObject = JsonObject(
         mapOf(
             "id" to JsonPrimitive("e2@1000"),
             "episode_id" to JsonPrimitive("e2"),
@@ -128,8 +128,85 @@ class FakeSupabaseServerTest {
             "updated_at_epoch_ms" to JsonPrimitive(updatedAt),
             "deleted" to JsonPrimitive(deleted),
             "rewatch" to JsonPrimitive(rewatch),
+            "merged" to JsonPrimitive(merged),
         ),
     )
+
+    private fun storedPlay(): JsonObject = server.row("episode_play", "alice", "e2@1000")!!
+
+    private fun JsonObject.flag(name: String): Boolean = getValue(name).jsonPrimitive.content.toBoolean()
+
+    @Test
+    fun a_merge_tombstone_on_a_marked_play_leaves_it_live() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 1_000, rewatch = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true, merged = true)))
+
+        assertEquals(false, storedPlay().flag("deleted"))
+        assertEquals(false, storedPlay().flag("merged"))
+    }
+
+    @Test
+    fun a_stale_marked_write_brings_back_a_play_the_merge_removed() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = false, deleted = true, merged = true)))
+        val seqBefore = storedPlay().seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 1_000, rewatch = true)))
+
+        assertEquals(false, storedPlay().flag("deleted"))
+        assertEquals(true, storedPlay().flag("rewatch"))
+        assertTrue(storedPlay().seq() > seqBefore)
+    }
+
+    @Test
+    fun a_stale_marked_removal_by_the_person_stays_a_final_removal() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = false, deleted = true, merged = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 1_000, rewatch = true, deleted = true)))
+
+        assertEquals(true, storedPlay().flag("deleted"))
+        assertEquals(false, storedPlay().flag("merged"))
+    }
+
+    @Test
+    fun a_stale_removal_by_the_person_outranks_the_merge() = listOf(false, true).forEach { mergeTombstone ->
+        runTest {
+            val fresh = FakeSupabaseServer(serverClock = { serverNow })
+            val freshClient = HttpClient(fresh.engine)
+            val bearer = fresh.signUp("alice")
+            suspend fun send(row: JsonObject) = freshClient.post("http://fake/rest/v1/episode_play") {
+                header("apikey", "anon")
+                header("Authorization", "Bearer $bearer")
+                header("Prefer", "resolution=merge-duplicates,return=minimal")
+                setBody(io.ktor.http.content.TextContent(JsonArray(listOf(row)).toString(), io.ktor.http.ContentType.Application.Json))
+            }
+            send(play(updatedAt = 5_000, rewatch = false, deleted = mergeTombstone, merged = true))
+            val seqBefore = fresh.row("episode_play", "alice", "e2@1000")!!.seq()
+
+            send(play(updatedAt = 4_000, rewatch = false, deleted = true))
+
+            val stored = fresh.row("episode_play", "alice", "e2@1000")!!
+            assertEquals(true, stored.flag("deleted"), "over a merge tombstone: $mergeTombstone")
+            assertEquals(false, stored.flag("merged"))
+            assertEquals(5_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+            assertTrue(stored.seq() > seqBefore)
+        }
+    }
+
+    @Test
+    fun the_merge_cannot_undo_a_removal_by_the_person() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true)))
+        val seqBefore = storedPlay().seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 3_000, rewatch = false, merged = true)))
+
+        assertEquals(true, storedPlay().flag("deleted"))
+        assertEquals(2_000L, storedPlay().getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(storedPlay().seq() > seqBefore, "the device that tried pulls the removal back")
+
+        upsert("episode_play", listOf(play(updatedAt = 4_000, rewatch = false, deleted = true, merged = true)))
+        assertEquals(false, storedPlay().flag("merged"))
+    }
 
     @Test
     fun a_stale_play_write_still_sets_the_rewatch_mark_and_is_pulled_again() = runTest {

@@ -175,6 +175,7 @@ class SqlDelightBackupRestorer(
             deleted = row.deleted,
             // Only ever set, as in a pull: an older file does not carry the mark and must not clear it (#1680).
             rewatch = row.rewatch || local?.rewatch == true,
+            merged = row.merged,
         )
         return true
     }

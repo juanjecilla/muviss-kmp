@@ -132,6 +132,8 @@ data class EpisodePlayExport(
     val updatedAtEpochMs: Long? = null,
     /** Recorded with "watched again" (#1680). Defaulted so a backup from before it still parses. */
     val rewatch: Boolean = false,
+    /** A tombstone the near-duplicate merge wrote, not the person (#1709). Defaulted so a backup from before it still parses. */
+    val merged: Boolean = false,
     /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
     val deleted: Boolean = false,
 )

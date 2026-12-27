@@ -4,6 +4,7 @@ import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 
 /**
  * Merges pulled rows into the local database (ADR 0020).
@@ -123,27 +124,49 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * repeats an earlier viewing, so one that sorts first was dated by a slow
      * clock, and the first unmarked play after it is the viewing it repeats.
      *
-     * Both devices sort the same live rows the same way, so they tombstone
-     * the same duplicates independently. Convergence comes from that
-     * determinism, not from a race over whose stamp is newer — see
-     * `tombstoneDuplicatePlay`'s KDoc in `EpisodePlay.sq`.
+     * The plays decided over are every one the person has not removed: the
+     * live ones and the merge's own earlier tombstones (`merged`, #1709). A
+     * merge tombstone is provisional, so a play folded into an anchor that a
+     * later arrival displaced comes back when it no longer falls in a window,
+     * and one the merge would now keep is revived. The answer therefore
+     * depends on which plays exist, never on the order they arrived in. A
+     * removal by the person is final and outside the set, and it makes the
+     * episode's merge tombstones final too (`finalizeMergedForEpisode`).
+     *
+     * Both devices sort the same rows the same way, so they reach the same
+     * answer independently. Convergence comes from that determinism, not from
+     * a race over whose stamp is newer — see `tombstoneDuplicatePlay`'s KDoc
+     * in `EpisodePlay.sq`.
      */
     private suspend fun mergeDuplicatePlays(mediaIds: List<String>) {
-        val live = database.episodePlayQueries.selectLiveForMediaIds(mediaIds).awaitAsList()
+        val candidates = database.episodePlayQueries.selectMergeCandidatesForMediaIds(mediaIds).awaitAsList()
         val now = clock.nowEpochMs()
-        live.groupBy { it.episodeId }.values.forEach { plays ->
-            val sorted = plays.sortedWith(compareBy({ it.watchedAtEpochMs }, { it.id }))
-            var anchorTime = sorted.first().watchedAtEpochMs
-            var unmarkedKept = !sorted.first().rewatch
-            sorted.drop(1).forEach { play ->
-                if (!play.rewatch && unmarkedKept && play.watchedAtEpochMs - anchorTime <= MERGE_WINDOW_MS) {
-                    database.episodePlayQueries.tombstoneDuplicatePlay(id = play.id, updatedAtEpochMs = now)
-                } else {
-                    anchorTime = play.watchedAtEpochMs
-                    unmarkedKept = unmarkedKept || !play.rewatch
+        candidates.groupBy { it.episodeId }.values.forEach { plays ->
+            // An episode with no live viewing is left alone: the merge only ever folds one viewing into another.
+            if (plays.all { it.deleted }) return@forEach
+            val kept = keptPlays(plays.sortedWith(compareBy({ it.watchedAtEpochMs }, { it.id })))
+            plays.forEach { play ->
+                when {
+                    play.id in kept && play.deleted -> database.episodePlayQueries.reviveMergedPlay(updatedAtEpochMs = now, id = play.id)
+                    play.id !in kept && !play.deleted -> database.episodePlayQueries.tombstoneDuplicatePlay(id = play.id, updatedAtEpochMs = now)
                 }
             }
         }
+    }
+
+    /** The ids of [sorted] (one episode's plays, in merge order) that survive the merge; see [mergeDuplicatePlays]. */
+    private fun keptPlays(sorted: List<EpisodePlayRow>): Set<String> {
+        val kept = mutableSetOf(sorted.first().id)
+        var anchorTime = sorted.first().watchedAtEpochMs
+        var unmarkedKept = !sorted.first().rewatch
+        sorted.drop(1).forEach { play ->
+            if (play.rewatch || !unmarkedKept || play.watchedAtEpochMs - anchorTime > MERGE_WINDOW_MS) {
+                kept += play.id
+                anchorTime = play.watchedAtEpochMs
+                unmarkedKept = unmarkedKept || !play.rewatch
+            }
+        }
+        return kept
     }
 
     private suspend fun raiseAiredToSeen(mediaIds: Set<String>) {
@@ -294,16 +317,19 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             if (change.rewatch && !local.rewatch) database.episodePlayQueries.markRewatch(change.id)
             return
         }
+        // Only ever set: a device that rebuilt this row from the tick alone does not know, and must not say no. A mark
+        // only this device has (a restore's) is one the server has never seen, so the row stays queued to send it.
+        val localOnlyMark = local?.rewatch == true && !change.rewatch
         database.episodePlayQueries.upsert(
             id = change.id,
             episodeId = change.episodeId,
             mediaId = change.mediaId,
             watchedAtEpochMs = change.watchedAtEpochMs,
             updatedAtEpochMs = change.updatedAtEpochMs,
-            isDirty = false,
+            isDirty = localOnlyMark,
             deleted = change.deleted,
-            // Only ever set: a device that rebuilt this row from the tick alone does not know, and must not say no.
-            rewatch = change.rewatch || local?.rewatch == true,
+            rewatch = change.rewatch || localOnlyMark,
+            merged = change.merged,
         )
     }
 

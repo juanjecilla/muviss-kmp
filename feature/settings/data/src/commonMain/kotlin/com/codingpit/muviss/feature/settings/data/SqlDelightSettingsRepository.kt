@@ -261,6 +261,7 @@ class SqlDelightSettingsRepository(
         watchedAtEpochMs = watchedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
         rewatch = rewatch,
+        merged = merged,
         deleted = deleted,
     )
 

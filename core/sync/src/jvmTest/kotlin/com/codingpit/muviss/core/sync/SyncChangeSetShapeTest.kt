@@ -67,9 +67,9 @@ class SyncChangeSetShapeTest {
     }
 
     @Test
-    fun `an episode play change carries the rewatch mark`() {
+    fun `an episode play change carries the rewatch mark and the merge flag`() {
         assertEquals(
-            listOf("id", "episode_id", "media_id", "watched_at_epoch_ms", "updated_at_epoch_ms", "deleted", "rewatch"),
+            listOf("id", "episode_id", "media_id", "watched_at_epoch_ms", "updated_at_epoch_ms", "deleted", "rewatch", "merged"),
             EpisodePlayChange.serializer().descriptor.elementNames.toList(),
         )
     }

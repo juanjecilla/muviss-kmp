@@ -238,13 +238,54 @@ device's unsent tick just after it stays as a second viewing.
   `discard_stale_write()`) sets it on the stored row with a new `server_seq`;
   a pull or restore whose row loses still sets it locally (`markRewatch`), the
   restore also marking the row dirty. And a viewing recreated on the id of a
-  removed marked one keeps it, as the server does.
+  removed marked one keeps it, as the server does, including the one the pull's
+  reconciliation writes for a tick with no live viewing. The change log
+  acknowledges the mark it actually sent (`clearDirty` checks it as well as the
+  stamp), and a pull that accepts a newer row without the mark keeps a mark only
+  this device has queued for its next push.
 - **`37.sqm` marks what is already there**: a live viewing with an earlier live
   one of the same episode. Sync has not shipped, so both came from this device.
 - **The mark is not the definition of a rewatch.** Counts and trends stay derived
   from the rows (ADR 0012).
 - **A backup from before the mark** restores its plays unmarked on a new device,
   so a pair within five minutes in such a file can still merge after a sync.
+
+### The merge's own tombstones are provisional (#1709)
+
+Two more holes, both because a merge tombstone looked exactly like a removal by
+the person:
+
+- **A rewatch that reached another device without its mark** (its play upload
+  failed, the tick got through, and that device rebuilt the viewing from the
+  tick) could be merged away there, and that tombstone won on every device. The
+  late marked write could only mark a deleted row.
+- **The merge's answer depended on arrival order.** It decided over live rows
+  only and its tombstones were final, so a play folded into an anchor that a
+  later, earlier-dated arrival displaced stayed deleted. Ticks at 0:30, 4:00 and
+  8:00 ended as {0:30, 8:00} or {0:30} depending on which synced first. This
+  predates the mark; the mark added one more way in.
+
+`episodePlay.merged` (`37.sqm`, `episode_play.merged`) records that the merge
+wrote the row's state: `tombstoneDuplicatePlay` sets it on a tombstone, and
+`reviveMergedPlay` keeps it on a play the merge brings back. The merge now
+decides over every play the person has not removed, live or merge-tombstoned,
+so its answer depends only on which plays exist; it tombstones what it no longer
+keeps and revives what it now keeps. A removal by the person (removing a
+viewing, clearing history, an un-tick) writes `merged = 0`, which is final, and
+makes the episode's merge tombstones final too (`finalizeMergedForEpisode`), so
+no later merge brings back what was folded into the viewing just removed.
+
+The server enforces the two rules a device cannot see from where it stands
+(`discard_stale_episode_play_write()`): a merge tombstone on a marked row leaves
+it live, and a marked write onto a merge tombstone, stale or not, puts the row in
+the state that write carries; and a `merged` write onto a removal by the person
+leaves the removal, with a new `server_seq` so the sender pulls it back.
+
+- **`37.sqm` leaves every existing tombstone final.** Nothing recorded which
+  ones the merge wrote, and final is the safe reading.
+- **A backup carries `merged`** (defaulted, so older files still parse).
+- **Cost:** a device that has not yet pulled the person's removal of a play may
+  revive it locally until its next pull; the server refuses that revival.
 
 Rejected: **inferring the origin** from which plays were just pushed or pulled. A
 third device meets both plays in one pull and cannot tell them apart, and an
