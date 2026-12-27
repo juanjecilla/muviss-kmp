@@ -178,9 +178,8 @@ interface FeatureFlags {
 
     /**
      * Whether the assistant's Watch Next list (AppFunctions, #1459) includes those same titles. Off by default, which is
-     * what the list has always done: an entry with no next episode reads as caught up to an agent. Never synced. Device
-     * Backup restores a backed-up value to a new device, so the choice carries over; whether a restore should reset it is
-     * open (#1977).
+     * what the list has always done: an entry with no next episode reads as caught up to an agent. Never synced, and not
+     * carried by Device Backup: Android's backup agent turns it off on a restored phone, which has to opt in again (#1977).
      */
     val specialsLeftInAssistant: Flow<Boolean>
 

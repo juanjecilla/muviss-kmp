@@ -35,10 +35,16 @@ class DeviceBackupWrites(
     }
 
     /**
-     * Runs [block] after any erase in progress, and never drops it. For a choice that turns something off: it must
-     * land even when the erase it waited for failed and left the setting as it was.
+     * Runs [block] after any erase in progress, for a choice that turns something off; reports whether it ran. It
+     * lands even when the erase it waited for failed and left the setting as it was. It is dropped only when an
+     * erase that began after [requestedAt] completed: that erase deleted the row it was about, whose default is
+     * already off, and a newer choice made for the library that followed must not be overwritten by it.
      */
-    suspend fun <T> serialized(block: suspend () -> T): T = lock.withLock { block() }
+    suspend fun revoke(requestedAt: Long, block: suspend () -> Unit): Boolean = lock.withLock {
+        if (generation.completedSince(requestedAt)) return@withLock false
+        block()
+        true
+    }
 
     suspend fun <T> erase(block: suspend () -> T): T = lock.withLock {
         generation.running(block)

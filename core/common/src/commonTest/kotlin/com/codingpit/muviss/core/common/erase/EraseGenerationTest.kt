@@ -32,4 +32,17 @@ class EraseGenerationTest {
         assertTrue(EraseGeneration.settled(erasures.current()))
         assertEquals(2L, erasures.current())
     }
+
+    @Test
+    fun only_an_erase_that_completed_counts_as_having_overtaken_a_request() = runTest {
+        val erasures = EraseGeneration()
+        val before = erasures.current()
+
+        runCatching { erasures.running { error("disk full") } }
+        assertFalse(erasures.completedSince(before))
+
+        erasures.running { }
+        assertTrue(erasures.completedSince(before))
+        assertFalse(erasures.completedSince(erasures.current()))
+    }
 }
