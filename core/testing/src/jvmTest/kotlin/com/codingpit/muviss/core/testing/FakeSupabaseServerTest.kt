@@ -119,6 +119,53 @@ class FakeSupabaseServerTest {
         assertEquals(seqBefore, stored.seq(), "a discarded write must not move the row in the change feed")
     }
 
+    private fun play(updatedAt: Long, rewatch: Boolean, deleted: Boolean = false): JsonObject = JsonObject(
+        mapOf(
+            "id" to JsonPrimitive("e2@1000"),
+            "episode_id" to JsonPrimitive("e2"),
+            "media_id" to JsonPrimitive("m1"),
+            "watched_at_epoch_ms" to JsonPrimitive(1_000L),
+            "updated_at_epoch_ms" to JsonPrimitive(updatedAt),
+            "deleted" to JsonPrimitive(deleted),
+            "rewatch" to JsonPrimitive(rewatch),
+        ),
+    )
+
+    @Test
+    fun a_stale_play_write_still_sets_the_rewatch_mark_and_is_pulled_again() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = false)))
+        val seqBefore = server.row("episode_play", "alice", "e2@1000")!!.seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 4_000, rewatch = true, deleted = true)))
+
+        val stored = server.row("episode_play", "alice", "e2@1000")!!
+        assertEquals(true, stored.getValue("rewatch").jsonPrimitive.content.toBoolean())
+        assertEquals(false, stored.getValue("deleted").jsonPrimitive.content.toBoolean(), "the rest of the stale write is discarded")
+        assertEquals(5_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(stored.seq() > seqBefore)
+    }
+
+    @Test
+    fun a_stale_play_write_that_adds_no_mark_keeps_its_server_seq() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = true)))
+        val seqBefore = server.row("episode_play", "alice", "e2@1000")!!.seq()
+
+        upsert("episode_play", listOf(play(updatedAt = 4_000, rewatch = true)))
+
+        assertEquals(seqBefore, server.row("episode_play", "alice", "e2@1000")!!.seq())
+    }
+
+    @Test
+    fun a_play_write_without_the_mark_does_not_clear_it() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 6_000, rewatch = false, deleted = true)))
+
+        val stored = server.row("episode_play", "alice", "e2@1000")!!
+        assertEquals(true, stored.getValue("rewatch").jsonPrimitive.content.toBoolean())
+        assertEquals(true, stored.getValue("deleted").jsonPrimitive.content.toBoolean())
+    }
+
     @Test
     fun an_equal_timestamp_write_is_accepted_and_takes_a_new_seq() = runTest {
         upsert("collection_entry", listOf(entry("m1", 50, "title" to "first")))

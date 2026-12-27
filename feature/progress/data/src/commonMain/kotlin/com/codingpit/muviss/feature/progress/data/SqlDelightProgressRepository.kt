@@ -240,16 +240,22 @@ class SqlDelightProgressRepository(
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
 
+    /**
+     * The `rewatch` mark is only ever set (#1680): a viewing recreated on the id of a removed, marked one keeps the mark,
+     * because the server and every other device keep it too, and a device that disagreed would merge differently.
+     */
     private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long, rewatch: Boolean = false) {
+        val id = EpisodePlay.idOf(episodeId, watchedAtEpochMs)
+        val marked = rewatch || playQueries.selectById(id).awaitAsOneOrNull()?.rewatch == true
         playQueries.upsert(
-            id = EpisodePlay.idOf(episodeId, watchedAtEpochMs),
+            id = id,
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
             watchedAtEpochMs = watchedAtEpochMs,
             updatedAtEpochMs = updatedAtEpochMs,
             isDirty = true,
             deleted = false,
-            rewatch = rewatch,
+            rewatch = marked,
         )
     }
 

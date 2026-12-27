@@ -448,6 +448,21 @@ class BackupRestoreTest {
     }
 
     @Test
+    fun `a backup's rewatch mark lands even when the local viewing wins`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, false, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.rewatch)
+        assertEquals(3_000L, local.updatedAtEpochMs, "the rest of the newer local row stays")
+        assertTrue(local.isDirty, "the server may not have the mark yet")
+    }
+
+    @Test
     fun `ticks that outnumber the restored snapshot's aired count raise it`() = runTest {
         // A local snapshot newer than the backup's, but older in what it knows has aired.
         val database = newDatabase()

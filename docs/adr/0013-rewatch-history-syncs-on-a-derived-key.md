@@ -233,6 +233,12 @@ device's unsent tick just after it stays as a second viewing.
   rebuilds the viewing from the tick, with the same id and the same stamp and no
   mark. An equal stamp is an accepted write, so the server keeps a stored mark
   through its own trigger, and a pull and a backup restore do the same locally.
+  The mark also survives a write that otherwise loses last-write-wins: on the
+  server, `discard_stale_episode_play_write()` (episode_play's own copy of
+  `discard_stale_write()`) sets it on the stored row with a new `server_seq`;
+  a pull or restore whose row loses still sets it locally (`markRewatch`), the
+  restore also marking the row dirty. And a viewing recreated on the id of a
+  removed marked one keeps it, as the server does.
 - **`37.sqm` marks what is already there**: a live viewing with an earlier live
   one of the same episode. Sync has not shipped, so both came from this device.
 - **The mark is not the definition of a rewatch.** Counts and trends stay derived

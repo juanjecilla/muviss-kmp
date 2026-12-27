@@ -288,7 +288,11 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
 
     private suspend fun applyEpisodePlay(change: EpisodePlayChange) {
         val local = database.episodePlayQueries.selectById(change.id).awaitAsOneOrNull()
-        if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) return
+        if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) {
+            // The mark still lands (#1680): left off, the merge after this pull could tombstone the rewatch it names.
+            if (change.rewatch && !local.rewatch) database.episodePlayQueries.markRewatch(change.id)
+            return
+        }
         database.episodePlayQueries.upsert(
             id = change.id,
             episodeId = change.episodeId,

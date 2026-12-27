@@ -156,7 +156,12 @@ class SqlDelightBackupRestorer(
         val id = "${row.episodeId}@${row.watchedAtEpochMs}"
         val stamp = row.updatedAtEpochMs ?: row.watchedAtEpochMs
         val local = database.episodePlayQueries.selectById(id).awaitAsOneOrNull()
-        if (!wins(stamp, local?.updatedAtEpochMs)) return false
+        if (!wins(stamp, local?.updatedAtEpochMs)) {
+            // The mark still lands, dirty, as on the server (#1680): the reconciliation below could otherwise merge the
+            // rewatch away, and the server may not have it yet. Not counted as restored: only the mark changed.
+            if (row.rewatch && local?.rewatch == false) database.episodePlayQueries.markRewatchDirty(id)
+            return false
+        }
         database.episodePlayQueries.upsert(
             id = id,
             episodeId = row.episodeId,

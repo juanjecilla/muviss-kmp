@@ -74,6 +74,20 @@ upsert:
 INSERT OR REPLACE INTO episodePlay(id, episodeId, mediaId, watchedAtEpochMs, updatedAtEpochMs, isDirty, deleted, rewatch)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Sets the `rewatch` mark alone, for a pull or a restore whose row otherwise loses last-write-wins (#1680). The mark is
+-- only ever set, so it travels even when the rest of the write does not. The stamp is left as it is. A pull uses
+-- `markRewatch` (its server already has the mark); a restore uses `markRewatchDirty`, since the server may not, and an
+-- equal stamp is an accepted write there.
+markRewatch:
+UPDATE episodePlay
+SET rewatch = 1
+WHERE id = :id;
+
+markRewatchDirty:
+UPDATE episodePlay
+SET rewatch = 1, isDirty = 1
+WHERE id = :id;
+
 selectById:
 SELECT *
 FROM episodePlay

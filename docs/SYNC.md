@@ -385,7 +385,7 @@ create table episode_play (
   watched_at_epoch_ms bigint not null,
   updated_at_epoch_ms bigint not null,
   deleted boolean not null default false,
-  rewatch boolean not null default false, -- only ever set (#1680); see 20261222000000
+  rewatch boolean not null default false, -- only ever set, even by a stale write (#1680); see 20261222000000
   primary key (user_id, id)
 );
 
@@ -396,6 +396,8 @@ create policy "own rows only" on episode_play
 create trigger episode_play_lww
   before update on episode_play
   for each row execute function discard_stale_write();
+-- Since 20261222000000 (#1680) this trigger runs `discard_stale_episode_play_write()`
+-- instead: the same rule, plus a `rewatch` mark that a stale write still sets.
 ```
 
 Notes:

@@ -484,10 +484,14 @@ class FakeSupabaseServer(
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
                 // BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq.
                 clamp(candidate)
-                // `episode_play_rewatch_keep`: the mark is only ever set, so a write without it does not clear it.
+                // `discard_stale_episode_play_write()`: the mark is only ever set. A write without it does not clear it,
+                // and a stale write that carries it still sets it on the stored row, with a new seq so it is pulled.
+                val incomingMark = candidate[REWATCH] == JsonPrimitive(true)
                 if (existing[REWATCH] == JsonPrimitive(true)) candidate[REWATCH] = JsonPrimitive(true)
                 if (candidate.updatedAt() < existing.updatedAt()) {
-                    overlay[storeKey] = existing
+                    val (kept, next) = staleWrite(existing, incomingMark, seq)
+                    overlay[storeKey] = kept
+                    seq = next
                     continue
                 }
                 candidate[SERVER_SEQ] = JsonPrimitive(seq++)
@@ -497,6 +501,19 @@ class FakeSupabaseServer(
         nextSeq = seq
         stored.putAll(overlay)
         return null
+    }
+
+    /**
+     * What a discarded write leaves stored, and the next free seq. Unchanged, with no new seq, unless it brings a
+     * `rewatch` mark the stored row lacks: then the stored row takes the mark alone and a new seq, so every device
+     * pulls it (#1680).
+     */
+    private fun staleWrite(existing: MutableMap<String, JsonElement>, incomingMark: Boolean, seq: Long): Pair<MutableMap<String, JsonElement>, Long> {
+        if (!incomingMark || existing[REWATCH] == JsonPrimitive(true)) return existing to seq
+        val marked = existing.toMutableMap()
+        marked[REWATCH] = JsonPrimitive(true)
+        marked[SERVER_SEQ] = JsonPrimitive(seq)
+        return marked to seq + 1
     }
 
     private fun clamp(row: MutableMap<String, JsonElement>) {
@@ -745,7 +762,7 @@ class FakeSupabaseServer(
                     "watched_at_epoch_ms" to integer,
                     UPDATED_AT to integer,
                     "deleted" to booleanDefault(false),
-                    // #1680 (20261222000000). Never cleared once set: see `keep_episode_play_rewatch`.
+                    // #1680 (20261222000000). Never cleared once set: see `discard_stale_episode_play_write()`.
                     REWATCH to booleanDefault(false),
                 ),
             ),
