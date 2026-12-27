@@ -6,7 +6,8 @@ package com.codingpit.muviss.backup
  * The backup carries the whole library database, `appSettings` included, so a restored phone would otherwise start
  * with the source phone's settings. Most of them only shape what the person sees. "Include in assistant list"
  * (`specialsLeftInAssistant`, #1459) is different: it lets apps Android authorizes on *this* phone read more of the
- * library through AppFunctions, so it starts off after a restore and has to be turned on there.
+ * library through AppFunctions, so the agent turns it off after a restore and it has to be turned on there. The
+ * reset is best effort: if it fails, the restored value stays (#2011).
  */
 internal object RestoredChoices {
 
