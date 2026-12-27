@@ -184,6 +184,28 @@ class DisplayPreferencesSyncTest {
     }
 
     @Test
+    fun `an older unsent group the account does not take converges on the account's copy after the cycle`() = runTest {
+        val a = device()
+        a.setTheme("DARK", at = 1_000)
+        val b = device()
+        b.setTheme("LIGHT", at = 2_000)
+        b.sync()
+
+        // The older group cannot overwrite the account's: whatever reaches the server, the account keeps 2000.
+        a.sync()
+        assertEquals("LIGHT", accountText("theme"))
+        assertEquals(2_000L, accountRow()?.get("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+
+        // A third device that has never changed anything reads the account's copy, so no device stays apart.
+        val c = device()
+        c.sync()
+        assertEquals("LIGHT", c.settings().theme)
+        assertFalse(c.settings().displayPreferencesDirty)
+        assertFalse(a.settings().displayPreferencesDirty)
+        assertEquals("LIGHT", a.settings().theme)
+    }
+
+    @Test
     fun `a group stamped 0 is replaced whole by the account's copy, never merged`() = runTest {
         val a = device()
         a.setTheme("DARK", at = 1_000)
