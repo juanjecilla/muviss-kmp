@@ -694,7 +694,7 @@ Let a system agent read and update the library without opening the app (`android
 
 ## Schema claims in flight (checked 2026-12-24 against develop and every open PR)
 
-Develop's highest migration is `33.sqm` (fixture `34.db`). Seven open PRs hold the next seven numbers, each unique, each file naming its predecessors. No two PRs share a number and the chain has no gap **once they merge in this order**. `verifyMigrations` on any one of them reports `Gap in migrations detected` until every lower number is on develop, which is why about twenty drafts look red: that is the order, not a defect in them. Not every claim above carried its own ledger line before this table (34, 35 and 36 had none); this is the one place all seven are listed.
+Develop's highest migration is `33.sqm` (fixture `34.db`). Seven open PRs hold the next seven numbers, each unique, each file naming its predecessors. No two PRs share a number and the chain has no gap **once they merge in this order**. `verifyMigrations` on any one of them reports `Gap in migrations detected` until every lower number is on develop, which is why about twenty drafts look red: that is the order, not a defect in them. The exception is #1350 (`34.sqm`): its predecessor `33.sqm` is already on develop, so its chain has no gap and its check does not report one. Not every claim above carried its own ledger line before this table (34, 35 and 36 had none); this is the one place all seven are listed.
 
 | N | Fixture | PR | What it adds | Base / stacked on |
 |---|---|---|---|---|
@@ -710,7 +710,7 @@ The next free number for a new branch is **41**. The two chains that must be wal
 
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
-From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. No migration number is reserved.
+From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. Migration `38` is claimed by #1764 (see the schema claims table above); no other migration number is reserved here.
 
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First.
 - **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.
