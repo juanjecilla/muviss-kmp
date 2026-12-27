@@ -84,6 +84,8 @@ class SqlDelightLocalDataEraser(
             failure = attempt(failure) {
                 eraseRows()
                 rowsErased = true
+                // Before the steps below can fail: a choice made for the deleted row must not land after this.
+                deviceBackupWrites.rowsDeleted()
             }
             failure = attempt(failure) { ownTmdbKey.clear() }
             failure = attempt(failure) { secrets.clearAll() }
