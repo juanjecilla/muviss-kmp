@@ -4,7 +4,6 @@ import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 /**
  * #812: a sync cycle runs every [SyncPreparation] before it pulls or pushes, so a feature's local state exists before
@@ -21,22 +20,24 @@ class SyncPreparationTest {
         chosen.database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 1_000L, isDirty = true)
         chosen.sync()
 
-        // Device B has never chosen. The preparation sees no marker yet: nothing has been pulled.
-        var markerWhenPrepared: String? = "not run"
+        // Device B has a dirty local marker, older than the account's, so the cycle's pre-push pull does run for it.
+        // The preparation records the stamp it sees: 500 means it ran before the pull, 1_000 means the pull came first.
+        var stampWhenPrepared: Long? = null
         lateinit var fresh: TestDevice
         fresh = TestDevice(
             server,
             userId = ACCOUNT,
             preparations = listOf(
                 SyncPreparation {
-                    markerWhenPrepared = fresh.database.mutedGenreChoiceQueries.select().executeAsOneOrNull()?.defaultsAtChoice
+                    stampWhenPrepared = fresh.database.mutedGenreChoiceQueries.select().executeAsOneOrNull()?.updatedAtEpochMs
                 },
             ),
         )
+        fresh.database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 500L, isDirty = true)
 
         fresh.sync()
 
-        assertNull(markerWhenPrepared, "the preparation ran before the account's marker reached this device")
+        assertEquals(500L, stampWhenPrepared, "the preparation ran before the account's marker was pulled over this device's")
         assertEquals(1_000L, fresh.database.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs)
     }
 

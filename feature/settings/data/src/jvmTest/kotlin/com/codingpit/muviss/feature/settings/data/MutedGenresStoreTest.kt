@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -189,10 +190,16 @@ class MutedGenresStoreTest {
         val repository = repository(database)
 
         repository.prepare()
+        assertNotNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull(), "the first call converts the legacy list")
+        assertEquals(listOf(horror), MutedGenresStore(database).effective())
         val afterFirst = database.mutedGenreQueries.selectAll().executeAsList()
+        assertTrue(afterFirst.isNotEmpty(), "the conversion writes decisions for the custom list and the defaults it leaves out")
+
+        // A later legacy value on a device that has already converted must not be read again.
         database.setLegacy("movie:99:Western")
         repository.prepare()
 
         assertEquals(afterFirst, database.mutedGenreQueries.selectAll().executeAsList())
+        assertEquals(listOf(horror), MutedGenresStore(database).effective())
     }
 }

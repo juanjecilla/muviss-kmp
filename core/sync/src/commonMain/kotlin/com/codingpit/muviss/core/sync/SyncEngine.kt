@@ -108,9 +108,9 @@ class SyncEngine(
     private val widgetRefresher: WidgetRefresher = AppWidgets,
     private val automatic: AutomaticSyncSettings = AutomaticSyncSettings(),
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
-    private val preparations: List<SyncPreparation> = emptyList(),
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
     private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
+    private val preparations: List<SyncPreparation> = emptyList(),
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
