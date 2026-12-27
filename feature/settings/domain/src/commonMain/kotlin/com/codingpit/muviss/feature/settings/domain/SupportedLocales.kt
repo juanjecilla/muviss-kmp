@@ -60,10 +60,13 @@ object SupportedLocales {
     /**
      * The region a BCP-47 tag names, upper-cased: `es-ES` gives `ES`, `zh-Hant-TW` gives `TW`. Null when the tag has
      * no two-letter region subtag (`es`, `en-419`) or is missing, so a caller decides the fallback itself (#1298).
+     * The scan stops at the first singleton subtag (`u`, `x`, `t`…): what follows an extension or private-use
+     * marker is not a region, so `en-x-es` and `en-u-rg-eszzzz` name none.
      */
     fun regionOf(languageTag: String?): String? = languageTag
         ?.split('-', '_')
         ?.drop(1)
+        ?.takeWhile { it.length > 1 }
         ?.firstOrNull { it.length == 2 && it.all(Char::isLetter) }
         ?.uppercase()
 

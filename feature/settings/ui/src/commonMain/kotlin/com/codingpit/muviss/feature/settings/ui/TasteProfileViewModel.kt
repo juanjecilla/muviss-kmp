@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.codingpit.muviss.core.common.crash.launchInReporting
 import com.codingpit.muviss.core.common.crash.launchReporting
+import com.codingpit.muviss.feature.settings.api.TasteChoices
 import com.codingpit.muviss.feature.settings.api.TasteItem
 import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
@@ -99,7 +100,14 @@ class TasteProfileViewModel(
 
     /** Liking or unliking one chip. A muted genre is disabled in the UI, so the refusal is only ever a race, and it is ignored. */
     fun onToggle(option: TasteOption) {
-        viewModelScope.launchReporting { api.setLiked(option.item, liked = !option.liked) }
+        viewModelScope.launchReporting {
+            if (option.liked && option.item.kind == TasteKind.SERVICE) {
+                // A service chip reads as liked through any saved id for the same service (#1297), so unliking it clears them all.
+                likedItems.filter { sameService(it, option.item) }.forEach { api.setLiked(it, liked = false) }
+            } else {
+                api.setLiked(option.item, liked = !option.liked)
+            }
+        }
     }
 
     /** Asks TMDB for the genres again, after a failed load: the offline line promises they appear once online. */
@@ -158,13 +166,20 @@ class TasteProfileViewModel(
      */
     private fun serviceOptions(): List<TasteOption> {
         val offered = serviceCatalog ?: TasteCatalog.servicesFor(region)
-        val offeredIds = offered.mapTo(hashSetOf()) { it.id }
-        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && it.id !in offeredIds }
+        val savedOnly = likedItems.filter { it.kind == TasteKind.SERVICE && offered.none { o -> sameService(o, it) } }
         return (offered + savedOnly).map { option(it) }
     }
 
     private fun option(item: TasteItem): TasteOption {
         val isMuted = item.kind == TasteKind.GENRE && TasteRules.genreKeyOf(item)?.let { it in muted } == true
-        return TasteOption(item = item, liked = item.id in liked, muted = isMuted)
+        return TasteOption(item = item, liked = item.id in liked || likedItems.any { sameService(it, item) }, muted = isMuted)
+    }
+
+    /** Whether [a] and [b] are one service: the same id, or ids TMDB gives the same service in different regions (#1297). */
+    private fun sameService(a: TasteItem, b: TasteItem): Boolean {
+        if (a.kind != TasteKind.SERVICE || b.kind != TasteKind.SERVICE) return false
+        val x = a.value.toIntOrNull() ?: return a.value == b.value
+        val y = b.value.toIntOrNull() ?: return false
+        return y in TasteChoices.sameService(x)
     }
 }

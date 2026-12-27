@@ -208,7 +208,7 @@ class TasteProfileViewModelTest {
     }
 
     @Test
-    fun offline_in_spain_the_fallback_is_the_spanish_list_and_saved_services_from_other_regions_still_show() = runTest {
+    fun offline_in_spain_the_fallback_is_the_spanish_list_and_a_saved_service_from_another_region_is_its_spanish_chip() = runTest {
         val paramount = TasteItem(TasteKind.SERVICE, "531", "Paramount+")
         val amazon = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
         val api = FakeTasteApi().apply { liked.value = listOf(paramount, amazon) }
@@ -217,9 +217,21 @@ class TasteProfileViewModelTest {
         val state = vm.state.first { !it.loading }
 
         val spanish = TasteCatalog.servicesFor("ES").map { it.id }
-        assertEquals(spanish + listOf(paramount.id, amazon.id), state.services.map { it.item.id })
+        assertEquals(spanish + listOf(paramount.id), state.services.map { it.item.id }, "Amazon 9 is the Spanish 119 chip, not a second one")
         assertTrue(state.services.single { it.item.id == paramount.id }.liked)
-        assertTrue(state.services.single { it.item.id == amazon.id }.liked)
+        assertTrue(state.services.single { it.item.id == "SERVICE:119" }.liked)
+    }
+
+    @Test
+    fun unliking_a_service_chip_clears_the_saved_row_from_another_region() = runTest {
+        val amazon = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
+        val api = FakeTasteApi().apply { liked.value = listOf(amazon) }
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), FakeServices(mapOf("ES" to listOf(service("119", "Amazon Prime Video")))), region = "ES")
+        val chip = vm.state.first { !it.loading }.services.single { it.item.id == "SERVICE:119" }
+
+        vm.onToggle(chip)
+
+        assertEquals(listOf(amazon to false), api.calls, "the saved row is unliked, not a row for the chip's own id")
     }
 
     @Test

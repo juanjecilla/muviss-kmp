@@ -165,4 +165,11 @@ class ServiceRegionTest {
         assertNull(SupportedLocales.regionOf("en-419"))
         assertNull(SupportedLocales.regionOf(null))
     }
+
+    @Test
+    fun a_two_letter_subtag_after_an_extension_or_private_use_marker_is_not_a_region() {
+        assertNull(SupportedLocales.regionOf("en-x-es"))
+        assertNull(SupportedLocales.regionOf("en-u-rg-eszzzz"))
+        assertEquals("US", SupportedLocales.regionOf("en-US-x-es"))
+    }
 }

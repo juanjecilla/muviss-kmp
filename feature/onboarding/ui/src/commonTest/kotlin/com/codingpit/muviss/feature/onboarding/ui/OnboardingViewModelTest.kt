@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.designsystem.component.TmdbKeyProblem
 import com.codingpit.muviss.core.testing.FakeFeatureFlags
 import com.codingpit.muviss.feature.settings.api.SaveTmdbKeyResult
 import com.codingpit.muviss.feature.settings.api.TasteChoices
+import com.codingpit.muviss.feature.settings.api.TasteItem
+import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TmdbDataSource
 import com.codingpit.muviss.models.MediaId
 import com.codingpit.muviss.models.MediaSummary
@@ -164,6 +166,19 @@ class OnboardingViewModelTest {
         assertEquals(listOf(drama to true, film to true), taste.writes, "no catalogue is needed: the chips write straight away")
         assertEquals("GENRE:tv:18", drama.id)
         assertTrue(drama.id in vm.state.value.likedTaste)
+    }
+
+    @Test
+    fun a_service_saved_under_another_regions_id_reads_as_liked_and_unlikes_that_row() = runTest {
+        val amazonUs = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
+        taste.liked.value = listOf(amazonUs)
+        val vm = viewModel()
+        val amazonEs = TasteChoices.servicesFor("ES").first { it.value == "119" }
+
+        assertTrue(amazonEs.id in vm.state.value.likedTaste, "the chip for the same service reads as liked")
+        vm.onTasteToggled(amazonEs, liked = false)
+
+        assertEquals(listOf(amazonUs to false), taste.writes, "the saved row is the one cleared, not a row for the chip's own id")
     }
 
     @Test
