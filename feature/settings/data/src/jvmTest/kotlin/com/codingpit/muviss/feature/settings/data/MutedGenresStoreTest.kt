@@ -109,7 +109,11 @@ class MutedGenresStoreTest {
     fun `the conversion runs once and the legacy string is left at its default after it`() = runTest {
         val database = database()
         val store = MutedGenresStore(database)
+        database.setLegacy("movie:27:Horror")
         store.convertLegacy("movie:27:Horror")
+
+        // The pin, not the column default, is what must have reset the string.
+        assertEquals(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS), database.appSettingsQueries.selectSettings().executeAsOne().mutedGenres)
 
         // A later "Replace with <account>'s library" clears the marker. The string must not bring the old list back.
         database.mutedGenreChoiceQueries.deleteAll()
@@ -121,6 +125,31 @@ class MutedGenresStoreTest {
     }
 
     @Test
+    fun `a genre id that is not a number is skipped by the conversion instead of throwing`() = runTest {
+        val database = database()
+
+        MutedGenresStore(database).convertLegacy("tv:abc:Broken;movie:27:Horror")
+
+        // The broken entry writes nothing; Horror is live, and the three defaults it leaves out are tombstoned.
+        assertEquals(4, database.mutedGenreQueries.selectAll().executeAsList().size)
+        assertEquals(false, database.mutedGenreQueries.selectOne("movie", 27L).executeAsOne().deleted)
+        assertEquals(true, database.mutedGenreQueries.selectOne("tv", 10767L).executeAsOne().deleted)
+    }
+
+    @Test
+    fun `two writes to the same genre in one millisecond get distinct stamps, the later one higher`() = runTest {
+        val database = database()
+        val store = MutedGenresStore(database)
+
+        store.choose(talk.key, "Talk", muted = false, nowEpochMs = 5_000L)
+        store.choose(talk.key, "Talk", muted = true, nowEpochMs = 5_000L)
+
+        val row = database.mutedGenreQueries.selectOne("tv", 10767L).executeAsOne()
+        assertEquals(5_001L, row.updatedAtEpochMs)
+        assertEquals(false, row.deleted)
+    }
+
+    @Test
     fun `the first explicit change writes the marker and one decision, never the defaults`() = runTest {
         val database = database()
         val store = MutedGenresStore(database)
@@ -128,7 +157,9 @@ class MutedGenresStoreTest {
         store.choose(talk.key, "Talk", muted = false, nowEpochMs = 5_000L)
 
         assertEquals(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS), database.mutedGenreChoiceQueries.select().executeAsOne().defaultsAtChoice)
+        assertTrue(database.mutedGenreChoiceQueries.select().executeAsOne().isDirty, "the first choice's marker is sent, not kept local")
         val rows = database.mutedGenreQueries.selectAll().executeAsList()
+        assertTrue(rows.single().isDirty, "the first choice's decision is sent, not kept local")
         assertEquals(1, rows.size, "only the genre that changed is written")
         assertEquals(true, rows.single().deleted)
         assertEquals(5_000L, rows.single().updatedAtEpochMs)
@@ -152,11 +183,13 @@ class MutedGenresStoreTest {
     fun `the export derives the legacy string from the effective set, converting a device that has not yet`() = runTest {
         val database = database()
         database.setLegacy("movie:27:Horror")
+        // The decisions say Talk is unmuted, so the effective set is News and Reality: the column must not be exported.
+        MutedGenresStore(database).choose(talk.key, "Talk", muted = false, nowEpochMs = 5_000L)
 
         val export = repository(database).exportData()
 
         val settings = Json.parseToJsonElement(export).jsonObject.getValue("settings").jsonObject
-        assertEquals("movie:27:Horror", settings.getValue("mutedGenres").jsonPrimitive.content)
+        assertEquals(MutedGenresCodec.encode(listOf(news, reality)), settings.getValue("mutedGenres").jsonPrimitive.content)
     }
 
     @Test
