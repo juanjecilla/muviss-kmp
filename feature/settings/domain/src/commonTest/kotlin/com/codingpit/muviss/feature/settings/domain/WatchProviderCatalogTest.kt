@@ -236,6 +236,23 @@ class WatchProviderCatalogTest {
     }
 
     @Test
+    fun each_region_offers_exactly_the_expected_service_ids() {
+        val expected = mapOf(
+            "US" to listOf("8", "9", "337", "1899", "350", "15", "2303"),
+            "GB" to listOf("8", "9", "337", "1899", "350", "531"),
+            "DE" to listOf("8", "9", "337", "1899", "350", "531"),
+            "FR" to listOf("8", "119", "337", "1899", "350", "531"),
+            "IT" to listOf("8", "119", "337", "1899", "350", "531"),
+            "BR" to listOf("8", "119", "337", "1899", "350", "531"),
+            "ES" to listOf("8", "119", "337", "1899", "350"),
+            "JP" to listOf("8", "9", "337", "350", "15"),
+        )
+        for ((region, ids) in expected) {
+            assertEquals(ids, TasteChoices.servicesFor(region).map { it.value }, "service ids for $region")
+        }
+    }
+
+    @Test
     fun amazon_prime_video_is_9_where_tmdb_lists_it_as_9_and_119_elsewhere() {
         assertEquals("9", TasteChoices.servicesFor("US").single { it.label == "Amazon Prime Video" }.value)
         assertEquals("119", TasteChoices.servicesFor("ES").single { it.label == "Amazon Prime Video" }.value)

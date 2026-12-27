@@ -91,6 +91,10 @@ class TasteProfileViewModel(
             .distinctUntilChanged()
             .onEach { next ->
                 region = next
+                // The previous region's catalogue must not outlive the change: until the new one loads,
+                // the options fall back to the new region's fixed list (#1285).
+                serviceCatalog = null
+                publish()
                 loadServiceCatalog(next)
             }
             .launchInReporting(viewModelScope)
