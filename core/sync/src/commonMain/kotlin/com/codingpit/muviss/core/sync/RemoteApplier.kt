@@ -3,6 +3,9 @@ package com.codingpit.muviss.core.sync
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.flags.SnoozePeriod
+import com.codingpit.muviss.core.common.flags.SnoozePlacement
+import com.codingpit.muviss.core.common.flags.TriageControlScheme
 import com.codingpit.muviss.core.database.MuvissDatabase
 
 /**
@@ -289,18 +292,23 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * - A clean group takes the account's copy whole.
      * - A group stamped `0` (a backfill or a legacy restore) takes it whole too, and never merges:
      *   `0` means older than anything on the account.
-     * - A dirty, stamped group merges. A member still at its first-run value yields to the account's
-     *   value; a member the person changed keeps this device's. The merged group keeps the local stamp
-     *   and stays dirty, so it is pushed with it. Only a pulled copy newer than the last one applied
-     *   reaches here: a pre-push read resumes from the cursor, and the main pull delivers nothing older.
-     *   That is what makes the merge idempotent when the same copy is read twice in one cycle.
+     * - A dirty group whose unsent edits are older than the account's copy takes that copy whole and
+     *   clean, as a pulled row replaces a local one that is clean or older (ADR 0020). A tie keeps local.
+     * - A dirty group whose unsent edits are newer merges. A member still at its first-run value yields
+     *   to the account's value; a member the person changed keeps this device's. The merged group keeps
+     *   the local stamp and stays dirty, so it is pushed with it. Only a pulled copy newer than the last
+     *   one applied reaches here: a pre-push read resumes from the cursor, and the main pull delivers
+     *   nothing older. That is what makes the merge idempotent when the same copy is read twice in one cycle.
+     *
+     * A value this build does not know is applied as its default, never stored (see [toGroup]).
      */
     private suspend fun applyDisplayPreferences(change: DisplayPreferencesChange) {
         val queries = database.appSettingsQueries
         queries.ensureRow()
         val local = queries.selectSettings().awaitAsOneOrNull() ?: return
-        val localStamp = local.displayPreferencesUpdatedAtEpochMs
-        if (!local.displayPreferencesDirty || localStamp == null || localStamp == 0L) {
+        // The stamp of unsent edits: null when the group is clean, never stamped, or stamped 0 (a backfill).
+        val unsentStamp = local.displayPreferencesUpdatedAtEpochMs?.takeIf { local.displayPreferencesDirty && it != 0L }
+        if (unsentStamp == null || change.updatedAtEpochMs > unsentStamp) {
             writeDisplayPreferences(change.toGroup(), stamp = change.updatedAtEpochMs, isDirty = false)
             return
         }
@@ -317,7 +325,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             triageSnoozePlacement = if (local.triageSnoozePlacement == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT) remote.triageSnoozePlacement else local.triageSnoozePlacement,
             mutedGenresInSearch = if (local.mutedGenresInSearch == DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH) remote.mutedGenresInSearch else local.mutedGenresInSearch,
         )
-        writeDisplayPreferences(merged, stamp = localStamp, isDirty = true)
+        writeDisplayPreferences(merged, stamp = unsentStamp, isDirty = true)
     }
 
     private suspend fun writeDisplayPreferences(group: DisplayPreferencesGroup, stamp: Long, isDirty: Boolean) {
@@ -362,16 +370,22 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
         )
     }
 
+    /**
+     * A value this build does not recognise (written by a newer build, or by a client that skipped the
+     * app) becomes the first-run default, as the reading side already does for these enums
+     * (`TriageControlScheme.fromStored` and friends; `AppTheme` falls back to SYSTEM). `language` and
+     * `region` are free text, not enumerations, so they are taken as sent.
+     */
     private fun DisplayPreferencesChange.toGroup() = DisplayPreferencesGroup(
-        theme = theme,
+        theme = theme.takeIf { it in DisplayPreferenceDefaults.THEMES } ?: DisplayPreferenceDefaults.THEME,
         language = language,
         region = region,
         animationsEnabled = animationsEnabled,
         triageDeckAnimations = triageDeckAnimations,
         tickAnimations = tickAnimations,
-        triageControlScheme = triageControlScheme,
-        triageSnoozePeriod = triageSnoozePeriod,
-        triageSnoozePlacement = triageSnoozePlacement,
+        triageControlScheme = TriageControlScheme.fromStored(triageControlScheme).name,
+        triageSnoozePeriod = SnoozePeriod.fromStored(triageSnoozePeriod).name,
+        triageSnoozePlacement = SnoozePlacement.fromStored(triageSnoozePlacement).name,
         mutedGenresInSearch = mutedGenresInSearch,
     )
 
