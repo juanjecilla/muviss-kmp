@@ -41,7 +41,7 @@ internal suspend fun serviceIdsIn(taste: TasteProfileApi, metadata: MetadataProv
     val listed = listOf(MediaType.MOVIE, MediaType.TV).flatMap { regionServices(metadata, it, region) }
     val listedIds = listed.mapTo(hashSetOf()) { it.id }
     val idByName = HashMap<String, String>()
-    listed.forEach { idByName.putIfAbsent(normalizedName(it.name), it.id) }
+    listed.forEach { idByName.getOrPut(normalizedName(it.name)) { it.id } }
     return liked.mapNotNullTo(linkedSetOf()) { item ->
         val saved = item.value.toIntOrNull() ?: return@mapNotNullTo null
         when {

@@ -15,7 +15,7 @@ SABE QUÉ VIENE AHORA
 • Próximos estrenos: las fechas de emisión de tus series, día a día.
 • Avisos cuando se emite algo que sigues: desactivados hasta que los actives, en una breve introducción o en Ajustes.
 • Un widget en la pantalla de inicio para tener el siguiente episodio a un toque.
-• ¿Has terminado algo, o no sabes qué ver? Unas pocas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con su motivo. Con conexión, también puede buscar algo parecido a lo que acabas de terminar. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas hace, si muestra una elección, una lista corta o un mazo de triaje, o apagas el aviso. También puedes decir ahí lo que te gusta: géneros, formatos, servicios y compañía.
+• ¿Has terminado algo, o no sabes qué ver? Unas pocas preguntas dan con tu próxima elección, de tu lista o de títulos nuevos, con su motivo. Con conexión, también puede buscar algo parecido a lo que acabas de terminar. Sin conexión, elige de tu lista. En Ajustes eliges cuántas preguntas hace, si muestra una elección, una lista corta o un mazo de triaje, o apagas el aviso. También puedes decir ahí lo que te gusta: géneros, formatos, servicios (los que tu región tiene en catálogo si hay conexión; sin ella, una lista fija) y compañía.
 
 LLENA TU BIBLIOTECA EN UN MOMENTO
 • Repasa títulos y decide con un toque: no es para mí, más tarde, viéndola o al día. ¿Aún no lo sabes? Pospónlo y volverá cuando tú digas.
