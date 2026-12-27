@@ -34,15 +34,31 @@ class EraseGenerationTest {
     }
 
     @Test
-    fun only_an_erase_that_completed_counts_as_having_overtaken_a_request() = runTest {
+    fun rows_count_as_deleted_when_the_erase_says_so_or_returns_normally() = runTest {
         val erasures = EraseGeneration()
         val before = erasures.current()
 
+        // Fails before its rows went: the library is still there.
         runCatching { erasures.running { error("disk full") } }
-        assertFalse(erasures.completedSince(before))
+        assertFalse(erasures.rowsDeletedSince(before))
 
+        // Deletes its rows, then a later step fails.
+        val beforeSecond = erasures.current()
+        var during = -1L
+        runCatching {
+            erasures.running {
+                during = erasures.current()
+                erasures.rowsDeleted()
+                error("keychain locked")
+            }
+        }
+        assertTrue(erasures.rowsDeletedSince(beforeSecond))
+        assertTrue(erasures.rowsDeletedSince(during), "a choice made during that erase was about the deleted row")
+        assertFalse(erasures.rowsDeletedSince(erasures.current()))
+
+        // Returns normally.
+        val beforeThird = erasures.current()
         erasures.running { }
-        assertTrue(erasures.completedSince(before))
-        assertFalse(erasures.completedSince(erasures.current()))
+        assertTrue(erasures.rowsDeletedSince(beforeThird))
     }
 }

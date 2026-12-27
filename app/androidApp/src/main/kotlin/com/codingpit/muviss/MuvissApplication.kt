@@ -3,10 +3,12 @@ package com.codingpit.muviss
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import com.codingpit.muviss.backup.RestoredChoices
 import com.codingpit.muviss.core.common.connectivity.AndroidConnectivityMonitor
 import com.codingpit.muviss.core.common.connectivity.ConnectivityMonitor
 import com.codingpit.muviss.core.common.erase.AndroidExportedFiles
 import com.codingpit.muviss.core.common.erase.ExportedFiles
+import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.common.motion.SystemMotionPreference
 import com.codingpit.muviss.core.common.notifications.NotificationPermissionRequester
 import com.codingpit.muviss.core.common.notifications.SystemNotificationSettings
@@ -109,6 +111,18 @@ class MuvissApplication : Application() {
         NewEpisodesScheduler.schedule(this)
         WidgetMidnightRefresh.schedule(this)
         startAutomaticSync()
+        finishRestoredChoices()
+    }
+
+    /**
+     * Retries a Device Backup restore's reset of the assistant switch that the backup agent could not confirm
+     * (#2011). Until it succeeds the assistant treats the switch as off; Settings shows the value once it has.
+     */
+    private fun finishRestoredChoices() {
+        val choices = RestoredChoices.inDirectory(noBackupFilesDir)
+        if (!choices.pending()) return
+        val flags = GlobalContext.get().get<FeatureFlags>()
+        applicationScope.launch { choices.finishPending { flags.setSpecialsLeftInAssistant(false) } }
     }
 
     private fun isDebuggable(): Boolean = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0

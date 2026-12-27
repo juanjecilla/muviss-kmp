@@ -4,6 +4,7 @@ import androidx.annotation.RequiresApi
 import androidx.appfunctions.AppFunctionDeclaration
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
+import com.codingpit.muviss.backup.RestoredChoices
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.erase.EraseGeneration
 import com.codingpit.muviss.core.common.flags.FeatureFlags
@@ -34,7 +35,9 @@ abstract class BaseMuvissAppFunctionService :
     private val featureFlags: FeatureFlags by inject()
     private val erasures: EraseGeneration by inject()
     private val library: AppFunctionLibrary by lazy {
-        AppFunctionLibrary(progress, collection, providers, clock, featureFlags.specialsLeftInAssistant, erasures)
+        // Off while a Device Backup restore's reset of the switch is still owed (#2011).
+        val specialsLeft = RestoredChoices.inDirectory(noBackupFilesDir).gate(featureFlags.specialsLeftInAssistant)
+        AppFunctionLibrary(progress, collection, providers, clock, specialsLeft, erasures)
     }
 
     /**

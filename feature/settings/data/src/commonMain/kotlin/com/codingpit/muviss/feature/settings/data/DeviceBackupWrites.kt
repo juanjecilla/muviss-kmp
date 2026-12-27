@@ -12,8 +12,9 @@ import kotlinx.coroutines.sync.withLock
  * leaving the screen does not drop it), which means one tapped just before Delete
  * all data could otherwise run after it: its `ensureRow` would recreate the
  * settings row with the switch on, and the next open would apply it. So a write
- * remembers which erase it was asked before ([request]), and runs only if no
- * erase has happened since; both run under one lock, so neither interleaves.
+ * remembers the erase count it was asked under ([request]), and runs only if the
+ * settings row has not been deleted since; both run under one lock, so neither
+ * interleaves.
  */
 class DeviceBackupWrites(
     // The count lives in :core:common so the AppFunctions read can compare against the same erases (#2008).
@@ -25,28 +26,23 @@ class DeviceBackupWrites(
     fun request(): Long = generation.current()
 
     /**
-     * Runs [block] unless Delete all data has run since [requestedAt]; reports whether it ran. A request taken while
-     * an erase was running never matches, because the erase moves the count again as it ends, under this lock.
+     * Runs [block] unless Delete all data deleted the settings row after [requestedAt]; reports whether it ran. It is
+     * the same rule for turning something on and off. A choice made before or during an erase that deleted the row
+     * was about the library that is gone: an On must not become permission for the next one, and an Off must not
+     * undo a choice made for it (the new row's default is off already). A choice made during an erase that failed
+     * before deleting the row still lands, after the erase, on the row that survived.
      */
     suspend fun write(requestedAt: Long, block: suspend () -> Unit): Boolean = lock.withLock {
-        if (requestedAt != generation.current()) return@withLock false
+        if (generation.rowsDeletedSince(requestedAt)) return@withLock false
         block()
         true
     }
 
-    /**
-     * Runs [block] after any erase in progress, for a choice that turns something off; reports whether it ran. It
-     * lands even when the erase it waited for failed and left the setting as it was. It is dropped only when an
-     * erase that began after [requestedAt] completed: that erase deleted the row it was about, whose default is
-     * already off, and a newer choice made for the library that followed must not be overwritten by it.
-     */
-    suspend fun revoke(requestedAt: Long, block: suspend () -> Unit): Boolean = lock.withLock {
-        if (generation.completedSince(requestedAt)) return@withLock false
-        block()
-        true
-    }
-
+    /** Runs [block] as one Delete all data, under the lock every write takes. */
     suspend fun <T> erase(block: suspend () -> T): T = lock.withLock {
         generation.running(block)
     }
+
+    /** Called by the erase inside [erase] once its row deletion has committed, before any later step can fail. */
+    fun rowsDeleted() = generation.rowsDeleted()
 }

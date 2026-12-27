@@ -118,12 +118,11 @@ class SqlDelightSettingsRepository(
     // NonCancellable: the caller is a view model's scope, and leaving Settings (or the introduction) clears it.
     // A backup choice the person made must still land, column and OS exclusion together, once it has started.
     override suspend fun setDeviceBackupEnabled(enabled: Boolean) {
-        // Taken before the hop to io: an On made before or during Delete all data must not land after it. An Off waits
-        // for the erase and is written unless an erase completed after it was made, so a failed erase cannot leave the
-        // library backed up and an old Off cannot turn backup off for the library that followed (#2008).
+        // Taken before the hop to io: a choice made before or during a Delete all data that deleted the settings row
+        // must not land on the row that follows; one whose row survived a failed erase still lands (#2008).
         val requestedAt = deviceBackupWrites.request()
         withContext(dispatchers.io + NonCancellable) {
-            val write: suspend () -> Unit = {
+            deviceBackupWrites.write(requestedAt) {
                 ensureRow()
                 // The column and the OS exclusion move together (ADR 0034), ordered so a failure on either side
                 // leaves the library excluded and the switch reading what the OS does: off excludes first and
@@ -142,7 +141,6 @@ class SqlDelightSettingsRepository(
                     settingsQueries.updateDeviceBackupEnabled(false)
                 }
             }
-            if (enabled) deviceBackupWrites.write(requestedAt, write) else deviceBackupWrites.revoke(requestedAt, write)
         }
     }
 

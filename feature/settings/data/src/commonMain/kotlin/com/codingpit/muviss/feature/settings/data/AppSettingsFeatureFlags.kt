@@ -151,16 +151,15 @@ class AppSettingsFeatureFlags(
     // Fenced against Delete all data (#2008 is the rest of the appSettings setters): this one lets an authorized
     // AppFunctions caller see titles that have only specials left, so a tap made before an erase must not turn it on
     // in the row the erase leaves behind, and neither may one made while an erase runs. The choice is taken before the
-    // hop, as Device Backup's is. An Off waits for the erase and is written unless an erase completed after it was
-    // made: a failed erase cannot leave the switch on, and an old Off cannot undo a choice made for the next library.
+    // hop, as Device Backup's is. On and Off follow one rule: dropped only when the erase deleted the row it was for,
+    // so a failed erase neither loses it nor leaves the switch on, and an old Off cannot undo a choice for the next row.
     override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) {
         val requestedAt = deviceBackupWrites.request()
         withContext(dispatchers.io + NonCancellable) {
-            val write: suspend () -> Unit = {
+            deviceBackupWrites.write(requestedAt) {
                 ensureRow()
                 queries.updateSpecialsLeftInAssistant(enabled)
             }
-            if (enabled) deviceBackupWrites.write(requestedAt, write) else deviceBackupWrites.revoke(requestedAt, write)
         }
     }
 

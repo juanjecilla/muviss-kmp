@@ -6,7 +6,9 @@
 --
 -- Two preferences on the singleton row, appended last. Neither syncs nor is exported: they decide what this device shows
 -- and what the assistant is offered, not what the library holds. Android Device Backup restores them with the database,
--- as it does every appSettings column (ADR 0034), so a restored device keeps the assistant choice. Each DEFAULT is the answer for a fresh
+-- as it does every appSettings column (ADR 0034), except that MuvissBackupAgent.onRestoreFinished turns the assistant
+-- choice off on the restored device, and the assistant treats it as off until that has succeeded (#1977, #2011). Each
+-- DEFAULT is the answer for a fresh
 -- install and for every existing one, so no UPDATE is needed:
 --   showSpecialsLeft:          whether a title whose only unseen aired episodes are specials keeps its Watch Next row (on,
 --                              which is what #842 shipped with).

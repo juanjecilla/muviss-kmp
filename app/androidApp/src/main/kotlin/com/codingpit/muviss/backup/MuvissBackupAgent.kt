@@ -35,18 +35,19 @@ class MuvissBackupAgent : BackupAgent() {
 
     /**
      * Called once the restored files are in place, on a cloud restore and a device-to-device transfer alike, before
-     * the app starts. Best effort, like the rest of the agent: no file means the source phone did not back the
-     * library up, and a failure leaves the restored value, with nothing to retry it (#2011; [RestoredChoices] says which
-     * values matter).
+     * the app starts. No file means the source phone did not back the library up. Otherwise the reset is marked owed
+     * first and the mark removed only once the update commits, so a failure here fails closed ([RestoredChoices]).
      */
     override fun onRestoreFinished() {
         val database = getDatabasePath(DATABASE_NAME)
         if (!database.exists()) return
+        val choices = RestoredChoices.inDirectory(noBackupFilesDir)
+        choices.markPending()
         runCatching {
             SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
                 db.execSQL(RestoredChoices.RESET_SQL)
             }
-        }
+        }.onSuccess { choices.clear() }
     }
 
     override fun onFullBackup(data: FullBackupDataOutput) {

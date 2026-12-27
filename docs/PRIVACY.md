@@ -200,8 +200,8 @@ sessions or your own TMDB key.
 The choice to include titles that have only specials left in that list is stored in Muviss's database on this
 phone, and it is not synced. If you turn on Device Backup, Muviss turns this choice off on a phone restored from that
 backup, whatever it was on the old phone, so the assistants allowed on the new phone see those titles only once you
-turn it on there. This is done once, as the restore finishes, and is not retried: in the rare case that it fails, the
-restored phone keeps the old phone's choice, which you can turn off in Settings (#2011).
+turn it on there. If that cannot be done as the restore finishes, assistants are given the list without those titles
+until Muviss has done it, which it retries each time it starts.
 
 What the calling app does with that data after it receives it depends on that app, not on Muviss. An
 assistant may process it on its provider's servers. Whether that happens, and what it keeps, is set by
