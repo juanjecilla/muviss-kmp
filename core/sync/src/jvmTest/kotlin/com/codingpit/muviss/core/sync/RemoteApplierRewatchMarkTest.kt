@@ -101,7 +101,55 @@ class RemoteApplierRewatchMarkTest {
         assertFalse(database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne().isDirty)
     }
 
-    private fun page(updatedAt: Long, deleted: Boolean, rewatch: Boolean = true) = SyncPage(
+    @Test
+    fun `a removal finalized while its merge tombstone was being pushed stays queued`() = runTest {
+        val database = inMemoryDatabase()
+        // Folded into another viewing by the merge, stamped 10 000, and on its way to the server.
+        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 10_000L, true, true, false, true)
+        val sent = mutableListOf<Boolean>()
+
+        LocalChangeLog(database).pushDirty { changes ->
+            sent += changes.episodePlays.map { it.merged }
+            // Triage undo removes the viewing it was folded into, with the clock behind the row.
+            if (changes.episodePlays.isNotEmpty()) database.episodePlayQueries.finalizeMergedForEpisode(9_000L, EPISODE)
+            Result.success(Unit)
+        }
+        assertTrue(database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne().isDirty)
+
+        LocalChangeLog(database).pushDirty { changes ->
+            sent += changes.episodePlays.map { it.merged }
+            Result.success(Unit)
+        }
+        assertEquals(listOf(true, false), sent)
+    }
+
+    @Test
+    fun `a pending removal by the person survives a newer pulled merge revival`() = runTest {
+        val database = inMemoryDatabase()
+        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 2_000L, true, true, false, false)
+
+        RemoteApplier(database, FakeClock(4_000L)).applyPage(page(updatedAt = 3_000L, deleted = false, rewatch = false, merged = true))
+
+        val local = database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne()
+        assertTrue(local.deleted)
+        assertFalse(local.merged)
+        assertTrue(local.isDirty, "still to be sent")
+    }
+
+    @Test
+    fun `a removal the server kept over this device's revival is adopted though its stamp is older`() = runTest {
+        val database = inMemoryDatabase()
+        // This device revived the viewing at 5 000 and has edited it since, so the row is still dirty.
+        database.episodePlayQueries.upsert(PLAY_ID, EPISODE, SERIES, 1_000L, 5_000L, true, false, false, true)
+
+        RemoteApplier(database, FakeClock(6_000L)).applyPage(page(updatedAt = 2_000L, deleted = true, rewatch = false))
+
+        val local = database.episodePlayQueries.selectById(PLAY_ID).awaitAsOne()
+        assertTrue(local.deleted)
+        assertFalse(local.merged)
+    }
+
+    private fun page(updatedAt: Long, deleted: Boolean, rewatch: Boolean = true, merged: Boolean = false) = SyncPage(
         SyncTable.EPISODE_PLAY,
         SyncChangeSet(
             episodePlays = listOf(
@@ -113,7 +161,7 @@ class RemoteApplierRewatchMarkTest {
                     updatedAtEpochMs = updatedAt,
                     deleted = deleted,
                     rewatch = rewatch,
-                    merged = false,
+                    merged = merged,
                 ),
             ),
         ),

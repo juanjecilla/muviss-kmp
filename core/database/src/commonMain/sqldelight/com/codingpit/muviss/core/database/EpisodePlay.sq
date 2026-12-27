@@ -259,12 +259,15 @@ SELECT *
 FROM episodePlay
 WHERE isDirty = 1;
 
--- Conditional on the stamp the push carried; see `collectionEntry`'s `clearDirty`. And on the mark: a restore sets it
--- without moving the stamp (`markRewatchDirty`), so a push that left before it sent no mark and must not clear it (#1680).
+-- Conditional on the version the push carried: see `collectionEntry`'s `clearDirty`. Here that is every field a write
+-- can change, not the stamp alone. A restore sets the mark without moving the stamp (`markRewatchDirty`), and a
+-- removal stamped `MAX(updatedAtEpochMs, now)` keeps it when the clock is behind the row (#1680, #1709): a push that
+-- left before either sent something else, and must not acknowledge it.
 clearDirty:
 UPDATE episodePlay
 SET isDirty = 0
-WHERE id = :id AND updatedAtEpochMs = :pushedAt AND rewatch = :pushedRewatch;
+WHERE id = :id AND updatedAtEpochMs = :pushedAt AND rewatch = :pushedRewatch AND deleted = :pushedDeleted
+  AND merged = :pushedMerged;
 
 -- First sync for an account, and "resync everything" (EPIC 39, ADR 0020). This
 -- is also what lets rewatch history that predates `7.sqm` reach the server: those
@@ -342,6 +345,13 @@ SELECT *
 FROM episodePlay
 WHERE mediaId IN :mediaIds AND (deleted = 0 OR merged = 1)
 ORDER BY episodeId, watchedAtEpochMs, id;
+
+-- After a restore (#1709): a merge tombstone that carries the mark is live again, as the server would have it. The
+-- merge never deletes a marked viewing, and a restore runs no merge to repair one, nor does a build without sync.
+reviveMarkedMergeTombstones:
+UPDATE episodePlay
+SET deleted = 0, merged = 1, isDirty = 1, updatedAtEpochMs = updatedAtEpochMs + 1
+WHERE mediaId IN :mediaIds AND deleted = 1 AND merged = 1 AND rewatch = 1;
 
 -- A merge tombstone the merge no longer stands by: live again, and sent. Still `merged`, so the server can refuse it
 -- over a removal by the person that this device has not pulled yet. Stamped past the tombstone it reverses, so a

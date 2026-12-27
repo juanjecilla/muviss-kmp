@@ -81,6 +81,8 @@ class SqlDelightBackupRestorer(
                 }
                 mediaIds.chunked(SQL_ID_CHUNK).forEach { chunk ->
                     database.episodePlayQueries.tombstonePlaysForUnseen(chunk)
+                    // A marked viewing is never the merge's to delete (#1709); a restore runs no merge to put it back.
+                    database.episodePlayQueries.reviveMarkedMergeTombstones(chunk)
                     database.episodePlayQueries.insertMissingPlaysForSeen(chunk)
                     database.collectionEntryQueries.raiseAiredToSeen(chunk)
                 }

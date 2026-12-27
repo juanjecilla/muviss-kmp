@@ -312,7 +312,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
 
     private suspend fun applyEpisodePlay(change: EpisodePlayChange) {
         val local = database.episodePlayQueries.selectById(change.id).awaitAsOneOrNull()
-        if (local != null && !remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)) {
+        if (local != null && !episodePlayRemoteWins(local, change)) {
             // The mark still lands (#1680): left off, the merge after this pull could tombstone the rewatch it names.
             if (change.rewatch && !local.rewatch) database.episodePlayQueries.markRewatch(change.id)
             return
@@ -331,6 +331,18 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             rewatch = change.rewatch || localOnlyMark,
             merged = change.merged,
         )
+    }
+
+    /**
+     * [remoteWins], after the precedence the server enforces (#1709): a removal by the person beats a row the merge
+     * wrote, whichever stamp is newer. So a pending local removal survives a pulled merge revival (a sent one is on the
+     * server already, which then holds no merge write over it), and a removal the server kept over this device's own
+     * revival is adopted even though its stamp is older.
+     */
+    private fun episodePlayRemoteWins(local: EpisodePlayRow, change: EpisodePlayChange): Boolean = when {
+        local.isDirty && local.deleted && !local.merged && change.merged -> false
+        change.deleted && !change.merged && local.merged -> true
+        else -> remoteWins(local.updatedAtEpochMs, local.isDirty, change.updatedAtEpochMs)
     }
 
     private companion object {

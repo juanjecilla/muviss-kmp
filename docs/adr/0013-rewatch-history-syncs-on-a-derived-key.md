@@ -281,6 +281,21 @@ it live, and a marked write onto a merge tombstone, stale or not, puts the row i
 the state that write carries; and a `merged` write onto a removal by the person
 leaves the removal, with a new `server_seq` so the sender pulls it back.
 
+- **Devices apply the same precedence** when they pull (`RemoteApplier`): a
+  pending removal by the person survives a newer merge write, and a removal the
+  server kept over this device's own merge write is adopted though its stamp is
+  older.
+- **The change log acknowledges the whole version it sent**: `clearDirty`
+  compares the mark, `deleted` and `merged` as well as the stamp, because a
+  restore's mark and a removal stamped `MAX(updatedAtEpochMs, now)` can change
+  a row without moving its stamp.
+- **A restore runs no merge**, so it puts back a marked merge tombstone itself
+  (`reviveMarkedMergeTombstones`), as the server would; a build without sync
+  has nothing else that would.
+- **The server keeps provenance through an upsert.** PostgREST's upsert is
+  `INSERT ... ON CONFLICT DO UPDATE`, and `BEFORE INSERT` runs on the proposed
+  row first, so the insert-time rule that turns a marked merge tombstone live
+  only applies when no row has that id yet.
 - **`37.sqm` leaves every existing tombstone final.** Nothing recorded which
   ones the merge wrote, and final is the safe reading.
 - **A backup carries `merged`** (defaulted, so older files still parse).

@@ -4,7 +4,7 @@
 -- by hand: a failure here means the SQL or that model is wrong. Keep the two in step.
 begin;
 
-select plan(28);
+select plan(30);
 
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-0000-0000-00000000000a', 'authenticated', 'authenticated', 'alice@example.test');
@@ -90,6 +90,18 @@ update public.episode_play set deleted = true, merged = false, updated_at_epoch_
 select is((select deleted from public.episode_play where id = 'e8@1000'), true, 'a stale removal by the person onto a merge tombstone');
 select is((select merged from public.episode_play where id = 'e8@1000'), false, 'makes it final');
 select ok((select server_seq from public.episode_play where id = 'e8@1000') > (select server_seq from seq_before), 'and is pulled');
+
+-- An upsert is INSERT ... ON CONFLICT DO UPDATE: the BEFORE INSERT run must not strip the merge's provenance from the
+-- row the conflict update then sees (#1709, round 2). A marked merge tombstone over a removal by the person, both ways.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted) values ('e9@1000', 'e9', 'm1', 1000, 2000, true);
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged, rewatch)
+values ('e9@1000', 'e9', 'm1', 1000, 5000, true, true, true)
+on conflict (user_id, id) do update set updated_at_epoch_ms = excluded.updated_at_epoch_ms, deleted = excluded.deleted, merged = excluded.merged, rewatch = excluded.rewatch;
+select is((select deleted from public.episode_play where id = 'e9@1000'), true, 'an upserted merge write keeps the person''s removal');
+
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted) values ('e10@1000', 'e10', 'm1', 1000, 2000, true);
+update public.episode_play set updated_at_epoch_ms = 5000, deleted = true, merged = true, rewatch = true where id = 'e10@1000';
+select is((select deleted from public.episode_play where id = 'e10@1000'), true, 'as a direct update does');
 
 select * from finish();
 rollback;

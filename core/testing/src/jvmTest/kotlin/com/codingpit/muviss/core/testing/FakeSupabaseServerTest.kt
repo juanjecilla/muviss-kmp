@@ -194,6 +194,16 @@ class FakeSupabaseServerTest {
     }
 
     @Test
+    fun a_marked_merge_tombstone_upserted_over_a_removal_by_the_person_keeps_the_removal() = runTest {
+        upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true)))
+
+        upsert("episode_play", listOf(play(updatedAt = 5_000, rewatch = true, deleted = true, merged = true)))
+
+        assertEquals(true, storedPlay().flag("deleted"))
+        assertEquals(true, storedPlay().flag("rewatch"))
+    }
+
+    @Test
     fun the_merge_cannot_undo_a_removal_by_the_person() = runTest {
         upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true)))
         val seqBefore = storedPlay().seq()

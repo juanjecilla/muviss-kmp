@@ -71,7 +71,13 @@ begin
     end if;
     new.rewatch := new.rewatch or old.rewatch;
   end if;
-  if new.deleted and new.merged and new.rewatch then
+  -- On INSERT only when no row has this id: an upsert runs BEFORE INSERT on the proposed row first, and the conflict
+  -- update then sees what this left. Cleared here, the provenance would be gone before the rule above could keep a
+  -- removal by the person.
+  if new.deleted and new.merged and new.rewatch and (
+    tg_op = 'UPDATE'
+    or not exists (select 1 from public.episode_play e where e.user_id = new.user_id and e.id = new.id)
+  ) then
     new.deleted := false;
     new.merged := false;
   end if;

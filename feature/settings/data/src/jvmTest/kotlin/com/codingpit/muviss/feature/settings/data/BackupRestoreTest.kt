@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** EPIC 29 (#72): a backup you can restore. */
@@ -489,6 +490,37 @@ class BackupRestoreTest {
         assertTrue(local.rewatch)
         assertEquals(3_000L, local.updatedAtEpochMs, "the rest of the newer local row stays")
         assertTrue(local.isDirty, "the server may not have the mark yet")
+    }
+
+    @Test
+    fun `a newer merge tombstone in a backup does not hide a marked viewing`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertFalse(local.deleted)
+        assertTrue(local.rewatch)
+        assertTrue(local.isDirty)
+        assertTrue(local.merged, "a merge's revival, so the server refuses it over a removal by the person")
+    }
+
+    @Test
+    fun `a marked backup row that loses to a local merge tombstone brings the viewing back`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertFalse(local.deleted)
+        assertTrue(local.rewatch)
+        assertTrue(local.merged)
     }
 
     @Test
