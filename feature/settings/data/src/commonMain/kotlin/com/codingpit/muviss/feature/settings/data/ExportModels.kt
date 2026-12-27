@@ -100,6 +100,11 @@ data class CollectionEntryExport(
     // Defaulted to the column defaults, which is what a v1 file restores as.
     /** Comma-separated, as stored. */
     val genres: String = "",
+    /**
+     * Comma-separated TMDB genre ids (#565, 35.sqm). Defaulted to empty, which is what a backup from before the column
+     * holds: the restore keeps this device's ids for that row and the mapping falls back to the names.
+     */
+    val genreIds: String = "",
     val runtimeMinutes: Int? = null,
     val notificationsMuted: Boolean = false,
     val rating: Int? = null,

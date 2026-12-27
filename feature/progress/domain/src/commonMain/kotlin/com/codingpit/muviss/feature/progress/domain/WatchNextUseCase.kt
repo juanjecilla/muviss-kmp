@@ -32,6 +32,9 @@ import kotlinx.coroutines.launch
  * question with one answer should have one implementation. The screen is now
  * one caller of this rather than its owner.
  *
+ * A title whose only unseen aired episodes are specials keeps its row with no next episode and
+ * [WatchNextItem.hasOnlySpecialsLeft] set, so the surfaces can say "specials left" instead of dropping it (ADR 0037, #842).
+ *
  * Ordered by when each title was last watched, newest first (its newest live
  * Play, [ObserveLastWatchedAtUseCase]); a title with no Play sorts by when it
  * was collected. A tick therefore moves its row to the top, and Undo puts it
@@ -64,9 +67,6 @@ class WatchNextUseCase(
         // A play that leaves the order alone must not rebuild every row's flow.
         .distinctUntilChanged()
         .flatMapLatest { watching -> itemsWhileLoadingCatalogs(watching) }
-        // A title whose only unseen aired episodes are specials has no next episode to prompt (ADR 0037), so it
-        // leaves the list. Done here, once, so the Progress tab and both widgets drop it together.
-        .map { items -> items.filterNot { it.hasOnlySpecialsLeft } }
 
     /**
      * Emits rows immediately from whatever catalogs are already cached, and

@@ -213,6 +213,7 @@ class SqlDelightSettingsRepository(
         revisitWillingness = revisitWillingness,
         coWatchPinned = coWatchPinned,
         genres = genres,
+        genreIds = genreIds,
         runtimeMinutes = runtimeMinutes?.toInt(),
         notificationsMuted = notificationsMuted,
         rating = rating?.toInt(),

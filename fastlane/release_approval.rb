@@ -34,6 +34,7 @@
 require "json"
 # Set is autoloaded only from Ruby 3.2; the Gemfile allows 3.1, where to_set is a NoMethodError (a crash, not a verdict).
 require "set"
+require_relative "release_merge"
 
 module ReleaseApproval
   # Commit authors the train makes. The release App's bot login is <slug>[bot].
@@ -110,6 +111,9 @@ module ReleaseApproval
   #   back-merge (Cli#back_merge_reasons) the PR object (back_merge_shape, the conflict included)
   #                                       -> the pinned comparison (back_merge_policy) -> the head's checks
   #                                       -> a pending mergeability, last
+  #   sync (Cli#sync_reasons)             the PR object (sync_shape, the conflict included)
+  #                                       -> the recomputation from git (sync_verdict) -> the head's checks
+  #                                       -> a pending mergeability, last
   #   forward (Cli#forward_judgement)     the PR object (forward_shape, the conflict included)
   #                                       -> the pinned comparison (forward_eligibility)
   #                                       -> the original's PR object (original_metadata_refusals)
@@ -126,7 +130,7 @@ module ReleaseApproval
   # into :stale when the base moved. The empty-forward notice is posted after that read, only when it reports the PR open and
   # not a draft (a closed or draft PR gets none, the refusal is unchanged), and a failed post exits 2:
   # an empty forward is never approvable, so no approval of the App matches its head and base, and the clean cleanup has
-  # nothing of it to keep. The pure rules (refusals, back_merge_refusals, forward_refusals) run the same stages on facts
+  # nothing of it to keep. The pure rules (refusals, back_merge_refusals, sync_refusals, forward_refusals) run the same stages on facts
   # already in hand.
 
   # Runs the stages in order and returns the first refusal; [] when none refuses. A stage is a lambda returning a list of
@@ -355,6 +359,7 @@ module ReleaseApproval
   # neither reads the PR's live file listing, which a push can move between two reads.
 
   BACK_MERGE_HEAD = %r{\Aback-merge/v(\d+\.\d+\.\d+)\z}
+  SYNC_HEAD = %r{\Async/main-into-release-(\d+\.\d+\.\d+)\z}
   FORWARD_HEAD = %r{\Aforward/pr-(\d+)-to-(.+)\z}
 
   # The release App's bot login, or nil when the repository has no slug configured (then nothing is the App's).
@@ -498,6 +503,42 @@ module ReleaseApproval
     allowed = notes_paths(version)
     other = pr[:files].reject { |path| allowed.any? { |re| re.match?(path) } }
     other.empty? ? [] : ["the back-merge changes #{other.first}, which is not release notes for #{version}"]
+  end
+
+  # Sync PRs (#c): head sync/main-into-release-X, into release/X, opened by the nightly check through the release App.
+  # Approvable only when it is not a draft, its checks are green, and the merge recomputes exactly from its two
+  # parents: the first is the release head the PR is based on (a release that has moved since is refused, and the
+  # nightly opens a new PR), the second is an ancestor of main. `verify` is the recomputation (ReleaseMerge's
+  # verify_sync, through the Cli); it returns nil when the merge is the one the parents give, else the reason.
+  #
+  # The stages in the read order ("The read order"): the PR object (sync_shape, a conflict included), the recomputation,
+  # the head's checks, and a pending mergeability last. A pending mergeability is no refusal (PENDING_MERGEABILITY), and
+  # Cli#check approves it once its final read says the PR merges cleanly, so it is never returned before the
+  # recomputation and the checks have both had their say.
+  def sync_refusals(pr:, sha:, base_sha:, checks:, release_app_slug: nil, verify:)
+    first_refusal(
+      -> { sync_shape(pr, release_app_slug: release_app_slug) },
+      -> { verdict_refusals(verify.call(sha, base_sha)) },
+      -> { green_refusals(checks) },
+      -> { pending_refusals(pr) }
+    )
+  end
+
+  # What the PR object alone decides for a sync PR: its branch, its base, its author, a draft and a known conflict.
+  def sync_shape(pr, release_app_slug: nil)
+    match = SYNC_HEAD.match(pr[:head_ref].to_s)
+    return ["not a sync branch (#{pr[:head_ref]})"] unless match
+    return ["not into release/#{match[1]} (#{pr[:base_ref]})"] unless pr[:base_ref] == "release/#{match[1]}"
+    return ["not opened by the release App"] unless app_author?(pr[:author], release_app_slug)
+    return ["the PR conflicts with its base"] if pr[:mergeable] == false
+
+    # Last, as in the back-merge and forward shapes: a draft is the verdict only when nothing above refuses the PR (DRAFT),
+    # and Cli#check turns it into :draft (exit 7), no refusal (review on #1558, round 32).
+    pr[:draft] ? [DRAFT] : []
+  end
+
+  def verdict_refusals(reason)
+    reason ? [reason] : []
   end
 
   # Forward PRs: head forward/pr-N-to-TARGET, into develop or release/X.Y.Z, opened by the release App. Approvable when
@@ -767,6 +808,7 @@ module ReleaseApproval
       slug = ENV["RELEASE_APP_SLUG"]
       reasons = case pr.dig("head", "ref")
                 when ReleaseApproval::BACK_MERGE_HEAD then back_merge_reasons(number, pr, slug, expected_sha)
+                when ReleaseApproval::SYNC_HEAD then sync_reasons(number, pr, slug, expected_sha)
                 when ReleaseApproval::FORWARD_HEAD then forward_judgement(number, pr, slug, expected_sha)
                 else release_reasons(number, pr, slug, expected_sha)
                 end
@@ -1036,6 +1078,38 @@ module ReleaseApproval
         -> { ReleaseApproval.pending_refusals(facts) }
       )
     end
+
+    # The sync rule judges the PR's own facts (its shape) and recomputes the merge from git, so no comparison is read for
+    # it. pr_facts also takes the head sha: the two-argument call raised on every sync PR, which only a test through the
+    # Cli shows.
+    # The stages in the read order (ReleaseApproval, "The read order"), as sync_refusals runs them: the head's checks are
+    # read only once the recomputation accepted the merge.
+    def sync_reasons(number, pr, slug, sha)
+      own = nil
+      ReleaseApproval.first_refusal(
+        lambda {
+          own = pr_own_facts(number, pr)
+          ReleaseApproval.sync_shape(own, release_app_slug: slug)
+        },
+        -> { ReleaseApproval.verdict_refusals(sync_verdict(sha, pr.dig("base", "sha"))) },
+        -> { ReleaseApproval.green_refusals(head_checks(sha)) },
+        -> { ReleaseApproval.pending_refusals(own) }
+      )
+    end
+
+    # The recomputation, read from origin: the merge's parents must be the PR's base and a commit on main, and the
+    # merge must be the one verify_sync builds from them. Nothing in the merge commit itself is trusted.
+    def sync_verdict(commit, base)
+      git = ReleaseMerge::Repo.new
+      git.fetch_objects(commit, base, "+refs/heads/main:refs/remotes/origin/main")
+      parents = git.parents_of(commit)
+      return "the merge has #{parents.size} parents, not two" unless parents.size == 2
+      return "the first parent is not the release head this PR is based on" unless parents[0] == base
+      return "the second parent is not on main" unless git.ancestor?(parents[1], "origin/main")
+
+      git.verify_sync(commit, release: base, main: parents[1])
+    end
+
 
     # The forward rule on the head sha, with no side effect (check posts the empty-forward notice). The stages in the read
     # order (ReleaseApproval, "The read order"): each refusal the facts read so far decide comes before the next read. An

@@ -385,6 +385,8 @@ Added 2026-10-17 from a grilling session. **ADR 0032**; vocabulary in `CONTEXT.m
 
 **Migrations.** `22.sqm` (schema v23, fixture `23.db`), #400: `appSettings.completionPromptShownAtEpochMs`, per device, the once-a-day mark (#553). It was claimed 2026-10-29 as `22.sqm` because #394 had taken `21.sqm` on develop. The claims made in that stack all landed in the order claimed: `23.sqm` #403 (#543), `24.sqm` #588 Taste Profile, `25.sqm` #563 review prompt, then `26.sqm` #642 (#744), `27.sqm` #722 (#754), `28.sqm` #724 (#760) and `29.sqm` #767 (#795). Nothing in `22.sqm`..`29.sqm` is still a claim in flight.
 
+**Migration claim (#82, PR #1350).** `34.sqm` (schema v35, fixture `35.db`): the desktop update notice's five per-device `appSettings` columns (`updateCheckEnabled`, `updateCheckedAtEpochMs`, `updateLatestVersion`, `updateCheckClaim`, `updateCheckSwitchedAtEpochMs`) and the `localErase` table, the stamp Delete all data keeps. Claimed when develop ended at `33.sqm`; no other open branch takes `34.sqm`. Any other branch that claims `34.sqm` renumbers.
+
 **Follow-ups filed 2026-10-29 (EPIC 51 review of the draft stack):** #656 the once-a-day What's next? rule and snooze dates use UTC days; the repo has no time zone seam yet (the snooze half of #551 is done in #543). #657 the Pick Session does not read Settings' session length and result mode (placeholder `NextPickSettings` still bound to defaults). #552 (session length default) is settled by #403 moving the enum to `SessionLength` with `DEFAULT = STANDARD`. #557 (result-format copy) stays open until Top Picks and Deck ship (#401) and the Deck handoff exists.
 
 **Decisions.**
@@ -691,6 +693,8 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 ## Sync follow-up: an explicit rewatch survives the duplicate merge (#1680, ADR 0013's second amendment)
 
 **Schema claim: `37.sqm` (fixture `38.db`)**, taking a v37 database to v38: `episodePlay.rewatch`. `34.sqm` (#1350), `35.sqm` (#1354) and `36.sqm` (#1487) are claimed by open PRs and merge first, in that order; until then `verifyMigrations` reports a gap on this branch, and `38.db` is regenerated once they are in. Supabase claim: `20261222000000_episode_play_rewatch.sql`, after every migration in an open PR (the latest is #1354's `20261205000000`). Re-check both before merging.
+
+**#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list still leaves those titles out (its own follow-up issue). Device checks of the three renderings are tracked in the follow-up issue.
 
 ## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
 

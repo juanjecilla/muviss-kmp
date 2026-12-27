@@ -261,6 +261,7 @@ private fun WidgetButton(label: String, onClick: Action) {
  */
 private fun WidgetRow.subtitle(context: Context): String = when {
     tickedLabel != null -> context.getString(R.string.widget_marked_episode, tickedLabel)
+    specialsLeft -> context.getString(R.string.widget_specials_left)
     episodeLabel == null -> context.getString(R.string.widget_open_to_load)
     episodeName != null -> "$episodeLabel · $episodeName"
     else -> episodeLabel
