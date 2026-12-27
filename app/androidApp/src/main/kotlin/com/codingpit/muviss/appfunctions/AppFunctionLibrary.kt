@@ -1,6 +1,7 @@
 package com.codingpit.muviss.appfunctions
 
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.erase.EraseGeneration
 import com.codingpit.muviss.core.common.todayEpochDay
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.feature.collection.api.CollectionApi
@@ -35,16 +36,21 @@ internal class AppFunctionLibrary(
     private val clock: AppClock,
     /** The "Include in assistant list" switch (#1459). Read per call, so a change applies to the next request. */
     private val specialsLeftInAssistant: Flow<Boolean> = flowOf(false),
+    /** Moves when Delete all data begins (#2008). A read that began before an erase drops its specials-only rows. */
+    private val erasures: EraseGeneration = EraseGeneration(),
 ) {
 
     suspend fun watchNext(): List<WatchNextEntry> = withContext(Dispatchers.IO) {
-        // The rows are read before the switch, so an erase that lands between the two reads cannot leave an earlier
-        // library's opt-in applied to the rebuilt rows: the switch read after it is the one the erase left (#2008).
+        // Captured first. The rows are read before the switch, and the erase count is compared after both: an erase that
+        // began during the read may have left its rows behind, and a switch turned on after it must not reach them.
+        // In that case the specials-only rows are dropped, as if the switch were off (#2008).
+        val erasedSince = erasures.current()
         val items = progress.observeWatchNext().first()
         // A title whose only unseen aired episodes are specials has no next episode, which an agent would read as caught
         // up. It is left out unless the person has chosen to include it, and then carries specialsLeft so it can tell.
         val include = specialsLeftInAssistant.first()
-        items.withSpecialsLeft(include).map { it.toEntry() }
+        val sameLibrary = erasures.current() == erasedSince
+        items.withSpecialsLeft(include && sameLibrary).map { it.toEntry() }
     }
 
     /**

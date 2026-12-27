@@ -1,6 +1,7 @@
 package com.codingpit.muviss.appfunctions
 
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.erase.EraseGeneration
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.feature.collection.api.CollectionApi
 import com.codingpit.muviss.feature.progress.api.ProgressApi
@@ -78,6 +79,30 @@ class AppFunctionWatchNextSpecialsTest {
             providers = MetadataProviderRegistry(emptyList()),
             clock = unusedClock(),
             specialsLeftInAssistant = assistant,
+        )
+
+        assertEquals(listOf("tmdb:tv:1399"), library.watchNext().map { it.mediaId })
+    }
+
+    /** #2008: a read that began before Delete all data must not return its specials-only rows once the switch is on again. */
+    @Test
+    fun a_request_begun_before_an_erase_drops_its_specials_left_rows_after_a_new_opt_in() = runTest {
+        val erasures = EraseGeneration()
+        val assistant = MutableStateFlow(true)
+        val library = AppFunctionLibrary(
+            progress = object : ProgressApi by unusedApi(ProgressApi::class.java) {
+                override fun observeWatchNext() = flow {
+                    // The erase begins during the read; the person turns the switch on again after it.
+                    erasures.begin()
+                    assistant.value = true
+                    emit(listOf(regularItem, specialsLeftItem))
+                }
+            },
+            collection = unusedApi(CollectionApi::class.java),
+            providers = MetadataProviderRegistry(emptyList()),
+            clock = unusedClock(),
+            specialsLeftInAssistant = assistant,
+            erasures = erasures,
         )
 
         assertEquals(listOf("tmdb:tv:1399"), library.watchNext().map { it.mediaId })

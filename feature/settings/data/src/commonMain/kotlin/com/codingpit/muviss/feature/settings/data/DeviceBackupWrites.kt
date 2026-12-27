@@ -1,8 +1,8 @@
 package com.codingpit.muviss.feature.settings.data
 
+import com.codingpit.muviss.core.common.erase.EraseGeneration
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.concurrent.Volatile
 
 /**
  * Orders Device Backup writes against Delete all data (ADR 0034), shared by
@@ -15,24 +15,24 @@ import kotlin.concurrent.Volatile
  * remembers which erase it was asked before ([request]), and runs only if no
  * erase has happened since; both run under one lock, so neither interleaves.
  */
-class DeviceBackupWrites {
+class DeviceBackupWrites(
+    // The count lives in :core:common so the AppFunctions read can compare against the same erases (#2008).
+    private val generation: EraseGeneration = EraseGeneration(),
+) {
     private val lock = Mutex()
 
-    @Volatile
-    private var erasures = 0L
-
     /** Called when the choice is made, before any dispatcher hop: the erase count it was made under. */
-    fun request(): Long = erasures
+    fun request(): Long = generation.current()
 
     /** Runs [block] unless Delete all data has run since [requestedAt]; reports whether it ran. */
     suspend fun write(requestedAt: Long, block: suspend () -> Unit): Boolean = lock.withLock {
-        if (requestedAt != erasures) return@withLock false
+        if (requestedAt != generation.current()) return@withLock false
         block()
         true
     }
 
     suspend fun <T> erase(block: suspend () -> T): T = lock.withLock {
-        erasures++
+        generation.begin()
         block()
     }
 }

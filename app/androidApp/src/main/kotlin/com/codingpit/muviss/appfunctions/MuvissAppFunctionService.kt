@@ -5,6 +5,7 @@ import androidx.appfunctions.AppFunctionDeclaration
 import androidx.appfunctions.AppFunctionService
 import androidx.appfunctions.AppFunctionServiceEntryPoint
 import com.codingpit.muviss.core.common.AppClock
+import com.codingpit.muviss.core.common.erase.EraseGeneration
 import com.codingpit.muviss.core.common.flags.FeatureFlags
 import com.codingpit.muviss.core.network.MetadataProviderRegistry
 import com.codingpit.muviss.feature.collection.api.CollectionApi
@@ -31,8 +32,9 @@ abstract class BaseMuvissAppFunctionService :
     private val providers: MetadataProviderRegistry by inject()
     private val clock: AppClock by inject()
     private val featureFlags: FeatureFlags by inject()
+    private val erasures: EraseGeneration by inject()
     private val library: AppFunctionLibrary by lazy {
-        AppFunctionLibrary(progress, collection, providers, clock, featureFlags.specialsLeftInAssistant)
+        AppFunctionLibrary(progress, collection, providers, clock, featureFlags.specialsLeftInAssistant, erasures)
     }
 
     /**
