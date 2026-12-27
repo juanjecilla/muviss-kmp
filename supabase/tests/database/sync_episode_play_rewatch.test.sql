@@ -4,7 +4,7 @@
 -- by hand: a failure here means the SQL or that model is wrong. Keep the two in step.
 begin;
 
-select plan(44);
+select plan(50);
 
 insert into auth.users (id, aud, role, email)
 values ('00000000-0000-0000-0000-00000000000a', 'authenticated', 'authenticated', 'alice@example.test');
@@ -135,6 +135,30 @@ update public.episode_play set deleted = true, merged = true, removed_at_epoch_m
 select is((select deleted from public.episode_play where id = 'e14@1000'), true, 'a stale inferred removal outranks a merge revival');
 select is((select merged from public.episode_play where id = 'e14@1000'), true, 'and stays inferred');
 select is((select removed_at_epoch_ms from public.episode_play where id = 'e14@1000'), 3000::bigint, 'with its removal time');
+
+-- The removal's time is clamped apart from the stamp (#1709, round 6): a device six minutes ahead keeps its cutoff.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, removed_at_epoch_ms)
+values ('e15@x', 'e15', 'm1', (extract(epoch from now()) * 1000)::bigint + 300000, (extract(epoch from now()) * 1000)::bigint + 360000, true,
+        (extract(epoch from now()) * 1000)::bigint + 360000);
+select ok((select updated_at_epoch_ms < removed_at_epoch_ms from public.episode_play where id = 'e15@x'), 'a removal from a clock ahead has its stamp clamped');
+select is((select removed_at_epoch_ms - watched_at_epoch_ms from public.episode_play where id = 'e15@x'), 60000::bigint, 'and keeps its removal time');
+
+-- Bounded all the same: by the merge window past the viewing, or by the ceiling, whichever is later.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, removed_at_epoch_ms)
+values ('e16@x', 'e16', 'm1', (extract(epoch from now()) * 1000)::bigint + 86400000, (extract(epoch from now()) * 1000)::bigint + 172800000, true,
+        (extract(epoch from now()) * 1000)::bigint + 172800000);
+select is((select removed_at_epoch_ms - watched_at_epoch_ms from public.episode_play where id = 'e16@x'), 300000::bigint, 'a far-future removal time stops at the merge window past the viewing');
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, removed_at_epoch_ms)
+values ('e17@1000', 'e17', 'm1', 1000, 2000, true, (extract(epoch from now()) * 1000)::bigint + 86400000);
+select ok((select removed_at_epoch_ms <= (extract(epoch from pg_catalog.clock_timestamp()) * 1000)::bigint + 60000 from public.episode_play where id = 'e17@1000'),
+          'or at the ceiling, for an older viewing');
+
+-- A clear by the person over an inferred removal takes the person's time and makes it theirs.
+insert into public.episode_play (id, episode_id, media_id, watched_at_epoch_ms, updated_at_epoch_ms, deleted, merged, removed_at_epoch_ms)
+values ('e18@1000', 'e18', 'm1', 1000, 5000, true, true, 3000);
+update public.episode_play set deleted = true, merged = false, removed_at_epoch_ms = 8000, updated_at_epoch_ms = 8000 where id = 'e18@1000';
+select is((select merged from public.episode_play where id = 'e18@1000'), false, 'a clear over an inferred removal is the person''s');
+select is((select removed_at_epoch_ms from public.episode_play where id = 'e18@1000'), 8000::bigint, 'at the time of the clear');
 
 select * from finish();
 rollback;

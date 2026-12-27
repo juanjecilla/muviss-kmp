@@ -91,6 +91,78 @@ class RemoteApplierRemovedViewingTest {
         assertEquals(listOf(6 * MINUTE, REWATCH_AT), live(database))
     }
 
+    @Test
+    fun `clearing history with the clock behind the row keeps the removal time and a later tick stays`() = runTest {
+        // #1709 r6: the row's stamp is ahead of the clear (the clock moved back). The stamp keeps the newer value, for
+        // last-write-wins on this row, but the cutoff is when the person cleared it.
+        val database = inMemoryDatabase()
+        database.episodeProgressQueries.upsert(EPISODE, SERIES, 1L, 1L, true, 15 * MINUTE + 35_000L, false)
+        database.episodePlayQueries.upsert(id(15 * MINUTE), EPISODE, SERIES, 15 * MINUTE, 1_000_000L, false, false, false, false)
+        database.episodePlayQueries.deleteAllForEpisode(updatedAtEpochMs = 990_000L, episodeId = EPISODE)
+        // A correctly dated tick after the clear, from another device.
+        play(database, at = 995_000L)
+
+        reconcile(database)
+
+        val cleared = database.episodePlayQueries.selectById(id(15 * MINUTE)).awaitAsOne()
+        assertEquals(1_000_000L, cleared.updatedAtEpochMs)
+        assertEquals(990_000L, cleared.removedAtEpochMs)
+        assertEquals(listOf(995_000L), live(database))
+    }
+
+    @Test
+    fun `clearing history replaces an inferred removal's cutoff with the person's time`() = runTest {
+        val database = seeded()
+        database.episodePlayQueries.upsertFromElsewhere(id(0L), EPISODE, SERIES, 0L, 2 * DAY, false, true, false, true, MINUTE)
+
+        database.episodePlayQueries.deleteAllForEpisode(updatedAtEpochMs = 4 * DAY, episodeId = EPISODE)
+
+        val row = database.episodePlayQueries.selectById(id(0L)).awaitAsOne()
+        assertEquals(false, row.merged)
+        assertEquals(4 * DAY, row.removedAtEpochMs)
+    }
+
+    @Test
+    fun `undoing one viewing writes its removal time apart from the stamp`() = runTest {
+        val database = seeded()
+        play(database, at = 0L)
+
+        database.episodePlayQueries.deleteById(updatedAtEpochMs = DAY, id = id(0L))
+
+        assertEquals(DAY, database.episodePlayQueries.selectById(id(0L)).awaitAsOne().removedAtEpochMs)
+    }
+
+    @Test
+    fun `an un-tick removes the episode's viewings at the un-tick's time, not their newer stamp`() = runTest {
+        val database = inMemoryDatabase()
+        database.episodeProgressQueries.upsert(EPISODE, SERIES, 1L, 1L, false, 10 * MINUTE, false)
+        database.episodePlayQueries.upsert(id(0L), EPISODE, SERIES, 0L, DAY, false, false, false, false)
+
+        reconcile(database)
+
+        val row = database.episodePlayQueries.selectById(id(0L)).awaitAsOne()
+        assertTrue(row.deleted)
+        assertEquals(DAY, row.updatedAtEpochMs)
+        assertEquals(10 * MINUTE, row.removedAtEpochMs)
+    }
+
+    @Test
+    fun `a push does not acknowledge a removal time it did not carry`() = runTest {
+        // A restore during a push can change the cutoff alone, keeping the stamp and every flag.
+        val database = seeded()
+        database.episodePlayQueries.upsertFromElsewhere(id(0L), EPISODE, SERIES, 0L, DAY, true, true, false, true, null)
+        val pushed = database.episodePlayQueries.selectById(id(0L)).awaitAsOne()
+        database.episodePlayQueries.upsertFromElsewhere(id(0L), EPISODE, SERIES, 0L, DAY, true, true, false, true, MINUTE)
+
+        with(pushed) { database.episodePlayQueries.clearDirty(id, updatedAtEpochMs, rewatch, deleted, merged, removedAtEpochMs) }
+
+        assertTrue(database.episodePlayQueries.selectById(id(0L)).awaitAsOne().isDirty)
+        with(pushed.copy(removedAtEpochMs = MINUTE)) {
+            database.episodePlayQueries.clearDirty(id, updatedAtEpochMs, rewatch, deleted, merged, removedAtEpochMs)
+        }
+        assertEquals(false, database.episodePlayQueries.selectById(id(0L)).awaitAsOne().isDirty)
+    }
+
     /** Seen, with a marked rewatch days later that keeps it seen whatever happens to the first viewing. */
     private suspend fun seeded(): MuvissDatabase = inMemoryDatabase().also { database ->
         database.episodeProgressQueries.upsert(EPISODE, SERIES, 1L, 1L, true, REWATCH_AT, false)

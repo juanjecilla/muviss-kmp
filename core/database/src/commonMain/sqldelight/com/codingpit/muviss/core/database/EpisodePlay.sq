@@ -52,12 +52,14 @@
 -- history, or un-ticking it, makes all its tombstones final (the queries below).
 --
 -- `removedAtEpochMs` (#1709) is when the person removed the viewing, kept apart
--- from `updatedAtEpochMs`, which sync moves for other reasons. Null means the
--- stamp is that time. The merge compares later viewings with it, so a viewing
--- recorded after the removal is never folded into it. Two rows carry it:
+-- from `updatedAtEpochMs`, which sync moves for other reasons (a clock behind
+-- the row, the server's future clamp). Null means the stamp is that time: a
+-- removal written before this column. The merge compares later viewings with
+-- it, so a viewing recorded after the removal is never folded into it. It is on:
 --
---   * a removal by the person whose stamp moved past the removal: a restore or
---     the server let it win over a newer write the merge made;
+--   * every removal by the person, written with the time of the removal (#1709
+--     r6), and kept when a restore or the server let it win over a newer write
+--     the merge made;
 --   * an inferred removal (`finalizeRemovedPlay`): `deleted = 1, merged = 1`, a
 --     play within the merge window of a viewing the person removed and
 --     recorded no later than that, holding that removal's time. Like a merge
@@ -128,7 +130,7 @@ WHERE id = :id;
 -- genuinely watched three times goes to two rather than losing its history.
 deleteLatestForEpisode:
 UPDATE episodePlay
-SET deleted = 1, merged = 0, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
 WHERE id = (
     SELECT id FROM episodePlay
     WHERE episodeId = :episodeId AND deleted = 0
@@ -143,19 +145,24 @@ WHERE id = (
 -- near-duplicates that may change.
 deleteById:
 UPDATE episodePlay
-SET deleted = 1, merged = 0, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = :updatedAtEpochMs
 WHERE id = :id AND deleted = 0;
 
 -- The destructive one, reachable only from episode detail's explicit
 -- "clear watch history".
+--
+-- Every removal by the person stores its time in `removedAtEpochMs` (#1709 r6), apart from the stamp: the stamp keeps
+-- the newer of the row's and the removal's, for last-write-wins on this row, but a stamp already ahead (a clock moved
+-- back) is not when the person removed it, and the merge compares other viewings with that time. A row the merge had
+-- removed before takes the person's time over its inferred one. A server clamp of the stamp leaves it alone too.
 deleteAllForEpisode:
 UPDATE episodePlay
-SET deleted = 1, merged = 0, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs)
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs)
 WHERE episodeId = :episodeId AND (deleted = 0 OR merged = 1);
 
 deleteAllForMedia:
 UPDATE episodePlay
-SET deleted = 1, merged = 0, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs)
+SET deleted = 1, merged = 0, removedAtEpochMs = :updatedAtEpochMs, isDirty = 1, updatedAtEpochMs = MAX(updatedAtEpochMs, :updatedAtEpochMs)
 WHERE mediaId = :mediaId AND (deleted = 0 OR merged = 1);
 
 countForEpisode:
@@ -276,12 +283,13 @@ WHERE isDirty = 1;
 -- Conditional on the version the push carried: see `collectionEntry`'s `clearDirty`. Here that is every field a write
 -- can change, not the stamp alone. A restore sets the mark without moving the stamp (`markRewatchDirty`), and a
 -- removal stamped `MAX(updatedAtEpochMs, now)` keeps it when the clock is behind the row (#1680, #1709): a push that
--- left before either sent something else, and must not acknowledge it.
+-- left before either sent something else, and must not acknowledge it. So does a restore that changes only the
+-- removal's time (`IS`: either side may be null).
 clearDirty:
 UPDATE episodePlay
 SET isDirty = 0
 WHERE id = :id AND updatedAtEpochMs = :pushedAt AND rewatch = :pushedRewatch AND deleted = :pushedDeleted
-  AND merged = :pushedMerged;
+  AND merged = :pushedMerged AND removedAtEpochMs IS :pushedRemovedAt;
 
 -- First sync for an account, and "resync everything" (EPIC 39, ADR 0020). This
 -- is also what lets rewatch history that predates `7.sqm` reach the server: those
@@ -329,11 +337,12 @@ WHERE p.mediaId IN :mediaIds
 -- episode, and the title can never reach Watched. The tombstone's stamp is the
 -- newer of the play's and the un-tick's, so it wins last-write-wins on the
 -- server and every device computes the same one. The un-tick is the person's,
--- so it makes the episode's merge tombstones final too (#1709).
+-- so it makes the episode's merge tombstones final too (#1709), removed at the un-tick's time.
 tombstonePlaysForUnseen:
 UPDATE episodePlay
 SET deleted = 1,
     merged = 0,
+    removedAtEpochMs = (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId),
     isDirty = 1,
     updatedAtEpochMs = MAX(updatedAtEpochMs, (SELECT p.updatedAtEpochMs FROM episodeProgress p WHERE p.episodeId = episodePlay.episodeId))
 WHERE (deleted = 0 OR merged = 1)

@@ -51,6 +51,13 @@ begin
   if new.updated_at_epoch_ms > ceiling then
     new.updated_at_epoch_ms := ceiling;
   end if;
+  -- The removal's time is clamped apart from the stamp (#1709 r6), so a removal from a device whose clock is ahead keeps
+  -- the cutoff that device used. Bounded all the same: no later than the ceiling, or than five minutes (the clients'
+  -- merge window, `RemoteApplier.MERGE_WINDOW_MS`) past the viewing it removes. A viewing later than that is never
+  -- compared with it, so the bound changes no device's answer.
+  if new.removed_at_epoch_ms > greatest(ceiling, new.watched_at_epoch_ms + 300000) then
+    new.removed_at_epoch_ms := greatest(ceiling, new.watched_at_epoch_ms + 300000);
+  end if;
   if tg_op = 'UPDATE' then
     if new.updated_at_epoch_ms < old.updated_at_epoch_ms then
       if old.merged and new.deleted and (

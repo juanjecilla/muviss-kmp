@@ -257,6 +257,66 @@ class EpisodePlayConvergenceTest {
         assertEquals(listOf(2 * MINUTE), live(database))
     }
 
+    /**
+     * #1709 r6 (5068262168): a device whose clock is six minutes ahead removes a viewing. The server clamps the stamp
+     * to its own time plus a minute, and keeps the removal's time, so another device folds the duplicate recorded at
+     * five and a half minutes into the removal exactly as the removing device would.
+     */
+    @Test
+    fun a_removal_from_a_clock_ahead_infers_the_same_duplicates_on_every_device() = runTest {
+        val serverNow = DAY
+        val backend = FakeSupabaseServer(serverClock = { serverNow })
+        val watchedAt = serverNow + 5 * MINUTE
+        val removedAt = serverNow + 6 * MINUTE
+        val removing = seededWithRewatch()
+        localPlay(removing, at = watchedAt)
+        removing.episodePlayQueries.deleteById(updatedAtEpochMs = removedAt, id = playId(watchedAt))
+        val sent = removing.episodePlayQueries.selectById(playId(watchedAt)).awaitAsOne()
+        assertEquals(removedAt, sent.removedAtEpochMs)
+
+        backend.seed("episode_play", "alice", aheadRemoval(watchedAt, removedAt))
+        val stored = backend.row("episode_play", "alice", playId(watchedAt))!!
+        assertEquals(serverNow + MINUTE, stored.long("updated_at_epoch_ms"))
+        assertEquals(removedAt, stored.long("removed_at_epoch_ms"))
+
+        val other = seededWithRewatch()
+        localPlay(other, at = serverNow + 5 * MINUTE + 30 * SECOND)
+        RemoteApplier(other, FakeClock(serverNow)).applyPage(
+            SyncPage(
+                SyncTable.EPISODE_PLAY,
+                SyncChangeSet(
+                    episodePlays = listOf(
+                        EpisodePlayChange(
+                            playId(watchedAt), EPISODE, SHOW.toString(), watchedAt, updatedAtEpochMs = stored.long("updated_at_epoch_ms")!!,
+                            deleted = true, rewatch = false, merged = false, removedAtEpochMs = stored.long("removed_at_epoch_ms"),
+                        ),
+                    ),
+                ),
+                SyncCursor(0L),
+            ),
+        )
+        reconcile(other, now = serverNow)
+        localPlay(removing, at = serverNow + 5 * MINUTE + 30 * SECOND)
+        reconcile(removing, now = removedAt)
+
+        assertEquals(listOf(REWATCH_AT), live(other))
+        assertEquals(live(removing), live(other))
+    }
+
+    private fun aheadRemoval(watchedAt: Long, removedAt: Long) = JsonObject(
+        mapOf(
+            "id" to JsonPrimitive(playId(watchedAt)),
+            "episode_id" to JsonPrimitive(EPISODE),
+            "media_id" to JsonPrimitive(SHOW.toString()),
+            "watched_at_epoch_ms" to JsonPrimitive(watchedAt),
+            "updated_at_epoch_ms" to JsonPrimitive(removedAt),
+            "deleted" to JsonPrimitive(true),
+            "merged" to JsonPrimitive(false),
+            "rewatch" to JsonPrimitive(false),
+            "removed_at_epoch_ms" to JsonPrimitive(removedAt),
+        ),
+    )
+
     private fun inferredRemovalPage(rewatch: Boolean) = SyncPage(
         SyncTable.EPISODE_PLAY,
         SyncChangeSet(

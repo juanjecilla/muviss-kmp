@@ -59,7 +59,9 @@ import java.util.Base64
  *   older than the stored row's is discarded and the old row — including its
  *   `server_seq` — is kept, and the response is still 2xx.
  * - **The future-timestamp clamp**: an incoming `updated_at_epoch_ms` is
- *   capped at server-now plus [clampSlackMs] before the comparison.
+ *   capped at server-now plus [clampSlackMs] before the comparison. An
+ *   `episode_play` removal time is capped apart, at that ceiling or five
+ *   minutes past the viewing, whichever is later (#1709).
  * - **`server_seq`**, stamped from one sequence shared by every table. Both
  *   the insert trigger and the update trigger draw from it, so an upsert that
  *   lands on an existing row consumes *two* values — sequence gaps are normal
@@ -594,6 +596,11 @@ class FakeSupabaseServer(
         if (!clampFutureTimestamps) return
         val ceiling = serverClock() + clampSlackMs
         if (row.updatedAt() > ceiling) row[UPDATED_AT] = JsonPrimitive(ceiling)
+        // episode_play's removal time (#1709 r6): bounded by the ceiling or the merge window past the viewing, whichever is later.
+        val removedAt = row.removedAt() ?: return
+        val watchedAt = (row[WATCHED_AT] as? JsonPrimitive)?.longOrNull ?: return
+        val bound = maxOf(ceiling, watchedAt + MERGE_WINDOW_MS)
+        if (removedAt > bound) row[REMOVED_AT] = JsonPrimitive(bound)
     }
 
     private fun Map<String, JsonElement>.updatedAt(): Long = (getValue(UPDATED_AT) as JsonPrimitive).longOrNull ?: error("$UPDATED_AT is not a number")
@@ -699,6 +706,10 @@ class FakeSupabaseServer(
         private const val REWATCH = "rewatch"
         private const val MERGED = "merged"
         private const val REMOVED_AT = "removed_at_epoch_ms"
+        private const val WATCHED_AT = "watched_at_epoch_ms"
+
+        /** The clients' merge window (`RemoteApplier.MERGE_WINDOW_MS`), which the server's removal-time bound repeats. */
+        private const val MERGE_WINDOW_MS = 5 * 60 * 1000L
         private const val DELETED = "deleted"
         private const val EPISODE_PLAY = "episode_play"
         private const val GENRE_IDS = "genre_ids"

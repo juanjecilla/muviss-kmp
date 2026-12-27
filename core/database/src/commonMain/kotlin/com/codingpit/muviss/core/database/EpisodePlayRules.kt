@@ -47,5 +47,5 @@ data class PlayFacts(val id: String, val watchedAtEpochMs: Long, val rewatch: Bo
 
 val EpisodePlay.playState: PlayState get() = PlayState(deleted, merged, rewatch, removedAtEpochMs)
 
-/** A removal's time: `removedAtEpochMs` when a later write moved the stamp past it, else the stamp. */
+/** A removal's time: `removedAtEpochMs`, which every removal by the person writes, else the stamp (a removal written before it). */
 val EpisodePlay.playFacts: PlayFacts get() = PlayFacts(id, watchedAtEpochMs, rewatch, removedAtEpochMs ?: updatedAtEpochMs)

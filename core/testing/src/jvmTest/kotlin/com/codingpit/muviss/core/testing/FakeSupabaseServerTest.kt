@@ -204,6 +204,42 @@ class FakeSupabaseServerTest {
     }
 
     @Test
+    fun a_removal_from_a_clock_ahead_keeps_its_removal_time_when_the_stamp_is_clamped() = runTest {
+        // #1709 r6: the device's clock is 15 minutes ahead; it removed a viewing it had recorded 1 minute before.
+        val watchedAt = serverNow + 14 * MINUTE
+        val removedAt = serverNow + 15 * MINUTE
+        upsert("episode_play", listOf(removal("e2@$watchedAt", watchedAt = watchedAt, removedAt = removedAt)))
+
+        val stored = server.row("episode_play", "alice", "e2@$watchedAt")!!
+        assertEquals(serverNow + 60_000L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long, "the stamp is clamped")
+        assertEquals(removedAt, stored.getValue("removed_at_epoch_ms").jsonPrimitive.long, "the cutoff every device compares with is not")
+    }
+
+    @Test
+    fun a_removal_time_is_bounded_by_the_ceiling_or_the_merge_window_past_the_viewing() = runTest {
+        upsert("episode_play", listOf(removal("e2@1000", watchedAt = 1_000L, removedAt = serverNow + DAY)))
+        upsert("episode_play", listOf(removal("e2@${serverNow + DAY}", watchedAt = serverNow + DAY, removedAt = serverNow + 2 * DAY)))
+
+        assertEquals(serverNow + 60_000L, storedPlay().getValue("removed_at_epoch_ms").jsonPrimitive.long)
+        val ahead = server.row("episode_play", "alice", "e2@${serverNow + DAY}")!!
+        assertEquals(serverNow + DAY + 5 * MINUTE, ahead.getValue("removed_at_epoch_ms").jsonPrimitive.long)
+    }
+
+    private fun removal(id: String, watchedAt: Long, removedAt: Long): JsonObject = JsonObject(
+        mapOf(
+            "id" to JsonPrimitive(id),
+            "episode_id" to JsonPrimitive("e2"),
+            "media_id" to JsonPrimitive("m1"),
+            "watched_at_epoch_ms" to JsonPrimitive(watchedAt),
+            "updated_at_epoch_ms" to JsonPrimitive(removedAt),
+            "deleted" to JsonPrimitive(true),
+            "rewatch" to JsonPrimitive(false),
+            "merged" to JsonPrimitive(false),
+            "removed_at_epoch_ms" to JsonPrimitive(removedAt),
+        ),
+    )
+
+    @Test
     fun the_merge_cannot_undo_a_removal_by_the_person() = runTest {
         upsert("episode_play", listOf(play(updatedAt = 2_000, rewatch = false, deleted = true)))
         val seqBefore = storedPlay().seq()
@@ -539,5 +575,10 @@ class FakeSupabaseServerTest {
 
         assertEquals(HttpStatusCode.Unauthorized, response.status)
         assertTrue(!server.isDeleted("alice"))
+    }
+
+    private companion object {
+        const val MINUTE = 60_000L
+        const val DAY = 86_400_000L
     }
 }
