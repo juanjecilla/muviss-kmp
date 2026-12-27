@@ -51,7 +51,7 @@ class RestoredChoicesTest {
         assertEquals(null, column(driver, "specialsLeftInAssistant"))
     }
 
-    /** The agent keeps the reset owed instead: the migration that adds the column gives it its default, off. */
+    /** The agent swallows this: the migration that adds the column gives it its default, off. */
     @Test
     fun `a database from before the column fails instead of writing anything`() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
@@ -60,42 +60,61 @@ class RestoredChoicesTest {
         assertFails { driver.execute(null, RestoredChoices.RESET_SQL, 0) }
     }
 
+    /** The round-10 case: the agent could neither reset the column nor record anything, and the app has not run yet. */
     @Test
-    fun `while a reset is owed the assistant sees the switch off, whatever the row says`() = runTest {
+    fun `a restored On that nothing has reset or confirmed is off to the assistant`() = runTest {
         val choices = choices()
-        val stored = MutableStateFlow(true)
 
-        choices.markPending()
-        assertFalse(choices.gate(stored).first())
-
-        choices.clear()
-        assertTrue(choices.gate(stored).first())
-        stored.value = false
-        assertFalse(choices.gate(stored).first())
+        assertFalse(choices.gate(MutableStateFlow(true)).first())
     }
 
     @Test
-    fun `a failed retry keeps the reset owed and a later one that succeeds clears it`() = runTest {
+    fun `once this install has confirmed the switch the assistant follows the row`() = runTest {
         val choices = choices()
         val stored = MutableStateFlow(true)
-        choices.markPending()
 
-        choices.finishPending { error("database is locked") }
-        assertTrue(choices.pending())
+        choices.confirm { stored.value = false }
+        assertTrue(choices.confirmed())
+        assertFalse(choices.gate(stored).first(), "the confirmation turned the restored On off")
+
+        stored.value = true // a choice made on this phone
+        assertTrue(choices.gate(stored).first())
+    }
+
+    @Test
+    fun `a failed reset stays unconfirmed and a later start that succeeds confirms it`() = runTest {
+        val choices = choices()
+        val stored = MutableStateFlow(true)
+
+        choices.confirm { error("database is locked") }
+        assertFalse(choices.confirmed())
         assertFalse(choices.gate(stored).first())
 
-        choices.finishPending { stored.value = false }
-        assertFalse(choices.pending())
+        choices.confirm { stored.value = false }
+        assertTrue(choices.confirmed())
         assertFalse(stored.value)
     }
 
     @Test
-    fun `with no reset owed the retry does nothing`() = runTest {
+    fun `a confirmed install does not reset the switch again`() = runTest {
         val choices = choices()
-        var ran = false
+        choices.confirm { }
+        var resets = 0
 
-        choices.finishPending { ran = true }
+        choices.confirm { resets++ }
 
-        assertFalse(ran)
+        assertEquals(0, resets)
+    }
+
+    /** A restore onto a phone that already had the app: the agent withdraws the confirmation. */
+    @Test
+    fun `a restore withdraws an earlier confirmation`() = runTest {
+        val choices = choices()
+        choices.confirm { }
+
+        choices.invalidate()
+
+        assertFalse(choices.confirmed())
+        assertFalse(choices.gate(MutableStateFlow(true)).first())
     }
 }

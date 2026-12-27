@@ -35,7 +35,7 @@ abstract class BaseMuvissAppFunctionService :
     private val featureFlags: FeatureFlags by inject()
     private val erasures: EraseGeneration by inject()
     private val library: AppFunctionLibrary by lazy {
-        // Off while a Device Backup restore's reset of the switch is still owed (#2011).
+        // Off until this install has confirmed the switch, so a restored value is never used (#2011).
         val specialsLeft = RestoredChoices.inDirectory(noBackupFilesDir).gate(featureFlags.specialsLeftInAssistant)
         AppFunctionLibrary(progress, collection, providers, clock, specialsLeft, erasures)
     }
