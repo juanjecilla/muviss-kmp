@@ -53,7 +53,7 @@ internal class DiscoverSource(
         val statuses = collection().observeSummaries().first().associate { it.mediaId to it.status }
         val types = listOfNotNull(criteria.type).ifEmpty { listOf(MediaType.MOVIE, MediaType.TV) }
         val muted = effectiveMuting(criteria, muting.current())
-        val services = if (criteria.onlyMyServices) serviceIds(taste()) else emptySet()
+        val services = if (criteria.onlyMyServices) serviceIdsIn(taste(), metadata, region()) else emptySet()
         return types.flatMap { type ->
             val page = try {
                 metadata.discoverFiltered(type, page = 1, filters = filtersFor(criteria, type, muted, services))

@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.nextpick.data
 
+import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.feature.nextpick.api.PickCompany
 import com.codingpit.muviss.feature.nextpick.api.PickCriteria
 import com.codingpit.muviss.feature.nextpick.domain.PickHistory
@@ -10,6 +11,8 @@ import com.codingpit.muviss.feature.settings.api.TasteKind
 import com.codingpit.muviss.feature.settings.api.TasteProfileApi
 import com.codingpit.muviss.models.GenreKey
 import com.codingpit.muviss.models.MediaType
+import com.codingpit.muviss.models.MetadataError
+import com.codingpit.muviss.models.WatchProvider
 import kotlinx.coroutines.flow.first
 
 /**
@@ -19,6 +22,43 @@ import kotlinx.coroutines.flow.first
 internal suspend fun serviceIds(taste: TasteProfileApi): Set<Int> = taste.observe().first()
     .filter { it.kind == TasteKind.SERVICE }
     .mapNotNullTo(linkedSetOf()) { it.value.toIntOrNull() }
+
+/**
+ * The person's services as the TMDB provider ids of [region] (cross-region fix, #585). TMDB gives one service a
+ * different provider id in another region (Prime Video is 119 in Spain and 9 in the United States), and
+ * `/discover` and the cached flatrate lists are keyed by the region's ids, so a like saved in another region would
+ * match nothing here.
+ *
+ * Per liked service: the saved id when [region] lists it (id first); otherwise the region's service with the same
+ * name, trimmed and case-insensitive; otherwise the saved id as before, so a service the region does not list keeps
+ * behaving as it always did. A value that is not a numeric id is skipped, as in [serviceIds]. The region's list is
+ * read through [MetadataProvider.watchProviderCatalog] (one request per type per region a day, cached by the
+ * provider). If it cannot be read, the saved ids stand: nothing is lost offline.
+ */
+internal suspend fun serviceIdsIn(taste: TasteProfileApi, metadata: MetadataProvider, region: String): Set<Int> {
+    val liked = taste.observe().first().filter { it.kind == TasteKind.SERVICE }
+    if (liked.isEmpty()) return emptySet()
+    val listed = listOf(MediaType.MOVIE, MediaType.TV).flatMap { regionServices(metadata, it, region) }
+    val listedIds = listed.mapTo(hashSetOf()) { it.id }
+    val idByName = HashMap<String, String>()
+    listed.forEach { idByName.putIfAbsent(normalizedName(it.name), it.id) }
+    return liked.mapNotNullTo(linkedSetOf()) { item ->
+        val saved = item.value.toIntOrNull() ?: return@mapNotNullTo null
+        when {
+            item.value in listedIds -> saved
+            else -> idByName[normalizedName(item.label)]?.toIntOrNull() ?: saved
+        }
+    }
+}
+
+/** A type's catalogue for [region], or nothing when TMDB cannot supply it (the saved ids stand then). */
+private suspend fun regionServices(metadata: MetadataProvider, type: MediaType, region: String): List<WatchProvider> = try {
+    metadata.watchProviderCatalog(type, region)
+} catch (@Suppress("SwallowedException") unavailable: MetadataError) {
+    emptyList()
+}
+
+private fun normalizedName(name: String): String = name.trim().lowercase()
 
 /**
  * The Taste Profile's liked genres as Muted Genre keys (#584). [TasteProfileApi.observe] already drops a

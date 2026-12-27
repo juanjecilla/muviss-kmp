@@ -86,6 +86,7 @@ class OwnServicesCandidatesTest {
         fill = { fill },
         region = { region },
         missing = { notFound },
+        metadata = { CountingMetadata() },
     )
 
     @Test
@@ -171,6 +172,7 @@ class OwnServicesCandidatesTest {
             fill = { NoFill },
             region = { "US" },
             missing = { NotFoundTitles(fixedClock) },
+            metadata = { CountingMetadata() },
         )
 
         val picked = source.gather(onMyServices, PickContext(online = true))
@@ -188,6 +190,7 @@ class OwnServicesCandidatesTest {
             fill = { FailingFill },
             region = { "US" },
             missing = { NotFoundTitles(fixedClock) },
+            metadata = { metadata },
         )
 
         val picked = source.gather(

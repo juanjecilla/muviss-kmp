@@ -96,6 +96,7 @@ class NextPickRequestBudgetTest {
                     fill = { services.fill },
                     region = { "US" },
                     missing = { NotFoundTitles(clock) },
+                    metadata = { metadata },
                 ),
                 DiscoverSource(metadata, collection, thisYear = { 2027 }, muting = PickMuting { MutedGenres.NONE }, taste = { services.taste }, region = { "US" }),
             ),
