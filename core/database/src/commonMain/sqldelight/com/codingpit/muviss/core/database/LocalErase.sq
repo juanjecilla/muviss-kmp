@@ -1,0 +1,23 @@
+-- When Delete all data last ran on this install (#82, ADR 0041), added in `34.sqm`.
+--
+-- Not user data: one timestamp, no title, no preference. It is the one row Delete all data writes rather than
+-- deletes, on purpose. The settings row is hard-deleted by the erase, so a write that was asked for before the erase
+-- cannot tell from `appSettings` alone that an erase happened: another writer's `ensureRow` may already have put a
+-- default row back. Two desktop processes on one profile share nothing but this file, so the marker lives here.
+-- A switch tap stamps when it was made, and an On is dropped when this row is at or after that time, however long the
+-- tap waited. A stamp more than a few minutes ahead of the moment of the write (`SqlDelightUpdateNoticeStore`) can only
+-- come from a clock that was wrong at erase time, so it cannot lock the switch.
+--
+-- Absent from `SyncChangeSet` and the data export: it describes this database file, not the library.
+CREATE TABLE localErase (
+    id INTEGER NOT NULL PRIMARY KEY,
+    erasedAtEpochMs INTEGER NOT NULL
+);
+
+selectLastErase:
+SELECT erasedAtEpochMs FROM localErase WHERE id = 0;
+
+-- Written in the erase's own transaction. The latest erase wins, so an erase run after a corrected clock replaces a
+-- stamp a wrong clock left ahead.
+recordErase:
+INSERT OR REPLACE INTO localErase(id, erasedAtEpochMs) VALUES (0, :erasedAtEpochMs);

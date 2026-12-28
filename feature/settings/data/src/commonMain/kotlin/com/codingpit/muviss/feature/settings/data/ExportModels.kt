@@ -11,6 +11,11 @@ import kotlinx.serialization.Serializable
  * every custom list, snoozes and the profile. Every field added since v1 is
  * defaulted, so a v1 file (which has no [formatVersion] at all, and so reads
  * as 1) still parses into this same class.
+ *
+ * Version 3 (#1709) adds what a viewing's tombstone means: `rewatch`, `merged` and `removedAtEpochMs` on
+ * [EpisodePlayExport]. The shape is otherwise version 2's, and a version 2 file restores as before. The number moved so
+ * that an app which knows only version 2 refuses the file (`NewerBackupVersion`) instead of restoring it without those
+ * fields and writing a backup in which a duplicate the merge folded away reads as a viewing the person removed.
  */
 @Serializable
 data class MuvissDataExport(
@@ -68,7 +73,7 @@ data class MuvissDataExport(
     val mutedGenres: List<MutedGenreExport> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_FORMAT_VERSION: Int = 2
+        const val CURRENT_FORMAT_VERSION: Int = 3
     }
 }
 
@@ -100,6 +105,11 @@ data class CollectionEntryExport(
     // Defaulted to the column defaults, which is what a v1 file restores as.
     /** Comma-separated, as stored. */
     val genres: String = "",
+    /**
+     * Comma-separated TMDB genre ids (#565, 35.sqm). Defaulted to empty, which is what a backup from before the column
+     * holds: the restore keeps this device's ids for that row and the mapping falls back to the names.
+     */
+    val genreIds: String = "",
     val runtimeMinutes: Int? = null,
     val notificationsMuted: Boolean = false,
     val rating: Int? = null,
@@ -125,6 +135,12 @@ data class EpisodePlayExport(
     val watchedAtEpochMs: Long,
     /** v2; a v1 play restores with its [watchedAtEpochMs], which is what its stamp was when it was written. */
     val updatedAtEpochMs: Long? = null,
+    /** Recorded with "watched again" (#1680). Defaulted so a backup from before it still parses. */
+    val rewatch: Boolean = false,
+    /** A tombstone the near-duplicate merge wrote, not the person (#1709). Defaulted so a backup from before it still parses. */
+    val merged: Boolean = false,
+    /** When the person removed the viewing, when the stamp moved past it (#1709). Defaulted so a backup from before it still parses. */
+    val removedAtEpochMs: Long? = null,
     /** A tombstone (#1074): a removal the other devices must see. Defaulted so a backup from before it still parses. */
     val deleted: Boolean = false,
 )

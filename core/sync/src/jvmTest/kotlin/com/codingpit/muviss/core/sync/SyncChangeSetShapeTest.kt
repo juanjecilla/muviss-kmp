@@ -5,6 +5,7 @@ package com.codingpit.muviss.core.sync
 import kotlinx.serialization.descriptors.elementNames
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * A tripwire, not a description.
@@ -50,6 +51,17 @@ class SyncChangeSetShapeTest {
     }
 
     /**
+     * #565: a library entry's genre ids are a wire change. Defaulted, so a pull from a server row written before the
+     * column decodes with no ids, and the push always sends the key so the server can keep what it has.
+     */
+    @Test
+    fun `a collection entry change carries the genre ids as a defaulted last field`() {
+        val descriptor = CollectionEntryChange.serializer().descriptor
+        assertEquals("genre_ids", descriptor.elementNames.last())
+        assertTrue(descriptor.isElementOptional(descriptor.getElementIndex("genre_ids")))
+    }
+
+    /**
      * A column is a wire change too: a push that drops a key leaves the server's value alone, so a renamed or
      * forgotten field would silently stop syncing. #902 and #790 added these two to a decision.
      */
@@ -61,6 +73,14 @@ class SyncChangeSetShapeTest {
                 "updated_at_epoch_ms", "deleted", "created_entry", "entry_added_at_epoch_ms", "ticked_episode_ids",
             ),
             TriageDecisionChange.serializer().descriptor.elementNames.toList(),
+        )
+    }
+
+    @Test
+    fun `an episode play change carries the rewatch mark and the merge flag`() {
+        assertEquals(
+            listOf("id", "episode_id", "media_id", "watched_at_epoch_ms", "updated_at_epoch_ms", "deleted", "rewatch", "merged", "removed_at_epoch_ms"),
+            EpisodePlayChange.serializer().descriptor.elementNames.toList(),
         )
     }
 }

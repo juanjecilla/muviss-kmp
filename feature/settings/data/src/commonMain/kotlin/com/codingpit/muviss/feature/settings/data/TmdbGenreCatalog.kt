@@ -14,10 +14,10 @@ internal class TmdbGenreCatalog(
     private val dispatchers: AppDispatchers,
 ) : GenreCatalog {
     override suspend fun genres(type: MediaType): Result<List<Genre>> = withContext(dispatchers.io) {
-        runCatching { registry.require(SourceId.TMDB).genres(type) }
+        catchingNonCancellation { registry.require(SourceId.TMDB).genres(type) }
     }
 
     override suspend fun examples(type: MediaType, genreId: String, limit: Int): Result<List<MediaSummary>> = withContext(dispatchers.io) {
-        runCatching { registry.require(SourceId.TMDB).discover(type, page = 1, genreId = genreId).items.take(limit) }
+        catchingNonCancellation { registry.require(SourceId.TMDB).discover(type, page = 1, genreId = genreId).items.take(limit) }
     }
 }

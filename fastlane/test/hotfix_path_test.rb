@@ -234,6 +234,7 @@ class HotfixPathTest < Minitest::Test
     job = workflow("release-pr-approve.yml").dig("jobs", "approve")
     checkout = steps(job).find { |st| st["uses"].to_s.start_with?("actions/checkout") }
     assert_equal "${{ github.event.repository.default_branch }}", checkout["with"]["ref"]
+    assert_equal 0, checkout["with"]["fetch-depth"], "a sync merge is recomputed from its parents, so full history"
     text = YAML.dump(job)
     refute_includes text, "github.event.pull_request", "nothing in the job reads the PR event"
   end
@@ -242,7 +243,7 @@ class HotfixPathTest < Minitest::Test
     job = workflow("release-pr-approve.yml").dig("jobs", "approve")
     run = step_named(steps(job), "Judge and approve the release PRs on this head")["run"]
     assert_includes run, "ruby fastlane/release_approval.rb check"
-    assert_includes run, 'main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*)'
+    assert_includes run, 'main:release/*|main:hotfix/*|develop:back-merge/*|*:forward/pr-*|release/*:sync/main-into-release-*)'
     assert_includes run, 'check "$number" "$HEAD_SHA"'
     assert_includes run, 'commit_id="$HEAD_SHA" -f event=APPROVE'
     env = step_named(steps(job), "Judge and approve the release PRs on this head")["env"]
