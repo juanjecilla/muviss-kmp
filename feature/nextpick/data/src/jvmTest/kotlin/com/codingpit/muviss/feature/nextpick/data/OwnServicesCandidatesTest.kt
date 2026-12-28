@@ -103,6 +103,7 @@ class OwnServicesCandidatesTest {
         fill = { FailingFill },
         region = { region },
         missing = { NotFoundTitles(fixedClock) },
+        metadata = { CountingMetadata() },
     )
 
     @Test
