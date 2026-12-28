@@ -714,11 +714,11 @@ Develop's highest migration is `37.sqm` (fixture `38.db`): `34.sqm` (#1350), `35
 
 The next free number for a new branch is **41**.
 
-Four other open PRs still carry a copy of a migration that develop already holds, because their branches predate the merge: #1998 and #2004 carry `36.sqm` (the #1487 file), and #1816 and #1951 carry `37.sqm` (the #1709 file). They are not claims on a free number. Each must be rebased onto develop and renumbered to the next free number before it can merge, and until then its `verifyMigrations` check does not pass.
+Five more open PRs still carry a copy of a migration that develop already holds, because their branches predate the merge: #1998 and #1713 carry `36.sqm` (the #1487 file), #1997 carries `34.sqm` and `35.sqm` (the #1350 and #1354 files), #1838 carries `34.sqm` besides its own `40.sqm`, and #1816 carries `37.sqm` (the #1709 file). They are not claims on a free number. Rebasing onto develop keeps develop's file, so an owner discards the already-merged copy rather than renumbering it. Re-adding a merged file under a new number fails with a duplicate-column error when it is applied to the fixture (`38.db` for `36.sqm` and `37.sqm`). Renumber only a migration that is distinct from develop's, to the next free number, and until the copy is dropped its `verifyMigrations` check does not pass.
 
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
-From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. Migration `38` is claimed by #1764 (see the schema claims table above); no other migration number is reserved here.
+From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. Migration `38` is claimed by #1764 and migration `39` by #1788 (EPIC 56's seven Discover category switches), as the schema claims table above records; no other migration number is reserved here.
 
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First.
 - **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.
