@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** EPIC 29 (#72): a backup you can restore. */
@@ -463,6 +464,155 @@ class BackupRestoreTest {
     }
 
     @Test
+    fun `an older backup without the rewatch mark does not clear it`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 2_000L, false, false, false, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false)
+
+        restorer(database).restore(backup)
+
+        val restored = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertEquals(2_000L, restored.updatedAtEpochMs)
+        assertTrue(restored.rewatch)
+    }
+
+    @Test
+    fun `a backup's rewatch mark lands even when the local viewing wins`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, false, false, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.rewatch)
+        assertEquals(3_000L, local.updatedAtEpochMs, "the rest of the newer local row stays")
+        assertTrue(local.isDirty, "the server may not have the mark yet")
+    }
+
+    @Test
+    fun `a newer merge tombstone in a backup does not hide a marked viewing`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertFalse(local.deleted)
+        assertTrue(local.rewatch)
+        assertTrue(local.isDirty)
+        assertTrue(local.merged, "a merge's revival, so the server refuses it over a removal by the person")
+    }
+
+    @Test
+    fun `a marked backup row that loses to a local merge tombstone brings the viewing back`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertFalse(local.deleted)
+        assertTrue(local.rewatch)
+        assertTrue(local.merged)
+    }
+
+    /** Seen, with a later viewing that keeps it seen whatever happens to the one at 1100 (#1709). */
+    private suspend fun seenWithARewatch(): MuvissDatabase = newDatabase().also { database ->
+        seedTick(database, "$SHOW/1/1", 1)
+        database.episodePlayQueries.upsert("$SHOW/1/1@9000", "$SHOW/1/1", SHOW, 9_000L, 9_000L, false, false, true, false)
+    }
+
+    @Test
+    fun `a newer merge revival in a backup does not replace a removal by the person`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, false, false, true) }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 2_000L, false, true, false, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertFalse(local.merged)
+        assertEquals(2_000L, local.updatedAtEpochMs)
+    }
+
+    @Test
+    fun `an older marked removal by the person in a backup beats a local merge tombstone`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_500L, false, true, true, false) }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted, "the marked merge tombstone is not revived: the person removed it")
+        assertFalse(local.merged)
+        assertTrue(local.rewatch)
+        assertTrue(local.isDirty)
+        assertEquals(3_000L, local.updatedAtEpochMs)
+        assertEquals(1_500L, local.removedAtEpochMs, "when the person removed it, which the merge compares later viewings with")
+        assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
+    }
+
+    /** #1709 r5 (5068009384): the file's inferred removal outranks the device's unmarked merge revival, as on the server. */
+    @Test
+    fun `an older inferred removal in a backup beats a newer unmarked merge revival`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf {
+            it.episodePlayQueries.upsertFromElsewhere(play, "$SHOW/1/1", SHOW, 1_100L, 4_000L, false, true, false, true, 3_000L)
+        }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 5_000L, false, false, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertTrue(local.merged, "still inferred: a marked copy may bring it back")
+        assertEquals(3_000L, local.removedAtEpochMs)
+        assertEquals(5_000L, local.updatedAtEpochMs)
+        assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
+    }
+
+    @Test
+    fun `an inferred removal in a backup does not beat a marked revival`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf {
+            it.episodePlayQueries.upsertFromElsewhere(play, "$SHOW/1/1", SHOW, 1_100L, 4_000L, false, true, false, true, 3_000L)
+        }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 5_000L, false, false, true, true)
+
+        restorer(database).restore(backup)
+
+        assertFalse(database.episodePlayQueries.selectById(play).awaitAsOne().deleted)
+    }
+
+    @Test
+    fun `a newer merge tombstone in a backup does not replace a marked removal by the person`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true) }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_500L, false, true, true, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertFalse(local.merged)
+        assertEquals(1_500L, local.updatedAtEpochMs)
+    }
+
+    @Test
     fun `ticks that outnumber the restored snapshot's aired count raise it`() = runTest {
         // A local snapshot newer than the backup's, but older in what it knows has aired.
         val database = newDatabase()
@@ -529,8 +679,8 @@ class BackupRestoreTest {
         seedEntry(database, mediaId = SHOW, mediaType = "TV", updatedAt = 1_000L, aired = 2L)
         seedTick(database, "$SHOW/1/1", 1)
         seedTick(database, "$SHOW/1/2", 2)
-        database.episodePlayQueries.upsert("$SHOW/1/1@1100", "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false)
-        database.episodePlayQueries.upsert("$SHOW/1/2@1200", "$SHOW/1/2", SHOW, 1_200L, 1_200L, false, false)
+        database.episodePlayQueries.upsert("$SHOW/1/1@1100", "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, false, false)
+        database.episodePlayQueries.upsert("$SHOW/1/2@1200", "$SHOW/1/2", SHOW, 1_200L, 1_200L, false, false, true, false)
         database.mediaListQueries.upsertList("list-1", "Rainy day", 1_000L, 1_000L, false, false)
         database.mediaListQueries.upsertEntry("list-1", MATRIX, 1_500L, 1_500L, false, false)
         // Undo metadata that is not the default on any field: a stamp, and two viewing ids (#902, #790). The round trip

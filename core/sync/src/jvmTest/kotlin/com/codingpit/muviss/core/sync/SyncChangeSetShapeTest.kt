@@ -65,4 +65,12 @@ class SyncChangeSetShapeTest {
             TriageDecisionChange.serializer().descriptor.elementNames.toList(),
         )
     }
+
+    @Test
+    fun `an episode play change carries the rewatch mark and the merge flag`() {
+        assertEquals(
+            listOf("id", "episode_id", "media_id", "watched_at_epoch_ms", "updated_at_epoch_ms", "deleted", "rewatch", "merged", "removed_at_epoch_ms"),
+            EpisodePlayChange.serializer().descriptor.elementNames.toList(),
+        )
+    }
 }

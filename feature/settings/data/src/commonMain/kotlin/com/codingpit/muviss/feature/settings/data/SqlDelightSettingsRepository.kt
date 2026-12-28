@@ -260,6 +260,9 @@ class SqlDelightSettingsRepository(
         mediaId = mediaId,
         watchedAtEpochMs = watchedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        rewatch = rewatch,
+        merged = merged,
+        removedAtEpochMs = removedAtEpochMs,
         deleted = deleted,
     )
 

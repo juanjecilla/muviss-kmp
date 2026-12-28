@@ -50,6 +50,14 @@ class ExportShapeTest {
         )
     }
 
+    @Test
+    fun `a viewing exports the rewatch mark and whether the merge removed it`() {
+        assertEquals(
+            listOf("episodeId", "mediaId", "watchedAtEpochMs", "updatedAtEpochMs", "rewatch", "merged", "removedAtEpochMs", "deleted"),
+            EpisodePlayExport.serializer().descriptor.elementNames.toList(),
+        )
+    }
+
     /**
      * #565: the TMDB genre ids of a library entry. Defaulted, so a backup from before it parses and restores with
      * no ids (the mapping then falls back to the names). It sits before the tombstone, which must stay last.
