@@ -215,6 +215,7 @@ internal class TestDevice(
         updatedAt: Long = watchedAt,
         isDirty: Boolean = true,
         deleted: Boolean = false,
+        rewatch: Boolean = false,
     ) {
         val episodeId = "$mediaId/$season/$episode"
         database.episodePlayQueries.upsert(
@@ -225,6 +226,8 @@ internal class TestDevice(
             updatedAtEpochMs = updatedAt,
             isDirty = isDirty,
             deleted = deleted,
+            rewatch = rewatch,
+            merged = false,
         )
     }
 

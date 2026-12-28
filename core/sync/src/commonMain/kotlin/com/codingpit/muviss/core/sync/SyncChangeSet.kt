@@ -112,6 +112,12 @@ data class EpisodePlayChange(
     @SerialName("watched_at_epoch_ms") val watchedAtEpochMs: Long,
     @SerialName("updated_at_epoch_ms") val updatedAtEpochMs: Long,
     val deleted: Boolean,
+    /** Recorded with "watched again" (#1680). Defaulted, so a row from a server without the column still decodes. */
+    val rewatch: Boolean = false,
+    /** A tombstone the near-duplicate merge wrote, which a later merge may take back (#1709). Defaulted like [rewatch]. */
+    val merged: Boolean = false,
+    /** When the person removed the viewing, kept apart from the stamp sync moves (#1709). Null: the stamp is that time. */
+    @SerialName("removed_at_epoch_ms") val removedAtEpochMs: Long? = null,
 )
 
 /** Mirrors `mediaList` (`MediaList.sq`). */

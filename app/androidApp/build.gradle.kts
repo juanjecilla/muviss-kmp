@@ -116,6 +116,8 @@ dependencies {
     testImplementation(libs.kotlin.testJunit)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutinesTest)
+    // RestoredChoicesTest runs the backup agent's restore SQL against the real schema, on the JVM.
+    testImplementation(libs.sqldelight.sqliteDriver)
 }
 
 // -----------------------------------------------------------------------

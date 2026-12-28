@@ -61,8 +61,8 @@ class SqlDelightUpdateNoticeStore(
 
     override suspend fun setEnabled(enabled: Boolean, request: UpdateSwitchRequest) {
         withContext(dispatchers.io + NonCancellable) {
-            // Only an On is fenced. An Off withdraws consent and is always written, outside the in-process erase fence
-            // too: that fence counts an erase before it commits, so a failed Delete all data would otherwise drop it.
+            // Only an On is fenced, and only by an erase that deleted the row it was for. An Off withdraws consent and is
+            // always written, whatever happened since (see the class KDoc).
             if (enabled) erasures.write(request.erasures) { writeOn(request) } else writeOff(request)
         }
     }
