@@ -157,6 +157,10 @@ private fun sentryInit(
             ctx.nodes++;
             return true;
         }
+        function field(o, k, skippedKey, ctx) {
+            var value = read(o, k);
+            return (k === skippedKey) ? value : copyValue(value, undefined, ctx);
+        }
         function copyObject(v, skippedKey, ctx) {
             if (v instanceof Map || v instanceof Set) {
                 var items = [];
@@ -173,9 +177,11 @@ private fun sentryInit(
             var out = Array.isArray(v) ? [] : {};
             var keys = newKeys();
             if (v instanceof Error) {
-                setOwn(out, claimKey(keys, "name"), scrubText(read(v, "name")));
-                setOwn(out, claimKey(keys, "message"), scrubText(read(v, "message")));
-                setOwn(out, claimKey(keys, "stack"), scrubText(read(v, "stack")));
+                // Each of these is copied once, through the same recursive scrub as any other field,
+                // so an object-valued name/message/stack is an isolated scrubbed copy under its own key.
+                ["name", "message", "stack"].forEach(function (k) {
+                    setOwn(out, claimKey(keys, k), field(v, k, skippedKey, ctx));
+                });
             }
             for (var k in v) {
                 if (!take(ctx)) {
@@ -184,8 +190,9 @@ private fun sentryInit(
                     break;
                 }
                 if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
-                var value = read(v, k);
-                setOwn(out, claimKey(keys, scrubText(k)), (k === skippedKey) ? value : copyValue(value, undefined, ctx));
+                // An Error's own name/message/stack were copied above; a second copy would only be a suffixed duplicate.
+                if (v instanceof Error && (k === "name" || k === "message" || k === "stack")) continue;
+                setOwn(out, claimKey(keys, scrubText(k)), field(v, k, skippedKey, ctx));
             }
             return out;
         }

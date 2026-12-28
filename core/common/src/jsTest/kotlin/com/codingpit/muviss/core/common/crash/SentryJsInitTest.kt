@@ -137,6 +137,14 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun an_error_with_object_valued_fields_is_an_isolated_scrubbed_copy() {
+        assertEquals(
+            """{"name":{"s":"token=[redacted]"},"message":{"s":"token=[redacted]"},"stack":{"s":"token=[redacted]"}}""",
+            errorWithObjectFieldsCopiedThenMutated(),
+        )
+    }
+
+    @Test
     fun map_and_set_entries_are_scrubbed() {
         assertEquals("""[[["k","token=[redacted]"]],["token=[redacted]"]]""", scrubbedCopyOf("""[new Map([["k", "token=x"]]), new Set(["token=x"])]"""))
     }
@@ -348,6 +356,19 @@ private fun scrubbedErrorMessage(): String = js(
         var e = new Error("token=x");
         var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [e] } });
         return r.data.arguments[0].message;
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun errorWithObjectFieldsCopiedThenMutated(): String = js(
+    """(function () {
+        var e = new Error("m");
+        e.name = { s: "token=x" };
+        e.message = { s: "token=x" };
+        e.stack = { s: "token=x" };
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [e] } });
+        e.name.s = "plain"; e.message.s = "plain"; e.stack.s = "plain";
+        return JSON.stringify(r.data.arguments[0]);
     })()""",
 )
 
