@@ -180,14 +180,15 @@ private fun sentryInit(
                 });
             }
             for (var k in v) {
+                // An Error's own name/message/stack were copied above, and charged there; a second copy would only be
+                // a suffixed duplicate, so they are skipped before the budget check and charged once.
+                if (v instanceof Error && (k === "name" || k === "message" || k === "stack")) continue;
                 if (!take(ctx)) {
                     if (Array.isArray(out)) out.push("[Truncated]");
                     else setOwn(out, claimKey(keys, "[Truncated]"), "[Truncated]");
                     break;
                 }
                 if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
-                // An Error's own name/message/stack were copied above; a second copy would only be a suffixed duplicate.
-                if (v instanceof Error && (k === "name" || k === "message" || k === "stack")) continue;
                 setOwn(out, claimKey(keys, scrubText(k)), field(v, k, skippedKey, ctx));
             }
             return out;

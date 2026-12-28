@@ -182,6 +182,27 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun error_own_fields_are_charged_to_the_node_budget_once() {
+        // Node 10000 is the last one the budget allows. The Error's name/message/stack cost 3 charges through
+        // the forEach, and must not cost 3 more in the for...in loop, or the loop would append a [Truncated] key
+        // to an error whose every field was copied.
+        val copy = scrubbedCopyOf(
+            """(function () {
+                var e = new Error("m");
+                ["name", "message", "stack"].forEach(function (k) {
+                    Object.defineProperty(e, k, { value: k === "name" ? "N" : (k === "message" ? "m" : "S"), enumerable: true, writable: true, configurable: true });
+                });
+                var pad = [];
+                for (var i = 0; i < 9993; i++) pad.push(0);
+                return {pad: pad, err: e};
+            })()""",
+        )
+
+        assertTrue(copy.contains("\"message\":\"m\""))
+        assertFalse(copy.contains("[Truncated]"))
+    }
+
+    @Test
     fun getter_returning_a_secret_is_scrubbed() {
         assertEquals("""{"g":"token=[redacted]"}""", scrubbedCopyOf("""({get g() { return "token=x"; }})"""))
     }
