@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlin.test.Test
@@ -464,9 +465,18 @@ class FakeSupabaseServerTest {
         upsert("collection_entry", listOf(entry("m1", 10, "genre_ids" to "28")))
         val seq = select("collection_entry").single().seq()
 
-        patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "genre_ids" to ""))
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched", "genre_ids" to ""))
 
-        assertEquals("28", select("collection_entry").single().getValue("genre_ids").jsonPrimitive.content)
+        // The PATCH must land (not be rejected, nor answered with an empty `200 []`) and return the updated row ...
+        assertEquals(HttpStatusCode.OK, response.status)
+        val returned = (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).single().jsonObject
+        assertEquals(20L, returned.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertTrue(returned.seq() > seq)
+        // ... and the stored row moved, while the trigger keeps the stored genre_ids for an empty incoming value.
+        val stored = select("collection_entry").single()
+        assertEquals("Patched", stored.getValue("title").jsonPrimitive.content)
+        assertEquals(20L, stored.getValue("updated_at_epoch_ms").jsonPrimitive.long)
+        assertEquals("28", stored.getValue("genre_ids").jsonPrimitive.content)
     }
 
     @Test

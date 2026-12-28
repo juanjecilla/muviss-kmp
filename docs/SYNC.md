@@ -548,8 +548,10 @@ every cycle defers, and a retry would loop every 15 minutes for nothing.
 
 **Which members changed (#801).** Each stamped setter marks its member in a
 bitmask; a dirty restore marks the members it changes. A pull that writes the
-group clean clears the mask. A push that lands clears it when the group is
-still the version that was sent; when an edit during the upload keeps the group
+group clean clears the mask. A push that lands marks the group clean and leaves
+the stored mask row as it was: a clean group ignores that row, so a nonzero
+stored value after a landed push is not a failed push. The row is rewritten
+only when an edit during the upload keeps the group
 dirty, the account still has every member that was sent, so their marks are
 retired and only the members marked since the engine read the group stay
 marked. A member changed during the upload keeps its mark even when it ends at
