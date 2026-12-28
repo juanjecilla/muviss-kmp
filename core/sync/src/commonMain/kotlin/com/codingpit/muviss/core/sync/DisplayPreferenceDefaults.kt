@@ -3,9 +3,13 @@ package com.codingpit.muviss.core.sync
 /**
  * The first-run value of each Display Preference, as a fresh `appSettings` row holds it (ADR 0036).
  *
- * "Changed" means "differs from this", and the merge of a dirty group keeps only changed members
- * (see `RemoteApplier`). `DisplayPreferenceDefaultsTest` pins these against `ensureRow` and the column
- * defaults in `AppSettings.sq`, so a change to one side fails there rather than silently here.
+ * These values are not the merge rule. `RemoteApplier.planDisplayPreferencesPush` keeps a local member only when
+ * its stored mark (`changedMembers`, see `DisplayPreferenceMembers`) is set, and every unmarked member takes the
+ * account's value, even when that differs from these. Only one code path reads these constants: the theme an
+ * unrecognised pulled value falls back to (`RemoteApplier`'s `toGroup`). The marks are derived in `AppSettings.sq`,
+ * which repeats these literals in SQL, for a dirty group with no stored mask and for owner adoption or "resync
+ * everything". `DisplayPreferenceDefaultsTest` pins these against the row `ensureRow` creates. It does not check
+ * the column defaults in `AppSettings.sq`, so a change to a column default is not caught there.
  */
 internal object DisplayPreferenceDefaults {
     const val THEME = "SYSTEM"

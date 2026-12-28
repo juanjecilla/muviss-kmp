@@ -746,7 +746,10 @@ class DisplayPreferencesSyncTest {
     }
 }
 
-/** The first-run values in `DisplayPreferenceDefaults` are what a fresh row holds (ADR 0036): one place to change them. */
+/**
+ * The literals in `DisplayPreferenceDefaults` match the row `ensureRow` creates (ADR 0036). This checks that row only,
+ * not the column defaults in `AppSettings.sq`. The merge does not compare against them (member marks decide it).
+ */
 class DisplayPreferenceDefaultsTest {
 
     @Test
