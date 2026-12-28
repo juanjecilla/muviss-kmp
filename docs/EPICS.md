@@ -385,6 +385,8 @@ Added 2026-10-17 from a grilling session. **ADR 0032**; vocabulary in `CONTEXT.m
 
 **Migrations.** `22.sqm` (schema v23, fixture `23.db`), #400: `appSettings.completionPromptShownAtEpochMs`, per device, the once-a-day mark (#553). It was claimed 2026-10-29 as `22.sqm` because #394 had taken `21.sqm` on develop. The claims made in that stack all landed in the order claimed: `23.sqm` #403 (#543), `24.sqm` #588 Taste Profile, `25.sqm` #563 review prompt, then `26.sqm` #642 (#744), `27.sqm` #722 (#754), `28.sqm` #724 (#760) and `29.sqm` #767 (#795). Nothing in `22.sqm`..`29.sqm` is still a claim in flight.
 
+**Migration claim (#82, PR #1350).** `34.sqm` (schema v35, fixture `35.db`): the desktop update notice's five per-device `appSettings` columns (`updateCheckEnabled`, `updateCheckedAtEpochMs`, `updateLatestVersion`, `updateCheckClaim`, `updateCheckSwitchedAtEpochMs`) and the `localErase` table, the stamp Delete all data keeps. Claimed when develop ended at `33.sqm`; no other open branch takes `34.sqm`. Any other branch that claims `34.sqm` renumbers.
+
 **Follow-ups filed 2026-10-29 (EPIC 51 review of the draft stack):** #656 the once-a-day What's next? rule and snooze dates use UTC days; the repo has no time zone seam yet (the snooze half of #551 is done in #543). #657 the Pick Session does not read Settings' session length and result mode (placeholder `NextPickSettings` still bound to defaults). #552 (session length default) is settled by #403 moving the enum to `SessionLength` with `DEFAULT = STANDARD`. #557 (result-format copy) stays open until Top Picks and Deck ship (#401) and the Deck handoff exists.
 
 **Decisions.**
@@ -687,6 +689,14 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 ## EPIC 53 follow-up: specials (#938, ADR 0038)
 
 **Schema claim: `33.sqm` (fixture `34.db`)**, taking a v33 database to v34: `appSettings.countSpecialsTowardProgress`, per device, default off. `30`-`32` have landed on develop (#853, #785, the triage undo), so the chain is whole; `33` was the next free number when #938 merged develop in, and the number should be re-checked before merging. Specials load from TMDB on their own request (`TmdbProvider`) and are counted by choice at read time only (`SpecialsCounting`, ADR 0038). Follow-ups are issues.
+
+## Sync follow-up: an explicit rewatch survives the duplicate merge (#1680, ADR 0013's second amendment)
+
+**Schema claim: `37.sqm` (fixture `38.db`)**, taking a v37 database to v38: `episodePlay.rewatch` and `episodePlay.merged` (#1709). `34.sqm` (#1350), `35.sqm` (#1354) and `36.sqm` (#1487) merged first, and `38.db` was regenerated over them. Supabase claim: `20261222000000_episode_play_rewatch.sql`, after every migration in an open PR (the latest is #1354's `20261205000000`). Re-check both before merging.
+
+**Migration claim (#842, PR #1487).** `36.sqm` (schema v37, fixture `37.db`), taking a v36 database to v37: `appSettings.showSpecialsLeft` and `appSettings.specialsLeftInAssistant` (two `appSettings` columns with defaults). Device Backup restores both with the database, except that `MuvissBackupAgent.onRestoreFinished` turns the assistant switch off on the restored phone (#1977). It fails closed by construction (#2011): the assistant uses the switch only once this install has confirmed it, recorded in `noBackupFilesDir` (never backed up). An app start without that record turns the switch off and then writes it, so a restored phone never has it. `34.sqm` and `35.sqm` are on develop (#1350, #1354), so `36` was the next free number when the branch was rebuilt on develop. Re-check it before merging.
+
+**#842, the "specials left" Watch Next row (ADR 0038 amended):** a title whose only unseen aired episodes are specials stays in Watch Next with no next episode and `WatchNextItem.hasOnlySpecialsLeft` set, rendered as its own row state on the Progress tab, the Android widget and the iOS widget. The Android AppFunctions list leaves those titles out by default; with the assistant switch on (Android 16 and later) it includes them, with `specialsLeft` set (ADR 0039, #1459). Two settings decide what reaches these lists. With "Count specials toward progress" off, a title whose regular episodes are all seen counts as watched and never enters Watch Next, so the assistant switch cannot add it. With "Show titles with only specials left" off, the Progress tab and both widgets hide the row; the assistant list is governed by its own switch. Device checks of the three renderings are tracked in the follow-up issue.
 
 ## EPIC 701 — Android AppFunctions — issue #701 (ADR 0039)
 
