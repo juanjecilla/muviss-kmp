@@ -19,6 +19,7 @@ import com.codingpit.muviss.models.MediaSummary
 import com.codingpit.muviss.models.MediaType
 import com.codingpit.muviss.models.MetadataError
 import com.codingpit.muviss.models.WatchProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,19 @@ private class FakeServices(val byRegion: Map<String, List<WatchProvider>>) : Wat
         val listed = byRegion[region]
         return if (offline || listed == null) Result.failure(MetadataError.Offline()) else Result.success(listed)
     }
+}
+
+/** Each region's answer is held until the test completes it, so the order answers arrive in is the test's to pick. */
+private class GatedServices : WatchProviderCatalog {
+    private val gates = mutableMapOf<String, CompletableDeferred<List<WatchProvider>>>()
+
+    private fun gate(region: String) = gates.getOrPut(region) { CompletableDeferred() }
+
+    fun complete(region: String, listed: List<WatchProvider>) {
+        gate(region).complete(listed)
+    }
+
+    override suspend fun providers(type: MediaType, region: String): Result<List<WatchProvider>> = Result.success(gate(region).await())
 }
 
 private fun service(id: String, name: String) = WatchProvider(id = id, name = name)
@@ -223,6 +237,19 @@ class TasteProfileViewModelTest {
     }
 
     @Test
+    fun a_service_saved_under_the_us_id_is_liked_on_the_spanish_chip_when_spain_lists_it() = runTest {
+        val amazonInUs = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
+        val api = FakeTasteApi().apply { liked.value = listOf(amazonInUs) }
+        val services = FakeServices(mapOf("ES" to listOf(service("119", "Amazon Prime Video"), service("8", "Netflix"))))
+        val (vm, _) = viewModel(api, emptySet(), FakeCatalog(), services, region = "ES")
+
+        val state = vm.state.first { !it.loading }
+
+        assertEquals(listOf("119", "8"), state.services.map { it.item.value }, "Amazon 9 is the Spanish 119 chip, not a second one")
+        assertTrue(state.services.single { it.item.value == "119" }.liked)
+    }
+
+    @Test
     fun unliking_a_service_chip_clears_the_saved_row_from_another_region() = runTest {
         val amazon = TasteItem(TasteKind.SERVICE, "9", "Amazon Prime Video")
         val api = FakeTasteApi().apply { liked.value = listOf(amazon) }
@@ -244,5 +271,33 @@ class TasteProfileViewModelTest {
 
         assertEquals(listOf("2241"), vm.state.value.services.map { it.item.value })
         assertEquals(listOf("US", "US", "ES", "ES"), services.asked)
+    }
+
+    @Test
+    fun nothing_is_offered_while_the_region_loads_and_a_superseded_answer_never_publishes() = runTest {
+        val services = GatedServices()
+        val (vm, repository) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "US")
+        vm.state.first { !it.loading }
+
+        assertTrue(vm.state.value.services.isEmpty(), "the fixed list is not offered while the US catalogue is still loading")
+
+        repository.settings.value = repository.settings.value.copy(region = "ES")
+        services.complete("ES", listOf(service("2241", "Movistar Plus+")))
+        assertEquals(listOf("2241"), vm.state.value.services.map { it.item.value })
+
+        services.complete("US", listOf(service("15", "Hulu")))
+        assertEquals(listOf("2241"), vm.state.value.services.map { it.item.value }, "the US answer arrived after the change to Spain and is dropped")
+    }
+
+    @Test
+    fun the_fixed_services_are_offered_only_once_the_region_has_failed() = runTest {
+        val services = GatedServices()
+        val (vm, _) = viewModel(FakeTasteApi(), emptySet(), FakeCatalog(), services, region = "US")
+        vm.state.first { !it.loading }
+        assertTrue(vm.state.value.services.isEmpty())
+
+        services.complete("US", emptyList())
+
+        assertEquals(TasteCatalog.services.map { it.id }, vm.state.value.services.map { it.item.id })
     }
 }

@@ -1,7 +1,12 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.core.network.tmdb
 
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.models.WatchProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,5 +59,45 @@ class WatchProviderCatalogCacheTest {
 
         assertEquals(two, cache.getOrFetch("tv:US") { two })
         assertEquals(one, cache.getOrFetch("tv:ES") { two })
+    }
+
+    @Test
+    fun concurrent_misses_for_one_key_share_one_fetch() = runTest {
+        val cache = WatchProviderCatalogCache(SteppedClock())
+        val gate = CompletableDeferred<List<WatchProvider>>()
+        var fetches = 0
+
+        val leader = async {
+            cache.getOrFetch("tv:ES") {
+                fetches++
+                gate.await()
+            }
+        }
+        val waiter = async {
+            cache.getOrFetch("tv:ES") {
+                fetches++
+                two
+            }
+        }
+        runCurrent()
+        gate.complete(one)
+
+        assertEquals(one, leader.await())
+        assertEquals(one, waiter.await(), "the waiter takes the leader's answer, so an older response cannot replace a newer one")
+        assertEquals(1, fetches)
+    }
+
+    @Test
+    fun a_cancelled_leader_does_not_cancel_its_waiters() = runTest {
+        val cache = WatchProviderCatalogCache(SteppedClock())
+        val gate = CompletableDeferred<List<WatchProvider>>()
+
+        val leader = async { cache.getOrFetch("tv:ES") { gate.await() } }
+        val waiter = async { cache.getOrFetch("tv:ES") { two } }
+        runCurrent()
+        leader.cancel()
+
+        assertEquals(two, waiter.await())
+        assertEquals(two, cache.getOrFetch("tv:ES") { error("cached after the retry") })
     }
 }

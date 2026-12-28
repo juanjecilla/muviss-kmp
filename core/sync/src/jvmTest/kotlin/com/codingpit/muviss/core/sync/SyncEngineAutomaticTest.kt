@@ -88,6 +88,7 @@ class SyncEngineAutomaticTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
     }
 

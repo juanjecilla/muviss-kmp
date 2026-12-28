@@ -29,7 +29,7 @@ class LoadServiceCatalogUseCase(
             return Result.failure(movies.exceptionOrNull() ?: IllegalStateException("no service catalogue"))
         }
         val merged = listOf(movies, series)
-            .flatMap { it.getOrNull()?.take(perType).orEmpty() }
+            .flatMap { it.getOrNull()?.filterNot { provider -> provider.id in TRANSACTIONAL_STOREFRONTS }?.take(perType).orEmpty() }
             .distinctBy { it.id }
             .map { TasteItem(TasteKind.SERVICE, it.id, it.name) }
         return if (merged.isEmpty()) {
@@ -42,5 +42,21 @@ class LoadServiceCatalogUseCase(
     companion object {
         /** How many of TMDB's most common services per media type the editor offers. */
         const val SERVICES_PER_TYPE = 40
+
+        /**
+         * TMDB provider ids of transactional storefronts: services that only rent or sell titles, never stream them.
+         * They are left out of the editor because "only my services" asks discover for `flatrate` availability
+         * (`TmdbDiscoverParameters`), so a person who likes one would get no picks from it. Each id is listed by TMDB's
+         * `/watch/providers` (checked live against the TMDB catalogue, Dec 2026), named as below. Ids 2 and 10 are listed in
+         * both the US and ES catalogues; 3 was seen in the US catalogue only. A region that does not list an id simply
+         * never offers it.
+         * - 2 "Apple TV Store"
+         * - 3 "Google Play Movies"
+         * - 10 "Amazon Video"
+         *
+         * A storefront that is also a subscription under another id (Apple TV 350, Prime Video 9/119, YouTube Premium 188)
+         * is not here: those stream titles and stay offered.
+         */
+        val TRANSACTIONAL_STOREFRONTS: Set<String> = setOf("2", "3", "10")
     }
 }

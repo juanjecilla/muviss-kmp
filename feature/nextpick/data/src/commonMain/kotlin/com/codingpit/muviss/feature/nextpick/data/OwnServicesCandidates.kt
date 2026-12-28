@@ -1,5 +1,6 @@
 package com.codingpit.muviss.feature.nextpick.data
 
+import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.network.NotFoundTitles
 import com.codingpit.muviss.core.network.WatchProviderFill
 import com.codingpit.muviss.core.network.WatchProviderLookup
@@ -45,6 +46,7 @@ internal const val MAX_PROVIDER_FILLS_PER_PICK = 10
  * A Taste Profile with no services narrows nothing, which is what [DiscoverSource] already does with the same
  * flag.
  */
+@Suppress("LongParameterList") // one seam per collaborator the filter reads (candidates, taste, cache, fill, region, misses, catalogue)
 internal class OwnServicesCandidates(
     private val inner: PickCandidates,
     private val taste: () -> TasteProfileApi,
@@ -52,14 +54,17 @@ internal class OwnServicesCandidates(
     private val fill: () -> WatchProviderFill,
     private val region: () -> String,
     private val missing: () -> NotFoundTitles,
+    private val metadata: () -> MetadataProvider,
 ) : PickCandidates {
 
     override suspend fun gather(criteria: PickCriteria, context: PickContext): List<PickCandidate> {
         val candidates = inner.gather(criteria, context)
         if (!criteria.onlyMyServices || candidates.isEmpty()) return candidates
-        val services = serviceIds(taste()).mapTo(hashSetOf()) { it.toString() }
-        if (services.isEmpty()) return candidates
         val regionCode = region()
+        // Online, a like saved in another region is resolved to this region's id (serviceIdsIn); offline the saved ids stand.
+        val saved = if (context.online) serviceIdsIn(taste(), metadata(), regionCode) else serviceIds(taste())
+        val services = saved.mapTo(hashSetOf()) { it.toString() }
+        if (services.isEmpty()) return candidates
         val ids = candidates.mapTo(linkedSetOf()) { it.id }
         val known = if (context.online) fillUnknown(ids, regionCode) else cachedFor(ids, regionCode)
         return candidates.filter { candidate -> known[candidate.id]?.any { it in services } == true }

@@ -77,6 +77,7 @@ val nextPickDataModule: Module = module {
                     fill = fill,
                     region = region,
                     missing = { get() },
+                    metadata = { metadata },
                 ),
                 DiscoverSource(metadata, collection, thisYear, muting, taste, region),
             ),

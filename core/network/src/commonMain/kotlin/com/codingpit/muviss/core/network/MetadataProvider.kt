@@ -43,8 +43,11 @@ interface MetadataProvider {
      *
      * Only [MetadataError][com.codingpit.muviss.models.MetadataError] is thrown, as every other call on this
      * interface does, so a caller can keep a stored copy on any failure without special-casing.
+     *
+     * Defaults to [details]' summary, so a provider written before this method keeps compiling; it costs the
+     * full page's requests there. [TmdbProvider] overrides it with the one-request version.
      */
-    suspend fun summary(id: MediaId): MediaSummary
+    suspend fun summary(id: MediaId): MediaSummary = details(id).summary
 
     /**
      * Popularity-sorted browse for [type], optionally narrowed to one of [genres]' ids. [excludedGenreIds]

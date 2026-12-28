@@ -87,6 +87,7 @@ class OwnServicesCandidatesTest {
         fill = { fill },
         region = { region },
         missing = { notFound },
+        metadata = { CountingMetadata() },
     )
 
     /** The backlog for one person's [taste], so a test can save a service a region lists under another id. */
@@ -209,6 +210,7 @@ class OwnServicesCandidatesTest {
             fill = { NoFill },
             region = { "US" },
             missing = { NotFoundTitles(fixedClock) },
+            metadata = { CountingMetadata() },
         )
 
         val picked = source.gather(onMyServices, PickContext(online = true))
@@ -226,6 +228,7 @@ class OwnServicesCandidatesTest {
             fill = { FailingFill },
             region = { "US" },
             missing = { NotFoundTitles(fixedClock) },
+            metadata = { metadata },
         )
 
         val picked = source.gather(
@@ -234,7 +237,8 @@ class OwnServicesCandidatesTest {
         )
 
         assertEquals(listOf(MediaId.tmdbMovie("7")), picked.map { it.id })
-        assertEquals(mapOf("recommendations" to 1, "similar" to 1), metadata.requests, "the filter adds no request of its own")
+        // The liked services are resolved against the region's catalogue, cold here: one request per type, then reused.
+        assertEquals(mapOf("recommendations" to 1, "similar" to 1, "catalogue" to 2), metadata.requests)
     }
 
     @Test
