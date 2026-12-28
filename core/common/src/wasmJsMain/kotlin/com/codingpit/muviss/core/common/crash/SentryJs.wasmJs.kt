@@ -179,8 +179,12 @@ private fun sentryInit(
             if (v instanceof Error) {
                 // Each of these is copied once, through the same recursive scrub as any other field,
                 // so an object-valued name/message/stack is an isolated scrubbed copy under its own key.
+                // Each one is charged to the budget before its getter runs, so getters that build
+                // fresh Error trees cannot exceed MAX_NODES; past it the getter is never read.
                 ["name", "message", "stack"].forEach(function (k) {
-                    setOwn(out, claimKey(keys, k), field(v, k, skippedKey, ctx));
+                    var key = claimKey(keys, k);
+                    if (!take(ctx)) { setOwn(out, key, "[Truncated]"); return; }
+                    setOwn(out, key, field(v, k, skippedKey, ctx));
                 });
             }
             for (var k in v) {

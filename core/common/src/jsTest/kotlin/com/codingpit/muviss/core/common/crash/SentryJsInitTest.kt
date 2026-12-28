@@ -175,6 +175,13 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun error_fields_from_getters_that_build_error_trees_stay_within_the_node_budget() {
+        val (reads, copy) = errorGetterTreeReadsAndCopy().split(" ", limit = 2)
+        assertTrue(reads.toInt() <= 10_000, "getters were read $reads times")
+        assertTrue(copy.contains("[Truncated]"))
+    }
+
+    @Test
     fun getter_returning_a_secret_is_scrubbed() {
         assertEquals("""{"g":"token=[redacted]"}""", scrubbedCopyOf("""({get g() { return "token=x"; }})"""))
     }
@@ -369,6 +376,23 @@ private fun errorWithObjectFieldsCopiedThenMutated(): String = js(
         var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [e] } });
         e.name.s = "plain"; e.message.s = "plain"; e.stack.s = "plain";
         return JSON.stringify(r.data.arguments[0]);
+    })()""",
+)
+
+@Suppress("UnusedParameter")
+private fun errorGetterTreeReadsAndCopy(): String = js(
+    """(function () {
+        var reads = 0;
+        function tree() {
+            var e = new Error();
+            e.stack = "";
+            ["name", "message", "stack"].forEach(function (k) {
+                Object.defineProperty(e, k, { configurable: true, get: function () { reads++; return tree(); } });
+            });
+            return e;
+        }
+        var r = window.muvissSentryOptions.beforeBreadcrumb({ message: "m", data: { arguments: [tree()] } });
+        return reads + " " + JSON.stringify(r.data.arguments[0]);
     })()""",
 )
 
