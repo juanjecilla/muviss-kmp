@@ -72,10 +72,12 @@ private fun injectScript(url: String, onLoad: () -> Unit): Unit = js(
  * the TMDB key riding along as a `?api_key=` query parameter (the exact leak
  * `CrashScrubber` exists for) before `beforeBreadcrumb` even runs.
  *
- * `event`/`breadcrumb` fields scrubbed below mirror `SentryBackend.scrubbed()`
- * (`SentryBackend.kt`) field-for-field — `message`, `exception[].value`,
- * `tags`, `contexts` and `extra`, at any depth. The `trace` context is skipped
- * for the reason `CrashScrubber.scrubContexts` gives.
+ * `event`/`breadcrumb` fields scrubbed below cover what `SentryBackend.scrubbed()`
+ * (`SentryBackend.kt`) covers — `message`, `exception[].value`, `tags`,
+ * `contexts` and `extra`, at any depth — and, specific to web, each exception's
+ * `type`, its stack frames' `filename`/`abs_path`, and its `mechanism.data`
+ * (keys and values). Those web additions are not in `SentryBackend`. The `trace`
+ * context is skipped for the reason `CrashScrubber.scrubContexts` gives.
  *
  * The SDK records no requests by itself (#1668): fetch/XHR breadcrumbs are
  * switched off at the integration and refused again in `beforeBreadcrumb`,
@@ -113,6 +115,19 @@ private fun sentryInit(
         function setOwn(o, k, v) {
             Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
         }
+        // Keys already taken in one copied object get the same `#2`, `#3`… suffix as CrashScrubber's UniqueKeys,
+        // so two entries whose scrubbed names collide both survive. The next suffix per base key is kept, so n
+        // colliding keys cost n claims.
+        function newKeys() { return { taken: new Set(), next: new Map() }; }
+        function claimKey(keys, key) {
+            if (!keys.taken.has(key)) { keys.taken.add(key); return key; }
+            var n = keys.next.get(key) || 2;
+            for (;;) {
+                var candidate = key + " #" + n;
+                n++;
+                if (!keys.taken.has(candidate)) { keys.taken.add(candidate); keys.next.set(key, n); return candidate; }
+            }
+        }
         function scrubCopy(v, skippedKey) {
             return copyValue(v, skippedKey, { done: new Map(), ancestors: [], nodes: 0 });
         }
@@ -142,6 +157,10 @@ private fun sentryInit(
             ctx.nodes++;
             return true;
         }
+        function field(o, k, skippedKey, ctx) {
+            var value = read(o, k);
+            return (k === skippedKey) ? value : copyValue(value, undefined, ctx);
+        }
         function copyObject(v, skippedKey, ctx) {
             if (v instanceof Map || v instanceof Set) {
                 var items = [];
@@ -156,20 +175,29 @@ private fun sentryInit(
                 return items;
             }
             var out = Array.isArray(v) ? [] : {};
+            var keys = newKeys();
             if (v instanceof Error) {
-                setOwn(out, "name", scrubText(read(v, "name")));
-                setOwn(out, "message", scrubText(read(v, "message")));
-                setOwn(out, "stack", scrubText(read(v, "stack")));
+                // Each of these is copied once, through the same recursive scrub as any other field,
+                // so an object-valued name/message/stack is an isolated scrubbed copy under its own key.
+                // Each one is charged to the budget before its getter runs, so getters that build
+                // fresh Error trees cannot exceed MAX_NODES; past it the getter is never read.
+                ["name", "message", "stack"].forEach(function (k) {
+                    var key = claimKey(keys, k);
+                    if (!take(ctx)) { setOwn(out, key, "[Truncated]"); return; }
+                    setOwn(out, key, field(v, k, skippedKey, ctx));
+                });
             }
             for (var k in v) {
+                // An Error's own name/message/stack were copied above, and charged there; a second copy would only be
+                // a suffixed duplicate, so they are skipped before the budget check and charged once.
+                if (v instanceof Error && (k === "name" || k === "message" || k === "stack")) continue;
                 if (!take(ctx)) {
                     if (Array.isArray(out)) out.push("[Truncated]");
-                    else setOwn(out, "[Truncated]", "[Truncated]");
+                    else setOwn(out, claimKey(keys, "[Truncated]"), "[Truncated]");
                     break;
                 }
                 if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
-                var value = read(v, k);
-                setOwn(out, scrubText(k), (k === skippedKey) ? value : copyValue(value, undefined, ctx));
+                setOwn(out, claimKey(keys, scrubText(k)), field(v, k, skippedKey, ctx));
             }
             return out;
         }
@@ -179,6 +207,14 @@ private fun sentryInit(
             if (event.exception && event.exception.values) {
                 event.exception.values.forEach(function (ex) {
                     if (ex.value) ex.value = scrubText(ex.value);
+                    if (ex.type) ex.type = scrubText(ex.type);
+                    if (ex.mechanism && ex.mechanism.data) ex.mechanism.data = scrubCopy(ex.mechanism.data);
+                    if (ex.stacktrace && ex.stacktrace.frames) {
+                        ex.stacktrace.frames.forEach(function (f) {
+                            if (f.filename) f.filename = scrubText(f.filename);
+                            if (f.abs_path) f.abs_path = scrubText(f.abs_path);
+                        });
+                    }
                 });
             }
             delete event.request;
