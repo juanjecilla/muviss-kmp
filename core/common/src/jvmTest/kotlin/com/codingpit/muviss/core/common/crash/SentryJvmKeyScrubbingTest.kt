@@ -4,12 +4,14 @@ import io.sentry.Breadcrumb
 import io.sentry.Hint
 import io.sentry.SentryEvent
 import io.sentry.SentryOptions
+import io.sentry.protocol.Device
 import io.sentry.protocol.Mechanism
 import io.sentry.protocol.SentryException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import io.sentry.kotlin.multiplatform.SentryOptions as KmpOptions
 
@@ -54,5 +56,33 @@ class SentryJvmKeyScrubbingTest {
         assertFalse(secret in sent.data.keys, "${sent.data}")
         assertEquals(mapOf<String, Any?>("[redacted]" to "kept", "flag" to true), sent.data)
         assertTrue(sent.data.size == 2)
+    }
+
+    @Test
+    fun tags_whose_keys_scrub_to_one_name_both_survive() {
+        val event = SentryEvent().apply {
+            setTag("token=a", "first")
+            setTag("token=b", "second")
+        }
+
+        val sent = assertNotNull(assertNotNull(options.beforeSend).execute(event, Hint()))
+
+        assertEquals(mapOf("token=[redacted]" to "first", "token=[redacted] #2" to "second"), sent.tags)
+    }
+
+    @Test
+    fun a_renamed_context_leaves_under_neither_its_original_name_nor_its_unsanitized_value() {
+        val event = SentryEvent().apply {
+            contexts.setDevice(Device().apply { model = "Pixel" })
+            contexts.set("token=abc", mapOf("detail" to "token=def"))
+        }
+
+        val sent = assertNotNull(assertNotNull(options.beforeSend).execute(event, Hint()))
+
+        assertNull(sent.contexts.get("token=abc"))
+        assertFalse(sent.contexts.entrySet().any { (_, value) -> value.toString().contains("token=def") }, "${sent.contexts.entrySet()}")
+        assertEquals(mapOf<String, Any?>("detail" to "token=[redacted]"), sent.contexts.get("token=[redacted]"))
+        // Not renamed, so kept; the identity cleanup still applies to it.
+        assertEquals("Pixel", sent.contexts.device?.model)
     }
 }

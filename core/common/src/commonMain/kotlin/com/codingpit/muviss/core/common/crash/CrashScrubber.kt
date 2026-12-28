@@ -122,20 +122,36 @@ object CrashScrubber {
     // lost. Only String keys are compared: a scrubbed key is a String, and a non-String key cannot equal one.
     private fun scrubMapEntries(map: Map<*, *>, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any {
         val changes = LinkedHashMap<Int, Pair<Any?, Any?>>()
-        val taken = HashSet<String>()
+        val keys = UniqueKeys()
         map.entries.forEachIndexed { i, (key, nested) ->
-            val newKey = if (key is String) uniqueKey(scrub(key), taken) else key
+            val newKey = if (key is String) keys.claim(scrub(key)) else key
             val newValue = scrubNode(nested, containers, ancestors)
             if (differs(key, newKey) || differs(nested, newValue)) changes[i] = newKey to newValue
         }
         return if (changes.isEmpty()) map else containers.map(map, changes)
     }
 
-    private fun uniqueKey(key: String, taken: MutableSet<String>): String {
-        var candidate = key
-        var n = 2
-        while (!taken.add(candidate)) candidate = "$key #${n++}"
-        return candidate
+    /**
+     * Hands out the scrubbed keys of one map, context set or tag set, in order. A key already taken gets the next
+     * free `#n` suffix; the counter is kept per base key, so n colliding keys cost n claims, not n²: a suffix already
+     * handed out is never free again (`taken` only grows), so the search never has to go back over it.
+     */
+    private class UniqueKeys {
+        private val taken = HashSet<String>()
+        private val nextSuffix = HashMap<String, Int>()
+
+        fun claim(key: String): String {
+            if (taken.add(key)) return key
+            var n = nextSuffix[key] ?: 2
+            while (true) {
+                val candidate = "$key #$n"
+                n++
+                if (taken.add(candidate)) {
+                    nextSuffix[key] = n
+                    return candidate
+                }
+            }
+        }
     }
 
     private fun scrubListElements(list: List<*>, containers: ContainerRebuilder, ancestors: MutableList<Any>): Any {
@@ -155,11 +171,19 @@ object CrashScrubber {
      * `trace_id` is 32 hex characters, which [scrub] would take for a key.
      */
     fun scrubContexts(contexts: Map<String, Any>): Map<String, Any> {
-        val taken = HashSet<String>()
+        val keys = UniqueKeys()
         val scrubbed = LinkedHashMap<String, Any>()
         contexts.forEach { (name, value) ->
-            scrubbed[uniqueKey(scrub(name), taken)] = if (name == TRACE_CONTEXT) value else scrubValue(value) ?: value
+            scrubbed[keys.claim(scrub(name))] = if (name == TRACE_CONTEXT) value else scrubValue(value) ?: value
         }
+        return scrubbed
+    }
+
+    /** An event's tags with keys and values scrubbed; two keys that scrub to the same name both survive, suffixed as in [scrubValue]. */
+    fun scrubTags(tags: Map<String, String>): Map<String, String> {
+        val keys = UniqueKeys()
+        val scrubbed = LinkedHashMap<String, String>()
+        tags.forEach { (key, value) -> scrubbed[keys.claim(scrub(key))] = scrub(value) }
         return scrubbed
     }
 

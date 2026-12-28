@@ -4,6 +4,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 class CrashScrubberTest {
 
@@ -178,5 +180,37 @@ class CrashScrubberTest {
             linkedMapOf<String, Any>("token=[redacted]" to mapOf("k" to 1), "token=[redacted] #2" to mapOf("k" to 2)),
             CrashScrubber.scrubContexts(contexts),
         )
+    }
+
+    @Test
+    fun colliding_tag_keys_keep_both_values_under_distinct_scrubbed_keys() {
+        val tags = linkedMapOf("token=a" to "first", "token=b" to "second")
+
+        assertEquals(linkedMapOf("token=[redacted]" to "first", "token=[redacted] #2" to "second"), CrashScrubber.scrubTags(tags))
+    }
+
+    @Test
+    fun a_natural_suffix_is_never_handed_out_twice() {
+        val value = linkedMapOf<String, Any>("token=a" to 1, "token=[redacted] #2" to 2, "token=b" to 3)
+
+        assertEquals(
+            linkedMapOf<String, Any>("token=[redacted]" to 1, "token=[redacted] #2" to 2, "token=[redacted] #3" to 3),
+            CrashScrubber.scrubValue(value),
+        )
+    }
+
+    @Test
+    fun eight_thousand_colliding_keys_are_scrubbed_in_linear_time_and_none_is_lost() {
+        val value = LinkedHashMap<String, Any>()
+        for (i in 0 until 8_000) value["token=$i"] = i
+
+        val started = TimeSource.Monotonic.markNow()
+        val scrubbed = CrashScrubber.scrubValue(value) as Map<*, *>
+        val elapsed = started.elapsedNow()
+
+        assertEquals(8_000, scrubbed.size)
+        assertEquals(7_999, scrubbed["token=[redacted] #8000"])
+        // A quadratic search takes tens of seconds on this input; the bound only has to be far above a linear pass.
+        assertTrue(elapsed < 10.seconds, "took $elapsed")
     }
 }

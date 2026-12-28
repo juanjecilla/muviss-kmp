@@ -130,15 +130,20 @@ private object FoundationContainers : CrashScrubber.ContainerRebuilder {
     @Suppress("UNCHECKED_CAST") // Passed to Foundation as it is.
     override fun map(original: Map<*, *>, changes: Map<Int, Pair<Any?, Any?>>): Any = NSMutableDictionary().also { rebuilt ->
         rebuilt.addEntriesFromDictionary(original as Map<Any?, *>)
-        original.entries.forEachIndexed { i, (oldKey, _) ->
-            val change = changes[i] ?: return@forEachIndexed
+        val originalKeys = original.keys.toList()
+        // Two passes: every renamed source goes first, then the replacements go in. A replacement can take the key an
+        // earlier change wrote, so removing inline would delete an entry already written.
+        changes.forEach { (i, change) ->
+            val oldKey = originalKeys[i]
+            if (oldKey is String && change.first != oldKey) rebuilt.removeObjectForKey(oldKey)
+        }
+        changes.forEach { (i, change) ->
             val (newKey, newValue) = change
-            if (oldKey !is String) {
-                // Only a String key is scrubbed, so this key is unchanged and may be any object: it is never cast.
-                rebuilt.setObject(newValue ?: NSNull(), forKey = oldKey as NSCopyingProtocol)
+            // Only a String key is scrubbed, so a non-String key is unchanged and may be any object: it is never cast.
+            if (originalKeys[i] is String) {
+                rebuilt.setValue(newValue ?: NSNull(), forKey = newKey as String)
             } else {
-                if (newKey != oldKey) rebuilt.removeObjectForKey(oldKey)
-                rebuilt.setValue(newValue, forKey = newKey as String)
+                rebuilt.setObject(newValue ?: NSNull(), forKey = originalKeys[i] as NSCopyingProtocol)
             }
         }
     }
