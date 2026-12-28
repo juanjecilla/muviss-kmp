@@ -40,6 +40,13 @@ class DisplayPreferencesSyncTest {
         database.appSettingsQueries.updateLanguageStamped(language, at).await()
     }
 
+    private suspend fun TestDevice.setRegion(region: String, at: Long) {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateRegionStamped(region, at).await()
+    }
+
+    private fun TestDevice.dirtyMembers() = database.appSettingsQueries.selectDisplayPreferencesDirtyMembers().executeAsOne()
+
     /** A backfilled group (`26.sqm`): stamp 0, dirty, with the given values. A legacy restore writes 1 since #801. */
     private suspend fun TestDevice.restoreLegacyGroup(theme: String, language: String) {
         database.appSettingsQueries.ensureRow()
@@ -563,6 +570,67 @@ class DisplayPreferencesSyncTest {
         assertEquals("de", accountText("language"), "b never chose a language, so it does not send its stale one")
         assertEquals("DARK", accountText("theme"))
         assertEquals("de", b.settings().language)
+    }
+
+    @Test
+    fun `an edit during the upload does not keep the mark of a member the account received`() = runTest {
+        val a = device()
+        a.setTheme("DARK", at = 10_000)
+        var edited = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "display_preferences" && !edited) {
+                edited = true
+                a.setRegion("ES", at = 10_001)
+            }
+        }
+        a.sync()
+        server.onRequest = null
+        assertEquals("DARK", accountText("theme"))
+        assertTrue(a.settings().displayPreferencesDirty, "the region edit is still pending")
+        assertEquals(DisplayPreferenceMembers.REGION, a.dirtyMembers(), "the theme the account received is no longer marked")
+
+        // b takes the account's theme and changes it, before a sends its region.
+        val b = device()
+        b.sync()
+        b.setTheme("LIGHT", at = 10_001)
+        b.sync()
+        assertEquals("LIGHT", accountText("theme"))
+
+        a.sync()
+
+        assertEquals("LIGHT", accountText("theme"), "a's acknowledged theme is not sent back over b's")
+        assertEquals("ES", accountText("region"))
+        assertEquals("LIGHT", a.settings().theme)
+        assertFalse(a.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a member changed away and back during the upload keeps its mark`() = runTest {
+        val a = device()
+        a.setTheme("DARK", at = 10_000)
+        var edited = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "display_preferences" && !edited) {
+                edited = true
+                a.setTheme("LIGHT", at = 10_001)
+                a.setTheme("DARK", at = 10_003)
+            }
+        }
+        a.sync()
+        server.onRequest = null
+        assertTrue(a.settings().displayPreferencesDirty)
+        assertEquals(DisplayPreferenceMembers.THEME, a.dirtyMembers(), "the theme chosen again after the read is a newer edit")
+
+        // b changes the theme between a's two choices of DARK.
+        val b = device()
+        b.sync()
+        b.setTheme("LIGHT", at = 10_002)
+        b.sync()
+
+        a.sync()
+
+        assertEquals("DARK", accountText("theme"), "a's later choice wins, though it equals what a sent before")
+        assertEquals("DARK", b.apply { sync() }.settings().theme)
     }
 
     @Test

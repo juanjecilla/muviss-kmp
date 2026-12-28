@@ -512,10 +512,6 @@ class FakeSupabaseServer(
                 // ON CONFLICT DO UPDATE SET c = EXCLUDED.c, for the union's non-key columns only.
                 val candidate = existing.toMutableMap()
                 for (name in union) if (name !in schema.key) candidate[name] = proposed.getValue(name)
-                // BEFORE UPDATE trigger `collection_entry_genre_ids_keep` (runs before the last-write-wins one, by name):
-                // an empty `genre_ids` does not replace a stored non-empty one.
-                val storedIds = existing[GENRE_IDS]
-                if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
                 schema.notNullViolation(candidate)?.let { return pgError("23502", it) }
                 val (kept, next) = updateTrigger(schema, existing, candidate, seq)
                 overlay[storeKey] = kept
@@ -527,13 +523,19 @@ class FakeSupabaseServer(
         return null
     }
 
-    /** BEFORE UPDATE trigger: clamp, then discard a strictly older write, keeping the old row and its seq. */
+    /**
+     * BEFORE UPDATE triggers, for an upsert's conflict and a PATCH alike: `collection_entry_genre_ids_keep` first (by
+     * name), so an empty `genre_ids` never replaces a stored one; then clamp, then discard a strictly older write,
+     * keeping the old row and its seq.
+     */
     private fun updateTrigger(
         schema: TableSchema,
         existing: MutableMap<String, JsonElement>,
         candidate: MutableMap<String, JsonElement>,
         seq: Long,
     ): Pair<MutableMap<String, JsonElement>, Long> {
+        val storedIds = existing[GENRE_IDS]
+        if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
         clamp(candidate)
         return if (schema.name == EPISODE_PLAY) episodePlayUpdate(existing, candidate, seq) else discardStaleWrite(existing, candidate, seq)
     }

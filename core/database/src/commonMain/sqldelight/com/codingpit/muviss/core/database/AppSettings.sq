@@ -394,7 +394,22 @@ UPDATE appSettings SET motionDefaultApplied = 1 WHERE id = 0;
 -- pushed stamp, so that edit stays dirty; with equal stamps it would be marked clean and never sent (#801).
 -- It does not know which member changed, so it marks every member that differs from its first-run value
 -- (see `selectDisplayPreferencesDirtyMembers`); the `updateXStamped` queries below mark exactly their own.
+-- Every write that marks a member also adds it to `_displayPreferencesMarkedSinceRead` (see
+-- `retireAcknowledgedDisplayPreferencesMembers`).
 markDisplayPreferencesChanged {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0)
+        | (CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END)
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -425,6 +440,9 @@ UPDATE appSettings SET displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coa
 -- `updateX` queries above stay for the OS motion default and for callers that stamp separately.
 updateThemeStamped {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 1
+FROM appSettings WHERE id = 0;
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
@@ -441,6 +459,9 @@ UPDATE appSettings SET theme = :theme, displayPreferencesUpdatedAtEpochMs = max(
 }
 
 updateLanguageStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 2
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -459,6 +480,9 @@ UPDATE appSettings SET language = :language, displayPreferencesUpdatedAtEpochMs 
 
 updateRegionStamped {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 4
+FROM appSettings WHERE id = 0;
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
@@ -475,6 +499,9 @@ UPDATE appSettings SET region = :region, displayPreferencesUpdatedAtEpochMs = ma
 }
 
 updateAnimationsEnabledStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 8
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -493,6 +520,9 @@ UPDATE appSettings SET animationsEnabled = :animationsEnabled, displayPreference
 
 updateTriageDeckAnimationsStamped {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 16
+FROM appSettings WHERE id = 0;
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
@@ -509,6 +539,9 @@ UPDATE appSettings SET triageDeckAnimations = :triageDeckAnimations, displayPref
 }
 
 updateTickAnimationsStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 32
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -527,6 +560,9 @@ UPDATE appSettings SET tickAnimations = :tickAnimations, displayPreferencesUpdat
 
 updateTriageControlSchemeStamped {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 64
+FROM appSettings WHERE id = 0;
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
@@ -543,6 +579,9 @@ UPDATE appSettings SET triageControlScheme = :triageControlScheme, displayPrefer
 }
 
 updateTriageSnoozePeriodStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 128
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -561,6 +600,9 @@ UPDATE appSettings SET triageSnoozePeriod = :triageSnoozePeriod, displayPreferen
 
 updateTriageSnoozePlacementStamped {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 256
+FROM appSettings WHERE id = 0;
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
         | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
@@ -577,6 +619,9 @@ UPDATE appSettings SET triageSnoozePlacement = :triageSnoozePlacement, displayPr
 }
 
 updateMutedGenresInSearchStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 512
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -599,6 +644,21 @@ UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch, displayPrefer
 -- A dirty write marks the members whose value it changes (compared with the values before it, so the mark is
 -- written first); a clean one is the account's copy, which has no changed member.
 restoreDisplayPreferences {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0)
+        | (CASE WHEN :isDirty THEN
+          (CASE WHEN theme <> :theme THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> :language THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> :region THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> :animationsEnabled THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> :triageDeckAnimations THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> :tickAnimations THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> :triageControlScheme THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> :triageSnoozePeriod THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> :triageSnoozePlacement THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> :mutedGenresInSearch THEN 512 ELSE 0 END)
+          ELSE 0 END)
+FROM appSettings WHERE id = 0;
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', CASE WHEN :isDirty THEN (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -672,6 +732,8 @@ WHERE id = 0 AND displayPreferencesDirty = 1 AND displayPreferencesUpdatedAtEpoc
 -- older build) falls back to the earlier rule, every member that differs from its first-run value.
 -- `LocalChangeLog.resetCursors` leaves the row alone; Delete all data removes it with the settings row.
 -- The OS reduce-motion default (`updateAnimationsEnabled`) marks nothing: it is not a change.
+-- A push that lands retires the marks the account received, even when an edit during the upload keeps the group
+-- dirty: see `retireAcknowledgedDisplayPreferencesMembers`.
 selectDisplayPreferencesDirtyMembers:
 SELECT (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
         ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
@@ -741,10 +803,32 @@ WHERE id = 0
   AND triageSnoozePlacement = :readTriageSnoozePlacement
   AND mutedGenresInSearch = :readMutedGenresInSearch;
 
+-- Which members were marked since the engine read the dirty group for a push (#801): every write that marks a member
+-- also ORs its bit into the reserved `syncCursor` row '_displayPreferencesMarkedSinceRead', and this empties it just
+-- before that read. Run before `selectDisplayPreferencesIfDirty`, never after: a mark landing between the two is then
+-- counted as a later edit and kept, the safe side. Only on a dirty group, the only one a push reads.
+resetDisplayPreferencesMarkedSinceRead:
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', 0
+FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 1;
+
+-- After a push of the group lands, in the same transaction as `markDisplayPreferencesPushed` and after it (#801). When
+-- that marked the group clean, this does nothing. When it refused (an edit during the upload), the account has still
+-- received every marked member it was sent, so their marks are retired and only those marked since the read stay:
+-- a stale mark would make the next merge send this device's old value over a newer one from another device. A
+-- member changed during the upload keeps its mark even if it ends at the value that was sent, because its edit may
+-- be newer than the account's copy by the next merge; value equality is not enough.
+retireAcknowledgedDisplayPreferencesMembers:
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0)
+FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 1;
+
 -- Owner adoption and "resync everything" put the group back on the change-log only if it has ever
 -- been changed. A group with no stamp has only defaults, and defaults are never data (ADR 0036).
 -- Every member that differs from its first-run value is marked changed, the rule from before members were
--- tracked: what this device holds is offered to the account, and a member at its default yields to the account's.
+-- tracked: what this device holds is offered to the account. A group that is already dirty keeps its marks too,
+-- even on a member changed back to its first-run value, so only an unmarked member at its default yields to the
+-- account's. It does not touch `_displayPreferencesMarkedSinceRead`: it never runs while a push is in flight.
 markDisplayPreferencesMembersIfStamped:
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),

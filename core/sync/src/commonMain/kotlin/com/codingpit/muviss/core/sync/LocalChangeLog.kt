@@ -104,7 +104,12 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      */
     suspend fun pushDisplayPreferences(sent: DisplayPreferencesPush, push: suspend (DisplayPreferencesPush) -> Result<Boolean>): Boolean {
         if (!push(sent).getOrThrow()) return false
-        database.transaction { markDisplayPreferencesPushed(sent) }
+        database.transaction {
+            markDisplayPreferencesPushed(sent)
+            // An edit during the upload refuses the ack above; the account still has every member sent, so only
+            // the marks made since the read stay (#801).
+            database.appSettingsQueries.retireAcknowledgedDisplayPreferencesMembers()
+        }
         return true
     }
 
@@ -112,8 +117,13 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * The dirty Display Preferences group as this device holds it, or null when there is nothing to send.
      * The engine reads it before the cycle's push and reconciles it with the account's copy (ADR 0036).
      */
-    suspend fun dirtyDisplayPreferences(): DirtyDisplayPreferences? = database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.let { row ->
-        DirtyDisplayPreferences(row.toDisplayPreferencesChange(), changedMembers = row.dirtyMembers)
+    suspend fun dirtyDisplayPreferences(): DirtyDisplayPreferences? {
+        // First, so a member marked from here on counts as an edit made after this read (see
+        // `retireAcknowledgedDisplayPreferencesMembers`).
+        database.appSettingsQueries.resetDisplayPreferencesMarkedSinceRead()
+        return database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.let { row ->
+            DirtyDisplayPreferences(row.toDisplayPreferencesChange(), changedMembers = row.dirtyMembers)
+        }
     }
 
     /**

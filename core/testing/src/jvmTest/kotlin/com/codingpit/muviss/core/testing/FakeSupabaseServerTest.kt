@@ -460,6 +460,16 @@ class FakeSupabaseServerTest {
     }
 
     @Test
+    fun a_patch_with_empty_genre_ids_keeps_the_stored_ones_as_the_migration_trigger_does() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10, "genre_ids" to "28")))
+        val seq = select("collection_entry").single().seq()
+
+        patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "genre_ids" to ""))
+
+        assertEquals("28", select("collection_entry").single().getValue("genre_ids").jsonPrimitive.content)
+    }
+
+    @Test
     fun a_patch_the_trigger_discards_as_stale_returns_the_stored_row_with_its_old_seq() = runTest {
         upsert("collection_entry", listOf(entry("m1", 1_000_000)))
         val seq = select("collection_entry").single().seq()

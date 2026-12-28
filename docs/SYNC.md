@@ -538,22 +538,35 @@ was, the write is a miss, and the library's pull, reconciliation and cursors
 complete. Any other failure of the main pull still moves no cursor.
 
 **A deferred cycle schedules no retry.** `Success(displayPreferencesDeferred =
-true)` is a success to `SyncCoordinator`: it ends the retry loop, and the
-pending count it watches does not change, so nothing re-runs the cycle at once.
-The group stays dirty and the next normal trigger (foreground, a change,
-periodic, manual) sends it. That is deliberate: on a project without the table
+true)` is a success to `SyncCoordinator`: it ends the retry loop, and nothing
+re-runs the cycle for the group alone. The group stays dirty and the next
+normal trigger (foreground, a change, periodic, manual) sends it. A deferred
+cycle that also pushed library rows lowers the pending count the coordinator
+watches (the dirty group is still counted), which can start one more
+change-triggered cycle after the rate limit; it is one cycle, not a loop. That is deliberate: on a project without the table
 every cycle defers, and a retry would loop every 15 minutes for nothing.
 
 **Which members changed (#801).** Each stamped setter marks its member in a
-bitmask; a dirty restore marks the members it changes; a landed push and a pull
-clear it. The mask lives in `syncCursor` under the reserved name
+bitmask; a dirty restore marks the members it changes. A pull that writes the
+group clean clears the mask. A push that lands clears it when the group is
+still the version that was sent; when an edit during the upload keeps the group
+dirty, the account still has every member that was sent, so their marks are
+retired and only the members marked since the engine read the group stay
+marked. A member changed during the upload keeps its mark even when it ends at
+the value that was sent, because that edit can be newer than the account's
+copy by the next merge. Which members were marked since the read is a second
+reserved row, `_displayPreferencesMarkedSinceRead`, emptied just before the
+read. The mask lives in `syncCursor` under the reserved name
 `_displayPreferencesDirtyMembers` (no migration number was free; a column can
-replace it once one is). `loadCursors` reads only table keys, so it is never a
-cursor; `resetCursors` (owner change, resync, the weekly full pull) leaves it
-alone; Delete all data removes it. It means something only while the group is
+replace it once one is). `loadCursors` reads only table keys, so neither row is
+a cursor; `resetCursors` (owner change, resync, the weekly full pull) leaves
+both alone; Delete all data removes them. It means something only while the group is
 dirty, and a dirty group without it (an older build's edit, the backfill) falls
-back to "every member that differs from its first-run value", as do owner
-adoption and "resync everything".
+back to "every member that differs from its first-run value". Owner adoption
+and "resync everything" add the members that differ from their first-run value
+to the marks; a group that is already dirty keeps the marks it has, including
+one on a member changed back to its first-run value, so that member still
+keeps its local value at the next merge.
 
 One cost is accepted: an unsent edit to one member is replaced by an account
 group that is newer than it, because the group is one row with one stamp.

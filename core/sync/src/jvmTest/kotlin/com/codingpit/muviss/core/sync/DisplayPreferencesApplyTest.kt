@@ -170,7 +170,7 @@ class DisplayPreferencesApplyTest {
         val row = settings()
         assertFalse(row.animationsEnabled)
         assertTrue(row.displayPreferencesDirty, "the restored animation choice waits for a push to carry it")
-        assertEquals(DisplayPreferenceMembers.THEME or DisplayPreferenceMembers.ANIMATIONS_ENABLED, read().changedMembers)
+        assertEquals(DisplayPreferenceMembers.ANIMATIONS_ENABLED, read().changedMembers, "the theme the account received is no longer marked")
     }
 
     @Test
