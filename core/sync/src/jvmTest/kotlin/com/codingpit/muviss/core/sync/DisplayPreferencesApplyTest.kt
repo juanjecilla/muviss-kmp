@@ -85,7 +85,7 @@ class DisplayPreferencesApplyTest {
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
         val read = read()
 
-        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read.copy(language = "fr"))) { Result.success(Unit) }
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read.copy(language = "fr"), expected = null)) { Result.success(true) }
 
         val row = settings()
         assertEquals("DARK", row.theme)
@@ -95,15 +95,29 @@ class DisplayPreferencesApplyTest {
     }
 
     @Test
+    fun `a push the account refused because its copy moved leaves the group dirty and unmerged`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        val read = read()
+
+        val landed = LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read.copy(language = "fr"), expected = SyncCursor(7))) { Result.success(false) }
+
+        assertFalse(landed)
+        val row = settings()
+        assertEquals("", row.language, "the value borrowed from the old account copy is never stored")
+        assertTrue(row.displayPreferencesDirty)
+    }
+
+    @Test
     fun `a legacy restore that keeps the stamp while the push is in flight stays dirty`() = runTest {
         database.appSettingsQueries.ensureRow()
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
         val read = read()
 
-        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read)) {
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read, expected = null)) {
             // A legacy backup carries no group stamp, so the restore keeps the one the push was made from.
             restoreGroup(theme = "DARK", region = "ES", stamp = 1_000)
-            Result.success(Unit)
+            Result.success(true)
         }
 
         val row = settings()
@@ -117,9 +131,9 @@ class DisplayPreferencesApplyTest {
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
         val read = read()
 
-        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read.copy(language = "fr"))) {
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read.copy(language = "fr"), expected = null)) {
             database.appSettingsQueries.updateAnimationsEnabled(false)
-            Result.success(Unit)
+            Result.success(true)
         }
 
         val row = settings()
@@ -162,10 +176,10 @@ class DisplayPreferencesApplyTest {
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
         val read = read()
 
-        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read)) {
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read, expected = null)) {
             // The push carries 1000; the person changes another member before it returns, in the same millisecond.
             database.appSettingsQueries.updateLanguageStamped("fr", 1_000)
-            Result.success(Unit)
+            Result.success(true)
         }
 
         val row = settings()
@@ -181,7 +195,7 @@ class DisplayPreferencesApplyTest {
 
         // Clean at the read, so the engine has nothing to hand over; the first edit lands mid-cycle.
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
-        LocalChangeLog(database).pushDirty(displayPreferences = null) {
+        LocalChangeLog(database).pushDirty {
             pushed += it
             Result.success(Unit)
         }

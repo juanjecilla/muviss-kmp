@@ -487,8 +487,9 @@ table. What happens next depends on the stamps, not on the cursor:
 
 - The account has no group: the local group is sent as it is.
 - The account's group is newer than the local unsent edits, or the local group
-  is stamped `0` (a backfill or a legacy restore): the account's group is applied
-  whole and clean, and nothing is sent.
+  is stamped `0` (the `26.sqm` backfill; a legacy restore writes `1`, so it is
+  never taken for one): the account's group is applied whole and clean, and
+  nothing is sent.
 - Otherwise the two are merged **for the push only**: a member still at its
   first-run value yields to the account's, and a member the person changed keeps
   this device's, with the local stamp. The merged values are written to the row,
@@ -504,6 +505,28 @@ group with newer or equal unsent edits as it is. After the read the engine asks
 the remote switch and the session again, and every request of the cycle is bound
 to the account it started with (`pushAs`/`pullAs`): a sign-in landing mid-cycle
 answers `AccountChanged` and nothing is sent with the other account's token.
+
+**The group's write is a compare-and-set (#801).** The merge is only right while
+the account still holds the copy it was made against, so the group is never
+upserted. With no account copy at the read it is a plain insert (a row created
+since fails `23505`); otherwise a `PATCH ...?server_seq=eq.<seq>` with
+`Prefer: return=representation`, where `<seq>` is the `server_seq` the read saw
+(the read page's cursor). Another device's write in between moves `server_seq`,
+the update matches nothing and answers `[]`. Either miss writes nothing, leaves
+the group dirty and ends the cycle as `Success(displayPreferencesDeferred =
+true)`; the main pull then brings the other device's group in, and the next
+cycle reads and merges again. Without it, a group from another device with a
+lower stamp than this device's unsent edit would be overwritten by values this
+device read before that group existed. The group is sent last, after the
+library.
+
+**The group never holds up the library (#801).** If the read fails (a project
+whose migration has not run yet, or a failure of that one table), the group is
+skipped for the cycle, stays dirty, and the library is pushed as usual; the
+outcome is `Success(displayPreferencesDeferred = true)`. Cancellation and an
+account switch still end the cycle. The main pull still reads every table,
+this one included, so a project without the table fails at the pull, after the
+library push has landed.
 
 Two costs are accepted: an unsent edit to one member is replaced by an account
 group that is newer than it, because the group is one row with one stamp; and a

@@ -3,6 +3,7 @@ package com.codingpit.muviss.core.testing
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -434,7 +435,41 @@ class FakeSupabaseServerTest {
     fun a_plain_insert_onto_an_existing_key_is_a_conflict() = runTest {
         upsert("collection_entry", listOf(entry("m1", 10)))
 
-        assertEquals(HttpStatusCode.BadRequest, upsert("collection_entry", listOf(entry("m1", 20)), merge = false).status)
+        assertEquals(HttpStatusCode.Conflict, upsert("collection_entry", listOf(entry("m1", 20)), merge = false).status)
+    }
+
+    private suspend fun patch(table: String, filter: String, row: JsonObject, bearer: String = token): HttpResponse = client.patch("http://fake/rest/v1/$table?$filter") {
+        header("apikey", "anon")
+        header("Authorization", "Bearer $bearer")
+        header("Prefer", "return=representation")
+        setBody(io.ktor.http.content.TextContent(row.toString(), io.ktor.http.ContentType.Application.Json))
+    }
+
+    @Test
+    fun a_patch_filtered_on_the_current_server_seq_updates_the_row_and_moves_its_seq() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        val seq = select("collection_entry").single().seq()
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(1, (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).size)
+        val stored = select("collection_entry").single()
+        assertEquals("Patched", stored.getValue("title").jsonPrimitive.content)
+        assertTrue(stored.seq() > seq)
+    }
+
+    @Test
+    fun a_patch_filtered_on_a_stale_server_seq_matches_nothing_and_changes_nothing() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 10)))
+        val seq = select("collection_entry").single().seq()
+        upsert("collection_entry", listOf(entry("m1", 15)))
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 20, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("[]", response.bodyAsText())
+        assertEquals("Title m1", select("collection_entry").single().getValue("title").jsonPrimitive.content)
     }
 
     @Test

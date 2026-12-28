@@ -3,7 +3,7 @@
 -- rolled back, as sync_rls.test.sql does.
 begin;
 
-select plan(20);
+select plan(25);
 
 select has_trigger('public', 'display_preferences', 'display_preferences_lww', 'display_preferences has the LWW / server_seq trigger');
 
@@ -63,6 +63,12 @@ select is(
   'B cannot edit A''s group (its update matched nothing)'
 );
 
+-- The sequence each write is compared with: saved before the stale write, so its two outcomes can be told apart.
+create temp table seq_before as
+  select server_seq from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2';
+-- Read as `authenticated` by the compare-and-set below; a temp table belongs to the role that made it.
+grant select on seq_before to authenticated;
+
 -- A stale write from A's own other device is discarded and keeps the old row and its server_seq.
 select pg_temp.act_as('00000000-0000-0000-0000-0000000000a2');
 set local role authenticated;
@@ -73,6 +79,11 @@ select is(
   (select theme from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
   'DARK',
   'an older write is discarded: the stored group keeps its newer stamp''s values'
+);
+select is(
+  (select server_seq from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  (select server_seq from seq_before),
+  'a discarded write keeps the server_seq, so no device pulls it as a change'
 );
 
 -- A newer write applies, and moves the sequence.
@@ -86,6 +97,38 @@ select is(
   'LIGHT',
   'a newer write applies'
 );
+select ok(
+  (select server_seq from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2')
+    > (select server_seq from seq_before),
+  'an accepted write moves the server_seq forward, so a device with a cursor pulls it'
+);
+
+-- The client's compare-and-set (#801): an update filtered on the server_seq the device read matches nothing once
+-- another write has moved it, and writes nothing.
+select pg_temp.act_as('00000000-0000-0000-0000-0000000000a2');
+set local role authenticated;
+with stale as (
+  update public.display_preferences set region = 'ES', updated_at_epoch_ms = 9000
+   where server_seq = (select server_seq from seq_before)
+  returning 1
+)
+select is((select count(*)::int from stale), 0, 'an update keyed on a server_seq that has moved matches no row');
+reset role;
+select is(
+  (select region from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  'FR',
+  'the missed compare-and-set leaves the stored group as it was'
+);
+select pg_temp.act_as('00000000-0000-0000-0000-0000000000a2');
+set local role authenticated;
+with current_seq as (select server_seq from public.display_preferences),
+  hit as (
+    update public.display_preferences set region = 'ES', updated_at_epoch_ms = 9000
+     where server_seq = (select server_seq from current_seq)
+    returning 1
+  )
+select is((select count(*)::int from hit), 1, 'an update keyed on the current server_seq applies');
+reset role;
 
 -- The group is never removed while the account exists (ADR 0036): an entitled owner cannot delete it.
 select pg_temp.act_as('00000000-0000-0000-0000-0000000000a2');

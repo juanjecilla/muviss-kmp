@@ -7,7 +7,9 @@ import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -38,7 +40,7 @@ class DisplayPreferencesSyncTest {
         database.appSettingsQueries.updateLanguageStamped(language, at)
     }
 
-    /** A legacy or backfilled group: stamp 0, dirty, with the given values. */
+    /** A backfilled group (`26.sqm`): stamp 0, dirty, with the given values. A legacy restore writes 1 since #801. */
     private suspend fun TestDevice.restoreLegacyGroup(theme: String, language: String) {
         database.appSettingsQueries.ensureRow()
         database.appSettingsQueries.restoreDisplayPreferences(
@@ -56,6 +58,44 @@ class DisplayPreferencesSyncTest {
             isDirty = true,
         )
     }
+
+    /** What a legacy restore writes since #801: the given region over the device's group, stamp 1, dirty. */
+    private suspend fun TestDevice.legacyRestoreRegion(region: String) {
+        val now = settings()
+        database.appSettingsQueries.restoreDisplayPreferences(
+            theme = now.theme,
+            language = now.language,
+            region = region,
+            animationsEnabled = now.animationsEnabled,
+            triageDeckAnimations = now.triageDeckAnimations,
+            tickAnimations = now.tickAnimations,
+            triageControlScheme = now.triageControlScheme,
+            triageSnoozePeriod = now.triageSnoozePeriod,
+            triageSnoozePlacement = now.triageSnoozePlacement,
+            mutedGenresInSearch = now.mutedGenresInSearch,
+            stampEpochMs = maxOf(now.displayPreferencesUpdatedAtEpochMs ?: 0L, 1L),
+            isDirty = true,
+        )
+    }
+
+    /** Another device's group reaching the account, written straight to the server as its push would land. */
+    private fun seedAccountGroup(language: String, region: String, at: Long) = server.seed(
+        "display_preferences",
+        ACCOUNT,
+        buildJsonObject {
+            put("theme", "SYSTEM")
+            put("language", language)
+            put("region", region)
+            put("animations_enabled", true)
+            put("triage_deck_animations", true)
+            put("tick_animations", true)
+            put("triage_control_scheme", "FOUR_WAY")
+            put("triage_snooze_period", "ONE_WEEK")
+            put("triage_snooze_placement", "MIXED_IN")
+            put("muted_genres_in_search", false)
+            put("updated_at_epoch_ms", at)
+        },
+    )
 
     private fun TestDevice.settings() = database.appSettingsQueries.selectSettings().executeAsOne()
 
@@ -83,7 +123,7 @@ class DisplayPreferencesSyncTest {
         fresh.sync()
         fresh.sync()
 
-        assertTrue(server.requestsTo("display_preferences", "POST").isEmpty(), "defaults are never data (ADR 0036)")
+        assertTrue(server.requestsTo("display_preferences").none { it.isUpsert }, "defaults are never data (ADR 0036)")
         assertNull(accountRow())
     }
 
@@ -302,6 +342,137 @@ class DisplayPreferencesSyncTest {
 
         assertEquals("ES", accountText("region"))
         assertEquals("ES", a.settings().region)
+        assertFalse(a.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy restore that lands while a backfilled group is pushed survives the cycle`() = runTest {
+        val a = device()
+        a.restoreLegacyGroup(theme = "LIGHT", language = "")
+        var restored = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "display_preferences" && !restored) {
+                restored = true
+                a.legacyRestoreRegion("ES")
+            }
+        }
+        a.sync()
+        server.onRequest = null
+
+        assertEquals("US", accountText("region"), "the push carried the group as it was read")
+        assertEquals("ES", a.settings().region, "the pull did not take the account's stamp-0 copy over the restore")
+        assertTrue(a.settings().displayPreferencesDirty)
+
+        a.sync()
+
+        assertEquals("ES", accountText("region"))
+        assertEquals("LIGHT", accountText("theme"))
+        assertFalse(a.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy restore onto a group pulled at stamp 0 is merged with the account, not replaced by it`() = runTest {
+        val first = device()
+        first.restoreLegacyGroup(theme = "LIGHT", language = "")
+        first.sync()
+
+        val b = device()
+        b.sync()
+        assertEquals("LIGHT", b.settings().theme)
+        b.legacyRestoreRegion("ES")
+
+        b.sync()
+
+        assertEquals("ES", b.settings().region)
+        assertEquals("ES", accountText("region"))
+        assertEquals("LIGHT", accountText("theme"))
+    }
+
+    @Test
+    fun `another device's change landing between the read and the push is not overwritten with the read copy`() = runTest {
+        seedAccountGroup(language = "fr", region = "US", at = 1_000)
+        val b = device()
+        b.saveEntry("tmdb:movie:603")
+        b.setTheme("DARK", at = 5_000)
+        var landed = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "collection_entry" && !landed) {
+                landed = true
+                // Older than b's edit, so the group's last-write-wins alone would let b's push replace it.
+                seedAccountGroup(language = "fr", region = "ES", at = 3_000)
+            }
+        }
+
+        val outcome = b.sync()
+        server.onRequest = null
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertTrue(outcome.displayPreferencesDeferred)
+        assertEquals("ES", accountText("region"), "the other device's saved region is still the account's")
+        assertEquals("SYSTEM", accountText("theme"), "nothing was written over it")
+        assertTrue(b.settings().displayPreferencesDirty, "b's edit waits for the next read")
+        assertEquals("DARK", b.settings().theme)
+
+        val next = b.sync()
+
+        assertIs<SyncOutcome.Success>(next)
+        assertFalse(next.displayPreferencesDeferred)
+        assertEquals("DARK", accountText("theme"))
+        assertEquals("ES", accountText("region"))
+        assertEquals("fr", accountText("language"))
+        assertEquals("ES", b.settings().region)
+        assertFalse(b.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a group first created by another device after the read is not overwritten by a device that read none`() = runTest {
+        val b = device()
+        b.saveEntry("tmdb:movie:603")
+        b.setTheme("DARK", at = 5_000)
+        var landed = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "collection_entry" && !landed) {
+                landed = true
+                seedAccountGroup(language = "fr", region = "ES", at = 3_000)
+            }
+        }
+
+        val outcome = b.sync()
+        server.onRequest = null
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertTrue(outcome.displayPreferencesDeferred)
+        assertEquals("ES", accountText("region"))
+        assertEquals("fr", accountText("language"))
+
+        b.sync()
+
+        assertEquals("DARK", accountText("theme"))
+        assertEquals("ES", accountText("region"))
+        assertEquals("fr", accountText("language"))
+        assertFalse(b.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a failed read of the account's group defers the group alone and the library is still pushed`() = runTest {
+        val a = device()
+        a.saveEntry("tmdb:movie:603")
+        a.setTheme("DARK", at = 1_000)
+        server.failWith(503, times = 1) { it.isSelect && it.table == "display_preferences" }
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertTrue(outcome.displayPreferencesDeferred)
+        assertEquals(1, server.rows("collection_entry", ACCOUNT).size, "the library push does not wait on the group's read")
+        assertNull(accountRow(), "the group is never sent without its read")
+        assertTrue(a.settings().displayPreferencesDirty)
+
+        val next = a.sync()
+
+        assertIs<SyncOutcome.Success>(next)
+        assertFalse(next.displayPreferencesDeferred)
+        assertEquals("DARK", accountText("theme"))
         assertFalse(a.settings().displayPreferencesDirty)
     }
 

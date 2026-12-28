@@ -43,7 +43,18 @@ sealed interface SyncOutcome {
      */
     data class AccountChanged(val previousAccountId: String, val currentAccountId: String) : SyncOutcome
 
-    data class Success(val pushedCount: Int, val pulledCount: Int, val syncedAtEpochMs: Long) : SyncOutcome
+    /**
+     * The cycle completed. [displayPreferencesDeferred] is true when the dirty Display Preferences group was
+     * not sent this time, and only it: the account's copy could not be read before the push, or another
+     * device's write reached the account between that read and the push (ADR 0036, #801). The library was
+     * pushed and pulled as usual; the group stays dirty and the next cycle tries it again. Not a failure.
+     */
+    data class Success(
+        val pushedCount: Int,
+        val pulledCount: Int,
+        val syncedAtEpochMs: Long,
+        val displayPreferencesDeferred: Boolean = false,
+    ) : SyncOutcome
 
     /**
      * An automatic trigger asked, and the build or the user's "sync automatically"
@@ -366,7 +377,13 @@ class SyncEngine(
 
         // Every request from here on is bound to this cycle's account: a sign-in landing mid-push fails the
         // request rather than sending this device's rows with the other account's credentials (#801).
-        val pushed = changeLog.pushDirty(displayPreferences) { backend.pushAs(userId, it) }
+        val pushedLibrary = changeLog.pushDirty { backend.pushAs(userId, it) }
+        // Last, and only over the account copy it was merged with: a miss sends nothing and waits (#801).
+        val groupLanded = displayPreferences.push?.let { sent ->
+            changeLog.pushDisplayPreferences(sent) { backend.pushDisplayPreferencesAs(userId, it.payload, it.expected) }
+        }
+        val pushed = pushedLibrary + if (groupLanded == true) 1 else 0
+        val displayPreferencesDeferred = displayPreferences.deferred || groupLanded == false
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
         // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
         // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
@@ -415,29 +432,53 @@ class SyncEngine(
         val finishedAt = clock.nowEpochMs()
         database.appSettingsQueries.updateLastSyncedAt(finishedAt)
         database.syncStateQueries.recordSuccess(finishedAt)
-        return SyncOutcome.Success(pushedCount = pushed, pulledCount = pulled, syncedAtEpochMs = finishedAt)
+        return SyncOutcome.Success(
+            pushedCount = pushed,
+            pulledCount = pulled,
+            syncedAtEpochMs = finishedAt,
+            displayPreferencesDeferred = displayPreferencesDeferred,
+        )
     }
 
     /**
      * Reads the account's copy of a dirty Display Preferences group before the push and works out what the
-     * push sends for it (ADR 0036, #643, #801). Null when the group is not dirty now, which also holds back a
-     * group that turns dirty later in this cycle: it is sent by the next one, after its own read.
+     * push sends for it (ADR 0036, #643, #801). Sends nothing when the group is not dirty now, which also
+     * holds back a group that turns dirty later in this cycle: it is sent by the next one, after its own read.
+     *
+     * A read that fails defers the group alone: the library push does not depend on this table (#801). The
+     * group stays dirty and the cycle reports [SyncOutcome.Success.displayPreferencesDeferred]. Only
+     * cancellation and a session that moved to another account end the cycle here, as anywhere else.
      *
      * The table is read from the beginning, whatever its cursor: it holds one row per account, so that is one
      * page, and the answer never depends on whether an earlier cycle stopped part-way. Nothing is applied
      * here unless the account's copy is newer (or the group is stamped `0`); see
      * [RemoteApplier.planDisplayPreferencesPush]. The cursor is not moved: the main pull does that.
      */
-    private suspend fun planDisplayPreferencesPush(userId: String): DisplayPreferencesPush? {
-        val read = changeLog.dirtyDisplayPreferences() ?: return null
+    private suspend fun planDisplayPreferencesPush(userId: String): DisplayPreferencesPlan {
+        val read = changeLog.dirtyDisplayPreferences() ?: return DisplayPreferencesPlan.NOTHING
         var remote: DisplayPreferencesChange? = null
+        var expected: SyncCursor? = null
         backend.pullAs(userId, emptyMap(), setOf(SyncTable.DISPLAY_PREFERENCES)) { page ->
             page.changes.displayPreferences.forEach { change ->
-                if (remote.let { it == null || change.updatedAtEpochMs > it.updatedAtEpochMs }) remote = change
+                if (remote.let { it == null || change.updatedAtEpochMs > it.updatedAtEpochMs }) {
+                    remote = change
+                    expected = page.cursor
+                }
             }
-        }.getOrThrow()
-        val payload = applier.planDisplayPreferencesPush(read, remote) ?: return null
-        return DisplayPreferencesPush(read = read, payload = payload)
+        }.onFailure { failure ->
+            if (failure is CancellationException || failure.accountMove() != null) throw failure
+            return DisplayPreferencesPlan.DEFERRED
+        }
+        val payload = applier.planDisplayPreferencesPush(read, remote) ?: return DisplayPreferencesPlan.NOTHING
+        return DisplayPreferencesPlan(push = DisplayPreferencesPush(read = read, payload = payload, expected = expected), deferred = false)
+    }
+
+    /** What a cycle does with the Display Preferences group: [push] it, or nothing; [deferred] when its read failed. */
+    private class DisplayPreferencesPlan(val push: DisplayPreferencesPush?, val deferred: Boolean) {
+        companion object {
+            val NOTHING = DisplayPreferencesPlan(push = null, deferred = false)
+            val DEFERRED = DisplayPreferencesPlan(push = null, deferred = true)
+        }
     }
 
     private fun Throwable.accountMove(): SyncAccountMovedException? = generateSequence(this) { it.cause }.filterIsInstance<SyncAccountMovedException>().firstOrNull()

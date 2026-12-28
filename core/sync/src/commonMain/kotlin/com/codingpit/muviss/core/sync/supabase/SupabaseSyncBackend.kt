@@ -160,7 +160,33 @@ internal class SupabaseSyncBackend(
         pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer(), account)
         pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer(), account)
         pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer(), account)
-        pushRows(TABLE_DISPLAY_PREFERENCES, changes.displayPreferences, DisplayPreferencesChange.serializer(), account)
+        // Never an upsert: the group is written only over the copy it was merged with (pushDisplayPreferencesAs).
+        require(changes.displayPreferences.isEmpty()) { "the Display Preferences group is sent only through pushDisplayPreferencesAs" }
+    }
+
+    /**
+     * A compare-and-set on the group's one row (ADR 0036, #801): an `INSERT` when the account had no row
+     * (a row created since is `23505`), otherwise a `PATCH` filtered on the `server_seq` the pre-read saw
+     * ([expected] is that page's cursor, which for a one-row table is the row's own `server_seq`). Either
+     * miss is false. The last-write-wins trigger still runs on the update, as for every table.
+     */
+    override suspend fun pushDisplayPreferencesAs(accountId: String, group: DisplayPreferencesChange, expected: SyncCursor?): Result<Boolean> = runCatching {
+        try {
+            withAccessTokenOf(accountId) { token ->
+                if (expected == null) {
+                    postgrest.insert(TABLE_DISPLAY_PREFERENCES, token, group, DisplayPreferencesChange.serializer())
+                    true
+                } else {
+                    postgrest.updateIfUnchanged(TABLE_DISPLAY_PREFERENCES, token, expected.position, group, DisplayPreferencesChange.serializer())
+                }
+            }
+        } catch (refused: SupabaseHttpException) {
+            when {
+                refused.postgrestCode == UNIQUE_VIOLATION -> false
+                refused.isRowLevelSecurityRefusal -> throw SyncWriteRefusedException(refused)
+                else -> throw refused
+            }
+        }
     }
 
     /**
@@ -462,6 +488,9 @@ internal class SupabaseSyncBackend(
         const val TABLE_EPISODE_PLAY = "episode_play"
         const val TABLE_TASTE_PROFILE = "taste_profile"
         const val TABLE_DISPLAY_PREFERENCES = "display_preferences"
+
+        /** SQLSTATE `unique_violation`: an insert found the row already there. */
+        const val UNIQUE_VIOLATION = "23505"
         const val MILLIS_PER_SECOND = 1000L
 
         /** Refresh a minute early rather than at the stroke of expiry, so a request in flight cannot age out mid-round-trip. */

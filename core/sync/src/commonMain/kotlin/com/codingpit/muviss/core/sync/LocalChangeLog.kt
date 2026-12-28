@@ -35,18 +35,14 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * `.sq` files. So a failure at chunk seven leaves chunks one to six
      * cleared, and an edit made while a chunk was in flight stays dirty.
      *
-     * The Display Preferences group is the exception: it is not read here. It is sent only as
-     * [displayPreferences], the version the engine read and merged with the account's copy before this
-     * push (ADR 0036). A group that became dirty after that read waits for the next cycle, so no group
-     * reaches the account without having been reconciled with it first.
+     * The Display Preferences group is the exception: it is not read here. It is sent only by
+     * [pushDisplayPreferences], as the version the engine read and merged with the account's copy before
+     * this push (ADR 0036). A group that became dirty after that read waits for the next cycle, so no
+     * group reaches the account without having been reconciled with it first.
      */
-    suspend fun pushDirty(displayPreferences: DisplayPreferencesPush? = null, push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, displayPreferences, push) }
+    suspend fun pushDirty(push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, push) }
 
-    private suspend fun pushTable(
-        table: SyncTable,
-        displayPreferences: DisplayPreferencesPush?,
-        push: suspend (SyncChangeSet) -> Result<Unit>,
-    ): Int = when (table) {
+    private suspend fun pushTable(table: SyncTable, push: suspend (SyncChangeSet) -> Result<Unit>): Int = when (table) {
         SyncTable.COLLECTION_ENTRY -> send(
             rows = database.collectionEntryQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(collectionEntries = it) },
@@ -97,11 +93,19 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             push = push,
         ) { chunk -> chunk.forEach { database.tasteProfileQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
 
-        SyncTable.DISPLAY_PREFERENCES -> send(
-            rows = listOfNotNull(displayPreferences),
-            wrap = { chunk -> SyncChangeSet(displayPreferences = chunk.map { it.payload }) },
-            push = push,
-        ) { chunk -> chunk.forEach { markDisplayPreferencesPushed(it) } }
+        // Sent apart, conditionally: see pushDisplayPreferences.
+        SyncTable.DISPLAY_PREFERENCES -> 0
+    }
+
+    /**
+     * Sends [sent] through [push], a write made only over the account copy it was merged with
+     * ([SyncBackend.pushDisplayPreferencesAs]), and marks the group pushed when it lands. False when the
+     * account's copy had moved: nothing was written, and the group stays dirty for the next cycle's read.
+     */
+    suspend fun pushDisplayPreferences(sent: DisplayPreferencesPush, push: suspend (DisplayPreferencesPush) -> Result<Boolean>): Boolean {
+        if (!push(sent).getOrThrow()) return false
+        database.transaction { markDisplayPreferencesPushed(sent) }
+        return true
     }
 
     /**
@@ -222,9 +226,10 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
 /**
  * The Display Preferences group one cycle sends (ADR 0036, #801): [read] is the dirty group as this device
  * held it when the engine read the account's copy, [payload] is what goes on the wire, [read] merged with
- * that copy. Both carry [read]'s stamp.
+ * that copy. Both carry [read]'s stamp. [expected] is where the read of the account's copy ended (null: the
+ * account had none), so the write lands only if that copy is still the account's.
  */
-internal data class DisplayPreferencesPush(val read: DisplayPreferencesChange, val payload: DisplayPreferencesChange)
+internal data class DisplayPreferencesPush(val read: DisplayPreferencesChange, val payload: DisplayPreferencesChange, val expected: SyncCursor?)
 
 internal fun SelectDisplayPreferencesIfDirty.toDisplayPreferencesChange() = DisplayPreferencesChange(
     theme = theme,

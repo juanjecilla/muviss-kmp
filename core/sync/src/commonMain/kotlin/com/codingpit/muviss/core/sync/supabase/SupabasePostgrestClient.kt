@@ -5,6 +5,7 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -72,6 +73,40 @@ internal class SupabasePostgrestClient(
             header(HttpHeaders.Prefer, "resolution=merge-duplicates,return=minimal")
             setBody(TextContent(body, ContentType.Application.Json))
         }.ensureSuccess("upsert into $table")
+    }
+
+    /**
+     * Inserts [row] as a plain `INSERT`, never an upsert: a row that already exists fails with `409` /
+     * `23505` instead of being overwritten. For a write that is only right while the table holds no row
+     * for this account (ADR 0036, #801).
+     */
+    suspend fun <T> insert(table: String, accessToken: String, row: T, serializer: KSerializer<T>) {
+        val body = pushJson.encodeToString(ListSerializer(serializer), listOf(row))
+        client.post("$baseUrl/rest/v1/$table") {
+            applyHeaders(accessToken)
+            header(HttpHeaders.Prefer, "return=minimal")
+            setBody(TextContent(body, ContentType.Application.Json))
+        }.ensureSuccess("insert into $table")
+    }
+
+    /**
+     * Updates this account's row of [table] to [row] only while its `server_seq` is still [serverSeq], the
+     * value it had when it was read: a compare-and-set. True when a row was updated, false when another
+     * write moved the sequence first and nothing was written (ADR 0036, #801). `return=representation`
+     * is what tells the two apart: PostgREST answers both with a 2xx, the second with `[]`. Nulls are
+     * written out, as in [upsert].
+     */
+    suspend fun <T> updateIfUnchanged(table: String, accessToken: String, serverSeq: Long, row: T, serializer: KSerializer<T>): Boolean {
+        val body = pushJson.encodeToString(serializer, row)
+        val response = client.patch("$baseUrl/rest/v1/$table") {
+            applyHeaders(accessToken)
+            parameter("server_seq", "eq.$serverSeq")
+            header(HttpHeaders.Prefer, "return=representation")
+            setBody(TextContent(body, ContentType.Application.Json))
+        }
+        response.ensureSuccess("update of $table")
+        val array = pullJson.parseToJsonElement(response.bodyAsText()) as? JsonArray ?: error("update of $table did not return a JSON array")
+        return array.isNotEmpty()
     }
 
     /**

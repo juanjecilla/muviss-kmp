@@ -362,8 +362,8 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * its stamp, never a device switch.
      *
      * - A clean group takes the account's copy whole.
-     * - A group stamped `0` (a backfill or a legacy restore) takes it whole too: `0` means older than
-     *   anything on the account.
+     * - A group stamped `0` (the `26.sqm` backfill) takes it whole too: `0` means older than anything on
+     *   the account. A legacy restore writes `1`, never `0`, so it is kept as an unsent edit (#801).
      * - A dirty group whose unsent edits are older than the account's copy takes that copy whole and
      *   clean, as a pulled row replaces a local one that is clean or older (ADR 0020).
      * - A dirty group whose unsent edits are as new or newer is left as it is. It is merged with the

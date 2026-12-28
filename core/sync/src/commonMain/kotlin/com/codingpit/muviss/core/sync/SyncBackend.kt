@@ -116,8 +116,9 @@ interface SyncBackend {
      * fails with [SyncAccountMovedException] instead of sending. The default trusts [push]; it is for
      * backends with no per-request credentials of their own.
      *
-     * The engine sends and reads only through [pushAs] and [pullAs]. A wrapper that delegates with `by`
-     * and overrides [push] or [pull] must override these too, or the delegate's defaults skip its override.
+     * The engine sends and reads only through [pushAs], [pullAs] and [pushDisplayPreferencesAs]. A wrapper
+     * that delegates with `by` and overrides [push] or [pull] must override these too, or the delegate's
+     * defaults skip its override.
      */
     suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes)
 
@@ -128,6 +129,19 @@ interface SyncBackend {
         tables: Set<SyncTable>,
         onPage: suspend (SyncPage) -> Unit,
     ): Result<Unit> = pull(after, tables, onPage)
+
+    /**
+     * Writes the Display Preferences group [group] as [accountId], only if the account's copy is still the
+     * one it was merged with (ADR 0036, #801). [expected] is the cursor of the pre-read page that held that
+     * copy, or null when the account had none. The result is false, with nothing written, when another
+     * device's write reached the account in between: the merge was made against a copy that no longer
+     * exists, and sending it would overwrite that device's saved choice with a value read before it. The
+     * group then stays dirty, and the next cycle reads the account again.
+     *
+     * The default sends the group as an ordinary [pushAs] and reports true: it is for backends with no
+     * conditional write, which keep the group-level last-write-wins alone.
+     */
+    suspend fun pushDisplayPreferencesAs(accountId: String, group: DisplayPreferencesChange, expected: SyncCursor?): Result<Boolean> = pushAs(accountId, SyncChangeSet(displayPreferences = listOf(group))).map { true }
 
     /**
      * Until when the grant carried by the current session's credentials runs,
