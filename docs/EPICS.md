@@ -694,7 +694,9 @@ Let a system agent read and update the library without opening the app (`android
 
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
-From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`. Not built. No migration number is reserved.
+From one grilling session. Spec: `docs/proposals/discover-lineup.md`; **ADR 0040** (served static file, deployed from develop); later backend: `docs/proposals/lineup-backend.md`.
+
+**Schema claim: `38.sqm` (fixture `39.db`)**, taking a v38 database to v39: `lineupCache`, the fetched Lineup, a cache table like `discoverCache` (no sync, no export, wiped by Delete all data). `34.sqm` (#1350), `35.sqm` (#1354), `36.sqm` (#1487) and `37.sqm` (#1709) are claimed by open PRs and merge first, in that order. Until then `verifyMigrations` reports a gap on this branch, and `39.db` is regenerated once they are in. Re-check before merging.
 
 - **EPIC 54 (#1132) — Discover Lineup.** Server-published, schedulable shelves with seven source kinds, `lineupUrl`, offline copy. First.
 - **EPIC 55 (#1133) — Chip search.** People, keywords, collections and studios as chips over `/discover`. After 54.

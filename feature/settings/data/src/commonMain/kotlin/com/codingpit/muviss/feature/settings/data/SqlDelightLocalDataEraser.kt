@@ -109,6 +109,8 @@ class SqlDelightLocalDataEraser(
             database.discoverCacheQueries.deleteAll()
             // And "For you"'s copy of the recommendations for the library it was built from (#785).
             database.forYouCacheQueries.deleteAll()
+            // The last Lineup fetched for Discover (EPIC 54): a fresh install has the built-in one.
+            database.lineupCacheQueries.deleteAll()
             // Whose library this was, and how far it had pulled.
             database.syncCursorQueries.deleteAll()
             database.syncStateQueries.deleteRow()

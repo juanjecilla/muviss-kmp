@@ -22,6 +22,11 @@ upsert:
 INSERT OR REPLACE INTO discoverCache(cacheKey, json, fetchedAtEpochMs)
 VALUES (:cacheKey, :json, :fetchedAtEpochMs);
 
+-- The Lineup's shelves (EPIC 54) are the only rows whose keys come and go, so they are the only ones pruned.
+deleteShelvesBefore:
+DELETE FROM discoverCache
+WHERE cacheKey LIKE 'shelf:%' AND fetchedAtEpochMs < :olderThanEpochMs;
+
 -- Settings > Delete all data (EPIC 29). A local cache, so hard.
 deleteAll:
 DELETE FROM discoverCache;

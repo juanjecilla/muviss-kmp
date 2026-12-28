@@ -67,6 +67,21 @@ interface MetadataProvider {
      */
     suspend fun discoverFiltered(type: MediaType, page: Int = 1, filters: DiscoverFilters): PagedResult<MediaSummary> = discover(type, page, filters.genreIds.firstOrNull(), filters.excludedGenreIds)
 
+    /**
+     * [discoverFiltered] past any in-memory cache, for a caller that keeps its own copy (#922). An overload with a
+     * default, so the fakes that override [discoverFiltered] keep compiling.
+     */
+    suspend fun discoverFresh(type: MediaType, page: Int, filters: DiscoverFilters): PagedResult<MediaSummary> = discoverFiltered(type, page, filters)
+
+    /** One of the source's own [charts][TitleChart], paged, past any in-memory cache. [region] matters to what is in cinemas. */
+    suspend fun chart(chart: TitleChart, type: MediaType, page: Int, region: String): PagedResult<MediaSummary> = PagedResult(emptyList(), page = page, totalPages = page)
+
+    /** The films of a series, in release order, past any in-memory cache. */
+    suspend fun collection(id: Long): List<MediaSummary> = emptyList()
+
+    /** A list somebody published on the source, paged, past any in-memory cache. */
+    suspend fun list(id: Long, page: Int): PagedResult<MediaSummary> = PagedResult(emptyList(), page = page, totalPages = page)
+
     /** Localized genre list for [type], used to populate discover's filter chips. */
     suspend fun genres(type: MediaType, fresh: Boolean = false): List<Genre> = emptyList()
 
@@ -128,6 +143,9 @@ interface MetadataProvider {
      */
     suspend fun person(id: PersonId): PersonDetails? = null
 }
+
+/** The charts TMDB keeps. Not every one exists for both types: cinemas are for films, airings for shows. */
+enum class TitleChart { TRENDING_DAY, TRENDING_WEEK, TOP_RATED, UPCOMING, NOW_PLAYING, AIRING_TODAY, ON_THE_AIR }
 
 /**
  * Resolves a [MetadataProvider] for a given [SourceId] so callers can work with

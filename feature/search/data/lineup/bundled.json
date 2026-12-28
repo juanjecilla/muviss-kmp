@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "shelves": [
+    {
+      "id": "for-you",
+      "category": "forYou",
+      "source": {
+        "kind": "builtin",
+        "name": "forYou"
+      }
+    },
+    {
+      "id": "movie-genres",
+      "category": "genres",
+      "source": {
+        "kind": "builtin",
+        "name": "movieGenres"
+      }
+    },
+    {
+      "id": "tv-genres",
+      "category": "genres",
+      "source": {
+        "kind": "builtin",
+        "name": "tvGenres"
+      }
+    },
+    {
+      "id": "popular-movies",
+      "category": "popular",
+      "source": {
+        "kind": "builtin",
+        "name": "popularMovies"
+      }
+    },
+    {
+      "id": "popular-tv",
+      "category": "popular",
+      "source": {
+        "kind": "builtin",
+        "name": "popularTv"
+      }
+    }
+  ]
+}

@@ -26,6 +26,8 @@ data class DiscoverFilters(
     val genreIds: Set<String> = emptySet(),
     /** Left out server-side, so a page is not thinned after the fact. An id also in [genreIds] is ignored: choosing a genre beats muting it. */
     val excludedGenreIds: Set<String> = emptySet(),
+    /** Titles tagged with *any* of these TMDB keywords. */
+    val keywordIds: Set<Long> = emptySet(),
     val minRuntimeMinutes: Int? = null,
     val maxRuntimeMinutes: Int? = null,
     /** An ISO 639-1 code, matched against the title's original language. */

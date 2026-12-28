@@ -2,13 +2,16 @@ package com.codingpit.muviss.feature.search.data.di
 
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.search.data.AppSettingsSearchOnboarding
+import com.codingpit.muviss.feature.search.data.HttpLineupRepository
 import com.codingpit.muviss.feature.search.data.SqlDelightDiscoverCache
 import com.codingpit.muviss.feature.search.data.TmdbSearchRepository
 import com.codingpit.muviss.feature.search.domain.DiscoverCache
 import com.codingpit.muviss.feature.search.domain.DiscoverFeed
 import com.codingpit.muviss.feature.search.domain.DiscoverMediaUseCase
+import com.codingpit.muviss.feature.search.domain.DiscoverShelves
 import com.codingpit.muviss.feature.search.domain.EpisodeDetailUseCase
 import com.codingpit.muviss.feature.search.domain.GenresUseCase
+import com.codingpit.muviss.feature.search.domain.LineupRepository
 import com.codingpit.muviss.feature.search.domain.LoadGalleryUseCase
 import com.codingpit.muviss.feature.search.domain.MediaDetailUseCase
 import com.codingpit.muviss.feature.search.domain.MoreLikeThisUseCase
@@ -45,4 +48,8 @@ val searchDataModule: Module = module {
     single { get<MuvissDatabase>().forYouCacheQueries }
     single<DiscoverCache> { SqlDelightDiscoverCache(get(), get(), get(), get()) }
     factory { DiscoverFeed(get(), get(), get(), get()) }
+    // The Lineup (EPIC 54): one instance, so two callers cannot fetch it at once.
+    single { get<MuvissDatabase>().lineupCacheQueries }
+    single<LineupRepository> { HttpLineupRepository(get(), get(), get(), get(), get(), get(), get()) }
+    factory { DiscoverShelves(get(), get(), get(), get(), get()) }
 }

@@ -1,0 +1,28 @@
+-- The last good Discover Lineup and the set files it refers to (EPIC 54, ADR 0040), one row per URL, as served.
+-- A cache like `remoteConfigCache`, not user data: absent from `SyncChangeSet`, the export and a restore, and wiped
+-- by Delete all data (`SqlDelightLocalDataEraser`).
+--
+-- Keyed by URL so a new `lineupUrl` is a miss, and so a set is held beside the file that names it. `json` is null when
+-- the file was checked and this build cannot use it: the check still counts. `etag` always belongs to that `json`.
+CREATE TABLE lineupCache (
+    url TEXT NOT NULL PRIMARY KEY,
+    json TEXT,
+    etag TEXT,
+    checkedAtEpochMs INTEGER NOT NULL
+);
+
+selectByUrl:
+SELECT *
+FROM lineupCache
+WHERE url = :url;
+
+upsert:
+INSERT OR REPLACE INTO lineupCache(url, json, etag, checkedAtEpochMs)
+VALUES (:url, :json, :etag, :checkedAtEpochMs);
+
+deleteOthers:
+DELETE FROM lineupCache
+WHERE url NOT IN :keep;
+
+deleteAll:
+DELETE FROM lineupCache;
