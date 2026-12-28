@@ -42,13 +42,13 @@ class WatchProviderCatalogTest {
 
     @Test
     fun each_media_type_is_cut_to_the_limit_before_merging() = runTest {
-        val movies = (1..5).map { provider(it, "Movie service $it") }
-        val series = (6..10).map { provider(it, "Series service $it") }
+        val movies = (11..15).map { provider(it, "Movie service $it") }
+        val series = (16..20).map { provider(it, "Series service $it") }
         val catalog = FakeWatchProviderCatalog(mapOf("US:movie" to movies, "US:tv" to series))
 
         val items = LoadServiceCatalogUseCase(catalog, perType = 2)("US").getOrThrow()
 
-        assertEquals(listOf("1", "2", "6", "7"), items.map { it.value })
+        assertEquals(listOf("11", "12", "16", "17"), items.map { it.value })
     }
 
     @Test
@@ -302,6 +302,24 @@ class WatchProviderCatalogTest {
 
         val items = LoadServiceCatalogUseCase(catalog)("ES").getOrThrow()
 
-        assertEquals(listOf("8", "119", "350", "2", "2241", "1899", "337"), items.map { it.value })
+        // Apple TV Store (2) is in the recorded list and is left out: it only rents and sells (see TRANSACTIONAL_STOREFRONTS).
+        assertEquals(listOf("8", "119", "350", "2241", "1899", "337"), items.map { it.value })
+    }
+
+    @Test
+    fun a_transactional_storefront_is_not_offered_and_does_not_use_up_the_cut() = runTest {
+        // "Apple TV Store" (2) rents and sells only; with a cut of two it must not take a place from a streaming service.
+        val catalog = FakeWatchProviderCatalog(
+            mapOf("US:movie" to listOf(provider(2, "Apple TV Store"), provider(8, "Netflix"), provider(9, "Amazon Prime Video"), provider(3, "Google Play Movies"))),
+        )
+
+        val items = LoadServiceCatalogUseCase(catalog, perType = 2)("US").getOrThrow()
+
+        assertEquals(listOf("8", "9"), items.map { it.value })
+    }
+
+    @Test
+    fun the_storefront_list_names_the_three_verified_ids_and_no_streaming_service() {
+        assertEquals(setOf("2", "3", "10"), LoadServiceCatalogUseCase.TRANSACTIONAL_STOREFRONTS)
     }
 }

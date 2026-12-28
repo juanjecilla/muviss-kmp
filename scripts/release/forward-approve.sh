@@ -200,6 +200,17 @@ build_expected() { # PARENT BASE PICK WANT
   [ "$rc" = 1 ] || conflicted=()
 
   index_git read-tree "$tree" || { WHY="could not read the merged tree"; return 1; }
+  # An ADR that both sides changed is a union in forward-fix.sh, which this check does not take: the approval
+  # would then be a judgement the release check (release_approval.rb) does not make the same way, so it is held
+  # for a person (decision 2026-12-21; the follow-up issue covers approving unions later). Only the note rules
+  # above and below settle a conflict here.
+  for path in ${conflicted[@]+"${conflicted[@]}"}; do
+    [ -n "$path" ] || continue
+    if [[ "$path" =~ ^docs/adr/[^/]+\.md$ ]] && ! is_other_version_note "$path" "$want"; then
+      WHY="the original changes $path, which both sides amended as a union: a person judges it"
+      return 1
+    fi
+  done
   # A conflict is settled as forward-fix.sh settles it: another version's note
   # is the parent's (skip_other_version_notes), a note the target deleted and the
   # pick changed takes the picked side (resolve_release_notes, a DU conflict).
@@ -212,7 +223,7 @@ build_expected() { # PARENT BASE PICK WANT
       && git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$pick:$path" 2>/dev/null; then
       take_from "$pick" "$path" || { WHY="could not take $path from the original"; return 1; }
     else
-      WHY="the original conflicts on $path, which forward-fix.sh does not resolve"
+      WHY="the original conflicts on $path, which forward-fix.sh does not resolve (a person resolves it)"
       return 1
     fi
   done

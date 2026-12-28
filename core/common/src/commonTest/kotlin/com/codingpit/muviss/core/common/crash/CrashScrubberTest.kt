@@ -80,4 +80,29 @@ class CrashScrubberTest {
     fun null_stays_null() {
         assertEquals(null, CrashScrubber.scrubOrNull(null))
     }
+
+    @Test
+    fun text_inside_maps_and_lists_is_scrubbed_and_other_values_are_kept() {
+        val value = mapOf("a" to listOf("token=x", 3), "b" to mapOf("c" to "token=y", "d" to null))
+
+        assertEquals(mapOf("a" to listOf("token=[redacted]", 3), "b" to mapOf("c" to "token=[redacted]", "d" to null)), CrashScrubber.scrubValue(value))
+    }
+
+    @Test
+    fun the_trace_context_is_kept() {
+        val ids = mapOf("trace_id" to "0123456789abcdef0123456789abcdef")
+
+        assertEquals(mapOf("trace" to ids, "other" to mapOf("trace_id" to "[redacted]")), CrashScrubber.scrubContexts(mapOf("trace" to ids, "other" to ids)))
+    }
+
+    @Test
+    fun an_install_path_keeps_only_what_every_device_shares() {
+        mapOf(
+            "/private/var/containers/Bundle/Application/0A1B-2C3D/Muviss.app/Frameworks/Shared.framework/Shared" to
+                "/private/var/containers/Bundle/Application/-/Muviss.app/Frameworks/Shared.framework/Shared",
+            "/data/app/~~aB3_x==/com.codingpit.muviss-Qz9-k==/lib/arm64/lib.so" to "/data/app/com.codingpit.muviss/lib/arm64/lib.so",
+            "/data/app/com.codingpit.muviss-1/base.apk" to "/data/app/com.codingpit.muviss/base.apk",
+            "/system/lib64/libc.so" to "/system/lib64/libc.so",
+        ).forEach { (path, sent) -> assertEquals(sent, CrashScrubber.scrubInstallPath(path)) }
+    }
 }

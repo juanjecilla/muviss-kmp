@@ -7,6 +7,7 @@ import com.codingpit.muviss.models.MediaId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The widget's decisions, tested where they can be reached.
@@ -190,6 +191,21 @@ class WatchNextWidgetStateTest {
     }
 
     /**
+     * The marked title is still in the shared list but sits past the window (another title filled the only slot).
+     * Its Undo must survive the truncation, so it is moved to the front rather than cut off.
+     */
+    @Test
+    fun `the just-ticked title keeps its Undo row when the window is smaller than the list`() {
+        val ui = watchNextWidgetUi(
+            listOf(item(firefly, "Firefly"), item(got, "Game of Thrones")),
+            WidgetSize.SMALL,
+            justTicked = EpisodeId(got, 1, 1),
+        )
+
+        assertEquals(EpisodeId(got, 1, 1), (ui as WatchNextWidgetUi.Rows).rows.single().undoable)
+    }
+
+    /**
      * A title whose catalog never arrives still offers Undo after a tick —
      * otherwise the one row the person just interacted with would be the one
      * that silently swallowed it.
@@ -240,8 +256,9 @@ class WatchNextWidgetStateTest {
     }
 
     /**
-     * #888. The last regular episode is ticked and only an aired special is left, so the shared list (which drops
-     * a title whose only unseen episodes are specials) no longer holds the show. The widget keeps its row.
+     * #888. The last regular episode is ticked and the show leaves WATCHING, so the shared list no longer holds it
+     * (with the specials setting off, a title whose regular episodes are all seen is no longer watching). The widget
+     * keeps its row.
      */
     @Test
     fun `the last regular tick keeps the title row with Undo when only an aired special is left`() {
@@ -262,6 +279,31 @@ class WatchNextWidgetStateTest {
         assertEquals("S1 · E10", kept.tickedLabel)
         assertNull(kept.tickable, "a kept row offers Undo, not a tick")
         assertNull(rows.last().undoable)
+    }
+
+    /** A title the Off setting hides is still in the shared list, so its Undo row must not bring it back. */
+    @Test
+    fun a_hidden_specials_left_title_gets_no_undo_row_back() {
+        val doctorWho = MediaId.tmdbTv("1399")
+        val specialsLeft = WatchNextItem(
+            doctorWho,
+            "Doctor Who",
+            posterUrl = null,
+            nextEpisode = null,
+            seenCount = 4,
+            airedCount = 5,
+            catalogLoaded = true,
+        )
+
+        val ui = watchNextWidgetUi(
+            listOf(specialsLeft),
+            WidgetSize.MEDIUM,
+            justTicked = EpisodeId(doctorWho, 1, 5),
+            justTickedTitle = "Doctor Who",
+            showSpecialsLeft = false,
+        )
+
+        assertEquals(WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS, ui)
     }
 
     /** #888. A completing tick takes the title out of WATCHING, so it is absent from the list the same way. */
@@ -308,6 +350,41 @@ class WatchNextWidgetStateTest {
         assertEquals(WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS, ui)
     }
 
+    /** #842. A title whose only unseen aired episodes are specials is a row with no episode, no tick, and the specials-left flag. */
+    @Test
+    fun `a specials-only title is a row in the specials-left state with nothing to tick`() {
+        val ui = watchNextWidgetUi(listOf(item(firefly, "Firefly", next = null, seen = 2, aired = 3)), WidgetSize.MEDIUM)
+
+        val row = (ui as WatchNextWidgetUi.Rows).rows.single()
+        assertEquals(firefly.toString(), row.mediaId)
+        assertEquals("Firefly", row.title)
+        assertEquals(true, row.specialsLeft)
+        assertNull(row.episodeLabel)
+        assertNull(row.tickable, "a special is ticked from Detail, never from the widget")
+        assertNull(row.undoable)
+    }
+
+    /** #842. A list made only of specials-left rows is rows, not the catalog-not-arrived empty: their catalogs are loaded. */
+    @Test
+    fun `a list of only specials-left rows is shown, not read as a missing catalog`() {
+        val ui = watchNextWidgetUi(
+            listOf(item(firefly, "Firefly", next = null, seen = 2, aired = 3), item(got, "Game of Thrones", next = null, seen = 9, aired = 10)),
+            WidgetSize.LARGE,
+        )
+
+        val rows = (ui as WatchNextWidgetUi.Rows).rows
+        assertEquals(2, rows.size)
+        assertEquals(listOf(true, true), rows.map { it.specialsLeft })
+    }
+
+    /** #842. A row with a next episode is not in the specials-left state. */
+    @Test
+    fun `a row with a next episode is not in the specials-left state`() {
+        val ui = watchNextWidgetUi(listOf(item(firefly, "Firefly")), WidgetSize.MEDIUM)
+
+        assertEquals(false, (ui as WatchNextWidgetUi.Rows).rows.single().specialsLeft)
+    }
+
     /** #888. While the title is still listed, its own row carries Undo and nothing is duplicated. */
     @Test
     fun `a title still in the list is not kept twice`() {
@@ -322,5 +399,26 @@ class WatchNextWidgetStateTest {
         val rows = (ui as WatchNextWidgetUi.Rows).rows
         assertEquals(2, rows.size)
         assertEquals(1, rows.count { it.undoable != null })
+    }
+
+    /** #842 and its switch: a title with only specials left is a row when the switch is on, and gone when it is off. */
+    @Test
+    fun specials_left_is_a_row_when_shown_and_gone_when_the_switch_is_off() {
+        val specialsLeft = WatchNextItem(
+            MediaId.tmdbTv("1399"),
+            "Doctor Who",
+            posterUrl = null,
+            nextEpisode = null,
+            seenCount = 4,
+            airedCount = 5,
+            catalogLoaded = true,
+        )
+
+        val shown = watchNextWidgetUi(listOf(specialsLeft), WidgetSize.MEDIUM, showSpecialsLeft = true)
+        assertTrue(shown is WatchNextWidgetUi.Rows)
+        assertEquals(
+            WatchNextWidgetUi.Empty.NOTHING_IN_PROGRESS,
+            watchNextWidgetUi(listOf(specialsLeft), WidgetSize.MEDIUM, showSpecialsLeft = false),
+        )
     }
 }
