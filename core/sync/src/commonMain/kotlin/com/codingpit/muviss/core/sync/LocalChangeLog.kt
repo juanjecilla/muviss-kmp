@@ -77,7 +77,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             rows = database.episodePlayQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(episodePlays = it) },
             push = push,
-        ) { chunk -> chunk.forEach { database.episodePlayQueries.clearDirty(it.id, it.updatedAtEpochMs) } }
+        ) { chunk ->
+            chunk.forEach { database.episodePlayQueries.clearDirty(it.id, it.updatedAtEpochMs, it.rewatch, it.deleted, it.merged, it.removedAtEpochMs) }
+        }
 
         SyncTable.TASTE_PROFILE -> send(
             rows = database.tasteProfileQueries.selectDirty().awaitAsList().map { it.toChange() },
@@ -176,6 +178,7 @@ internal fun CollectionEntryRow.toChange() = CollectionEntryChange(
     note = note,
     revisitWillingness = revisitWillingness,
     coWatchPinned = coWatchPinned,
+    genreIds = genreIds,
 )
 
 internal fun EpisodeProgressRow.toChange() = EpisodeProgressChange(
@@ -210,6 +213,9 @@ internal fun EpisodePlayRow.toChange() = EpisodePlayChange(
     watchedAtEpochMs = watchedAtEpochMs,
     updatedAtEpochMs = updatedAtEpochMs,
     deleted = deleted,
+    rewatch = rewatch,
+    merged = merged,
+    removedAtEpochMs = removedAtEpochMs,
 )
 
 internal fun TriageDecisionRow.toChange() = TriageDecisionChange(
