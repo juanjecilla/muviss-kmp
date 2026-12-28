@@ -23,6 +23,24 @@ internal object DisplayPreferenceDefaults {
     val THEMES: Set<String> = setOf("LIGHT", "DARK", "SYSTEM")
 }
 
+/**
+ * One bit per Display Preference, the marks `AppSettings.sq` keeps for the members this device changed since the
+ * account last saw its group (`selectDisplayPreferencesDirtyMembers`, #801). Mirrors the literals there;
+ * `DisplayPreferenceMembersTest` pins each setter to its bit.
+ */
+internal object DisplayPreferenceMembers {
+    const val THEME = 1L
+    const val LANGUAGE = 2L
+    const val REGION = 4L
+    const val ANIMATIONS_ENABLED = 8L
+    const val TRIAGE_DECK_ANIMATIONS = 16L
+    const val TICK_ANIMATIONS = 32L
+    const val TRIAGE_CONTROL_SCHEME = 64L
+    const val TRIAGE_SNOOZE_PERIOD = 128L
+    const val TRIAGE_SNOOZE_PLACEMENT = 256L
+    const val MUTED_GENRES_IN_SEARCH = 512L
+}
+
 /** The ten Display Preferences as one value, the shape the group's rows and `appSettings` share. */
 internal data class DisplayPreferencesGroup(
     val theme: String,

@@ -391,11 +391,13 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
      * - No account copy: [read] as it is.
      * - An account copy newer than [read], or [read] stamped `0`: the copy is applied as a pull would apply
      *   it ([applyDisplayPreferences], whole and clean), and nothing is sent.
-     * - Otherwise [read] merged with the copy: a member still at its first-run value yields to the account's
-     *   value, a member the person changed keeps this device's, with [read]'s stamp. Computed here and
-     *   written to the row only once the push has landed (`LocalChangeLog.markDisplayPreferencesPushed`).
+     * - Otherwise [read] merged with the copy: a member this device changed since the account last saw the group
+     *   ([changedMembers]) keeps this device's value, every other member takes the account's, with [read]'s stamp.
+     *   A member is never kept for differing from its first-run value alone: a device that missed the account's
+     *   later change to it would send its stale copy back (#801). Computed here and written to the row only once
+     *   the push has landed (`LocalChangeLog.markDisplayPreferencesPushed`).
      */
-    suspend fun planDisplayPreferencesPush(read: DisplayPreferencesChange, remote: DisplayPreferencesChange?): DisplayPreferencesChange? {
+    suspend fun planDisplayPreferencesPush(read: DisplayPreferencesChange, changedMembers: Long, remote: DisplayPreferencesChange?): DisplayPreferencesChange? {
         if (remote == null) return read
         if (read.updatedAtEpochMs == 0L || remote.updatedAtEpochMs > read.updatedAtEpochMs) {
             // One transaction, as a page is applied: a setter cannot land between the read and the write.
@@ -403,17 +405,19 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             return null
         }
         val account = remote.toGroup()
+
+        fun <T> pick(member: Long, mine: T, theirs: T): T = if (changedMembers and member != 0L) mine else theirs
         return read.copy(
-            theme = if (read.theme == DisplayPreferenceDefaults.THEME) account.theme else read.theme,
-            language = if (read.language == DisplayPreferenceDefaults.LANGUAGE) account.language else read.language,
-            region = if (read.region == DisplayPreferenceDefaults.REGION) account.region else read.region,
-            animationsEnabled = if (read.animationsEnabled == DisplayPreferenceDefaults.ANIMATIONS_ENABLED) account.animationsEnabled else read.animationsEnabled,
-            triageDeckAnimations = if (read.triageDeckAnimations == DisplayPreferenceDefaults.TRIAGE_DECK_ANIMATIONS) account.triageDeckAnimations else read.triageDeckAnimations,
-            tickAnimations = if (read.tickAnimations == DisplayPreferenceDefaults.TICK_ANIMATIONS) account.tickAnimations else read.tickAnimations,
-            triageControlScheme = if (read.triageControlScheme == DisplayPreferenceDefaults.TRIAGE_CONTROL_SCHEME) account.triageControlScheme else read.triageControlScheme,
-            triageSnoozePeriod = if (read.triageSnoozePeriod == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD) account.triageSnoozePeriod else read.triageSnoozePeriod,
-            triageSnoozePlacement = if (read.triageSnoozePlacement == DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT) account.triageSnoozePlacement else read.triageSnoozePlacement,
-            mutedGenresInSearch = if (read.mutedGenresInSearch == DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH) account.mutedGenresInSearch else read.mutedGenresInSearch,
+            theme = pick(DisplayPreferenceMembers.THEME, read.theme, account.theme),
+            language = pick(DisplayPreferenceMembers.LANGUAGE, read.language, account.language),
+            region = pick(DisplayPreferenceMembers.REGION, read.region, account.region),
+            animationsEnabled = pick(DisplayPreferenceMembers.ANIMATIONS_ENABLED, read.animationsEnabled, account.animationsEnabled),
+            triageDeckAnimations = pick(DisplayPreferenceMembers.TRIAGE_DECK_ANIMATIONS, read.triageDeckAnimations, account.triageDeckAnimations),
+            tickAnimations = pick(DisplayPreferenceMembers.TICK_ANIMATIONS, read.tickAnimations, account.tickAnimations),
+            triageControlScheme = pick(DisplayPreferenceMembers.TRIAGE_CONTROL_SCHEME, read.triageControlScheme, account.triageControlScheme),
+            triageSnoozePeriod = pick(DisplayPreferenceMembers.TRIAGE_SNOOZE_PERIOD, read.triageSnoozePeriod, account.triageSnoozePeriod),
+            triageSnoozePlacement = pick(DisplayPreferenceMembers.TRIAGE_SNOOZE_PLACEMENT, read.triageSnoozePlacement, account.triageSnoozePlacement),
+            mutedGenresInSearch = pick(DisplayPreferenceMembers.MUTED_GENRES_IN_SEARCH, read.mutedGenresInSearch, account.mutedGenresInSearch),
         )
     }
 
@@ -431,7 +435,7 @@ internal class RemoteApplier(private val database: MuvissDatabase, private val c
             mutedGenresInSearch = group.mutedGenresInSearch,
             stampEpochMs = stamp,
             isDirty = isDirty,
-        )
+        ).await()
     }
 
     /**

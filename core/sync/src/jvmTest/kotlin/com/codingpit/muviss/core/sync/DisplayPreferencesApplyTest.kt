@@ -28,7 +28,7 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a dirty group older than the account's copy is replaced whole and clean, not merged`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
 
         apply(change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 2_000))
 
@@ -42,7 +42,7 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a pulled copy no newer than the unsent edits leaves the dirty row as it is`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
 
         apply(change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 1_000))
 
@@ -56,9 +56,9 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a dirty group whose stamp ties the account's copy is sent with its own changed member and the account's others`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
 
-        val sent = applier.planDisplayPreferencesPush(read(), change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 1_000))
+        val sent = plan(change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 1_000))
 
         assertEquals("DARK", sent?.theme)
         assertEquals("fr", sent?.language)
@@ -69,9 +69,9 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a newer account copy is applied whole and clean and nothing is sent`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
 
-        val sent = applier.planDisplayPreferencesPush(read(), change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 2_000))
+        val sent = plan(change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 2_000))
 
         assertNull(sent)
         assertEquals("LIGHT", settings().theme)
@@ -82,10 +82,10 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a landed push writes the merged group and marks it clean`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val read = read()
 
-        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read.copy(language = "fr"), expected = null)) { Result.success(true) }
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group.copy(language = "fr"), expected = null)) { Result.success(true) }
 
         val row = settings()
         assertEquals("DARK", row.theme)
@@ -97,10 +97,10 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a push the account refused because its copy moved leaves the group dirty and unmerged`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val read = read()
 
-        val landed = LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read.copy(language = "fr"), expected = SyncCursor(7))) { Result.success(false) }
+        val landed = LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group.copy(language = "fr"), expected = SyncCursor(7))) { Result.success(false) }
 
         assertFalse(landed)
         val row = settings()
@@ -111,10 +111,10 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `a legacy restore that keeps the stamp while the push is in flight stays dirty`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val read = read()
 
-        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read, expected = null)) {
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group, expected = null)) {
             // A legacy backup carries no group stamp, so the restore keeps the one the push was made from.
             restoreGroup(theme = "DARK", region = "ES", stamp = 1_000)
             Result.success(true)
@@ -128,10 +128,10 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `an OS motion default written while the push is in flight is kept and does not hold the group dirty`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val read = read()
 
-        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read.copy(language = "fr"), expected = null)) {
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group.copy(language = "fr"), expected = null)) {
             database.appSettingsQueries.updateAnimationsEnabled(false)
             Result.success(true)
         }
@@ -140,6 +140,96 @@ class DisplayPreferencesApplyTest {
         assertFalse(row.animationsEnabled)
         assertEquals("fr", row.language)
         assertFalse(row.displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy restore that changes only animations while the push is in flight stays dirty`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
+        val read = read()
+
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group, expected = null)) {
+            // Keeps the stamp and changes animations alone: the member the ack does not compare by value (#801).
+            database.appSettingsQueries.restoreDisplayPreferences(
+                theme = "DARK",
+                language = DisplayPreferenceDefaults.LANGUAGE,
+                region = DisplayPreferenceDefaults.REGION,
+                animationsEnabled = false,
+                triageDeckAnimations = DisplayPreferenceDefaults.TRIAGE_DECK_ANIMATIONS,
+                tickAnimations = DisplayPreferenceDefaults.TICK_ANIMATIONS,
+                triageControlScheme = DisplayPreferenceDefaults.TRIAGE_CONTROL_SCHEME,
+                triageSnoozePeriod = DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD,
+                triageSnoozePlacement = DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT,
+                mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
+                stampEpochMs = 1_000L,
+                isDirty = true,
+            ).await()
+            Result.success(true)
+        }
+
+        val row = settings()
+        assertFalse(row.animationsEnabled)
+        assertTrue(row.displayPreferencesDirty, "the restored animation choice waits for a push to carry it")
+        assertEquals(DisplayPreferenceMembers.THEME or DisplayPreferenceMembers.ANIMATIONS_ENABLED, read().changedMembers)
+    }
+
+    @Test
+    fun `an edit to one member does not send a stale copy of another the account changed since`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        // Pulled once: the account's language, clean.
+        apply(change(language = "fr", updatedAtEpochMs = 1_000))
+        // The account moves to "de" (not pulled here); then the person changes the theme alone.
+        database.appSettingsQueries.updateThemeStamped("DARK", 3_000).await()
+
+        val sent = plan(change(language = "de", updatedAtEpochMs = 2_000))
+
+        assertEquals("DARK", sent?.theme, "the member this device changed is sent")
+        assertEquals("de", sent?.language, "a member it never changed takes the account's, even when it is not the default")
+    }
+
+    @Test
+    fun `a member the person set back to its default is still sent over the account's`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        apply(change(language = "fr", updatedAtEpochMs = 1_000))
+        database.appSettingsQueries.updateLanguageStamped(DisplayPreferenceDefaults.LANGUAGE, 2_000).await()
+
+        val sent = plan(change(language = "fr", updatedAtEpochMs = 1_000))
+
+        assertEquals(DisplayPreferenceDefaults.LANGUAGE, sent?.language)
+    }
+
+    @Test
+    fun `a group dirtied before members were tracked sends every member that differs from its default`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
+        database.appSettingsQueries.updateLanguage("es-ES")
+        database.syncCursorQueries.deleteAll()
+
+        assertEquals(DisplayPreferenceMembers.THEME or DisplayPreferenceMembers.LANGUAGE, read().changedMembers)
+        val sent = plan(change(language = "fr", region = "ES", updatedAtEpochMs = 500))
+        assertEquals("DARK", sent?.theme)
+        assertEquals("es-ES", sent?.language)
+        assertEquals("ES", sent?.region)
+    }
+
+    @Test
+    fun `a cursor reset keeps the member marks, a clean group has none`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateRegionStamped("ES", 1_000).await()
+        val log = LocalChangeLog(database)
+        log.recordFullPull(5L)
+
+        log.resetCursors()
+
+        assertEquals(DisplayPreferenceMembers.REGION, read().changedMembers)
+        assertNull(log.lastFullPullAt())
+        assertTrue(log.loadCursors().isEmpty(), "the reserved row is never read as a cursor")
+
+        val now = read()
+        log.pushDisplayPreferences(DisplayPreferencesPush(now.group, now.changedMembers, now.group, expected = null)) { Result.success(true) }
+        assertEquals(0L, database.appSettingsQueries.selectDisplayPreferencesDirtyMembers().executeAsOne())
+        database.appSettingsQueries.updateThemeStamped("DARK", 2_000).await()
+        assertEquals(DisplayPreferenceMembers.THEME, read().changedMembers, "marks restart from the last push")
     }
 
     @Test
@@ -173,12 +263,12 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `an edit stamped while its push is in flight keeps the group dirty after the push lands`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val read = read()
 
-        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read, read, expected = null)) {
+        LocalChangeLog(database).pushDisplayPreferences(DisplayPreferencesPush(read.group, read.changedMembers, read.group, expected = null)) {
             // The push carries 1000; the person changes another member before it returns, in the same millisecond.
-            database.appSettingsQueries.updateLanguageStamped("fr", 1_000)
+            database.appSettingsQueries.updateLanguageStamped("fr", 1_000).await()
             Result.success(true)
         }
 
@@ -194,7 +284,7 @@ class DisplayPreferencesApplyTest {
         val pushed = mutableListOf<SyncChangeSet>()
 
         // Clean at the read, so the engine has nothing to hand over; the first edit lands mid-cycle.
-        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         LocalChangeLog(database).pushDirty {
             pushed += it
             Result.success(Unit)
@@ -207,13 +297,15 @@ class DisplayPreferencesApplyTest {
     @Test
     fun `stamps never move backwards, even when the clock does`() = runTest {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped("DARK", 5_000)
-        database.appSettingsQueries.updateThemeStamped("LIGHT", 3_000)
+        database.appSettingsQueries.updateThemeStamped("DARK", 5_000).await()
+        database.appSettingsQueries.updateThemeStamped("LIGHT", 3_000).await()
 
         assertEquals(5_001L, settings().displayPreferencesUpdatedAtEpochMs)
     }
 
-    private suspend fun read(): DisplayPreferencesChange = checkNotNull(LocalChangeLog(database).dirtyDisplayPreferences())
+    private suspend fun read(): DirtyDisplayPreferences = checkNotNull(LocalChangeLog(database).dirtyDisplayPreferences())
+
+    private suspend fun plan(remote: DisplayPreferencesChange?): DisplayPreferencesChange? = read().let { applier.planDisplayPreferencesPush(it.group, it.changedMembers, remote) }
 
     private suspend fun restoreGroup(theme: String, region: String, stamp: Long) {
         database.appSettingsQueries.restoreDisplayPreferences(
@@ -229,17 +321,18 @@ class DisplayPreferencesApplyTest {
             mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
             stampEpochMs = stamp,
             isDirty = true,
-        )
+        ).await()
     }
 
     private fun change(
         theme: String = DisplayPreferenceDefaults.THEME,
         language: String = DisplayPreferenceDefaults.LANGUAGE,
+        region: String = DisplayPreferenceDefaults.REGION,
         updatedAtEpochMs: Long,
     ) = DisplayPreferencesChange(
         theme = theme,
         language = language,
-        region = DisplayPreferenceDefaults.REGION,
+        region = region,
         animationsEnabled = DisplayPreferenceDefaults.ANIMATIONS_ENABLED,
         triageDeckAnimations = DisplayPreferenceDefaults.TRIAGE_DECK_ANIMATIONS,
         tickAnimations = DisplayPreferenceDefaults.TICK_ANIMATIONS,
@@ -249,4 +342,40 @@ class DisplayPreferencesApplyTest {
         mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
         updatedAtEpochMs = updatedAtEpochMs,
     )
+}
+
+/** Each setter marks exactly its own member, with the bit `DisplayPreferenceMembers` names (#801). */
+class DisplayPreferenceMembersTest {
+
+    @Test
+    fun `each stamped setter marks its own member`() = runTest {
+        val setters: List<Pair<Long, suspend (com.codingpit.muviss.core.database.MuvissDatabase) -> Unit>> = listOf(
+            DisplayPreferenceMembers.THEME to { it.appSettingsQueries.updateThemeStamped("DARK", 1).await() },
+            DisplayPreferenceMembers.LANGUAGE to { it.appSettingsQueries.updateLanguageStamped("fr", 1).await() },
+            DisplayPreferenceMembers.REGION to { it.appSettingsQueries.updateRegionStamped("ES", 1).await() },
+            DisplayPreferenceMembers.ANIMATIONS_ENABLED to { it.appSettingsQueries.updateAnimationsEnabledStamped(false, 1).await() },
+            DisplayPreferenceMembers.TRIAGE_DECK_ANIMATIONS to { it.appSettingsQueries.updateTriageDeckAnimationsStamped(false, 1).await() },
+            DisplayPreferenceMembers.TICK_ANIMATIONS to { it.appSettingsQueries.updateTickAnimationsStamped(false, 1).await() },
+            DisplayPreferenceMembers.TRIAGE_CONTROL_SCHEME to { it.appSettingsQueries.updateTriageControlSchemeStamped("TWO_WAY", 1).await() },
+            DisplayPreferenceMembers.TRIAGE_SNOOZE_PERIOD to { it.appSettingsQueries.updateTriageSnoozePeriodStamped("ONE_MONTH", 1).await() },
+            DisplayPreferenceMembers.TRIAGE_SNOOZE_PLACEMENT to { it.appSettingsQueries.updateTriageSnoozePlacementStamped("AT_END", 1).await() },
+            DisplayPreferenceMembers.MUTED_GENRES_IN_SEARCH to { it.appSettingsQueries.updateMutedGenresInSearchStamped(true, 1).await() },
+        )
+        for ((bit, set) in setters) {
+            val database = inMemoryDatabase()
+            database.appSettingsQueries.ensureRow()
+            set(database)
+            assertEquals(bit, database.appSettingsQueries.selectDisplayPreferencesDirtyMembers().executeAsOne())
+        }
+    }
+
+    @Test
+    fun `the OS motion default marks nothing`() = runTest {
+        val database = inMemoryDatabase()
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1).await()
+        database.appSettingsQueries.updateAnimationsEnabled(false)
+
+        assertEquals(DisplayPreferenceMembers.THEME, database.appSettingsQueries.selectDisplayPreferencesDirtyMembers().executeAsOne())
+    }
 }

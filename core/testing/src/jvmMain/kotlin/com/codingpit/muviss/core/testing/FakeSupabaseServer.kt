@@ -122,6 +122,12 @@ class FakeSupabaseServer(
     var clampFutureTimestamps: Boolean = true,
 ) {
 
+    /**
+     * Tables the project does not have yet, as on a project whose migrations stop before theirs: every request to
+     * one is PostgREST's `404` / `PGRST205`, as for a name it never had. Rows already stored stay, unreachable.
+     */
+    @Volatile var missingTables: Set<String> = emptySet()
+
     /** One HTTP request as the server received it. */
     class Request(
         val method: String,
@@ -421,7 +427,7 @@ class FakeSupabaseServer(
 
     private fun MockRequestHandleScope.rest(request: Request): HttpResponseData {
         val table = request.table!!
-        if (table != ENTITLEMENT && table !in SCHEMAS) return json(pgError("PGRST205", "Could not find the table 'public.$table'"), HttpStatusCode.NotFound)
+        if (table != ENTITLEMENT && (table !in SCHEMAS || table in missingTables)) return json(pgError("PGRST205", "Could not find the table 'public.$table'"), HttpStatusCode.NotFound)
         if (request.headers.keys.none { it.equals("apikey", ignoreCase = true) }) {
             return json(pgError("PGRST301", "No API key found in request"), HttpStatusCode.Unauthorized)
         }

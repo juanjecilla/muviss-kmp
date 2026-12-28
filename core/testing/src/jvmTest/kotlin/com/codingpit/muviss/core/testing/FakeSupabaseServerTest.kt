@@ -460,6 +460,37 @@ class FakeSupabaseServerTest {
     }
 
     @Test
+    fun a_patch_the_trigger_discards_as_stale_returns_the_stored_row_with_its_old_seq() = runTest {
+        upsert("collection_entry", listOf(entry("m1", 1_000_000)))
+        val seq = select("collection_entry").single().seq()
+        // The server clock now reads earlier: the incoming stamp is clamped below the stored one and discarded.
+        serverNow = 800_000L
+
+        val response = patch("collection_entry", "server_seq=eq.$seq", entry("m1", 1_100_000, "title" to "Patched"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val returned = (Json.parseToJsonElement(response.bodyAsText()) as JsonArray).single() as JsonObject
+        assertEquals(seq, returned.seq(), "a discarded write keeps the sequence it had")
+        assertEquals("Title m1", returned.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun a_table_the_project_lacks_is_a_404_pgrst205_for_reads_and_writes() = runTest {
+        server.missingTables = setOf("collection_entry")
+
+        val read = client.get("http://fake/rest/v1/collection_entry?select=*") {
+            header("apikey", "anon")
+            header("Authorization", "Bearer $token")
+        }
+        val write = upsert("collection_entry", listOf(entry("m1", 10)))
+
+        for (response in listOf(read, write)) {
+            assertEquals(HttpStatusCode.NotFound, response.status)
+            assertTrue("PGRST205" in response.bodyAsText())
+        }
+    }
+
+    @Test
     fun a_patch_filtered_on_a_stale_server_seq_matches_nothing_and_changes_nothing() = runTest {
         upsert("collection_entry", listOf(entry("m1", 10)))
         val seq = select("collection_entry").single().seq()

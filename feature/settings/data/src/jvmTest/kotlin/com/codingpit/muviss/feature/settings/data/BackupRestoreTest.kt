@@ -117,7 +117,7 @@ class BackupRestoreTest {
         updateMutedGenresInSearch(true)
         // The person changed the group, so it carries a stamp (ADR 0036). Device-bound and one-time flags
         // below are not part of a backup.
-        markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+        markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         // Device-bound and one-time flags are not part of a backup.
         updateNotificationsEnabled(true)
         updateSyncAutomatically(true)
@@ -198,7 +198,7 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateTickAnimations(true)
-            markDisplayPreferencesChanged(nowEpochMs = 1_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 1_000L).await()
         }
 
         restorer(local).restore(backup)
@@ -221,7 +221,7 @@ class BackupRestoreTest {
         newerLocal.appSettingsQueries.run {
             ensureRow()
             updateTheme("LIGHT")
-            markDisplayPreferencesChanged(nowEpochMs = 20_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 20_000L).await()
         }
         restorer(newerLocal).restore(backup)
         val kept = newerLocal.appSettingsQueries.selectSettings().awaitAsOne()
@@ -234,7 +234,7 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateMutedGenres("tv:99:Custom")
-            markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         }
         restorer(tiedLocal).restore(backup)
         val tied = tiedLocal.appSettingsQueries.selectSettings().awaitAsOne()
@@ -253,7 +253,7 @@ class BackupRestoreTest {
             local.appSettingsQueries.run {
                 ensureRow()
                 updateTheme("LIGHT")
-                markDisplayPreferencesChanged(nowEpochMs = localStamp)
+                markDisplayPreferencesChanged(nowEpochMs = localStamp).await()
             }
 
             restorer(local).restore(backup)
@@ -307,7 +307,7 @@ class BackupRestoreTest {
                 mutedGenresInSearch = false,
                 stampEpochMs = 0L,
                 isDirty = true,
-            )
+            ).await()
         }
 
         restorer(local).restore(backup)
@@ -328,7 +328,7 @@ class BackupRestoreTest {
         local.appSettingsQueries.run {
             ensureRow()
             updateRegion("FR")
-            markDisplayPreferencesChanged(nowEpochMs = 4_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 4_000L).await()
         }
 
         restorer(local).restore(backup)

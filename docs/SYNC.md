@@ -490,9 +490,9 @@ table. What happens next depends on the stamps, not on the cursor:
   is stamped `0` (the `26.sqm` backfill; a legacy restore writes `1`, so it is
   never taken for one): the account's group is applied whole and clean, and
   nothing is sent.
-- Otherwise the two are merged **for the push only**: a member still at its
-  first-run value yields to the account's, and a member the person changed keeps
-  this device's, with the local stamp. The merged values are written to the row,
+- Otherwise the two are merged **for the push only**: a member this device
+  changed since the account last saw the group keeps this device's value, every
+  other member takes the account's, with the local stamp. The merged values are written to the row,
   clean, only once the push has landed and only if the group is still what was
   read, by stamp and by value (a legacy restore can change values and keep the
   stamp). Until then the dirty row holds only this device's own edits, so a cycle
@@ -514,24 +514,49 @@ since fails `23505`); otherwise a `PATCH ...?server_seq=eq.<seq>` with
 (the read page's cursor). Another device's write in between moves `server_seq`,
 the update matches nothing and answers `[]`. Either miss writes nothing, leaves
 the group dirty and ends the cycle as `Success(displayPreferencesDeferred =
-true)`; the main pull then brings the other device's group in, and the next
-cycle reads and merges again. Without it, a group from another device with a
+true)`. So does an update the last-write-wins trigger discards (the server clock
+behind the stored stamp): it still matches the filter and comes back, but with
+the `server_seq` it had, and only a new `server_seq` counts as landed. The miss
+itself clears nothing; the main pull that follows applies the normal stamp rules,
+so a newer account group still replaces the local one whole and clean, and a
+deferred cycle can end with a clean group and nothing left to merge. Otherwise
+the next cycle reads and merges again. Without it, a group from another device with a
 lower stamp than this device's unsent edit would be overwritten by values this
 device read before that group existed. The group is sent last, after the
 library.
 
-**The group never holds up the library (#801).** If the read fails (a project
-whose migration has not run yet, or a failure of that one table), the group is
-skipped for the cycle, stays dirty, and the library is pushed as usual; the
-outcome is `Success(displayPreferencesDeferred = true)`. Cancellation and an
-account switch still end the cycle. The main pull still reads every table,
-this one included, so a project without the table fails at the pull, after the
-library push has landed.
+**The group never holds up the library (#801).** If the read fails (a failure
+of that one table), the group is skipped for the cycle, stays dirty, and the
+library is pushed as usual; the outcome is `Success(displayPreferencesDeferred =
+true)`. The skip itself clears nothing, but the main pull that follows applies
+the normal stamp rules: a newer account group replaces the local one whole and
+clean, so the cycle can end deferred with a clean group and no pending merge.
+Cancellation and an account switch still end the cycle. A project without the
+table (its migration not applied) answers PostgREST's `404`/`PGRST205`: the
+read and the main pull take it as an empty table and leave its cursor where it
+was, the write is a miss, and the library's pull, reconciliation and cursors
+complete. Any other failure of the main pull still moves no cursor.
 
-Two costs are accepted: an unsent edit to one member is replaced by an account
-group that is newer than it, because the group is one row with one stamp; and a
-person who returns a member to its default on one device yields to the account
-on the merge.
+**A deferred cycle schedules no retry.** `Success(displayPreferencesDeferred =
+true)` is a success to `SyncCoordinator`: it ends the retry loop, and the
+pending count it watches does not change, so nothing re-runs the cycle at once.
+The group stays dirty and the next normal trigger (foreground, a change,
+periodic, manual) sends it. That is deliberate: on a project without the table
+every cycle defers, and a retry would loop every 15 minutes for nothing.
+
+**Which members changed (#801).** Each stamped setter marks its member in a
+bitmask; a dirty restore marks the members it changes; a landed push and a pull
+clear it. The mask lives in `syncCursor` under the reserved name
+`_displayPreferencesDirtyMembers` (no migration number was free; a column can
+replace it once one is). `loadCursors` reads only table keys, so it is never a
+cursor; `resetCursors` (owner change, resync, the weekly full pull) leaves it
+alone; Delete all data removes it. It means something only while the group is
+dirty, and a dirty group without it (an older build's edit, the backfill) falls
+back to "every member that differs from its first-run value", as do owner
+adoption and "resync everything".
+
+One cost is accepted: an unsent edit to one member is replaced by an account
+group that is newer than it, because the group is one row with one stamp.
 
 **Push.** Table by table, parents first, at most 500 rows per request. Bodies
 carry `null` explicitly (`"rating":null`) because PostgREST's merge-duplicates

@@ -32,12 +32,12 @@ class DisplayPreferencesSyncTest {
 
     private suspend fun TestDevice.setTheme(theme: String, at: Long) {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateThemeStamped(theme, at)
+        database.appSettingsQueries.updateThemeStamped(theme, at).await()
     }
 
     private suspend fun TestDevice.setLanguage(language: String, at: Long) {
         database.appSettingsQueries.ensureRow()
-        database.appSettingsQueries.updateLanguageStamped(language, at)
+        database.appSettingsQueries.updateLanguageStamped(language, at).await()
     }
 
     /** A backfilled group (`26.sqm`): stamp 0, dirty, with the given values. A legacy restore writes 1 since #801. */
@@ -56,7 +56,7 @@ class DisplayPreferencesSyncTest {
             mutedGenresInSearch = false,
             stampEpochMs = 0L,
             isDirty = true,
-        )
+        ).await()
     }
 
     /** What a legacy restore writes since #801: the given region over the device's group, stamp 1, dirty. */
@@ -75,27 +75,25 @@ class DisplayPreferencesSyncTest {
             mutedGenresInSearch = now.mutedGenresInSearch,
             stampEpochMs = maxOf(now.displayPreferencesUpdatedAtEpochMs ?: 0L, 1L),
             isDirty = true,
-        )
+        ).await()
     }
 
     /** Another device's group reaching the account, written straight to the server as its push would land. */
-    private fun seedAccountGroup(language: String, region: String, at: Long) = server.seed(
-        "display_preferences",
-        ACCOUNT,
-        buildJsonObject {
-            put("theme", "SYSTEM")
-            put("language", language)
-            put("region", region)
-            put("animations_enabled", true)
-            put("triage_deck_animations", true)
-            put("tick_animations", true)
-            put("triage_control_scheme", "FOUR_WAY")
-            put("triage_snooze_period", "ONE_WEEK")
-            put("triage_snooze_placement", "MIXED_IN")
-            put("muted_genres_in_search", false)
-            put("updated_at_epoch_ms", at)
-        },
-    )
+    private fun seedAccountGroup(language: String, region: String, at: Long) = server.seed("display_preferences", ACCOUNT, accountGroup(language, region, at))
+
+    private fun accountGroup(language: String, region: String, at: Long) = buildJsonObject {
+        put("theme", "SYSTEM")
+        put("language", language)
+        put("region", region)
+        put("animations_enabled", true)
+        put("triage_deck_animations", true)
+        put("tick_animations", true)
+        put("triage_control_scheme", "FOUR_WAY")
+        put("triage_snooze_period", "ONE_WEEK")
+        put("triage_snooze_placement", "MIXED_IN")
+        put("muted_genres_in_search", false)
+        put("updated_at_epoch_ms", at)
+    }
 
     private fun TestDevice.settings() = database.appSettingsQueries.selectSettings().executeAsOne()
 
@@ -330,7 +328,7 @@ class DisplayPreferencesSyncTest {
                     mutedGenresInSearch = false,
                     stampEpochMs = 1_000L,
                     isDirty = true,
-                )
+                ).await()
             }
         }
         a.sync()
@@ -548,10 +546,109 @@ class DisplayPreferencesSyncTest {
     }
 
     @Test
+    fun `an edit to the theme does not send back a language the account changed since this device pulled it`() = runTest {
+        val a = device()
+        a.setLanguage("fr", at = 1_000)
+        a.sync()
+        val b = device()
+        b.sync()
+        assertEquals("fr", b.settings().language)
+
+        // a changes the language; b has not pulled since, then changes only its theme, later.
+        a.setLanguage("de", at = 2_000)
+        a.sync()
+        b.setTheme("DARK", at = 3_000)
+        b.sync()
+
+        assertEquals("de", accountText("language"), "b never chose a language, so it does not send its stale one")
+        assertEquals("DARK", accountText("theme"))
+        assertEquals("de", b.settings().language)
+    }
+
+    @Test
+    fun `a write the server discards as stale is not marked pushed`() = runTest {
+        var serverNow = 200_000L
+        val clocked = FakeSupabaseServer(serverClock = { serverNow })
+        val b = TestDevice(clocked, userId = ACCOUNT)
+        clocked.seed("display_preferences", ACCOUNT, accountGroup(language = "fr", region = "US", at = 160_000))
+        b.database.appSettingsQueries.ensureRow()
+        b.database.appSettingsQueries.updateThemeStamped("DARK", 170_000).await()
+        // The server's clock now reads earlier than the stored stamp: the trigger clamps b's 170000 below 160000
+        // and keeps the stored row, which a `return=representation` PATCH still returns.
+        serverNow = 99_000L
+
+        val outcome = b.sync()
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertTrue(outcome.displayPreferencesDeferred, "a discarded write is not a landed one")
+        assertTrue(b.settings().displayPreferencesDirty, "the group stays pending for the next cycle")
+        assertEquals("SYSTEM", clocked.rows("display_preferences", ACCOUNT).single()["theme"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a project without the display preferences table still completes the library's sync`() = runTest {
+        server.missingTables = setOf("display_preferences")
+        val a = device()
+        a.saveEntry("tmdb:movie:603")
+        a.setTheme("DARK", at = 1_000)
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertTrue(outcome.displayPreferencesDeferred)
+        assertEquals(1, server.rows("collection_entry", ACCOUNT).size)
+        val cursors = LocalChangeLog(a.database).loadCursors()
+        assertTrue(SyncTable.COLLECTION_ENTRY in cursors, "the library's cursors advance")
+        assertFalse(SyncTable.DISPLAY_PREFERENCES in cursors, "the missing table's cursor does not move")
+        assertTrue(a.settings().displayPreferencesDirty)
+
+        server.missingTables = emptySet()
+        val next = a.sync()
+
+        assertIs<SyncOutcome.Success>(next)
+        assertFalse(next.displayPreferencesDeferred)
+        assertEquals("DARK", accountText("theme"))
+    }
+
+    @Test
+    fun `a pull of a missing display preferences table with nothing dirty is a plain success`() = runTest {
+        server.missingTables = setOf("display_preferences")
+        val a = device()
+        a.saveEntry("tmdb:movie:603")
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertFalse(outcome.displayPreferencesDeferred)
+    }
+
+    @Test
+    fun `a request that finds the session renewed for the same account is a failure to retry, not an account change`() = runTest {
+        val a = device()
+        a.setTheme("DARK", at = 1_000)
+        var raced = false
+        val racing = object : SyncBackend by a.backend {
+            override suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = if (!raced) {
+                raced = true
+                Result.failure(SyncAccountMovedException(expectedAccountId = accountId, currentAccountId = accountId))
+            } else {
+                a.backend.pushAs(accountId, changes)
+            }
+        }
+        a.saveEntry("tmdb:movie:603")
+        val engine = SyncEngine(racing, a.database, ImmediateDispatchers(UnconfinedTestDispatcher()), a.clock)
+
+        val outcome = engine.syncNow(SyncTrigger.Manual)
+
+        assertIs<SyncOutcome.Failed>(outcome)
+        assertIs<SyncOutcome.Success>(engine.syncNow(SyncTrigger.Manual))
+    }
+
+    @Test
     fun `resync everything marks a changed group dirty and leaves a never-changed one alone`() = runTest {
         val changed = inMemoryDatabase()
         changed.appSettingsQueries.ensureRow()
-        changed.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        changed.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
         val untouched = inMemoryDatabase()
         untouched.appSettingsQueries.ensureRow()
 

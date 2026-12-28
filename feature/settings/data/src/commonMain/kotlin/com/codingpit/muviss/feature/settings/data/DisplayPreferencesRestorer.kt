@@ -126,7 +126,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             mutedGenresInSearch = group.mutedGenresInSearch,
             stampEpochMs = stamp,
             isDirty = true,
-        )
+        ).await()
     }
 
     private fun SettingsExport.toGroup() = Group(

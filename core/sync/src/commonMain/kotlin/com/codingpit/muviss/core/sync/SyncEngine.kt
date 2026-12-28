@@ -335,7 +335,12 @@ class SyncEngine(
         // with its credentials, and the person is asked, as at the start of a cycle (#801).
         failure.accountMove()?.let { moved ->
             val current = moved.currentAccountId ?: return@getOrElse SyncOutcome.NotSignedIn
-            return@getOrElse SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: moved.expectedAccountId, currentAccountId = current)
+            // The same account holding the session by the time it was named (a sign-out and back in, or a renewal
+            // racing the check) is no account change: the cycle stopped, nothing went to another account, and the
+            // next run retries. Reported as a failure so the coordinator's retry picks it up.
+            if (current != moved.expectedAccountId) {
+                return@getOrElse SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: moved.expectedAccountId, currentAccountId = current)
+            }
         }
         // A refused push is the paywall only when the credentials that made it
         // carry no live grant (ADR 0019). The same refusal answers a write the
@@ -455,7 +460,8 @@ class SyncEngine(
      * [RemoteApplier.planDisplayPreferencesPush]. The cursor is not moved: the main pull does that.
      */
     private suspend fun planDisplayPreferencesPush(userId: String): DisplayPreferencesPlan {
-        val read = changeLog.dirtyDisplayPreferences() ?: return DisplayPreferencesPlan.NOTHING
+        val dirty = changeLog.dirtyDisplayPreferences() ?: return DisplayPreferencesPlan.NOTHING
+        val read = dirty.group
         var remote: DisplayPreferencesChange? = null
         var expected: SyncCursor? = null
         backend.pullAs(userId, emptyMap(), setOf(SyncTable.DISPLAY_PREFERENCES)) { page ->
@@ -469,8 +475,9 @@ class SyncEngine(
             if (failure is CancellationException || failure.accountMove() != null) throw failure
             return DisplayPreferencesPlan.DEFERRED
         }
-        val payload = applier.planDisplayPreferencesPush(read, remote) ?: return DisplayPreferencesPlan.NOTHING
-        return DisplayPreferencesPlan(push = DisplayPreferencesPush(read = read, payload = payload, expected = expected), deferred = false)
+        val payload = applier.planDisplayPreferencesPush(read, dirty.changedMembers, remote) ?: return DisplayPreferencesPlan.NOTHING
+        val push = DisplayPreferencesPush(read = read, changedMembers = dirty.changedMembers, payload = payload, expected = expected)
+        return DisplayPreferencesPlan(push = push, deferred = false)
     }
 
     /** What a cycle does with the Display Preferences group: [push] it, or nothing; [deferred] when its read failed. */

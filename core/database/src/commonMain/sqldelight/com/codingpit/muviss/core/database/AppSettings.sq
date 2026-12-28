@@ -392,46 +392,237 @@ UPDATE appSettings SET motionDefaultApplied = 1 WHERE id = 0;
 -- Every stamp is strictly greater than the one it replaces (`max(now, previous + 1)`), so an edit made while a
 -- push of the group is in flight never carries the pushed stamp. `markDisplayPreferencesPushed` matches the
 -- pushed stamp, so that edit stays dirty; with equal stamps it would be marked clean and never sent (#801).
-markDisplayPreferencesChanged:
+-- It does not know which member changed, so it marks every member that differs from its first-run value
+-- (see `selectDisplayPreferencesDirtyMembers`); the `updateXStamped` queries below mark exactly their own.
+markDisplayPreferencesChanged {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
 -- A Display Preference written together with its group stamp (ADR 0036, #642): one statement, so a process
 -- that stops cannot commit the value without the stamp that makes a backup treat it as a change. The plain
 -- `updateX` queries above stay for the OS motion default and for callers that stamp separately.
-updateThemeStamped:
+updateThemeStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 1
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET theme = :theme, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateLanguageStamped:
+updateLanguageStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 2
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET language = :language, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateRegionStamped:
+updateRegionStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 4
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET region = :region, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateAnimationsEnabledStamped:
+updateAnimationsEnabledStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 8
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET animationsEnabled = :animationsEnabled, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateTriageDeckAnimationsStamped:
+updateTriageDeckAnimationsStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 16
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET triageDeckAnimations = :triageDeckAnimations, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateTickAnimationsStamped:
+updateTickAnimationsStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 32
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET tickAnimations = :tickAnimations, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateTriageControlSchemeStamped:
+updateTriageControlSchemeStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 64
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET triageControlScheme = :triageControlScheme, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateTriageSnoozePeriodStamped:
+updateTriageSnoozePeriodStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 128
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET triageSnoozePeriod = :triageSnoozePeriod, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateTriageSnoozePlacementStamped:
+updateTriageSnoozePlacementStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 256
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET triageSnoozePlacement = :triageSnoozePlacement, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
-updateMutedGenresInSearchStamped:
+updateMutedGenresInSearchStamped {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | 512
+FROM appSettings WHERE id = 0;
 UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch, displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
+}
 
 -- A restore of the whole group (ADR 0036, #642). It takes the backup's stamp, not the clock, and the
 -- dirty flag is written explicitly: a restored group is a change the account has not seen, and it must
 -- still lose to anything newer there. Device switches are never in this statement.
-restoreDisplayPreferences:
+-- A dirty write marks the members whose value it changes (compared with the values before it, so the mark is
+-- written first); a clean one is the account's copy, which has no changed member.
+restoreDisplayPreferences {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', CASE WHEN :isDirty THEN (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END)
+        | (CASE WHEN theme <> :theme THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> :language THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> :region THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> :animationsEnabled THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> :triageDeckAnimations THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> :tickAnimations THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> :triageControlScheme THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> :triageSnoozePeriod THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> :triageSnoozePlacement THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> :mutedGenresInSearch THEN 512 ELSE 0 END)
+        ELSE 0 END
+FROM appSettings WHERE id = 0;
 UPDATE appSettings
 SET theme = :theme,
     language = :language,
@@ -446,21 +637,62 @@ SET theme = :theme,
     displayPreferencesUpdatedAtEpochMs = :stampEpochMs,
     displayPreferencesDirty = :isDirty
 WHERE id = 0;
+}
 
 -- Display Preferences sync (ADR 0036, #643). The group is one row per account, so the sync reads it
 -- as one: the stamped, dirty group is the one `SyncChangeSet.displayPreferences` element. A group
 -- that was never stamped (a fresh install, or one the person never changed) has nothing to send.
+-- `dirtyMembers` is `selectDisplayPreferencesDirtyMembers`, read in the same statement as the values it marks.
 selectDisplayPreferencesIfDirty:
-SELECT *
+SELECT *, (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) AS dirtyMembers
 FROM appSettings
 WHERE id = 0 AND displayPreferencesDirty = 1 AND displayPreferencesUpdatedAtEpochMs IS NOT NULL;
 
+-- Which members of the dirty group this device changed since the account last saw it (#801, ADR 0036): one
+-- bit per member in column order (theme 1, language 2, region 4, animationsEnabled 8, triageDeckAnimations 16,
+-- tickAnimations 32, triageControlScheme 64, triageSnoozePeriod 128, triageSnoozePlacement 256,
+-- mutedGenresInSearch 512; `DisplayPreferenceMembers` in `:core:sync` mirrors them). Sync sends a marked
+-- member over the account's copy and takes the account's value for every other one, so an edit to one member
+-- never carries a stale copy of another back to the account.
+--
+-- The mask is kept in `syncCursor` under the reserved name '_displayPreferencesDirtyMembers', beside `_lastFullPullAt`,
+-- because no migration number was free when it was added; a column of its own can replace it once one is. It
+-- means something only while the group is dirty: a clean group has no changed member, whatever the row says.
+-- A dirty group with no row (dirtied before members were tracked: `26.sqm`'s backfill, or an edit made by an
+-- older build) falls back to the earlier rule, every member that differs from its first-run value.
+-- `LocalChangeLog.resetCursors` leaves the row alone; Delete all data removes it with the settings row.
+-- The OS reduce-motion default (`updateAnimationsEnabled`) marks nothing: it is not a change.
+selectDisplayPreferencesDirtyMembers:
+SELECT (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) AS dirtyMembers
+FROM appSettings WHERE id = 0;
+
 -- After a push of the group lands (ADR 0020's conditional clearDirty, #801): writes what was sent, which is
 -- the local group merged with the account's copy, and marks it clean. Only if the group is still the version
--- the push was made from, by its stamp AND its values: a setter moves the stamp, but a legacy backup restore
--- can change values and keep the stamp, and either change must stay dirty until a push carries it.
--- `animationsEnabled` is not compared: the OS reduce-motion default writes it with no stamp and is not a
--- change (ADR 0036), so it keeps whatever that wrote rather than taking the sent value.
+-- the push was made from, by its stamp, its changed members AND its values: a setter moves the stamp, but a
+-- legacy backup restore can change values and keep the stamp, and either change must stay dirty until a push
+-- carries it. `animationsEnabled` is compared only when this device marked it as changed: the OS reduce-motion
+-- default writes it with no stamp and no mark and is not a change (ADR 0036), so it keeps whatever that wrote
+-- rather than taking the sent value. A restore that changes it marks it, which the member comparison sees (#801).
 markDisplayPreferencesPushed:
 UPDATE appSettings
 SET theme = :theme,
@@ -477,6 +709,28 @@ SET theme = :theme,
 WHERE id = 0
   AND displayPreferencesDirty = 1
   AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs
+  AND (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) = :readDirtyMembers
+  AND (((CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) & 8) = 0 OR animationsEnabled = :readAnimationsEnabled)
   AND theme = :readTheme
   AND language = :readLanguage
   AND region = :readRegion
@@ -489,6 +743,33 @@ WHERE id = 0
 
 -- Owner adoption and "resync everything" put the group back on the change-log only if it has ever
 -- been changed. A group with no stamp has only defaults, and defaults are never data (ADR 0036).
+-- Every member that differs from its first-run value is marked changed, the rule from before members were
+-- tracked: what this device holds is offered to the account, and a member at its default yields to the account's.
+markDisplayPreferencesMembersIfStamped:
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', (CASE WHEN displayPreferencesDirty = 1 THEN coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesDirtyMembers'),
+        ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))) ELSE 0 END) | ((CASE WHEN theme <> 'SYSTEM' THEN 1 ELSE 0 END)
+        | (CASE WHEN language <> '' THEN 2 ELSE 0 END)
+        | (CASE WHEN region <> 'US' THEN 4 ELSE 0 END)
+        | (CASE WHEN animationsEnabled <> 1 THEN 8 ELSE 0 END)
+        | (CASE WHEN triageDeckAnimations <> 1 THEN 16 ELSE 0 END)
+        | (CASE WHEN tickAnimations <> 1 THEN 32 ELSE 0 END)
+        | (CASE WHEN triageControlScheme <> 'FOUR_WAY' THEN 64 ELSE 0 END)
+        | (CASE WHEN triageSnoozePeriod <> 'ONE_WEEK' THEN 128 ELSE 0 END)
+        | (CASE WHEN triageSnoozePlacement <> 'MIXED_IN' THEN 256 ELSE 0 END)
+        | (CASE WHEN mutedGenresInSearch <> 0 THEN 512 ELSE 0 END))
+FROM appSettings WHERE id = 0 AND displayPreferencesUpdatedAtEpochMs IS NOT NULL;
+
+-- Run after `markDisplayPreferencesMembersIfStamped`, in the caller's transaction: that one reads the flag this sets.
 markDisplayPreferencesDirtyIfStamped:
 UPDATE appSettings SET displayPreferencesDirty = 1 WHERE id = 0 AND displayPreferencesUpdatedAtEpochMs IS NOT NULL;
 

@@ -92,8 +92,10 @@ internal class SupabasePostgrestClient(
     /**
      * Updates this account's row of [table] to [row] only while its `server_seq` is still [serverSeq], the
      * value it had when it was read: a compare-and-set. True when a row was updated, false when another
-     * write moved the sequence first and nothing was written (ADR 0036, #801). `return=representation`
-     * is what tells the two apart: PostgREST answers both with a 2xx, the second with `[]`. Nulls are
+     * write moved the sequence first and nothing was written (ADR 0036, #801), or when the last-write-wins
+     * trigger discarded the write and kept the stored row. `return=representation` is what tells them apart:
+     * PostgREST answers all three with a 2xx, the first with the row under a new `server_seq`, the second
+     * with `[]`, the third with the stored row under the `server_seq` it already had. Nulls are
      * written out, as in [upsert].
      */
     suspend fun <T> updateIfUnchanged(table: String, accessToken: String, serverSeq: Long, row: T, serializer: KSerializer<T>): Boolean {
@@ -106,7 +108,12 @@ internal class SupabasePostgrestClient(
         }
         response.ensureSuccess("update of $table")
         val array = pullJson.parseToJsonElement(response.bodyAsText()) as? JsonArray ?: error("update of $table did not return a JSON array")
-        return array.isNotEmpty()
+        val returned = array.firstOrNull() as? JsonObject ?: return false
+        val seq = returned["server_seq"]?.jsonPrimitive?.longOrNull ?: error("update of $table returned no server_seq")
+        // The update trigger discards a write older than the stored row (its stamp clamped below the stored one when
+        // the server clock reads earlier) by keeping the old row, which still matches the filter and still comes
+        // back, with the sequence it had. Only an applied write draws a new one.
+        return seq > serverSeq
     }
 
     /**

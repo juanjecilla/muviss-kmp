@@ -183,7 +183,12 @@ internal class SupabaseSyncBackend(
         } catch (refused: SupabaseHttpException) {
             when {
                 refused.postgrestCode == UNIQUE_VIOLATION -> false
+
+                // A project whose migrations stop before this table's: nothing written, the group waits.
+                refused.isMissingTable -> false
+
                 refused.isRowLevelSecurityRefusal -> throw SyncWriteRefusedException(refused)
+
                 else -> throw refused
             }
         }
@@ -233,14 +238,29 @@ internal class SupabaseSyncBackend(
             val start = after[table]?.position ?: 0L
             when (table) {
                 SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, account, onPage)
+
                 SyncTable.EPISODE_PROGRESS -> drain(RemoteTable(table, TABLE_EPISODE_PROGRESS, EpisodeProgressChange.serializer()) { SyncChangeSet(episodeProgress = it) }, start, account, onPage)
+
                 SyncTable.MEDIA_LIST -> drain(RemoteTable(table, TABLE_MEDIA_LIST, MediaListChange.serializer()) { SyncChangeSet(mediaLists = it) }, start, account, onPage)
+
                 SyncTable.LIST_ENTRY -> drain(RemoteTable(table, TABLE_LIST_ENTRY, ListEntryChange.serializer()) { SyncChangeSet(listEntries = it) }, start, account, onPage)
+
                 SyncTable.TRIAGE_DECISION -> drain(RemoteTable(table, TABLE_TRIAGE_DECISION, TriageDecisionChange.serializer()) { SyncChangeSet(triageDecisions = it) }, start, account, onPage)
+
                 SyncTable.TRIAGE_SNOOZE -> drain(RemoteTable(table, TABLE_TRIAGE_SNOOZE, TriageSnoozeChange.serializer()) { SyncChangeSet(triageSnoozes = it) }, start, account, onPage)
+
                 SyncTable.EPISODE_PLAY -> drain(RemoteTable(table, TABLE_EPISODE_PLAY, EpisodePlayChange.serializer()) { SyncChangeSet(episodePlays = it) }, start, account, onPage)
+
                 SyncTable.TASTE_PROFILE -> drain(RemoteTable(table, TABLE_TASTE_PROFILE, TasteProfileItemChange.serializer()) { SyncChangeSet(tasteProfileItems = it) }, start, account, onPage)
-                SyncTable.DISPLAY_PREFERENCES -> drain(RemoteTable(table, TABLE_DISPLAY_PREFERENCES, DisplayPreferencesChange.serializer()) { SyncChangeSet(displayPreferences = it) }, start, account, onPage)
+
+                SyncTable.DISPLAY_PREFERENCES -> try {
+                    drain(RemoteTable(table, TABLE_DISPLAY_PREFERENCES, DisplayPreferencesChange.serializer()) { SyncChangeSet(displayPreferences = it) }, start, account, onPage)
+                } catch (missing: SupabaseHttpException) {
+                    // A project without the table yet (its migration not applied) reads as an empty table: no page, so
+                    // its cursor stays where it was, and the library's pull completes. Any other failure still fails
+                    // the pull, which moves no cursor (#801).
+                    if (!missing.isMissingTable) throw missing
+                }
             }
         }
     }
@@ -378,9 +398,12 @@ internal class SupabaseSyncBackend(
      */
     private suspend fun <T> withAccessTokenOf(account: String?, block: suspend (String) -> T): T {
         if (account == null) return withAccessToken(block)
-        val token = requireAccessToken()
-        // The token must still be the stored session's, and that session this account's.
-        requireHeldBy(account, sessionState.value?.takeIf { it.accessToken == token }?.userId)
+        // One session value gives both the account and the token, so the token sent is always the one whose account
+        // was checked. A renewal for the same account landing meanwhile is not an account change: this token was
+        // issued to that account too, and a 401 on it renews below (#801).
+        val session = requireSession()
+        requireHeldBy(account, session.userId)
+        val token = session.accessToken
         return try {
             block(token)
         } catch (e: SupabaseHttpException) {
@@ -395,12 +418,15 @@ internal class SupabaseSyncBackend(
         if (holder != account) throw SyncAccountMovedException(account, holder ?: sessionState.value?.userId)
     }
 
-    private suspend fun requireAccessToken(): String {
+    private suspend fun requireAccessToken(): String = requireSession().accessToken
+
+    /** The stored session, renewed first when its token is about to expire. */
+    private suspend fun requireSession(): SyncSession {
         ensureRestored()
         val current = sessionState.value ?: error("Sync attempted while signed out")
-        val expiresAt = current.expiresAtEpochMs ?: return current.accessToken
-        if (clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return current.accessToken
-        return renewSession(replacing = current.accessToken).accessToken
+        val expiresAt = current.expiresAtEpochMs ?: return current
+        if (clock.nowEpochMs() < expiresAt - REFRESH_LEEWAY_MS) return current
+        return renewSession(replacing = current.accessToken)
     }
 
     /**

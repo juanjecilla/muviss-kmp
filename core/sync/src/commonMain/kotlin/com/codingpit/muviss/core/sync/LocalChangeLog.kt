@@ -112,7 +112,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * The dirty Display Preferences group as this device holds it, or null when there is nothing to send.
      * The engine reads it before the cycle's push and reconciles it with the account's copy (ADR 0036).
      */
-    suspend fun dirtyDisplayPreferences(): DisplayPreferencesChange? = database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.toDisplayPreferencesChange()
+    suspend fun dirtyDisplayPreferences(): DirtyDisplayPreferences? = database.appSettingsQueries.selectDisplayPreferencesIfDirty().awaitAsOneOrNull()?.let { row ->
+        DirtyDisplayPreferences(row.toDisplayPreferencesChange(), changedMembers = row.dirtyMembers)
+    }
 
     /**
      * Writes what was sent and marks the group clean, only if the group is still [DisplayPreferencesPush.read]:
@@ -128,6 +130,7 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
             language = payload.language,
             region = payload.region,
             readAnimationsEnabled = read.animationsEnabled,
+            readDirtyMembers = sent.changedMembers,
             animationsEnabled = payload.animationsEnabled,
             triageDeckAnimations = payload.triageDeckAnimations,
             tickAnimations = payload.tickAnimations,
@@ -177,8 +180,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         cursors.forEach { (table, cursor) -> database.syncCursorQueries.upsert(table.cursorKey, cursor.position) }
     }
 
+    /** Every cursor and `_lastFullPullAt`; never the Display Preferences member marks, which are local edits (see `deleteCursors`). */
     suspend fun resetCursors() {
-        database.syncCursorQueries.deleteAll()
+        database.syncCursorQueries.deleteCursors()
     }
 
     /** When this device last pulled from the beginning, or null if it has no record of one. Stored under a reserved name in `syncCursor`; see that file. */
@@ -201,6 +205,8 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.episodePlayQueries.markAllDirty()
         database.tasteProfileQueries.markAllDirty()
         // Only a group that has been changed; a never-stamped one is defaults, and defaults are never data (ADR 0036).
+        // Two statements, the marks first: they read whether the group was already dirty (AppSettings.sq).
+        database.appSettingsQueries.markDisplayPreferencesMembersIfStamped()
         database.appSettingsQueries.markDisplayPreferencesDirtyIfStamped()
     }
 
@@ -226,10 +232,21 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
 /**
  * The Display Preferences group one cycle sends (ADR 0036, #801): [read] is the dirty group as this device
  * held it when the engine read the account's copy, [payload] is what goes on the wire, [read] merged with
- * that copy. Both carry [read]'s stamp. [expected] is where the read of the account's copy ended (null: the
+ * that copy. Both carry [read]'s stamp. [changedMembers] are the members marked changed when [read] was taken. [expected] is where the read of the account's copy ended (null: the
  * account had none), so the write lands only if that copy is still the account's.
  */
-internal data class DisplayPreferencesPush(val read: DisplayPreferencesChange, val payload: DisplayPreferencesChange, val expected: SyncCursor?)
+internal data class DisplayPreferencesPush(
+    val read: DisplayPreferencesChange,
+    val changedMembers: Long,
+    val payload: DisplayPreferencesChange,
+    val expected: SyncCursor?,
+)
+
+/**
+ * The dirty group as this device holds it, and which of its members this device changed since the account last
+ * saw it ([DisplayPreferenceMembers] bits, `selectDisplayPreferencesDirtyMembers`): read in one statement.
+ */
+internal data class DirtyDisplayPreferences(val group: DisplayPreferencesChange, val changedMembers: Long)
 
 internal fun SelectDisplayPreferencesIfDirty.toDisplayPreferencesChange() = DisplayPreferencesChange(
     theme = theme,
