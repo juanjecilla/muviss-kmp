@@ -28,6 +28,7 @@ import com.codingpit.muviss.feature.settings.data.SqlDelightTasteProfileReposito
 import com.codingpit.muviss.feature.settings.data.SqlDelightUpdateNoticeStore
 import com.codingpit.muviss.feature.settings.data.TmdbExternalIdResolver
 import com.codingpit.muviss.feature.settings.data.TmdbGenreCatalog
+import com.codingpit.muviss.feature.settings.data.TmdbWatchProviderCatalog
 import com.codingpit.muviss.feature.settings.domain.ApplyImportUseCase
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.CheckForUpdatesUseCase
@@ -42,6 +43,7 @@ import com.codingpit.muviss.feature.settings.domain.ImportMediaDetailsSource
 import com.codingpit.muviss.feature.settings.domain.ImportParser
 import com.codingpit.muviss.feature.settings.domain.LatestReleaseSource
 import com.codingpit.muviss.feature.settings.domain.LoadGenresUseCase
+import com.codingpit.muviss.feature.settings.domain.LoadServiceCatalogUseCase
 import com.codingpit.muviss.feature.settings.domain.LocalDataEraser
 import com.codingpit.muviss.feature.settings.domain.MutedGenresActions
 import com.codingpit.muviss.feature.settings.domain.ObserveFeedbackLinksUseCase
@@ -66,6 +68,7 @@ import com.codingpit.muviss.feature.settings.domain.TasteProfileRepository
 import com.codingpit.muviss.feature.settings.domain.TraktImportParser
 import com.codingpit.muviss.feature.settings.domain.TvTimeImportParser
 import com.codingpit.muviss.feature.settings.domain.UpdateNoticeStore
+import com.codingpit.muviss.feature.settings.domain.WatchProviderCatalog
 import com.codingpit.muviss.models.GenreKey
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.Flow
@@ -110,6 +113,8 @@ val settingsDataModule: Module = module {
     single { MutedGenresSession() }
     single<GenreCatalog> { TmdbGenreCatalog(get(), get()) }
     factory { LoadGenresUseCase(get()) }
+    single<WatchProviderCatalog> { TmdbWatchProviderCatalog(get(), get()) }
+    factory { LoadServiceCatalogUseCase(get()) }
     single<SettingsApi> { DefaultSettingsApi(get(), get(), get(), get()) }
     single<BackupRestorer> { SqlDelightBackupRestorer(get(), get(), get()) }
     single<LocalDataEraser> { SqlDelightLocalDataEraser(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
