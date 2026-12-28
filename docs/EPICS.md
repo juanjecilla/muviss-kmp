@@ -702,21 +702,19 @@ Added 2026-10-19 from a grilling session. **ADR 0035**; vocabulary in `CONTEXT.m
 
 Let a system agent read and update the library without opening the app (`androidx.appfunctions` 1.0.0, Android 16+). Nine functions: reads, and silent progress writes plus the user's own favorite and rating; no destructive ones. Code lives in `:app:androidApp`; no schema change. ADR **0039** is claimed here (0038 is taken by #938, merged). Follow-ups: #1114 device checks (debug and minified release, `app_metadata.xml`); #1115 the tick could pass the snapshot's aired count (ADR 0037), resolved by #1126: a progress write raises the stored count in the same transaction; #1116 (move to the current `androidx.appfunctions` release) is resolved: the library is at 1.0.0 and this PR closes the issue; #1060 landing copy, once the platform leaves private preview.
 
-## Schema claims in flight (checked 2026-12-24 against develop and every open PR)
+## Schema claims in flight (checked 2026-12-28 against develop and every open PR)
 
-Develop's highest migration is `33.sqm` (fixture `34.db`). Seven open PRs hold the next seven numbers, each unique, each file naming its predecessors. No two PRs share a number and the chain has no gap **once they merge in this order**. `verifyMigrations` on any one of them reports `Gap in migrations detected` until every lower number is on develop, which is why about twenty drafts look red: that is the order, not a defect in them. The exception is #1350 (`34.sqm`): its predecessor `33.sqm` is already on develop, so its chain has no gap and its check does not report one. Not every claim above carried its own ledger line before this table (34, 35 and 36 had none); this is the one place all seven are listed.
+Develop's highest migration is `37.sqm` (fixture `38.db`): `34.sqm` (#1350), `35.sqm` (#1354), `36.sqm` (#1487) and `37.sqm` (#1709) are merged. Three open PRs hold the next three numbers, each unique, each file naming its predecessors. Migrations are numbered contiguously, and `verifyMigrations` reports `Gap in migrations detected` on any branch whose lower numbers are not on develop yet. So the three land **in this order**: `38` (#1764), then `39` (#1788), then `40` (#1838). Each PR must be updated from develop after its predecessor merges and its fixture regenerated (`generateCommonMainMuvissDatabaseSchema`), because the fixture it carries was generated without the predecessors' `.sq` columns. #1353 tracks the order.
 
 | N | Fixture | PR | What it adds | Base / stacked on |
 |---|---|---|---|---|
-| 34 | `35.db` | #1350 | desktop update notice (#82, ADR 0041) | #1340 (ADR), queued; #1456 and #1838 stack on this |
-| 35 | `36.db` | #1354 | `genreIds` on library entries (#565, #1434) | develop |
-| 36 | `37.db` | #1487 | specials-left Watch Next switches (#842, #1459) | #1460 (no migration), develop |
-| 37 | `38.db` | #1709 | `episodePlay.rewatch` (#1680) | develop; #1816 stacks on it |
-| 38 | `39.db` | #1764 | `lineupCache` (EPIC 54, #1132) | #1455 > #1312 > #1302 > #1287 > #1272 (queued), no migration of their own; #1768 and its shelf PRs stack on it |
+| 38 | `39.db` | #1764 | `lineupCache` (EPIC 54, #1132) | #1455 > #1312 > #1302 (queued; #1287 and #1272 are merged), no migration of their own; #1768 and its shelf PRs stack on it |
 | 39 | `40.db` | #1788 | seven Discover category switches (EPIC 56, #1134) | #1768 > #1764 |
-| 40 | `41.db` | #1838 | `appSettings.updateDismissedVersion` (#1464) | #1456 > #1350 |
+| 40 | `41.db` | #1838 | `appSettings.updateDismissedVersion` (#1464) | #1456 (no migration; #1350 is merged) |
 
-The next free number for a new branch is **41**. The two chains that must be walked in order are `34` then `40` (update notice) and `38` then `39` (Lineup); the other three are standalone and only wait for their lower numbers. **Each PR must be updated from develop after its predecessor merges and its fixture regenerated** (`generateCommonMainMuvissDatabaseSchema`), because the earlier PRs' `.sq` columns are not on its branch yet and the fixture it carries was generated without them (#1434 is the first case). #1353 tracks the order.
+The next free number for a new branch is **41**.
+
+Four other open PRs still carry a copy of a migration that develop already holds, because their branches predate the merge: #1998 and #2004 carry `36.sqm` (the #1487 file), and #1816 and #1951 carry `37.sqm` (the #1709 file). They are not claims on a free number. Each must be rebased onto develop and renumbered to the next free number before it can merge, and until then its `verifyMigrations` check does not pass.
 
 ## EPICs 54-57 — Discover Lineup, chip search, Personalization, Criterion (added 2026-11-28)
 
