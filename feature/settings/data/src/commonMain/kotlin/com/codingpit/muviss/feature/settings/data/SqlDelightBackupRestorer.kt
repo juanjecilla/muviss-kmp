@@ -5,7 +5,10 @@ import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.widget.AppWidgets
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.common.widget.refreshingAfter
+import com.codingpit.muviss.core.database.EpisodePlay
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.core.database.PlayState
+import com.codingpit.muviss.core.database.playState
 import com.codingpit.muviss.feature.settings.domain.BackupRestorer
 import com.codingpit.muviss.feature.settings.domain.BackupSummary
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
@@ -81,6 +84,8 @@ class SqlDelightBackupRestorer(
                 }
                 mediaIds.chunked(SQL_ID_CHUNK).forEach { chunk ->
                     database.episodePlayQueries.tombstonePlaysForUnseen(chunk)
+                    // A marked viewing is never the merge's to delete (#1709); a restore runs no merge to put it back.
+                    database.episodePlayQueries.reviveMarkedMergeTombstones(chunk)
                     database.episodePlayQueries.insertMissingPlaysForSeen(chunk)
                     database.collectionEntryQueries.raiseAiredToSeen(chunk)
                 }
@@ -122,6 +127,9 @@ class SqlDelightBackupRestorer(
             airedEpisodes = row.airedEpisodes.toLong(),
             favorite = row.favorite,
             genres = row.genres,
+            // An older backup carries no ids. Keep the ids this device already holds for the row rather than write
+            // an empty one over them (the names are restored either way, so the row still maps).
+            genreIds = row.genreIds.ifEmpty { local?.genreIds.orEmpty() },
             runtimeMinutes = row.runtimeMinutes?.toLong(),
             addedAtEpochMs = row.addedAtEpochMs,
             updatedAtEpochMs = row.updatedAtEpochMs,
@@ -151,20 +159,53 @@ class SqlDelightBackupRestorer(
         return true
     }
 
+    /**
+     * [wins], after the precedence the server and a pull enforce (#1709, `PlayState.dominates`): a removal by the person
+     * beats a row the merge wrote, and an unmarked inferred removal an unmarked merge write, whichever stamp is newer,
+     * in either direction: the file's version over the device's, or the device's over the file's. Unlike a pull's, this
+     * holds for a local removal already sent too: with sync off there is no server to restore it.
+     */
+    private fun playWins(row: EpisodePlayExport, stamp: Long, local: EpisodePlay?): Boolean {
+        if (local == null) return true
+        val incoming = PlayState(row.deleted, row.merged, row.rewatch, row.removedAtEpochMs)
+        return when {
+            local.playState.dominates(incoming) -> false
+            incoming.dominates(local.playState) -> true
+            else -> wins(stamp, local.updatedAtEpochMs)
+        }
+    }
+
     /** The id is derived (ADR 0013), so the same viewing restored twice lands on the same row. */
     private suspend fun restorePlay(row: EpisodePlayExport): Boolean {
         val id = "${row.episodeId}@${row.watchedAtEpochMs}"
         val stamp = row.updatedAtEpochMs ?: row.watchedAtEpochMs
         val local = database.episodePlayQueries.selectById(id).awaitAsOneOrNull()
-        if (!wins(stamp, local?.updatedAtEpochMs)) return false
-        database.episodePlayQueries.upsert(
+        if (!playWins(row, stamp, local)) {
+            // The mark still lands, dirty, as on the server (#1680): the reconciliation below could otherwise merge the
+            // rewatch away, and the server may not have it yet. Not counted as restored: only the mark changed.
+            if (row.rewatch && local?.rewatch == false) database.episodePlayQueries.markRewatchDirty(id)
+            return false
+        }
+        val updatedAt = maxOf(stamp, local?.updatedAtEpochMs ?: stamp)
+        database.episodePlayQueries.upsertFromElsewhere(
             id = id,
             episodeId = row.episodeId,
             mediaId = row.mediaId,
             watchedAtEpochMs = row.watchedAtEpochMs,
-            updatedAtEpochMs = stamp,
+            // A removal that won on precedence alone keeps the newer stamp, so a second restore of this file is a no-op.
+            updatedAtEpochMs = updatedAt,
             isDirty = true,
             deleted = row.deleted,
+            // Only ever set, as in a pull: an older file does not carry the mark and must not clear it (#1680).
+            rewatch = row.rewatch || local?.rewatch == true,
+            merged = row.merged,
+            // When the person removed it, which that newer stamp is not: the merge compares later viewings with this.
+            removedAtEpochMs = when {
+                !row.deleted -> null
+                row.removedAtEpochMs != null -> row.removedAtEpochMs
+                !row.merged && updatedAt != stamp -> stamp
+                else -> null
+            },
         )
         return true
     }

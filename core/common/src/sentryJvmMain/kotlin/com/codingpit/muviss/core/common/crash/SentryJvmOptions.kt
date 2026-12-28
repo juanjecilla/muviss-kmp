@@ -45,6 +45,9 @@ internal fun JvmSentryEvent.applyScrubbed(scrubbed: SentryEvent): JvmSentryEvent
     breadcrumbs = breadcrumbs?.filterNot { isNetworkBreadcrumb(it.type, it.category) }
         ?.zip(scrubbed.breadcrumbs) { breadcrumb, clean -> breadcrumb.applyScrubbed(clean) }
     tags = scrubbed.tags
+    // A renamed context is a new entry, and the one it came from must go: the original name and its unsanitized value
+    // would otherwise ride along beside the cleaned copy. Removed first, so a cleaned name never loses its new value.
+    contexts.entrySet().map { it.key }.filter { it !in scrubbed.contexts }.forEach { contexts.remove(it) }
     scrubbed.contexts.forEach { (name, value) -> contexts.set(name, value) }
     // Only the kind of device is sent (model, OS), nothing that tells one from another.
     serverName = null
@@ -70,8 +73,12 @@ private fun JvmBreadcrumb.toKmp(): KmpBreadcrumb = KmpBreadcrumb(type = type, me
 
 private fun JvmBreadcrumb.applyScrubbed(scrubbed: KmpBreadcrumb): JvmBreadcrumb {
     message = scrubbed.message
-    scrubbed.getData()?.forEach { (key, value) -> setData(key, value) }
+    // A scrubbed key is a new entry; the one it came from has to go.
+    val clean = scrubbed.getData().orEmpty()
+    data.keys.filter { it !in clean }.forEach(::removeData)
+    clean.forEach { (key, value) -> setData(key, value) }
     return this
 }
 
-private fun scrubMap(map: Map<String, Any?>): Map<String, Any?> = map.mapValues { (_, value) -> CrashScrubber.scrubValue(value) }
+@Suppress("UNCHECKED_CAST") // Keys that are Strings stay Strings.
+private fun scrubMap(map: Map<String, Any?>): Map<String, Any?> = CrashScrubber.scrubValue(map) as Map<String, Any?>
