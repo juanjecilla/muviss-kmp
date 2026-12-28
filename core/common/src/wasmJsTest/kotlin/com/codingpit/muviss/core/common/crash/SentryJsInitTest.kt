@@ -234,6 +234,38 @@ class SentryJsInitTest {
     }
 
     @Test
+    fun colliding_object_keys_keep_every_entry_with_a_suffix_on_the_later_ones() {
+        assertEquals(
+            """{"token=[redacted]":1,"token=[redacted] #2":2,"token=[redacted] #3":3}""",
+            scrubbedCopyOf("""({"token=a": 1, "token=b": 2, "token=c": 3})"""),
+        )
+    }
+
+    @Test
+    fun a_natural_suffix_is_never_handed_out_twice_in_an_object() {
+        assertEquals(
+            """{"token=[redacted]":1,"token=[redacted] #2":2,"token=[redacted] #3":3}""",
+            scrubbedCopyOf("""({"token=a": 1, "token=[redacted] #2": 2, "token=b": 3})"""),
+        )
+    }
+
+    @Test
+    fun colliding_mechanism_data_keys_keep_both_entries() {
+        assertEquals(
+            """{"exception":{"values":[{"mechanism":{"data":{"token=[redacted]":1,"token=[redacted] #2":2}}}]}}""",
+            eventSentFor("""{"exception":{"values":[{"mechanism":{"data":{"token=a":1,"token=b":2}}}]}}"""),
+        )
+    }
+
+    @Test
+    fun colliding_tag_keys_keep_both_values() {
+        assertEquals(
+            """{"tags":{"token=[redacted]":"first","token=[redacted] #2":"second"}}""",
+            eventSentFor("""{"tags":{"token=a":"first","token=b":"second"}}"""),
+        )
+    }
+
+    @Test
     fun a_date_subclass_is_copied_to_a_plain_date_so_its_own_toJSON_is_not_sent() {
         assertEquals(
             "\"1970-01-01T00:00:00.000Z\"",

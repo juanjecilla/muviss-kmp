@@ -107,6 +107,19 @@ private fun sentryInit(
         function setOwn(o, k, v) {
             Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
         }
+        // Keys already taken in one copied object get the same `#2`, `#3`… suffix as CrashScrubber's UniqueKeys,
+        // so two entries whose scrubbed names collide both survive. The next suffix per base key is kept, so n
+        // colliding keys cost n claims.
+        function newKeys() { return { taken: new Set(), next: new Map() }; }
+        function claimKey(keys, key) {
+            if (!keys.taken.has(key)) { keys.taken.add(key); return key; }
+            var n = keys.next.get(key) || 2;
+            for (;;) {
+                var candidate = key + " #" + n;
+                n++;
+                if (!keys.taken.has(candidate)) { keys.taken.add(candidate); keys.next.set(key, n); return candidate; }
+            }
+        }
         function scrubCopy(v, skippedKey) {
             return copyValue(v, skippedKey, { done: new Map(), ancestors: [], nodes: 0 });
         }
@@ -150,20 +163,21 @@ private fun sentryInit(
                 return items;
             }
             var out = Array.isArray(v) ? [] : {};
+            var keys = newKeys();
             if (v instanceof Error) {
-                setOwn(out, "name", scrubText(read(v, "name")));
-                setOwn(out, "message", scrubText(read(v, "message")));
-                setOwn(out, "stack", scrubText(read(v, "stack")));
+                setOwn(out, claimKey(keys, "name"), scrubText(read(v, "name")));
+                setOwn(out, claimKey(keys, "message"), scrubText(read(v, "message")));
+                setOwn(out, claimKey(keys, "stack"), scrubText(read(v, "stack")));
             }
             for (var k in v) {
                 if (!take(ctx)) {
                     if (Array.isArray(out)) out.push("[Truncated]");
-                    else setOwn(out, "[Truncated]", "[Truncated]");
+                    else setOwn(out, claimKey(keys, "[Truncated]"), "[Truncated]");
                     break;
                 }
                 if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
                 var value = read(v, k);
-                setOwn(out, scrubText(k), (k === skippedKey) ? value : copyValue(value, undefined, ctx));
+                setOwn(out, claimKey(keys, scrubText(k)), (k === skippedKey) ? value : copyValue(value, undefined, ctx));
             }
             return out;
         }
