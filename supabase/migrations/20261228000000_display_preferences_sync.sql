@@ -3,7 +3,9 @@
 -- One row per account, because the group is stamped as one: any member's change moves the whole group's
 -- `updated_at_epoch_ms`, and per-field last-write-wins was rejected for ten stamps and ten rows (ADR 0036).
 -- The primary key is `user_id`, so there is no `deleted` column: the group is never removed, a person
--- resets a value by changing it.
+-- resets a value by changing it. Sync therefore has no delete grant: a hard delete would leave no tombstone,
+-- so other devices would keep their copy and one of them would write it back. Erasing the account removes the
+-- row through the `auth.users` foreign key's cascade, which needs no grant to `authenticated`.
 --
 -- Every member is NOT NULL and always sent, so none has a default. Device switches (notifications, sync,
 -- crash reports, OS backup, the one-time introductions) are not here on purpose: they describe this device.
@@ -36,7 +38,7 @@ create policy "own rows while entitled" on public.display_preferences
   using (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now())
   with check (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now());
 revoke all on table public.display_preferences from anon, authenticated, public;
-grant select, insert, update, delete on table public.display_preferences to authenticated;
+grant select, insert, update on table public.display_preferences to authenticated;
 grant all on table public.display_preferences to service_role;
 
 drop trigger if exists display_preferences_lww on public.display_preferences;

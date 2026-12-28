@@ -3,7 +3,7 @@
 -- rolled back, as sync_rls.test.sql does.
 begin;
 
-select plan(17);
+select plan(20);
 
 select has_trigger('public', 'display_preferences', 'display_preferences_lww', 'display_preferences has the LWW / server_seq trigger');
 
@@ -87,6 +87,22 @@ select is(
   'a newer write applies'
 );
 
+-- The group is never removed while the account exists (ADR 0036): an entitled owner cannot delete it.
+select pg_temp.act_as('00000000-0000-0000-0000-0000000000a2');
+set local role authenticated;
+select throws_ok(
+  $$delete from public.display_preferences$$,
+  '42501', null,
+  'an entitled owner cannot delete its group: a hard delete leaves no tombstone for other devices'
+);
+reset role;
+
+select is(
+  (select count(*)::int from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  1,
+  'the refused delete keeps the group'
+);
+
 -- The paid gate (#799, ADR 0019): the same account with no `sync_until` claim, as a lapsed account's token has none.
 select policies_are('public', 'display_preferences', array['own rows while entitled'],
   'the entitled policy is the only one');
@@ -148,6 +164,14 @@ select is(
   (select count(*)::int from public.display_preferences where user_id is null),
   0,
   'every group is owned by an account'
+);
+
+-- Erasing the account is what removes the group: the foreign key's cascade, not a sync grant.
+delete from auth.users where id = '00000000-0000-0000-0000-0000000000a2';
+select is(
+  (select count(*)::int from public.display_preferences where user_id = '00000000-0000-0000-0000-0000000000a2'),
+  0,
+  'deleting the account removes its group through the cascade'
 );
 
 select * from finish();

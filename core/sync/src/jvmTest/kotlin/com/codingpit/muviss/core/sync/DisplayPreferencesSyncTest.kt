@@ -1,12 +1,17 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.core.sync
 
 import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -234,14 +239,140 @@ class DisplayPreferencesSyncTest {
     }
 
     @Test
-    fun `clearing a stamp that is no longer the group's leaves it dirty`() = runTest {
-        // The push clears the flag only for the stamp it sent (ADR 0020's conditional clearDirty): an edit
-        // made while the push was on the wire has a newer stamp, and must stay dirty.
+    fun `a first edit made while an earlier table uploads is not sent until it has read the account's copy`() = runTest {
+        val a = device()
+        a.setLanguage("fr", at = 1_000)
+        a.sync()
+
+        val b = device()
+        b.saveEntry("tmdb:movie:603")
+        var edited = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "collection_entry" && !edited) {
+                edited = true
+                b.setTheme("DARK", at = 2_000)
+            }
+        }
+        b.sync()
+        server.onRequest = null
+
+        assertEquals("fr", accountText("language"), "the account's language is not overwritten by this device's default")
+        assertEquals("SYSTEM", accountText("theme"), "the group that missed the read waited")
+        assertTrue(b.settings().displayPreferencesDirty)
+
+        b.sync()
+
+        assertEquals("DARK", accountText("theme"))
+        assertEquals("fr", accountText("language"))
+        assertEquals("fr", b.settings().language)
+        assertFalse(b.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy restore that lands while the group is pushed reaches the account on the next sync`() = runTest {
         val a = device()
         a.setTheme("DARK", at = 1_000)
+        var restored = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "display_preferences" && !restored) {
+                restored = true
+                // A legacy backup has no group stamp, so the restore keeps the one being pushed.
+                a.database.appSettingsQueries.restoreDisplayPreferences(
+                    theme = "DARK",
+                    language = "",
+                    region = "ES",
+                    animationsEnabled = true,
+                    triageDeckAnimations = true,
+                    tickAnimations = true,
+                    triageControlScheme = "FOUR_WAY",
+                    triageSnoozePeriod = "ONE_WEEK",
+                    triageSnoozePlacement = "MIXED_IN",
+                    mutedGenresInSearch = false,
+                    stampEpochMs = 1_000L,
+                    isDirty = true,
+                )
+            }
+        }
+        a.sync()
+        server.onRequest = null
+        assertEquals("US", accountText("region"))
+        assertTrue(a.settings().displayPreferencesDirty, "the restored region is still pending")
 
-        a.database.appSettingsQueries.clearDisplayPreferencesDirty(pushedAtEpochMs = 999)
+        a.sync()
 
+        assertEquals("ES", accountText("region"))
+        assertEquals("ES", a.settings().region)
+        assertFalse(a.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `an interrupted push never leaves a borrowed value to overwrite a newer one on retry`() = runTest {
+        val first = device()
+        first.setLanguage("fr", at = 1_000)
+        first.sync()
+
+        val a = device()
+        a.setTheme("DARK", at = 5_000)
+        server.failWith(500, times = 1) { it.isUpsert && it.table == "display_preferences" }
+        assertTrue(a.sync() is SyncOutcome.Failed)
+        assertEquals("", a.settings().language, "the account's language was borrowed for the push only, never stored")
+        assertTrue(a.settings().displayPreferencesDirty)
+
+        // Meanwhile another device changes the language; its edit is older than a's, but a never chose one.
+        val b = device()
+        b.setLanguage("de", at = 3_000)
+        b.sync()
+        assertEquals("de", accountText("language"))
+
+        a.sync()
+
+        assertEquals("DARK", accountText("theme"))
+        assertEquals("de", accountText("language"), "the retry borrows the account's current language, not the old one")
+        assertEquals("de", a.settings().language)
+    }
+
+    @Test
+    fun `a switch turned off during the pre-push read stops the cycle before anything is sent`() = runTest {
+        val a = device()
+        a.setTheme("DARK", at = 1_000)
+        a.saveEntry("tmdb:movie:603")
+        // On until the group's read reaches the server, off from then on.
+        val offOnceRead = object : SyncSwitch {
+            override val enabled = MutableStateFlow(true)
+
+            override suspend fun isOn() = server.requestsTo("display_preferences", "GET").isEmpty()
+        }
+        val engine = SyncEngine(a.backend, a.database, ImmediateDispatchers(UnconfinedTestDispatcher()), a.clock, syncSwitch = offOnceRead)
+
+        assertEquals(SyncOutcome.Disabled, engine.syncNow(SyncTrigger.Manual))
+
+        assertTrue(server.requests.none { it.isUpsert }, "nothing is pushed once the switch is off")
+        assertTrue(a.settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `an account that signs in during the pre-push read gets nothing of the previous one's`() = runTest {
+        val a = device()
+        a.setTheme("DARK", at = 1_000)
+        a.saveEntry("tmdb:movie:603")
+        a.sync()
+        a.setLanguage("fr", at = 2_000)
+        server.signUp(OTHER)
+        var signedIn = false
+        server.onRequest = { request ->
+            if (request.isSelect && request.table == "display_preferences" && !signedIn) {
+                signedIn = true
+                a.backend.beginOAuth(OAuthProvider.GITHUB, "muviss://auth-callback")
+                a.backend.completeOAuth(server.issueOAuthCode(OTHER)).getOrThrow()
+            }
+        }
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.AccountChanged>(outcome)
+        assertEquals(OTHER, outcome.currentAccountId)
+        assertTrue(server.rows("display_preferences", OTHER).isEmpty(), "the other account was sent nothing")
+        assertTrue(server.requests.filter { it.isUpsert }.none { it.headers.values.any { header -> header.contains(OTHER) } })
         assertTrue(a.settings().displayPreferencesDirty)
     }
 
@@ -275,6 +406,7 @@ class DisplayPreferencesSyncTest {
 
     private companion object {
         const val ACCOUNT = "alice"
+        const val OTHER = "bob"
     }
 }
 

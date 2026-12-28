@@ -109,6 +109,27 @@ interface SyncBackend {
     ): Result<Unit> = pull(after) { page -> if (page.table in tables) onPage(page) }
 
     /**
+     * [push] made only with [accountId]'s credentials. The session can change while a cycle runs (a
+     * sign-in completing, or a renewal that returns whatever session is stored by then), and a push
+     * carrying another account's token would write this device's rows into that account. A backend that
+     * reads its token per request checks the account before each request and after any renewal, and
+     * fails with [SyncAccountMovedException] instead of sending. The default trusts [push]; it is for
+     * backends with no per-request credentials of their own.
+     *
+     * The engine sends and reads only through [pushAs] and [pullAs]. A wrapper that delegates with `by`
+     * and overrides [push] or [pull] must override these too, or the delegate's defaults skip its override.
+     */
+    suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes)
+
+    /** [pull] of [tables], bound to [accountId] as [pushAs] is: never read with another account's credentials. */
+    suspend fun pullAs(
+        accountId: String,
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, onPage)
+
+    /**
      * Until when the grant carried by the current session's credentials runs,
      * **as the server will judge it**, in epoch milliseconds — or null when they
      * grant nothing, or there is no session. It is the grant's deadline, not the

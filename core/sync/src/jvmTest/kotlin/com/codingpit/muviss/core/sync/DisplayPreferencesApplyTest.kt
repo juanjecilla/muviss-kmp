@@ -6,11 +6,13 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Applying a pulled Display Preferences group to a device (ADR 0036, #801). Driven through [RemoteApplier]
- * directly: a full sync cycle pulls before it pushes, so its end state cannot tell a merge from a replacement.
+ * Applying a pulled Display Preferences group to a device, and marking a pushed one sent (ADR 0036, #801).
+ * Driven through [RemoteApplier] and [LocalChangeLog] directly: a full sync cycle pulls before it pushes, so
+ * its end state cannot tell a merge from a replacement, nor show what happens while a push is in flight.
  */
 class DisplayPreferencesApplyTest {
 
@@ -38,7 +40,7 @@ class DisplayPreferencesApplyTest {
     }
 
     @Test
-    fun `a dirty group whose stamp ties the account's copy keeps its own changed member`() = runTest {
+    fun `a pulled copy no newer than the unsent edits leaves the dirty row as it is`() = runTest {
         database.appSettingsQueries.ensureRow()
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
 
@@ -46,9 +48,84 @@ class DisplayPreferencesApplyTest {
 
         val row = settings()
         assertEquals("DARK", row.theme)
-        assertEquals("fr", row.language)
+        assertEquals("", row.language, "a value borrowed from the account is never stored in the dirty row (#801)")
         assertEquals(1_000L, row.displayPreferencesUpdatedAtEpochMs)
         assertTrue(row.displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a dirty group whose stamp ties the account's copy is sent with its own changed member and the account's others`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+
+        val sent = applier.planDisplayPreferencesPush(read(), change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 1_000))
+
+        assertEquals("DARK", sent?.theme)
+        assertEquals("fr", sent?.language)
+        assertEquals(1_000L, sent?.updatedAtEpochMs)
+        assertEquals("", settings().language, "planning the push writes nothing")
+    }
+
+    @Test
+    fun `a newer account copy is applied whole and clean and nothing is sent`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+
+        val sent = applier.planDisplayPreferencesPush(read(), change(theme = "LIGHT", language = "fr", updatedAtEpochMs = 2_000))
+
+        assertNull(sent)
+        assertEquals("LIGHT", settings().theme)
+        assertEquals("fr", settings().language)
+        assertFalse(settings().displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a landed push writes the merged group and marks it clean`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        val read = read()
+
+        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read.copy(language = "fr"))) { Result.success(Unit) }
+
+        val row = settings()
+        assertEquals("DARK", row.theme)
+        assertEquals("fr", row.language)
+        assertEquals(1_000L, row.displayPreferencesUpdatedAtEpochMs)
+        assertFalse(row.displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy restore that keeps the stamp while the push is in flight stays dirty`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        val read = read()
+
+        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read)) {
+            // A legacy backup carries no group stamp, so the restore keeps the one the push was made from.
+            restoreGroup(theme = "DARK", region = "ES", stamp = 1_000)
+            Result.success(Unit)
+        }
+
+        val row = settings()
+        assertEquals("ES", row.region, "the restored value is not overwritten by what was sent")
+        assertTrue(row.displayPreferencesDirty, "the restored value stays pending until a push carries it")
+    }
+
+    @Test
+    fun `an OS motion default written while the push is in flight is kept and does not hold the group dirty`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        val read = read()
+
+        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read.copy(language = "fr"))) {
+            database.appSettingsQueries.updateAnimationsEnabled(false)
+            Result.success(Unit)
+        }
+
+        val row = settings()
+        assertFalse(row.animationsEnabled)
+        assertEquals("fr", row.language)
+        assertFalse(row.displayPreferencesDirty)
     }
 
     @Test
@@ -80,17 +157,37 @@ class DisplayPreferencesApplyTest {
     }
 
     @Test
-    fun `an edit stamped while its push is in flight keeps the group dirty after the pushed stamp is cleared`() = runTest {
+    fun `an edit stamped while its push is in flight keeps the group dirty after the push lands`() = runTest {
         database.appSettingsQueries.ensureRow()
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
-        // The push carries 1000; the person changes another member before it returns, in the same millisecond.
-        database.appSettingsQueries.updateLanguageStamped("fr", 1_000)
+        val read = read()
 
-        database.appSettingsQueries.clearDisplayPreferencesDirty(1_000)
+        LocalChangeLog(database).pushDirty(DisplayPreferencesPush(read, read)) {
+            // The push carries 1000; the person changes another member before it returns, in the same millisecond.
+            database.appSettingsQueries.updateLanguageStamped("fr", 1_000)
+            Result.success(Unit)
+        }
 
         val row = settings()
         assertTrue(row.displayPreferencesDirty)
+        assertEquals("fr", row.language)
         assertEquals(1_001L, row.displayPreferencesUpdatedAtEpochMs)
+    }
+
+    @Test
+    fun `a group that turns dirty after the pre-push read is not sent by that push`() = runTest {
+        database.appSettingsQueries.ensureRow()
+        val pushed = mutableListOf<SyncChangeSet>()
+
+        // Clean at the read, so the engine has nothing to hand over; the first edit lands mid-cycle.
+        database.appSettingsQueries.updateThemeStamped("DARK", 1_000)
+        LocalChangeLog(database).pushDirty(displayPreferences = null) {
+            pushed += it
+            Result.success(Unit)
+        }
+
+        assertTrue(pushed.none { it.displayPreferences.isNotEmpty() }, "a group the account's copy never reached waits for the next cycle")
+        assertTrue(settings().displayPreferencesDirty)
     }
 
     @Test
@@ -100,6 +197,25 @@ class DisplayPreferencesApplyTest {
         database.appSettingsQueries.updateThemeStamped("LIGHT", 3_000)
 
         assertEquals(5_001L, settings().displayPreferencesUpdatedAtEpochMs)
+    }
+
+    private suspend fun read(): DisplayPreferencesChange = checkNotNull(LocalChangeLog(database).dirtyDisplayPreferences())
+
+    private suspend fun restoreGroup(theme: String, region: String, stamp: Long) {
+        database.appSettingsQueries.restoreDisplayPreferences(
+            theme = theme,
+            language = DisplayPreferenceDefaults.LANGUAGE,
+            region = region,
+            animationsEnabled = DisplayPreferenceDefaults.ANIMATIONS_ENABLED,
+            triageDeckAnimations = DisplayPreferenceDefaults.TRIAGE_DECK_ANIMATIONS,
+            tickAnimations = DisplayPreferenceDefaults.TICK_ANIMATIONS,
+            triageControlScheme = DisplayPreferenceDefaults.TRIAGE_CONTROL_SCHEME,
+            triageSnoozePeriod = DisplayPreferenceDefaults.TRIAGE_SNOOZE_PERIOD,
+            triageSnoozePlacement = DisplayPreferenceDefaults.TRIAGE_SNOOZE_PLACEMENT,
+            mutedGenresInSearch = DisplayPreferenceDefaults.MUTED_GENRES_IN_SEARCH,
+            stampEpochMs = stamp,
+            isDirty = true,
+        )
     }
 
     private fun change(

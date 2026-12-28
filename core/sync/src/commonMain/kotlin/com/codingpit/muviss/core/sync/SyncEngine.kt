@@ -320,6 +320,12 @@ class SyncEngine(
      */
     private suspend fun guarded(block: suspend () -> SyncOutcome): SyncOutcome = runCatching { block() }.getOrElse { failure ->
         if (failure is CancellationException) throw failure
+        // Another account signed in while a request bound to this cycle's was being made: nothing was sent
+        // with its credentials, and the person is asked, as at the start of a cycle (#801).
+        failure.accountMove()?.let { moved ->
+            val current = moved.currentAccountId ?: return@getOrElse SyncOutcome.NotSignedIn
+            return@getOrElse SyncOutcome.AccountChanged(previousAccountId = currentOwner() ?: moved.expectedAccountId, currentAccountId = current)
+        }
         // A refused push is the paywall only when the credentials that made it
         // carry no live grant (ADR 0019). The same refusal answers a write the
         // policy forbids for any other reason — a forged co-watch row is the
@@ -352,9 +358,15 @@ class SyncEngine(
         // The one table-specific ordering in the cycle (ADR 0036): a dirty Display Preferences group is
         // merged with the account's copy before it is sent, so a device that has never seen the account
         // cannot push its defaults over the account's values.
-        pullDirtyDisplayPreferences()
+        val displayPreferences = planDisplayPreferencesPush(userId)
+        // Asked again after that read, which waits on the network: nothing is pushed once the switch is
+        // off (#1158) or another account has signed in meanwhile (#801).
+        if (!syncSwitch.isOn()) return SyncOutcome.Disabled
+        sessionMovedFrom(userId)?.let { return it }
 
-        val pushed = changeLog.pushDirty { backend.push(it) }
+        // Every request from here on is bound to this cycle's account: a sign-in landing mid-push fails the
+        // request rather than sending this device's rows with the other account's credentials (#801).
+        val pushed = changeLog.pushDirty(displayPreferences) { backend.pushAs(userId, it) }
         // Asked again before the pull: the switch can turn off while the push is in flight (#1158).
         // What was pushed stays pushed. The engine does not ask the switch between pages (#1360), but
         // a pull can still stop part-way: a failure, or the coordinator cancelling an automatic run when
@@ -375,7 +387,7 @@ class SyncEngine(
         val advanced = cursors.toMutableMap()
         val touched = mutableSetOf<String>()
         var pulled = 0
-        backend.pull(cursors) { page ->
+        backend.pullAs(userId, cursors, SyncTable.entries.toSet()) { page ->
             pulled += page.changes.size
             touched += applier.applyPage(page)
             advanced[page.table] = page.cursor
@@ -407,20 +419,28 @@ class SyncEngine(
     }
 
     /**
-     * Reads the account's copy of a dirty Display Preferences group before the push (ADR 0036, #643).
+     * Reads the account's copy of a dirty Display Preferences group before the push and works out what the
+     * push sends for it (ADR 0036, #643, #801). Null when the group is not dirty now, which also holds back a
+     * group that turns dirty later in this cycle: it is sent by the next one, after its own read.
      *
-     * The page is applied, but its cursor is not saved: the main pull reads the same copy again and moves
-     * the cursor once the cycle has drained, as every table does. A group with a stamp of its own resumes
-     * from its cursor, so only a copy newer than the last one applied is merged. A group stamped `0` (a
-     * backfill or a legacy restore) reads from the beginning and is replaced whole, never merged; so does a
-     * device that has never pulled the table.
+     * The table is read from the beginning, whatever its cursor: it holds one row per account, so that is one
+     * page, and the answer never depends on whether an earlier cycle stopped part-way. Nothing is applied
+     * here unless the account's copy is newer (or the group is stamped `0`); see
+     * [RemoteApplier.planDisplayPreferencesPush]. The cursor is not moved: the main pull does that.
      */
-    private suspend fun pullDirtyDisplayPreferences() {
-        val stamp = changeLog.dirtyDisplayPreferencesStamp() ?: return
-        val cursors = changeLog.loadCursors()
-        val after = if (stamp > 0) cursors else cursors - SyncTable.DISPLAY_PREFERENCES
-        backend.pull(after, setOf(SyncTable.DISPLAY_PREFERENCES)) { page -> applier.applyPage(page) }.getOrThrow()
+    private suspend fun planDisplayPreferencesPush(userId: String): DisplayPreferencesPush? {
+        val read = changeLog.dirtyDisplayPreferences() ?: return null
+        var remote: DisplayPreferencesChange? = null
+        backend.pullAs(userId, emptyMap(), setOf(SyncTable.DISPLAY_PREFERENCES)) { page ->
+            page.changes.displayPreferences.forEach { change ->
+                if (remote.let { it == null || change.updatedAtEpochMs > it.updatedAtEpochMs }) remote = change
+            }
+        }.getOrThrow()
+        val payload = applier.planDisplayPreferencesPush(read, remote) ?: return null
+        return DisplayPreferencesPush(read = read, payload = payload)
     }
+
+    private fun Throwable.accountMove(): SyncAccountMovedException? = generateSequence(this) { it.cause }.filterIsInstance<SyncAccountMovedException>().firstOrNull()
 
     /** Whether the session's credentials carry a grant the server will still honour now. Local; no network. */
     private suspend fun credentialsExpireSoon(): Boolean = backend.session.first()?.expiresAtEpochMs?.let { clock.nowEpochMs() >= it - RENEW_BEFORE_EXPIRY_MS } ?: false

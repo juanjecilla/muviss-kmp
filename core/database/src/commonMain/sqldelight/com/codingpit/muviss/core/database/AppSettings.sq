@@ -390,7 +390,7 @@ UPDATE appSettings SET motionDefaultApplied = 1 WHERE id = 0;
 -- and writes `animationsEnabled` alone, and `ensureRow` seeds defaults that are never data.
 --
 -- Every stamp is strictly greater than the one it replaces (`max(now, previous + 1)`), so an edit made while a
--- push of the group is in flight never carries the pushed stamp. `clearDisplayPreferencesDirty` matches only the
+-- push of the group is in flight never carries the pushed stamp. `markDisplayPreferencesPushed` matches the
 -- pushed stamp, so that edit stays dirty; with equal stamps it would be marked clean and never sent (#801).
 markDisplayPreferencesChanged:
 UPDATE appSettings SET displayPreferencesUpdatedAtEpochMs = max(:nowEpochMs, coalesce(displayPreferencesUpdatedAtEpochMs, 0) + 1), displayPreferencesDirty = 1 WHERE id = 0;
@@ -455,10 +455,37 @@ SELECT *
 FROM appSettings
 WHERE id = 0 AND displayPreferencesDirty = 1 AND displayPreferencesUpdatedAtEpochMs IS NOT NULL;
 
--- Clears the flag only if the group is still the version that was sent (ADR 0020's conditional
--- clearDirty): an edit made while the push was on the wire keeps the group dirty.
-clearDisplayPreferencesDirty:
-UPDATE appSettings SET displayPreferencesDirty = 0 WHERE id = 0 AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs;
+-- After a push of the group lands (ADR 0020's conditional clearDirty, #801): writes what was sent, which is
+-- the local group merged with the account's copy, and marks it clean. Only if the group is still the version
+-- the push was made from, by its stamp AND its values: a setter moves the stamp, but a legacy backup restore
+-- can change values and keep the stamp, and either change must stay dirty until a push carries it.
+-- `animationsEnabled` is not compared: the OS reduce-motion default writes it with no stamp and is not a
+-- change (ADR 0036), so it keeps whatever that wrote rather than taking the sent value.
+markDisplayPreferencesPushed:
+UPDATE appSettings
+SET theme = :theme,
+    language = :language,
+    region = :region,
+    animationsEnabled = CASE WHEN animationsEnabled = :readAnimationsEnabled THEN :animationsEnabled ELSE animationsEnabled END,
+    triageDeckAnimations = :triageDeckAnimations,
+    tickAnimations = :tickAnimations,
+    triageControlScheme = :triageControlScheme,
+    triageSnoozePeriod = :triageSnoozePeriod,
+    triageSnoozePlacement = :triageSnoozePlacement,
+    mutedGenresInSearch = :mutedGenresInSearch,
+    displayPreferencesDirty = 0
+WHERE id = 0
+  AND displayPreferencesDirty = 1
+  AND displayPreferencesUpdatedAtEpochMs = :pushedAtEpochMs
+  AND theme = :readTheme
+  AND language = :readLanguage
+  AND region = :readRegion
+  AND triageDeckAnimations = :readTriageDeckAnimations
+  AND tickAnimations = :readTickAnimations
+  AND triageControlScheme = :readTriageControlScheme
+  AND triageSnoozePeriod = :readTriageSnoozePeriod
+  AND triageSnoozePlacement = :readTriageSnoozePlacement
+  AND mutedGenresInSearch = :readMutedGenresInSearch;
 
 -- Owner adoption and "resync everything" put the group back on the change-log only if it has ever
 -- been changed. A group with no stamp has only defaults, and defaults are never data (ADR 0036).

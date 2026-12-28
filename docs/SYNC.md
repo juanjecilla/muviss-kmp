@@ -453,9 +453,12 @@ Notes:
   group of `appSettings` as **one row per account**, primary key `user_id`:
   the ten members, one `updated_at_epoch_ms` stamp for the group, and no
   `deleted` column, since the group is never removed. Device switches are not in
-  it. Migration `20261201000000_display_preferences_sync.sql`, which also makes
+  it. Migration `20261228000000_display_preferences_sync.sql`, which also makes
   the entitlement gate and the privileges (#799); pgTAP in
-  `supabase/tests/database/display_preferences_rls.test.sql`.
+  `supabase/tests/database/display_preferences_rls.test.sql`. Sync holds no
+  `delete` grant on it: a hard delete leaves no tombstone, so other devices would
+  keep their copy and one would write it back. Erasing the account removes the
+  row through the `auth.users` cascade.
 
 ## How a sync cycle works (EPIC 39, ADR 0020)
 
@@ -474,23 +477,38 @@ uploads rewatch history from before plays synced. A *different* account returns
 sign-out keeps the owner. `resyncEverything()` is the repair path: forget the
 cursors, mark everything dirty, run a normal cycle.
 
-**Read before push (ADR 0036, #643).** A dirty Display Preferences group is read
-from the account before the push, so a device that has never seen the account
-cannot push its defaults over the account's values. This is the cycle's only
-table-specific ordering. The read is `SyncBackend.pull` restricted to that table
-and its page is applied, but the cursor is not saved: the main pull reads the
-same copy again and moves the cursor at the end, as every table does. A group
-with a stamp of its own resumes from its cursor, so only a copy newer than the
-last one applied is merged. A group stamped `0` (a backfill or a legacy restore),
-or a device that has never pulled the table, reads from the beginning and is
-replaced whole, never merged.
+**Read before push (ADR 0036, #643, #801).** A dirty Display Preferences group is
+read from the account before the push, so a device that has never seen the
+account cannot push its defaults over the account's values. This is the cycle's
+only table-specific ordering. The read is `SyncBackend.pullAs` restricted to that
+table, always from the beginning (it is one row per account, so one page), and
+it does not move the cursor: the main pull does that at the end, as for every
+table. What happens next depends on the stamps, not on the cursor:
 
-When the copy is applied to a dirty group, a member still at its first-run value
-yields to the account's, and a member the person changed keeps this device's.
-The merged group keeps the local stamp and stays dirty. Two costs are accepted:
-an unsent edit to one member is replaced by an account group that is newer than
-it, because the group is one row with one stamp; and a person who returns a
-member to its default on one device yields to the account on the merge.
+- The account has no group: the local group is sent as it is.
+- The account's group is newer than the local unsent edits, or the local group
+  is stamped `0` (a backfill or a legacy restore): the account's group is applied
+  whole and clean, and nothing is sent.
+- Otherwise the two are merged **for the push only**: a member still at its
+  first-run value yields to the account's, and a member the person changed keeps
+  this device's, with the local stamp. The merged values are written to the row,
+  clean, only once the push has landed and only if the group is still what was
+  read, by stamp and by value (a legacy restore can change values and keep the
+  stamp). Until then the dirty row holds only this device's own edits, so a cycle
+  that stops part-way never leaves an account value looking like a local choice.
+
+A group that becomes dirty after the read (an edit while an earlier table is
+uploading) is not sent by that cycle; the next one reads the account first. The
+main pull replaces a clean, stamp-`0` or older group whole and leaves a dirty
+group with newer or equal unsent edits as it is. After the read the engine asks
+the remote switch and the session again, and every request of the cycle is bound
+to the account it started with (`pushAs`/`pullAs`): a sign-in landing mid-cycle
+answers `AccountChanged` and nothing is sent with the other account's token.
+
+Two costs are accepted: an unsent edit to one member is replaced by an account
+group that is newer than it, because the group is one row with one stamp; and a
+person who returns a member to its default on one device yields to the account
+on the merge.
 
 **Push.** Table by table, parents first, at most 500 rows per request. Bodies
 carry `null` explicitly (`"rating":null`) because PostgREST's merge-duplicates

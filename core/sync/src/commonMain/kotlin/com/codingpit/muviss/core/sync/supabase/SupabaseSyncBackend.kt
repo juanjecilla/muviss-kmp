@@ -11,6 +11,7 @@ import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.PULL_PAGE_ROWS
 import com.codingpit.muviss.core.sync.PUSH_CHUNK_ROWS
 import com.codingpit.muviss.core.sync.ServerEntitlement
+import com.codingpit.muviss.core.sync.SyncAccountMovedException
 import com.codingpit.muviss.core.sync.SyncBackend
 import com.codingpit.muviss.core.sync.SyncBackendId
 import com.codingpit.muviss.core.sync.SyncChangeSet
@@ -145,16 +146,21 @@ internal class SupabaseSyncBackend(
      * retrying the whole push after a 401 on chunk seven would re-send the six
      * that already landed.
      */
-    override suspend fun push(changes: SyncChangeSet): Result<Unit> = runCatching {
-        pushRows(TABLE_COLLECTION_ENTRY, changes.collectionEntries, CollectionEntryChange.serializer())
-        pushRows(TABLE_EPISODE_PROGRESS, changes.episodeProgress, EpisodeProgressChange.serializer())
-        pushRows(TABLE_MEDIA_LIST, changes.mediaLists, MediaListChange.serializer())
-        pushRows(TABLE_LIST_ENTRY, changes.listEntries, ListEntryChange.serializer())
-        pushRows(TABLE_TRIAGE_DECISION, changes.triageDecisions, TriageDecisionChange.serializer())
-        pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer())
-        pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer())
-        pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer())
-        pushRows(TABLE_DISPLAY_PREFERENCES, changes.displayPreferences, DisplayPreferencesChange.serializer())
+    override suspend fun push(changes: SyncChangeSet): Result<Unit> = push(changes, account = null)
+
+    override suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes, account = accountId)
+
+    /** [account] null sends with whatever session is stored, as [push] always has; otherwise only with that account's. */
+    private suspend fun push(changes: SyncChangeSet, account: String?): Result<Unit> = runCatching {
+        pushRows(TABLE_COLLECTION_ENTRY, changes.collectionEntries, CollectionEntryChange.serializer(), account)
+        pushRows(TABLE_EPISODE_PROGRESS, changes.episodeProgress, EpisodeProgressChange.serializer(), account)
+        pushRows(TABLE_MEDIA_LIST, changes.mediaLists, MediaListChange.serializer(), account)
+        pushRows(TABLE_LIST_ENTRY, changes.listEntries, ListEntryChange.serializer(), account)
+        pushRows(TABLE_TRIAGE_DECISION, changes.triageDecisions, TriageDecisionChange.serializer(), account)
+        pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer(), account)
+        pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer(), account)
+        pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer(), account)
+        pushRows(TABLE_DISPLAY_PREFERENCES, changes.displayPreferences, DisplayPreferencesChange.serializer(), account)
     }
 
     /**
@@ -164,10 +170,10 @@ internal class SupabaseSyncBackend(
      * engine shows as the paywall. Whether this particular refusal *was* that
      * is the engine's to decide (see [SyncWriteRefusedException]).
      */
-    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>) {
+    private suspend fun <T> pushRows(table: String, rows: List<T>, serializer: KSerializer<T>, account: String?) {
         rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
             try {
-                withAccessToken { token -> postgrest.upsert(table, token, chunk, serializer) }
+                withAccessTokenOf(account) { token -> postgrest.upsert(table, token, chunk, serializer) }
             } catch (refused: SupabaseHttpException) {
                 if (refused.isRowLevelSecurityRefusal) throw SyncWriteRefusedException(refused)
                 throw refused
@@ -181,20 +187,34 @@ internal class SupabaseSyncBackend(
         after: Map<SyncTable, SyncCursor>,
         tables: Set<SyncTable>,
         onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, account = null, onPage)
+
+    override suspend fun pullAs(
+        accountId: String,
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, account = accountId, onPage)
+
+    private suspend fun pull(
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        account: String?,
+        onPage: suspend (SyncPage) -> Unit,
     ): Result<Unit> = runCatching {
         for (table in SyncTable.entries) {
             if (table !in tables) continue
             val start = after[table]?.position ?: 0L
             when (table) {
-                SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, onPage)
-                SyncTable.EPISODE_PROGRESS -> drain(RemoteTable(table, TABLE_EPISODE_PROGRESS, EpisodeProgressChange.serializer()) { SyncChangeSet(episodeProgress = it) }, start, onPage)
-                SyncTable.MEDIA_LIST -> drain(RemoteTable(table, TABLE_MEDIA_LIST, MediaListChange.serializer()) { SyncChangeSet(mediaLists = it) }, start, onPage)
-                SyncTable.LIST_ENTRY -> drain(RemoteTable(table, TABLE_LIST_ENTRY, ListEntryChange.serializer()) { SyncChangeSet(listEntries = it) }, start, onPage)
-                SyncTable.TRIAGE_DECISION -> drain(RemoteTable(table, TABLE_TRIAGE_DECISION, TriageDecisionChange.serializer()) { SyncChangeSet(triageDecisions = it) }, start, onPage)
-                SyncTable.TRIAGE_SNOOZE -> drain(RemoteTable(table, TABLE_TRIAGE_SNOOZE, TriageSnoozeChange.serializer()) { SyncChangeSet(triageSnoozes = it) }, start, onPage)
-                SyncTable.EPISODE_PLAY -> drain(RemoteTable(table, TABLE_EPISODE_PLAY, EpisodePlayChange.serializer()) { SyncChangeSet(episodePlays = it) }, start, onPage)
-                SyncTable.TASTE_PROFILE -> drain(RemoteTable(table, TABLE_TASTE_PROFILE, TasteProfileItemChange.serializer()) { SyncChangeSet(tasteProfileItems = it) }, start, onPage)
-                SyncTable.DISPLAY_PREFERENCES -> drain(RemoteTable(table, TABLE_DISPLAY_PREFERENCES, DisplayPreferencesChange.serializer()) { SyncChangeSet(displayPreferences = it) }, start, onPage)
+                SyncTable.COLLECTION_ENTRY -> drain(RemoteTable(table, TABLE_COLLECTION_ENTRY, CollectionEntryChange.serializer()) { SyncChangeSet(collectionEntries = it) }, start, account, onPage)
+                SyncTable.EPISODE_PROGRESS -> drain(RemoteTable(table, TABLE_EPISODE_PROGRESS, EpisodeProgressChange.serializer()) { SyncChangeSet(episodeProgress = it) }, start, account, onPage)
+                SyncTable.MEDIA_LIST -> drain(RemoteTable(table, TABLE_MEDIA_LIST, MediaListChange.serializer()) { SyncChangeSet(mediaLists = it) }, start, account, onPage)
+                SyncTable.LIST_ENTRY -> drain(RemoteTable(table, TABLE_LIST_ENTRY, ListEntryChange.serializer()) { SyncChangeSet(listEntries = it) }, start, account, onPage)
+                SyncTable.TRIAGE_DECISION -> drain(RemoteTable(table, TABLE_TRIAGE_DECISION, TriageDecisionChange.serializer()) { SyncChangeSet(triageDecisions = it) }, start, account, onPage)
+                SyncTable.TRIAGE_SNOOZE -> drain(RemoteTable(table, TABLE_TRIAGE_SNOOZE, TriageSnoozeChange.serializer()) { SyncChangeSet(triageSnoozes = it) }, start, account, onPage)
+                SyncTable.EPISODE_PLAY -> drain(RemoteTable(table, TABLE_EPISODE_PLAY, EpisodePlayChange.serializer()) { SyncChangeSet(episodePlays = it) }, start, account, onPage)
+                SyncTable.TASTE_PROFILE -> drain(RemoteTable(table, TABLE_TASTE_PROFILE, TasteProfileItemChange.serializer()) { SyncChangeSet(tasteProfileItems = it) }, start, account, onPage)
+                SyncTable.DISPLAY_PREFERENCES -> drain(RemoteTable(table, TABLE_DISPLAY_PREFERENCES, DisplayPreferencesChange.serializer()) { SyncChangeSet(displayPreferences = it) }, start, account, onPage)
             }
         }
     }
@@ -280,10 +300,10 @@ internal class SupabaseSyncBackend(
      * would hand back an arbitrary subset, and taking its highest `server_seq`
      * as the cursor would skip the rest for good.
      */
-    private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, onPage: suspend (SyncPage) -> Unit) {
+    private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
         var position = start
         while (true) {
-            val rows = withAccessToken { token -> postgrest.selectPage(remote.remoteName, token, position, PULL_PAGE_ROWS, remote.serializer) }
+            val rows = withAccessTokenOf(account) { token -> postgrest.selectPage(remote.remoteName, token, position, PULL_PAGE_ROWS, remote.serializer) }
             if (rows.isEmpty()) return
             val ascending = rows.zipWithNext().all { (previous, next) -> previous.serverSeq < next.serverSeq }
             check(ascending && rows.first().serverSeq > position) { "${remote.remoteName} was not returned in ascending server_seq order past $position" }
@@ -321,6 +341,32 @@ internal class SupabaseSyncBackend(
             if (e.status != HTTP_UNAUTHORIZED) throw e
             block(renewSession(replacing = token).accessToken)
         }
+    }
+
+    /**
+     * [withAccessToken] bound to [account] when it is not null: the token is used only while the session
+     * holding it is that account's, and a 401 retry only with a renewal that is still that account's. A
+     * sign-in landing between the engine's check and a request, or during a renewal, fails the request with
+     * [SyncAccountMovedException] rather than sending this device's rows with the other account's token,
+     * as [deleteAccount] already refuses to.
+     */
+    private suspend fun <T> withAccessTokenOf(account: String?, block: suspend (String) -> T): T {
+        if (account == null) return withAccessToken(block)
+        val token = requireAccessToken()
+        // The token must still be the stored session's, and that session this account's.
+        requireHeldBy(account, sessionState.value?.takeIf { it.accessToken == token }?.userId)
+        return try {
+            block(token)
+        } catch (e: SupabaseHttpException) {
+            if (e.status != HTTP_UNAUTHORIZED) throw e
+            val renewed = renewSession(replacing = token)
+            requireHeldBy(account, renewed.userId)
+            block(renewed.accessToken)
+        }
+    }
+
+    private fun requireHeldBy(account: String, holder: String?) {
+        if (holder != account) throw SyncAccountMovedException(account, holder ?: sessionState.value?.userId)
     }
 
     private suspend fun requireAccessToken(): String {

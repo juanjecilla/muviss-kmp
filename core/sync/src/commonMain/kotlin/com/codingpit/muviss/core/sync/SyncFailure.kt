@@ -112,6 +112,13 @@ class SyncSessionExpiredException(cause: Throwable? = null) : RuntimeException("
 class SyncWriteRefusedException(cause: Throwable) : RuntimeException("The sync server's access policy refused the write", cause)
 
 /**
+ * A request bound to one account ([SyncBackend.pushAs], [SyncBackend.pullAs]) found the session held by
+ * another, or by none: a sign-in completed while the cycle ran. Nothing was sent with the other account's
+ * credentials. The engine answers it as [SyncOutcome.AccountChanged], never as a failure.
+ */
+class SyncAccountMovedException(val expectedAccountId: String, val currentAccountId: String?) : IllegalStateException("The sync session changed account while a cycle was running")
+
+/**
  * Whether this failure, or one of its causes, is a [SyncWriteRefusedException]. The engine and the
  * co-watch syncer both read the paywall from it, so the cause walk lives here once.
  */
