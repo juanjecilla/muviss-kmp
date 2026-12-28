@@ -199,7 +199,8 @@ class OwnServicesCandidatesTest {
         )
 
         assertEquals(listOf(MediaId.tmdbMovie("7")), picked.map { it.id })
-        assertEquals(mapOf("recommendations" to 1, "similar" to 1), metadata.requests, "the filter adds no request of its own")
+        // The liked services are resolved against the region's catalogue, cold here: one request per type, then reused.
+        assertEquals(mapOf("recommendations" to 1, "similar" to 1, "catalogue" to 2), metadata.requests)
     }
 
     @Test

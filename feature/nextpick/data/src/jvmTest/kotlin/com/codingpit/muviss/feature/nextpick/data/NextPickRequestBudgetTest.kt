@@ -216,7 +216,8 @@ class NextPickRequestBudgetTest {
 
         assertTrue(criteria.onlyMyServices, "the services question must be reached at Standard length for a library-only pick")
         // One genre list, because this library holds movies only: the genre lists are per format the library holds.
-        assertEquals(mapOf("genres" to 1, "watch" to MAX_PROVIDER_FILLS_PER_PICK), metadata.requests)
+        // The liked service is resolved against the region's catalogue first: a cold cache costs one request per type.
+        assertEquals(mapOf("genres" to 1, "catalogue" to 2, "watch" to MAX_PROVIDER_FILLS_PER_PICK), metadata.requests)
         assertEquals((1..10).map { MediaId.tmdbMovie("$it") }, fill.filled)
     }
 

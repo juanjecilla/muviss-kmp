@@ -103,6 +103,21 @@ internal class CountingMetadata(
         count("watch")
         return WatchProviders(flatrate = flatrateOf(id).map { WatchProvider(id = it, name = "provider $it") })
     }
+
+    /**
+     * Counted once per type and region, as TMDB's catalogue cache answers the repeats in a process. The double is
+     * built per pick, so every pick starts cold: a test that expects a warm cache must make its first call elsewhere.
+     */
+    override suspend fun watchProviderCatalog(type: MediaType, region: String): List<WatchProvider> {
+        val key = "${type.name}:$region"
+        if (key !in catalogues) {
+            count("catalogue")
+            catalogues[key] = emptyList()
+        }
+        return catalogues.getValue(key)
+    }
+
+    private val catalogues = mutableMapOf<String, List<WatchProvider>>()
 }
 
 /** The cache the fill writes and the lookup reads, keyed by title and holding one region's answer, as the real cache does. */
