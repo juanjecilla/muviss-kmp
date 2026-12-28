@@ -83,7 +83,7 @@ class PrGuardsTest < Minitest::Test
     concurrency = workflow.fetch("concurrency")
     group = concurrency.fetch("group")
     assert_equal false, concurrency.fetch("cancel-in-progress"), "a cancelled run leaves a CANCELLED twin on the rollup"
-    %w[github.event.pull_request.number github.event.pull_request.head.sha github.event.action github.event.label.name].each do |part|
+    %w[github.event.pull_request.number github.event.pull_request.head.sha github.event.action github.event.label.name github.run_id].each do |part|
       assert_includes group, part, "the group must include #{part} so two events do not share it"
     end
   end
