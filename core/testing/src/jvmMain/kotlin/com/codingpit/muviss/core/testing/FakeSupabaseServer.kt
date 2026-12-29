@@ -526,7 +526,8 @@ class FakeSupabaseServer(
     /**
      * BEFORE UPDATE triggers, for an upsert's conflict and a PATCH alike: `collection_entry_genre_ids_keep` first (by
      * name), so an empty `genre_ids` never replaces a stored one; then clamp, then discard a strictly older write,
-     * keeping the old row and its seq.
+     * keeping the old row and its seq. The Muted Genres marker keeps the earliest choice instead, as
+     * `discard_later_choice()` does (#813).
      */
     private fun updateTrigger(
         schema: TableSchema,
@@ -537,7 +538,11 @@ class FakeSupabaseServer(
         val storedIds = existing[GENRE_IDS]
         if (schema.name == COLLECTION_ENTRY && candidate[GENRE_IDS] == JsonPrimitive("") && storedIds != null) candidate[GENRE_IDS] = storedIds
         clamp(candidate)
-        return if (schema.name == EPISODE_PLAY) episodePlayUpdate(existing, candidate, seq) else discardStaleWrite(existing, candidate, seq)
+        return when (schema.name) {
+            EPISODE_PLAY -> episodePlayUpdate(existing, candidate, seq)
+            MUTED_GENRE_CHOICE -> if (laterChoice(candidate, existing)) existing to seq else keepChoice(candidate, seq)
+            else -> discardStaleWrite(existing, candidate, seq)
+        }
     }
 
     /**
@@ -654,6 +659,28 @@ class FakeSupabaseServer(
 
     private fun Map<String, JsonElement>.flag(name: String): Boolean = (get(name) as? JsonPrimitive)?.booleanOrNull == true
 
+    private fun keepChoice(candidate: MutableMap<String, JsonElement>, seq: Long): Pair<MutableMap<String, JsonElement>, Long> {
+        candidate[SERVER_SEQ] = JsonPrimitive(seq)
+        return candidate to seq + 1
+    }
+
+    /** `discard_later_choice()` (#813): true when [candidate] is the later marker, so the stored one stays. */
+    private fun laterChoice(candidate: Map<String, JsonElement>, existing: Map<String, JsonElement>): Boolean {
+        val stamp = choiceKey(candidate.updatedAt())
+        val storedStamp = choiceKey(existing.updatedAt())
+        if (stamp != storedStamp) return stamp > storedStamp
+        val defaults = (candidate.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        val stored = (existing.getValue(DEFAULTS_AT_CHOICE) as JsonPrimitive).content.encodeToByteArray()
+        for (i in 0 until minOf(defaults.size, stored.size)) {
+            val diff = (defaults[i].toInt() and 0xFF) - (stored[i].toInt() and 0xFF)
+            if (diff != 0) return diff > 0
+        }
+        return defaults.size > stored.size
+    }
+
+    /** A legacy conversion's stamp `0` is undated, so it sorts after every real stamp (ADR 0036, #813). */
+    private fun choiceKey(stamp: Long): Long = if (stamp == 0L) Long.MAX_VALUE else stamp
+
     private fun clamp(row: MutableMap<String, JsonElement>) {
         // episode_play (#1709 r8): a removal by the person that names no removal time takes its stamp as that time
         // before the clamp can lower the stamp; a merge tombstone keeps none.
@@ -768,6 +795,8 @@ class FakeSupabaseServer(
         private const val ENTITLEMENT = "entitlement"
         private val POSTGREST_TIMESTAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSxxx")
         private const val UPDATED_AT = "updated_at_epoch_ms"
+        private const val DEFAULTS_AT_CHOICE = "defaults_at_choice"
+        private const val MUTED_GENRE_CHOICE = "muted_genre_choice"
         private const val SERVER_SEQ = "server_seq"
         private const val REWATCH = "rewatch"
         private const val MERGED = "merged"
