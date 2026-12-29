@@ -154,19 +154,50 @@ class SqlDelightTriageSnoozeRepositoryTest {
     }
 
     @Test
-    fun `refreshing a card rewrites the card and leaves the row clean and unstamped`() = runTest {
-        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L, title = "Old"))
+    fun `refreshing a card rewrites every card column and leaves the row clean and unstamped`() = runTest {
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L, title = "Old").copy(year = 1999, posterUrl = "old.jpg", overview = "Old overview"))
         // Pushed, so the row is clean and carries the stamp the snooze wrote.
         val stamp = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().updatedAtEpochMs
         database.triageSnoozeQueries.clearDirty(matrix.toString(), stamp)
+        // Later than the snooze write, so a refresh that restamps with the clock would move updatedAtEpochMs.
+        clock.epochMs += 1_000L
+
+        repository.refreshCard(snooze(matrix, dueAtEpochDay = 20_007L, title = "New").copy(year = 2024, posterUrl = "new.jpg", overview = "New overview"))
+
+        val row = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne()
+        assertEquals("New", row.title)
+        assertEquals(2024L, row.year)
+        assertEquals("new.jpg", row.posterUrl)
+        assertEquals("New overview", row.overview)
+        assertEquals(20_007L, row.dueAtEpochDay)
+        assertEquals(stamp, row.updatedAtEpochMs, "a refresh is not an edit, so it must not restamp the row")
+        assertEquals(false, row.isDirty, "a refresh must not send the row back to the server")
+    }
+
+    @Test
+    fun `refreshing a dirty row keeps it dirty`() = runTest {
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L, title = "Old"))
+        val stamp = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().updatedAtEpochMs
+        assertEquals(true, database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().isDirty)
 
         repository.refreshCard(snooze(matrix, dueAtEpochDay = 20_007L, title = "New"))
 
         val row = database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne()
         assertEquals("New", row.title)
-        assertEquals(20_007L, row.dueAtEpochDay)
-        assertEquals(stamp, row.updatedAtEpochMs, "a refresh is not an edit, so it must not restamp the row")
-        assertEquals(false, row.isDirty, "a refresh must not send the row back to the server")
+        assertEquals(stamp, row.updatedAtEpochMs)
+        assertEquals(true, row.isDirty, "a refresh must not clear the pending push of an unsent edit")
+    }
+
+    @Test
+    fun `a refresh for a snooze that was replaced during its lookup is dropped`() = runTest {
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L, title = "Old"))
+        // The lookup started against this snooze; a sync pull or a re-snooze then replaces it.
+        val lookedUp = snooze(matrix, dueAtEpochDay = 20_007L, title = "Lookup answer")
+        repository.snooze(snooze(matrix, dueAtEpochDay = 20_007L, title = "Replacement").copy(snoozedAtEpochMs = 5_000L))
+
+        repository.refreshCard(lookedUp)
+
+        assertEquals("Replacement", database.triageSnoozeQueries.selectById(matrix.toString()).executeAsOne().title)
     }
 
     @Test

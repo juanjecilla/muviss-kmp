@@ -214,22 +214,23 @@ class DeckLoader(private val source: DeckSource) {
 
     /**
      * The current card for the Snoozes at the head of [due] (#1137), keyed by id. Bounded like everything a due
-     * Snooze costs: at most [MAX_SNOOZES_PER_BATCH] lookups, all in flight together, under one [REFRESH_BUDGET_MS]
-     * budget. A lookup that fails, or has not answered when the budget ends, is simply absent, so the caller keeps
-     * the stored card and the deck never waits longer than the budget for TMDB. Snoozes past the head keep their
-     * stored cards until they reach it on a later refill.
+     * Snooze costs: at most [MAX_SNOOZES_PER_BATCH] lookups, all in flight together. Each lookup has its own
+     * [REFRESH_BUDGET_MS] deadline, and all of them start together, so the wait is still bounded by one budget. A
+     * lookup that fails, or has not answered at its deadline, is simply absent, while the lookups that did answer
+     * are kept: one slow title must not discard its siblings' fresh cards. The caller then keeps the stored card for
+     * the absent ones. Snoozes past the head keep their stored cards until they reach it on a later refill.
      */
     suspend fun currentCards(due: List<TriageSnooze>): Map<MediaId, MediaSummary> {
         val head = due.take(MAX_SNOOZES_PER_BATCH)
         if (head.isEmpty()) return emptyMap()
-        return withTimeoutOrNull(REFRESH_BUDGET_MS) {
-            coroutineScope {
-                head.map { snooze -> async { source.summary(snooze.mediaId).getOrNull()?.let { snooze.mediaId to it } } }
-                    .awaitAll()
-                    .filterNotNull()
-                    .toMap()
-            }
-        }.orEmpty()
+        return coroutineScope {
+            head.map { snooze ->
+                async {
+                    val card = withTimeoutOrNull(REFRESH_BUDGET_MS) { source.summary(snooze.mediaId).getOrNull() }
+                    card?.let { snooze.mediaId to it }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
     }
 
     private fun MediaSummary.matches(filter: DeckFilter): Boolean = filter.type == null || filter.type == type

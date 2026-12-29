@@ -31,9 +31,9 @@ The refreshed card is written with `refreshCard`, which is a snapshot write: it 
 Two limits are accepted (#1278, owner decision 2026-12-05), not open problems:
 
 - **The deck open may wait up to two seconds** for the refresh. The refresh runs inside `open()` rather than in the background, so a slow network delays the first batch by at most the budget. A background refresh was judged not worth the extra plumbing for a bounded, rare wait.
-- **Only `MAX_SNOOZES_PER_BATCH` due Snoozes are refreshed per refill.** Under `FIRST` or `LAST` placement a batch can show more due cards than that, and the extra ones keep their stored card until they reach the head of the due list.
+- **Only the first `MAX_SNOOZES_PER_BATCH` due Snoozes, in due order, are refreshed per refill.** Under `FIRST` or `LAST` placement a batch can show more due cards than that. The ones past the head keep their stored card. The head does not advance by itself: a due Snooze the person leaves unacted stays at the head, so a Snooze further down the list can keep its stored card for as long as the ones ahead of it stay due. It is refreshed on a refill after those ahead of it leave the due list.
 
-The consequence: `overview` is frozen in the language active when the title was snoozed only until it comes due. When it returns and TMDB answers, the card is in the active language. Until then, and whenever the lookup fails, the stored copy is what the deck shows.
+The consequence: `overview` is frozen in the language active when the title was snoozed until the title reaches the refresh head. Once it is there and TMDB answers, the card is in the active language. Until then, and whenever the lookup fails or is still pending at its deadline, the stored copy is what the deck shows. Each lookup has its own deadline, so a slow title does not discard a sibling's fresh card.
 
 ### Why due snoozes are a second source, interleaved
 

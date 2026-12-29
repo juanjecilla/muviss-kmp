@@ -174,6 +174,52 @@ class SnoozeUseCaseTest {
         assertTrue(snoozes.observeSnoozedIds().first().isEmpty())
     }
 
+    @Test
+    fun a_refresh_whose_write_fails_still_shows_the_fresh_card() = runTest {
+        val snoozes = FakeTriageSnoozeRepository()
+        SnoozeUseCase(snoozes, clock).invoke(movie("1", title = "Old title"), dueAtEpochDay = today)
+        snoozes.failRefresh = true
+        val source = FakeDeckSource(moviePages = listOf(emptyList()))
+        source.summaries = mapOf(MediaId.tmdbMovie("1") to movie("1", title = "New title"))
+
+        val batch = loadDeck(snoozes, source)(DeckFilter(), DeckCursor(), placement = SnoozePlacement.FIRST).getOrThrow()
+
+        assertEquals(listOf("New title"), batch.cards.map { it.title })
+        assertEquals("Old title", snoozes.snoozes.value.getValue(MediaId.tmdbMovie("1")).title, "the failed write stores nothing")
+    }
+
+    @Test
+    fun a_slow_lookup_does_not_discard_a_sibling_that_answered_in_time() = runTest {
+        val snoozes = FakeTriageSnoozeRepository()
+        SnoozeUseCase(snoozes, clock).invoke(movie("1", title = "Slow old"), dueAtEpochDay = today)
+        SnoozeUseCase(snoozes, clock).invoke(movie("2", title = "Fast old"), dueAtEpochDay = today)
+        val source = FakeDeckSource()
+        source.summaries = mapOf(
+            MediaId.tmdbMovie("1") to movie("1", title = "Slow new"),
+            MediaId.tmdbMovie("2") to movie("2", title = "Fast new"),
+        )
+        source.slowSummaries[MediaId.tmdbMovie("1")] = DeckLoader.REFRESH_BUDGET_MS * 2
+        val due = snoozes.snoozes.value.values.toList()
+
+        val cards = DeckLoader(source).currentCards(due)
+
+        assertEquals(setOf(MediaId.tmdbMovie("2")), cards.keys, "only the lookup past its deadline falls back")
+        assertEquals("Fast new", cards.getValue(MediaId.tmdbMovie("2")).title)
+    }
+
+    @Test
+    fun an_overview_only_change_is_refreshed_and_written() = runTest {
+        val snoozes = FakeTriageSnoozeRepository()
+        SnoozeUseCase(snoozes, clock).invoke(movie("1", title = "Same").copy(overview = "Old overview"), dueAtEpochDay = today)
+        val source = FakeDeckSource(moviePages = listOf(emptyList()))
+        source.summaries = mapOf(MediaId.tmdbMovie("1") to movie("1", title = "Same").copy(overview = "New overview"))
+
+        val batch = loadDeck(snoozes, source)(DeckFilter(), DeckCursor(), placement = SnoozePlacement.FIRST).getOrThrow()
+
+        assertEquals("New overview", batch.cards.single().overview)
+        assertEquals("New overview", snoozes.snoozes.value.getValue(MediaId.tmdbMovie("1")).overview)
+    }
+
     private fun loadDeck(snoozes: FakeTriageSnoozeRepository, source: FakeDeckSource) = LoadDeckUseCase(
         loader = DeckLoader(source),
         repository = FakeTriageDecisionRepository(),

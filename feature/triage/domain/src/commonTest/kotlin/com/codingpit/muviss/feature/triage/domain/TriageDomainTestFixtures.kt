@@ -83,9 +83,13 @@ internal class FakeDeckSource(
     /** How long [summary] takes to answer, so a test can prove the refill's budget ends the wait. */
     var summaryDelayMs: Long = 0
 
+    /** Per-title answer delays, overriding [summaryDelayMs] for the titles listed, so one lookup can be slow and its siblings fast. */
+    val slowSummaries = mutableMapOf<MediaId, Long>()
+
     override suspend fun summary(id: MediaId): Result<MediaSummary> {
         summaryRequests += id
-        if (summaryDelayMs > 0) delay(summaryDelayMs)
+        val delayMs = slowSummaries[id] ?: summaryDelayMs
+        if (delayMs > 0) delay(delayMs)
         return summaries[id]?.let { Result.success(it) } ?: Result.failure(MetadataError.Offline())
     }
 

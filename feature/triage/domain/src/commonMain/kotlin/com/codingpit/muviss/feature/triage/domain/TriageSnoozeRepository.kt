@@ -28,7 +28,8 @@ interface TriageSnoozeRepository {
 
     /**
      * Writes a refreshed card onto a standing Snooze (#1137): title, year, poster and overview only. Not an edit
-     * the user made, so it neither stamps the row nor marks it dirty. Does nothing if the Snooze is gone.
+     * the user made, so it neither stamps the row nor marks it dirty. Does nothing unless the stored Snooze is still the one
+     * [snooze] describes (same snoozed-at stamp and due day), so an answer for a replaced or removed Snooze is dropped.
      */
     suspend fun refreshCard(snooze: TriageSnooze)
 

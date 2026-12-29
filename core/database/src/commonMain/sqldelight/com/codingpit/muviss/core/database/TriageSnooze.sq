@@ -98,11 +98,15 @@ VALUES (
 -- card columns only, and neither stamps the row nor marks it dirty: a refreshed
 -- card is not an edit the user made, so it must not beat another device's
 -- newer copy in last-write-wins. `deleted = 0` keeps a refresh that lands after
--- an unsnooze from resurrecting the row.
+-- an unsnooze from resurrecting the row. The stamp and due day pin the write to
+-- the snooze whose lookup started it: a sync pull or a re-snooze can replace the
+-- row while the lookup is in flight, and the replacement's card must not be
+-- overwritten by the old lookup's answer.
 refreshCard:
 UPDATE triageSnooze
 SET title = :title, year = :year, posterUrl = :posterUrl, overview = :overview
-WHERE mediaId = :mediaId AND deleted = 0;
+WHERE mediaId = :mediaId AND deleted = 0
+  AND snoozedAtEpochMs = :snoozedAtEpochMs AND dueAtEpochDay = :dueAtEpochDay;
 
 -- Unsnoozing (undo, the Snoozed screen, the Detail banner) and the deck
 -- dropping a due title that has since been decided or collected. Soft, so

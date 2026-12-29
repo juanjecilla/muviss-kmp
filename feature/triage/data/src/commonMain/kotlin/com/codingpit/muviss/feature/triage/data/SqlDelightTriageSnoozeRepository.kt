@@ -78,6 +78,8 @@ class SqlDelightTriageSnoozeRepository(
             year = snooze.year?.toLong(),
             posterUrl = snooze.posterUrl,
             overview = snooze.overview,
+            snoozedAtEpochMs = snooze.snoozedAtEpochMs,
+            dueAtEpochDay = snooze.dueAtEpochDay,
         )
         Unit
     }

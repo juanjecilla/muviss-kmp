@@ -355,7 +355,9 @@ class LoadDeckUseCase(
         val dueReturning = returning.map { snooze ->
             val card = fresh[snooze.mediaId] ?: return@map snooze.toSummary()
             val refreshed = snooze.withCard(card)
-            if (refreshed != snooze) snoozes.refreshCard(refreshed)
+            // A failed write is a cache miss, not a failed open: the refreshed card is usable either way, and the next
+            // open tries the write again. A cancelled caller still ends cancelled, as in runSuspendCatchingUnlessCancelled.
+            if (refreshed != snooze) runCatching { snoozes.refreshCard(refreshed) }.onFailure { currentCoroutineContext().ensureActive() }
             refreshed.toSummary()
         }
         return DeckSession { filter, cursor, alreadyShown, wanted ->
