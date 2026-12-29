@@ -459,6 +459,17 @@ Notes:
   `delete` grant on it: a hard delete leaves no tombstone, so other devices would
   keep their copy and one would write it back. Erasing the account removes the
   row through the `auth.users` cascade.
+- `muted_genre_choice` and `muted_genre` (EPIC 51, ADR 0036, #644) are the Muted
+  Genres marker and decisions. The marker is one row per account with no
+  `deleted`: it is never removed, only written again. A decision is keyed by
+  `(media_type, genre_id)`, and a tombstone (`deleted`) is an unmute, which has to
+  travel as a row, because a plain delete leaves no timestamp for the other device to
+  lose to. Both are ordinary last-write-wins rows, sent by the ordinary upsert.
+  Migration `20261229000000_muted_genres_sync.sql`, gate and privileges included
+  (#799); pgTAP in
+  `supabase/tests/database/muted_genres_rls.test.sql`. The effective set is computed on
+  the device, never on the server: `muted(g) = decision(g)?.let { !deleted } ?: (g in
+  marker.defaults)`.
 
 ## How a sync cycle works (EPIC 39, ADR 0020)
 
@@ -484,6 +495,22 @@ only table-specific ordering. The read is `SyncBackend.pullAs` restricted to tha
 table, always from the beginning (it is one row per account, so one page), and
 it does not move the cursor: the main pull does that at the end, as for every
 table. What happens next depends on the stamps, not on the cursor:
+
+**The Muted Genres marker is read first too (#644), but it is not merged.** It is
+a last-write-wins snapshot sent by the ordinary upsert, never the Display
+Preferences compare-and-set. A dirty marker is read from the account before the
+push (from its cursor, or from the beginning when it is stamped `0`, a converted
+legacy list) and that page is applied like any pulled row: the account's marker
+wins when it is newer, and the push then sends the local one only if it is still
+dirty and still the version that read saw: a marker written after the read
+waits, dirty, for the next cycle (#814). Decisions are not read first: each one is its own row. Before any of
+that, at the start of every cycle, the device converts its own legacy
+`appSettings.mutedGenres` string if it has not yet (`PendingLocalConversion`,
+bound by `:app:shared` to the settings feature): a marker pulled from the account
+would otherwise make the conversion believe the person had already chosen, and a
+custom list made before sync existed would be lost. A pulled marker replaces the
+local one whole, snapshot included (#813); only a backup restore pins a converted
+list's kept defaults as decisions first (#814, ADR 0036 "Conversion").
 
 - The account has no group: the local group is sent as it is.
 - The account's group is newer than the local unsent edits, or the local group

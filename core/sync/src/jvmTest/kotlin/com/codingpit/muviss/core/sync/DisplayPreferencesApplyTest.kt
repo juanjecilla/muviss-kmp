@@ -358,7 +358,7 @@ class DisplayPreferencesApplyTest {
 
         // Clean at the read, so the engine has nothing to hand over; the first edit lands mid-cycle.
         database.appSettingsQueries.updateThemeStamped("DARK", 1_000).await()
-        LocalChangeLog(database).pushDirty {
+        LocalChangeLog(database).pushDirty(mutedGenreChoiceStamp = null) {
             pushed += it
             Result.success(Unit)
         }

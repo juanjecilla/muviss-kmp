@@ -1,0 +1,300 @@
+package com.codingpit.muviss.core.sync
+
+import app.cash.sqldelight.async.coroutines.await
+import com.codingpit.muviss.core.testing.FakeSupabaseServer
+import com.codingpit.muviss.core.testing.inMemoryDatabase
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Sync coverage for Muted Genres (ADR 0036, #644): the choice marker and the decisions over its defaults. Two real
+ * [TestDevice]s share one [FakeSupabaseServer]. The defaults are a string in the codec's format, as the marker stores.
+ */
+class MutedGenresSyncTest {
+
+    private val server = FakeSupabaseServer()
+
+    private fun device() = TestDevice(server, userId = ACCOUNT)
+
+    /** A device's first explicit choice, as the store writes it: the marker, then the one decision. */
+    private suspend fun TestDevice.choose(mediaType: String, genreId: Long, name: String, muted: Boolean, at: Long) {
+        if (database.mutedGenreChoiceQueries.select().executeAsOneOrNull() == null) {
+            database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = at, isDirty = true)
+        }
+        database.mutedGenreQueries.upsert(mediaType = mediaType, genreId = genreId, name = name, deleted = !muted, isDirty = true, updatedAtEpochMs = at)
+    }
+
+    /** A legacy conversion's marker, stamped 0 and dirty (ADR 0036). */
+    private suspend fun TestDevice.convertedMarker() {
+        database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 0L, isDirty = true)
+    }
+
+    private fun TestDevice.decision(genreId: Long, mediaType: String = "tv") = database.mutedGenreQueries.selectOne(mediaType, genreId).executeAsOneOrNull()
+
+    private fun accountDecisions(): List<JsonObject> = server.rows("muted_genre", ACCOUNT)
+
+    private fun accountDecision(mediaType: String, genreId: Long): JsonObject? = server.row("muted_genre", ACCOUNT, "$mediaType|$genreId")
+
+    private fun accountMarker(): JsonObject? = server.rows("muted_genre_choice", ACCOUNT).singleOrNull()
+
+    private fun JsonObject.text(column: String): String = getValue(column).jsonPrimitive.content
+
+    @Test
+    fun `an_unmute_on_one_device_is_not_undone_when_a_fresh_device_mutes_another_genre`() = runTest {
+        // A unmutes Talk at t1, a default. A fresh B mutes Horror later. Under decisions B pushes its marker and
+        // the Horror row, and nothing about Talk, so A's unmute survives both syncs.
+        val a = device()
+        a.database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 1_000L, isDirty = true)
+        a.database.mutedGenreQueries.upsert(mediaType = "tv", genreId = TALK, name = "Talk", deleted = true, isDirty = true, updatedAtEpochMs = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+        b.sync()
+        a.sync()
+
+        assertTrue(a.decision(TALK)?.deleted == true, "A still has Talk unmuted")
+        assertEquals("1000", accountDecision("tv", TALK)?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content)
+        assertNull(accountDecision("tv", NEWS), "B pushed nothing about News")
+        assertNull(accountDecision("tv", REALITY), "B pushed nothing about Reality")
+        assertEquals("movie", accountDecision("movie", HORROR)?.text("media_type"))
+    }
+
+    @Test
+    fun `a_device_that_never_chose_pushes_no_decisions_and_no_marker`() = runTest {
+        val fresh = device()
+
+        fresh.sync()
+
+        assertTrue(accountDecisions().isEmpty())
+        assertNull(accountMarker())
+    }
+
+    @Test
+    fun `a_decision_made_on_both_devices_resolves_by_stamp`() = runTest {
+        val a = device()
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = true, at = 3_000L)
+        b.sync()
+        a.sync()
+
+        assertFalse(a.decision(TALK)?.deleted ?: true, "the later mute wins on A too")
+    }
+
+    @Test
+    fun `a_tombstone_propagates_so_an_unmute_reaches_the_other_device`() = runTest {
+        val a = device()
+        a.choose(mediaType = "tv", genreId = NEWS, name = "News", muted = false, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.sync()
+
+        assertTrue(b.decision(NEWS)?.deleted == true)
+        assertFalse(b.decision(NEWS)?.isDirty ?: true, "a pulled decision is the account's, not a change")
+    }
+
+    @Test
+    fun `a_converted_marker_is_replaced_by_the_account_marker_never_pushed_over_it`() = runTest {
+        val a = device()
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.convertedMarker()
+        server.clearRecordedRequests()
+        b.sync()
+
+        // The account's marker is read before anything is written: no write to the marker table at all, so the
+        // stamp-0 copy never reaches the server to be discarded (the pre-push read, ADR 0036).
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.method != "GET" }, "a marker write before the pre-push read")
+        assertEquals(1_000L, b.database.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs)
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+    }
+
+    /**
+     * The settings store's legacy conversion, as `:app:shared` binds it (#644): only while there is no marker, the
+     * marker and the listed genre at stamp `0`, the defaults it dropped as tombstones. Records how many requests
+     * had reached the marker table when it ran.
+     */
+    private fun TestDevice.legacyListWithHorror(seenMarkerRequests: MutableList<Int>) {
+        localConversion = PendingLocalConversion {
+            seenMarkerRequests += server.requestsTo("muted_genre_choice").size
+            if (database.mutedGenreChoiceQueries.select().executeAsOneOrNull() != null) return@PendingLocalConversion
+            database.transaction {
+                database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 0L, isDirty = true)
+                database.mutedGenreQueries.upsert(mediaType = "movie", genreId = HORROR, name = "Horror", deleted = false, isDirty = true, updatedAtEpochMs = 0L)
+                listOf(TALK to "Talk", NEWS to "News", REALITY to "Reality").forEach { (id, name) ->
+                    database.mutedGenreQueries.upsert(mediaType = "tv", genreId = id, name = name, deleted = true, isDirty = true, updatedAtEpochMs = 0L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a_legacy_list_is_converted_before_the_account_marker_is_pulled`() = runTest {
+        // The account already has a marker from another device. B still holds a custom legacy list (Horror only).
+        // Were the account's marker applied first, the conversion would find a marker and keep nothing (#644).
+        val a = device()
+        a.choose(mediaType = "tv", genreId = NEWS, name = "News", muted = true, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        val seenMarkerRequests = mutableListOf<Int>()
+        b.legacyListWithHorror(seenMarkerRequests)
+        server.clearRecordedRequests()
+        b.sync()
+
+        assertEquals(listOf(0), seenMarkerRequests, "the conversion runs once, before any request to the marker table")
+        assertEquals(1_000L, b.database.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs, "the account's marker wins")
+        assertEquals(false, b.database.mutedGenreQueries.selectOne("movie", HORROR).executeAsOneOrNull()?.deleted, "B's legacy Horror mute survives")
+        assertEquals("false", accountDecision("movie", HORROR)?.text("deleted"), "and reaches the account")
+    }
+
+    @Test
+    fun `a_converted_marker_is_pushed_when_the_account_has_none`() = runTest {
+        val b = device()
+        b.convertedMarker()
+
+        b.sync()
+
+        assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
+        assertFalse(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+    }
+
+    @Test
+    fun `a_marker_written_after_the_pre_push_read_waits_for_the_next_cycle`() = runTest {
+        // The account has A's marker. B has not chosen when its cycle starts, so the pre-push read finds nothing
+        // to read for; B's first choice lands while an earlier table's push is on the wire (#814).
+        val a = device()
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.saveEntry("tmdb:movie:1", updatedAt = 1_500L, favorite = false)
+        var chose = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "collection_entry" && !chose) {
+                chose = true
+                b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+            }
+        }
+        server.clearRecordedRequests()
+        b.sync()
+        server.onRequest = null
+
+        assertTrue(chose, "the choice landed mid-push")
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.isUpsert }, "a marker the pre-push read never saw is not sent")
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertTrue(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty, "it stays dirty for the next cycle")
+
+        // The next cycle reads the account's marker first, then sends B's, last-write-wins as any row.
+        b.sync()
+
+        assertEquals(2_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertFalse(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+    }
+
+    @Test
+    fun `a_seeded_decision_without_deleted_is_a_live_decision_as_the_migration_defaults_it`() = runTest {
+        // `deleted boolean not null default false` in the migration: the fake must accept what the database accepts.
+        server.seed(
+            "muted_genre",
+            ACCOUNT,
+            JsonObject(
+                mapOf(
+                    "media_type" to JsonPrimitive("movie"),
+                    "genre_id" to JsonPrimitive(HORROR),
+                    "name" to JsonPrimitive("Horror"),
+                    "updated_at_epoch_ms" to JsonPrimitive(1_000L),
+                ),
+            ),
+        )
+        val b = device()
+
+        b.sync()
+
+        assertEquals(false, b.database.mutedGenreQueries.selectOne("movie", HORROR).executeAsOneOrNull()?.deleted)
+    }
+
+    @Test
+    fun `resync_and_discard_treat_the_marker_and_decisions_as_the_account_s`() = runTest {
+        val database = inMemoryDatabase()
+        database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 1_000L, isDirty = false)
+        database.mutedGenreQueries.upsert(mediaType = "tv", genreId = TALK, name = "Talk", deleted = true, isDirty = false, updatedAtEpochMs = 1_000L)
+
+        LocalChangeLog(database).markAllDirty()
+
+        assertTrue(database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+        assertTrue(database.mutedGenreQueries.selectDirty().executeAsList().isNotEmpty())
+
+        LocalChangeLog(database).deleteAllUserData()
+
+        assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull())
+        assertTrue(database.mutedGenreQueries.selectAll().executeAsList().isEmpty())
+    }
+
+    @Test
+    fun `a_project_without_the_muted_tables_defers_their_rows_and_still_syncs_the_rest`() = runTest {
+        val b = device()
+        b.saveEntry("tmdb:movie:550")
+        b.sync()
+        server.missingTables = setOf("muted_genre_choice", "muted_genre")
+        val a = device()
+        a.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 1_000L)
+        a.saveEntry("tmdb:movie:603")
+        a.database.appSettingsQueries.ensureRow()
+        a.database.appSettingsQueries.updateThemeStamped("DARK", 1_000L).await()
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.Success>(outcome)
+        assertEquals(2, server.rows("collection_entry", ACCOUNT).size, "the library's push still lands")
+        assertEquals("DARK", server.rows("display_preferences", ACCOUNT).single().text("theme"), "the Display Preferences push still runs")
+        assertTrue(a.database.collectionEntryQueries.selectAll().executeAsList().any { it.mediaId == "tmdb:movie:550" }, "the main pull still runs")
+        assertTrue(a.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty, "the marker waits, never marked sent")
+        assertTrue(a.decision(HORROR, "movie")?.isDirty == true, "the decision waits, never marked sent")
+        val cursors = LocalChangeLog(a.database).loadCursors()
+        assertFalse(SyncTable.MUTED_GENRE_CHOICE in cursors)
+        assertFalse(SyncTable.MUTED_GENRE in cursors)
+
+        server.missingTables = emptySet()
+        assertIs<SyncOutcome.Success>(a.sync())
+
+        assertEquals("1000", accountMarker()?.text("updated_at_epoch_ms"))
+        assertEquals("movie", accountDecision("movie", HORROR)?.text("media_type"))
+        assertFalse(a.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+        assertFalse(a.decision(HORROR, "movie")?.isDirty ?: true)
+    }
+
+    @Test
+    fun `any_other_failure_of_a_muted_push_still_fails_the_cycle`() = runTest {
+        val a = device()
+        a.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 1_000L)
+        server.failWith(503) { it.isUpsert && it.table == "muted_genre" }
+
+        assertIs<SyncOutcome.Failed>(a.sync())
+
+        assertTrue(a.decision(HORROR, "movie")?.isDirty == true)
+    }
+
+    private companion object {
+        const val ACCOUNT = "alice"
+        const val DEFAULTS = "tv:10767:Talk;tv:10763:News;tv:10764:Reality"
+        const val TALK = 10767L
+        const val NEWS = 10763L
+        const val REALITY = 10764L
+        const val HORROR = 27L
+    }
+}

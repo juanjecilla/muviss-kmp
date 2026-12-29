@@ -7,6 +7,8 @@ import com.codingpit.muviss.core.sync.EpisodePlayChange
 import com.codingpit.muviss.core.sync.EpisodeProgressChange
 import com.codingpit.muviss.core.sync.ListEntryChange
 import com.codingpit.muviss.core.sync.MediaListChange
+import com.codingpit.muviss.core.sync.MutedGenreChange
+import com.codingpit.muviss.core.sync.MutedGenreChoiceChange
 import com.codingpit.muviss.core.sync.OAuthProvider
 import com.codingpit.muviss.core.sync.PULL_PAGE_ROWS
 import com.codingpit.muviss.core.sync.PUSH_CHUNK_ROWS
@@ -21,6 +23,7 @@ import com.codingpit.muviss.core.sync.SyncSession
 import com.codingpit.muviss.core.sync.SyncSessionExpiredException
 import com.codingpit.muviss.core.sync.SyncSessionStore
 import com.codingpit.muviss.core.sync.SyncTable
+import com.codingpit.muviss.core.sync.SyncTableMissingException
 import com.codingpit.muviss.core.sync.SyncWriteRefusedException
 import com.codingpit.muviss.core.sync.TasteProfileItemChange
 import com.codingpit.muviss.core.sync.TriageDecisionChange
@@ -160,6 +163,10 @@ internal class SupabaseSyncBackend(
         pushRows(TABLE_TRIAGE_SNOOZE, changes.triageSnoozes, TriageSnoozeChange.serializer(), account)
         pushRows(TABLE_EPISODE_PLAY, changes.episodePlays, EpisodePlayChange.serializer(), account)
         pushRows(TABLE_TASTE_PROFILE, changes.tasteProfileItems, TasteProfileItemChange.serializer(), account)
+        // The marker before its decisions, parent first. Both are ordinary last-write-wins rows (ADR 0036, #644).
+        // A project whose migrations stop before their tables defers them (SyncTableMissingException), as the pull reads them empty.
+        deferUnlessPresent(SyncTable.MUTED_GENRE_CHOICE) { pushRows(TABLE_MUTED_GENRE_CHOICE, changes.mutedGenreChoices, MutedGenreChoiceChange.serializer(), account) }
+        deferUnlessPresent(SyncTable.MUTED_GENRE) { pushRows(TABLE_MUTED_GENRE, changes.mutedGenres, MutedGenreChange.serializer(), account) }
         // Never an upsert: the group is written only over the copy it was merged with (pushDisplayPreferencesAs).
         require(changes.displayPreferences.isEmpty()) { "the Display Preferences group is sent only through pushDisplayPreferencesAs" }
     }
@@ -191,6 +198,19 @@ internal class SupabaseSyncBackend(
 
                 else -> throw refused
             }
+        }
+    }
+
+    /**
+     * [block] for a table a project may not have yet: a missing table (`PGRST205`) fails with [SyncTableMissingException],
+     * which the change-log reads as "these rows wait", never as sent. Any other failure propagates unchanged.
+     */
+    private suspend fun deferUnlessPresent(table: SyncTable, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (missing: SupabaseHttpException) {
+            if (!missing.isMissingTable) throw missing
+            throw SyncTableMissingException(table, missing)
         }
     }
 
@@ -261,6 +281,10 @@ internal class SupabaseSyncBackend(
                     // the pull, which moves no cursor (#801).
                     if (!missing.isMissingTable) throw missing
                 }
+
+                SyncTable.MUTED_GENRE_CHOICE -> drainUnlessMissing(RemoteTable(table, TABLE_MUTED_GENRE_CHOICE, MutedGenreChoiceChange.serializer()) { SyncChangeSet(mutedGenreChoices = it) }, start, account, onPage)
+
+                SyncTable.MUTED_GENRE -> drainUnlessMissing(RemoteTable(table, TABLE_MUTED_GENRE, MutedGenreChange.serializer()) { SyncChangeSet(mutedGenres = it) }, start, account, onPage)
             }
         }
     }
@@ -332,6 +356,18 @@ internal class SupabaseSyncBackend(
         val serializer: KSerializer<T>,
         val wrap: (List<T>) -> SyncChangeSet,
     )
+
+    /**
+     * [drain] for a table a project may not have yet (its migration not applied): that reads as an empty table,
+     * as the Display Preferences pull does, so the library's pull still completes and the cursor stays put.
+     */
+    private suspend fun <T> drainUnlessMissing(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
+        try {
+            drain(remote, start, account, onPage)
+        } catch (missing: SupabaseHttpException) {
+            if (!missing.isMissingTable) throw missing
+        }
+    }
 
     /**
      * Pages through one table by `server_seq` until a page comes back **empty**.
@@ -514,6 +550,8 @@ internal class SupabaseSyncBackend(
         const val TABLE_EPISODE_PLAY = "episode_play"
         const val TABLE_TASTE_PROFILE = "taste_profile"
         const val TABLE_DISPLAY_PREFERENCES = "display_preferences"
+        const val TABLE_MUTED_GENRE_CHOICE = "muted_genre_choice"
+        const val TABLE_MUTED_GENRE = "muted_genre"
 
         /** SQLSTATE `unique_violation`: an insert found the row already there. */
         const val UNIQUE_VIOLATION = "23505"

@@ -2,6 +2,7 @@ package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.database.MuvissDatabase
+import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 
 /**
  * Restores the Display Preferences group and the Muted Genres rows (ADR 0036, #642). Kept apart from
@@ -39,6 +40,9 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
     suspend fun restoreGroup(backup: SettingsExport) {
         val queries = database.appSettingsQueries
         queries.ensureRow()
+        // This device's own legacy list is converted before the backup's choices land, or the backup's marker would
+        // take the place of a list the person made here (ADR 0036). Idempotent, so an already-converted device is a no-op.
+        MutedGenresStore(database).convertLegacy()
         val local = queries.selectSettings().awaitAsOneOrNull() ?: return
         val localGroup = Group(
             theme = local.theme,
@@ -77,22 +81,43 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
                 writeGroup(merged, stamp = (local.displayPreferencesUpdatedAtEpochMs ?: 0L).coerceAtLeast(LEGACY_RESTORE_STAMP))
             }
         }
-        // The legacy list (ADR 0031) is restored over its default only, as it always was. Until #644 moves the
-        // live store to decisions, `mutedGenres` is still the legacy string on both sides, and the export writes
-        // that string as is. From #644 on, the export derives it from the effective set (ADR 0036), so a file
-        // that carries the new fields has the same string derived from the decisions.
-        if (local.mutedGenres == DEFAULT_MUTED_GENRES) queries.updateMutedGenres(backup.mutedGenres)
+    }
+
+    /**
+     * A legacy file (no choice marker, no decisions) carries only the Muted Genres string. It restores through the
+     * same conversion a device runs on its own string, and only onto a device that has never chosen (ADR 0036).
+     */
+    suspend fun restoreLegacyMutedGenres(legacy: String) {
+        database.appSettingsQueries.selectSettings().awaitAsOneOrNull() ?: return
+        MutedGenresStore(database).restoreLegacy(MutedGenresCodec.decode(legacy))
     }
 
     /**
      * The Muted Genres choice marker (ADR 0036). Takes the backup's marker when the device has none, and
      * otherwise keeps whichever stamp is newer. Written dirty with the backup's stamp, never the clock.
+     *
+     * A local marker stamped `0` is a converted legacy list: the genres it kept from the defaults have no decision
+     * row, only the snapshot mutes them. Before the backup's snapshot replaces it, those genres are written as live
+     * decisions at stamp `0`, so the list the person made here survives (#814); any decision the backup carries for
+     * the same genre is newer and still wins. Restore only: a sync pull replaces the marker whole (ADR 0036, #813).
      */
     suspend fun restoreChoice(row: MutedGenreChoiceExport) {
         val queries = database.mutedGenreChoiceQueries
         val local = queries.select().awaitAsOneOrNull()
         if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return
+        if (local?.updatedAtEpochMs == 0L) pinConvertedDefaults(local.defaultsAtChoice)
         queries.upsert(defaultsAtChoice = row.defaultsAtChoice, updatedAtEpochMs = row.updatedAtEpochMs, isDirty = true)
+    }
+
+    /** Writes each genre of a converted marker's snapshot that has no decision as a live one, dirty, at stamp `0`. */
+    private suspend fun pinConvertedDefaults(defaultsAtChoice: String) {
+        val decisions = database.mutedGenreQueries
+        MutedGenresCodec.decode(defaultsAtChoice).forEach { entry ->
+            val genreId = entry.key.id.toLongOrNull() ?: return@forEach
+            val mediaType = entry.key.type.wireName
+            if (decisions.selectOne(mediaType = mediaType, genreId = genreId).awaitAsOneOrNull() != null) return@forEach
+            decisions.upsert(mediaType = mediaType, genreId = genreId, name = entry.name, deleted = false, isDirty = true, updatedAtEpochMs = 0L)
+        }
     }
 
     /**
@@ -101,7 +126,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
      */
     suspend fun restoreDecision(row: MutedGenreExport): Boolean {
         val queries = database.mutedGenreQueries
-        val genreId = row.genreId.toLong()
+        val genreId = row.genreId
         val local = queries.selectOne(mediaType = row.mediaType, genreId = genreId).awaitAsOneOrNull()
         if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return false
         queries.upsert(
@@ -157,7 +182,6 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         const val DEFAULT_SCHEME = "FOUR_WAY"
         const val DEFAULT_SNOOZE_PERIOD = "ONE_WEEK"
         const val DEFAULT_SNOOZE_PLACEMENT = "MIXED_IN"
-        const val DEFAULT_MUTED_GENRES = "tv:10767:Talk;tv:10763:News;tv:10764:Reality"
     }
 }
 

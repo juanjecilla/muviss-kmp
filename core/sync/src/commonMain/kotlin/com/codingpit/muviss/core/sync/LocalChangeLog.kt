@@ -9,6 +9,8 @@ import com.codingpit.muviss.core.database.EpisodePlay as EpisodePlayRow
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
 import com.codingpit.muviss.core.database.ListEntry as ListEntryRow
 import com.codingpit.muviss.core.database.MediaList as MediaListRow
+import com.codingpit.muviss.core.database.MutedGenre as MutedGenreRow
+import com.codingpit.muviss.core.database.MutedGenreChoice as MutedGenreChoiceRow
 import com.codingpit.muviss.core.database.TasteProfile as TasteProfileRow
 import com.codingpit.muviss.core.database.TriageDecision as TriageDecisionRow
 import com.codingpit.muviss.core.database.TriageSnooze as TriageSnoozeRow
@@ -39,10 +41,14 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * [pushDisplayPreferences], as the version the engine read and merged with the account's copy before
      * this push (ADR 0036). A group that became dirty after that read waits for the next cycle, so no
      * group reaches the account without having been reconciled with it first.
+     *
+     * The Muted Genres marker is sent only as the version the engine read before the push, stamped
+     * [mutedGenreChoiceStamp] (null: none was dirty then). A marker written after that read has not been
+     * through it, so it stays dirty for the next cycle (#644).
      */
-    suspend fun pushDirty(push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, push) }
+    suspend fun pushDirty(mutedGenreChoiceStamp: Long?, push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, mutedGenreChoiceStamp, push) }
 
-    private suspend fun pushTable(table: SyncTable, push: suspend (SyncChangeSet) -> Result<Unit>): Int = when (table) {
+    private suspend fun pushTable(table: SyncTable, mutedGenreChoiceStamp: Long?, push: suspend (SyncChangeSet) -> Result<Unit>): Int = when (table) {
         SyncTable.COLLECTION_ENTRY -> send(
             rows = database.collectionEntryQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(collectionEntries = it) },
@@ -95,7 +101,33 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
 
         // Sent apart, conditionally: see pushDisplayPreferences.
         SyncTable.DISPLAY_PREFERENCES -> 0
+
+        // The marker goes before its decisions, as the table order says, and only as the version the pre-push read
+        // saw (see pushDirty). A deferred marker's decisions still go now: each is its own row, the server has no
+        // key between the two tables, and a decision means the same under any marker.
+        SyncTable.MUTED_GENRE_CHOICE -> send(
+            rows = database.mutedGenreChoiceQueries.selectDirty().awaitAsList()
+                .filter { mutedGenreChoiceStamp != null && it.updatedAtEpochMs == mutedGenreChoiceStamp }
+                .map { it.toChange() },
+            wrap = { SyncChangeSet(mutedGenreChoices = it) },
+            push = push,
+            deferWhenMissing = true,
+        ) { chunk -> chunk.forEach { database.mutedGenreChoiceQueries.clearDirty(it.updatedAtEpochMs) } }
+
+        SyncTable.MUTED_GENRE -> send(
+            rows = database.mutedGenreQueries.selectDirty().awaitAsList().map { it.toChange() },
+            wrap = { SyncChangeSet(mutedGenres = it) },
+            push = push,
+            deferWhenMissing = true,
+        ) { chunk -> chunk.forEach { database.mutedGenreQueries.clearDirty(it.mediaType, it.genreId, it.updatedAtEpochMs) } }
     }
+
+    /**
+     * The stamp of a dirty Muted Genres marker, or null when it has nothing to send. The engine reads it before
+     * the push to decide whether the account's marker must be pulled first (ADR 0036, #644). The Display
+     * Preferences group has its own read, [dirtyDisplayPreferences].
+     */
+    suspend fun dirtyMutedGenreChoiceStamp(): Long? = database.mutedGenreChoiceQueries.selectDirty().awaitAsOneOrNull()?.updatedAtEpochMs
 
     /**
      * Sends [sent] through [push], a write made only over the account copy it was merged with
@@ -165,13 +197,20 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         rows: List<T>,
         wrap: (List<T>) -> SyncChangeSet,
         push: suspend (SyncChangeSet) -> Result<Unit>,
+        deferWhenMissing: Boolean = false,
         markPushed: suspend (List<T>) -> Unit,
     ): Int {
-        rows.chunked(PUSH_CHUNK_ROWS).forEach { chunk ->
-            push(wrap(chunk)).getOrThrow()
+        var sent = 0
+        for (chunk in rows.chunked(PUSH_CHUNK_ROWS)) {
+            val result = push(wrap(chunk))
+            // A table the server does not have yet (#814): this chunk and the rest stay dirty for a later cycle,
+            // and the cycle goes on. Never marked pushed, since nothing reached the server.
+            if (deferWhenMissing && result.exceptionOrNull() is SyncTableMissingException) break
+            result.getOrThrow()
             database.transaction { markPushed(chunk) }
+            sent += chunk.size
         }
-        return rows.size
+        return sent
     }
 
     // --- cursors --------------------------------------------------------------
@@ -218,6 +257,9 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         // Two statements, the marks first: they read whether the group was already dirty (AppSettings.sq).
         database.appSettingsQueries.markDisplayPreferencesMembersIfStamped()
         database.appSettingsQueries.markDisplayPreferencesDirtyIfStamped()
+        // The muted marker and decisions exist only once the person has chosen, so they are dirty as any row is.
+        database.mutedGenreChoiceQueries.markAllDirty()
+        database.mutedGenreQueries.markAllDirty()
     }
 
     /**
@@ -236,6 +278,11 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         database.tasteProfileQueries.deleteAll()
         // The group belongs to the account being left, so the next pull is the only thing that fills it.
         database.appSettingsQueries.resetDisplayPreferences()
+        // Muted Genres are the account's choices too: the marker and every decision go, and the account's copy is pulled.
+        database.mutedGenreQueries.deleteAll()
+        // The legacy string is dead, but a discarded choice must not be converted again from it (#644).
+        database.appSettingsQueries.resetMutedGenres()
+        database.mutedGenreChoiceQueries.deleteAll()
     }
 }
 
@@ -257,6 +304,19 @@ internal data class DisplayPreferencesPush(
  * saw it ([DisplayPreferenceMembers] bits, `selectDisplayPreferencesDirtyMembers`): read in one statement.
  */
 internal data class DirtyDisplayPreferences(val group: DisplayPreferencesChange, val changedMembers: Long)
+
+internal fun MutedGenreRow.toChange() = MutedGenreChange(
+    mediaType = mediaType,
+    genreId = genreId,
+    name = name,
+    deleted = deleted,
+    updatedAtEpochMs = updatedAtEpochMs,
+)
+
+internal fun MutedGenreChoiceRow.toChange() = MutedGenreChoiceChange(
+    defaultsAtChoice = defaultsAtChoice,
+    updatedAtEpochMs = updatedAtEpochMs,
+)
 
 internal fun SelectDisplayPreferencesIfDirty.toDisplayPreferencesChange() = DisplayPreferencesChange(
     theme = theme,

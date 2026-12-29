@@ -931,6 +931,29 @@ class FakeSupabaseServer(
                     UPDATED_AT to integer,
                 ),
             ),
+            // EPIC 51 / ADR 0036 (#644). The Muted Genres marker, one row per account: no key columns, and no
+            // `deleted`, as the marker is never removed.
+            TableSchema(
+                "muted_genre_choice",
+                emptyList(),
+                linkedMapOf(
+                    "defaults_at_choice" to text,
+                    UPDATED_AT to integer,
+                ),
+            ),
+            // The decisions, keyed by media type and TMDB genre id. `deleted` defaults to false, as the migration's
+            // `deleted boolean not null default false` does: a row that omits it is a live decision.
+            TableSchema(
+                "muted_genre",
+                listOf("media_type", "genre_id"),
+                linkedMapOf(
+                    "media_type" to text,
+                    "genre_id" to integer,
+                    "name" to text,
+                    "deleted" to booleanDefault(false),
+                    UPDATED_AT to integer,
+                ),
+            ),
             TableSchema(
                 "episode_play",
                 listOf("id"),

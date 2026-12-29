@@ -92,8 +92,9 @@
 --
 -- `mutedGenres` and `mutedGenresInSearch` were added in `18.sqm` (Muted Genres,
 -- ADR 0031). `mutedGenresInSearch` is a Display Preference (ADR 0036) and travels
--- with the group. `mutedGenres` is the legacy list and stays the live store until #644 moves it into
--- the `mutedGenre` decisions and the `mutedGenreChoice` marker (ADR 0036). It is a `;`-joined list of
+-- with the group. `mutedGenres` is the legacy list and is DEAD since #644: the live set is the `mutedGenre`
+-- decisions over the `mutedGenreChoice` marker (ADR 0036). It is converted once, on a device's first open, and
+-- then pinned to this default, so a later reset cannot convert it again. It is a `;`-joined list of
 -- `<movie|tv>:<tmdb genre id>:<name>` (the name is kept so Settings can list what is muted
 -- offline); the column DEFAULT is what mutes Talk, News and Reality on a fresh
 -- install, and `ALTER TABLE ADD COLUMN ... DEFAULT` is what gives an upgraded
@@ -188,6 +189,32 @@ SELECT *
 FROM appSettings
 WHERE id = 0;
 
+-- The settings the app shows, with the Muted Genres marker and every decision (ADR 0036, #814): one row per
+-- decision, or one row with null `genre*` columns when there is none. One statement on purpose: SQLite reads it
+-- as one snapshot, so the settings flow never pairs a marker with decisions from another write, and it needs no
+-- transaction to do so. A transaction would be a write lock on desktop (`BEGIN IMMEDIATE`), taken on every
+-- re-emission of an idle flow (#2030). Its listener covers all three tables. Tombstones are kept: they are
+-- decisions too (an unmuted default).
+selectSettingsWithMutedGenres:
+SELECT
+    s.theme,
+    s.language,
+    s.region,
+    s.notificationsEnabled,
+    s.crashReportsEnabled,
+    s.mutedGenresInSearch,
+    s.deviceBackupEnabled,
+    c.defaultsAtChoice AS choiceDefaultsAtChoice,
+    g.mediaType AS genreMediaType,
+    g.genreId AS genreId,
+    g.name AS genreName,
+    g.deleted AS genreDeleted
+FROM appSettings s
+LEFT JOIN mutedGenreChoice c ON c.id = 0
+LEFT JOIN mutedGenre g ON 1
+WHERE s.id = 0
+ORDER BY g.mediaType ASC, g.genreId ASC;
+
 -- `language` seeds as '' (feature/settings/domain's SupportedLocales.SYSTEM_DEFAULT_LANGUAGE),
 -- not 'en-US' (issue #136): a brand-new row has never had an explicit pick,
 -- so it resolves from the device locale (SupportedLocales.resolveLanguage)
@@ -272,6 +299,11 @@ UPDATE appSettings SET discoverIntroSeen = :discoverIntroSeen WHERE id = 0;
 
 updateMutedGenres:
 UPDATE appSettings SET mutedGenres = :mutedGenres WHERE id = 0;
+
+-- Puts the dead legacy string back to the column DEFAULT (the codec's defaults, as in the schema above), so a
+-- discarded choice cannot be converted again from it. Core:sync cannot name the codec, so the literal lives here.
+resetMutedGenres:
+UPDATE appSettings SET mutedGenres = 'tv:10767:Talk;tv:10763:News;tv:10764:Reality' WHERE id = 0;
 
 updateMutedGenresInSearch:
 UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch WHERE id = 0;

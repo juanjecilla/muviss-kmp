@@ -112,6 +112,13 @@ class SyncSessionExpiredException(cause: Throwable? = null) : RuntimeException("
 class SyncWriteRefusedException(cause: Throwable) : RuntimeException("The sync server's access policy refused the write", cause)
 
 /**
+ * The server has no [table] yet: the project's migrations stop before it. Only a table added after sync
+ * shipped (the Muted Genres pair, #814) is pushed this way. The change-log reads it as "these rows wait":
+ * they stay dirty, and the rest of the cycle (the other tables, the Display Preferences push, the pull) runs.
+ */
+internal class SyncTableMissingException(val table: SyncTable, cause: Throwable) : RuntimeException("The sync server has no table for ${table.name} yet", cause)
+
+/**
  * A request bound to one account ([SyncBackend.pushAs], [SyncBackend.pullAs]) found the session held by
  * another, or by none: a sign-in completed while the cycle ran. Nothing was sent with the other account's
  * credentials. The engine answers it as [SyncOutcome.AccountChanged], never as a failure.
