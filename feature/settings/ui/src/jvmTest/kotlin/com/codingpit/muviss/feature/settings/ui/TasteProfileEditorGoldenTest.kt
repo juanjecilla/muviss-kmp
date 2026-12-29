@@ -2,7 +2,7 @@
 
 package com.codingpit.muviss.feature.settings.ui
 
-import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.test.v2.runComposeUiTest
 import com.codingpit.muviss.core.designsystem.theme.MuvissTheme
 import com.codingpit.muviss.core.testing.GoldenSurface
 import com.codingpit.muviss.core.testing.assertMatchesGolden
@@ -75,14 +75,14 @@ class TasteProfileEditorGoldenTest {
 
     @Test
     fun taste_profile_editor_light() = runComposeUiTest {
-        setContent { MuvissTheme(darkTheme = false) { GoldenSurface { TasteProfileContent(profile, onToggle = {}) } } }
+        setContent { MuvissTheme(darkTheme = false) { GoldenSurface { TasteProfilePage(profile, onToggle = {}, onRetryGenres = {}, onBack = {}) } } }
         waitForIdle()
         assertMatchesGolden("taste-profile-editor", tolerance = EDITOR_TOLERANCE)
     }
 
     @Test
     fun taste_profile_editor_dark() = runComposeUiTest {
-        setContent { MuvissTheme(darkTheme = true) { GoldenSurface { TasteProfileContent(profile, onToggle = {}) } } }
+        setContent { MuvissTheme(darkTheme = true) { GoldenSurface { TasteProfilePage(profile, onToggle = {}, onRetryGenres = {}, onBack = {}) } } }
         waitForIdle()
         assertMatchesGolden("taste-profile-editor-dark", tolerance = EDITOR_TOLERANCE)
     }
@@ -91,5 +91,7 @@ class TasteProfileEditorGoldenTest {
 /**
  * Chips of text on a flow layout: the same text-edge drift as the Settings goldens, so the same tolerance.
  * CI measures the Ubuntu drift; a failure reports the share.
+* The frame was redrawn with the top bar (#1226): CI has not measured it yet, so the next CI run is the check on
+ * this number for it.
  */
 private const val EDITOR_TOLERANCE = 0.04

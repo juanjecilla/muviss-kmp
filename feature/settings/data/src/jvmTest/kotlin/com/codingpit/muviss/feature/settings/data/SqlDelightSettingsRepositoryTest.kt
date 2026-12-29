@@ -55,6 +55,7 @@ class SqlDelightSettingsRepositoryTest {
             ImmediateDispatchers(UnconfinedTestDispatcher()),
             FakeClock(1_000L),
             AppVersion("1.2.3", 42L),
+            database,
         )
     }
 
@@ -135,6 +136,7 @@ class SqlDelightSettingsRepositoryTest {
             ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
             FakeClock(1_000L),
             AppVersion("1.2.3", 42L),
+            database,
         )
         // UNDISPATCHED: the tap runs at once and parks at the hop to io, as it does on the main thread.
         val caller = launch(start = CoroutineStart.UNDISPATCHED) { queued.setDeviceBackupEnabled(true) }
@@ -142,6 +144,28 @@ class SqlDelightSettingsRepositoryTest {
         advanceUntilIdle()
 
         assertEquals(true, repository.observeSettings().first().deviceBackupEnabled)
+    }
+
+    /** #2008: a backup Off waits for Delete all data but is never dropped, so a failed erase cannot leave backup on. */
+    @Test
+    fun a_backup_off_made_before_a_failed_erase_is_still_written() = runTest {
+        val writes = DeviceBackupWrites()
+        val queued = SqlDelightSettingsRepository(
+            database.appSettingsQueries,
+            ExportQueries(database),
+            ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
+            FakeClock(1_000L),
+            AppVersion("1.2.3", 42L),
+            database,
+            writes,
+        )
+        queued.setDeviceBackupEnabled(true)
+
+        val off = launch(start = CoroutineStart.UNDISPATCHED) { queued.setDeviceBackupEnabled(false) }
+        runCatching { writes.erase { error("disk full") } }
+        off.join()
+
+        assertEquals(false, repository.observeSettings().first().deviceBackupEnabled)
     }
 
     @Test
@@ -198,6 +222,7 @@ class SqlDelightSettingsRepositoryTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
         database.episodeProgressQueries.upsert(
             episodeId = "tmdb:tv:1399:s1:e1",
@@ -244,6 +269,7 @@ class SqlDelightSettingsRepositoryTest {
             note = null,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
 
         // #1074: a removal travels as a tombstone, so a device still holding the title removes it on restore.
@@ -264,6 +290,8 @@ class SqlDelightSettingsRepositoryTest {
                 updatedAtEpochMs = watchedAt,
                 isDirty = false,
                 deleted = false,
+                rewatch = false,
+                merged = false,
             )
         }
 
@@ -298,6 +326,7 @@ class SqlDelightSettingsRepositoryTest {
             note = "Skip season 8",
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = "",
         )
         database.mediaListQueries.upsertList(id = "list-1", name = "Rainy day", createdAtEpochMs = 1_000L, updatedAtEpochMs = 1_000L, isDirty = false, deleted = false)
         database.mediaListQueries.upsertEntry(listId = "list-1", mediaId = "tmdb:tv:1399", addedAtEpochMs = 1_500L, isDirty = false, deleted = false, updatedAtEpochMs = 1_500L)
@@ -362,6 +391,7 @@ class MutedGenresSettingsTest {
         ImmediateDispatchers(UnconfinedTestDispatcher()),
         FakeClock(1_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
     private val talk = GenreKey(MediaType.TV, "10767")
 

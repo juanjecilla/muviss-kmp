@@ -1,0 +1,68 @@
+name: Review threads to issues
+
+# Unresolved review-bot threads on a merged PR become issues, so their findings outlive the PR
+# (#1202 option a, #1362). Logic and rules: scripts/ci/review-bridge.sh (tests:
+# scripts/ci/test/review-bridge-test.sh). Security-flavoured threads are counted, never published.
+#
+#   merged PR     : write mode, same-repository PRs only (fork PRs get a read-only token anyway)
+#   by hand       : dry run unless `dry_run` is unticked; a dry run writes nothing
+#
+# pull_request (not pull_request_target): nothing here runs PR code, and the token is the
+# repository's own. The checkout is the base branch's commit, never the PR's head, so the script
+# that runs is the one already merged on the base branch.
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Number of the merged PR whose unresolved review threads to bridge"
+        type: number
+        required: true
+      dry_run:
+        description: "Only count what would be opened; write nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Open issues for unresolved review threads
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+        github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Create the issues and the from-review label.
+      issues: write
+      # Read the PR's review threads (GraphQL reviewThreads).
+      pull-requests: read
+    # One run at a time per PR: two overlapping runs for one PR would both see "no issue yet" for a
+    # thread. Per PR, not global: a global group let a third PR's run replace a pending run of another
+    # PR, and that run's threads were never bridged. Threads of different PRs never collide, so they
+    # need no shared lock.
+    concurrency:
+      group: review-bridge-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+      - name: Bridge unresolved review threads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          # A merged PR is written; a manual run is a dry run unless unticked.
+          WRITE: ${{ (github.event_name == 'pull_request' || inputs.dry_run == false) && 'true' || 'false' }}
+        run: |
+          args=(--pr "$PR_NUMBER")
+          if [ "$WRITE" = "true" ]; then args+=(--write); fi
+          scripts/ci/review-bridge.sh "${args[@]}"

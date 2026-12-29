@@ -72,6 +72,11 @@ class CoreSyncRepositoryAutomaticTest {
         }
 
         override suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit> = failure?.let { Result.failure(it) } ?: Result.success(Unit)
+
+        override suspend fun syncGrantedUntil(): Long? = Long.MAX_VALUE
+        override suspend fun refreshSession() = error("not used")
+        override suspend fun fetchEntitlement() = error("not used")
+        override suspend fun deleteAccount(accountId: String) = error("not used")
     }
 
     private class Rig(scope: TestScope, backgroundAvailable: Boolean = true) {
@@ -109,7 +114,7 @@ class CoreSyncRepositoryAutomaticTest {
 
     private suspend fun dirtyRow(database: MuvissDatabase) {
         database.collectionEntryQueries.upsert(
-            "tmdb:movie:603", "MOVIE", "The Matrix", null, 1999L, "RELEASED", 0L, 0L, false, "", null, 500L, 900L, true, false, false, null, null, null, false,
+            "tmdb:movie:603", "MOVIE", "The Matrix", null, 1999L, "RELEASED", 0L, 0L, false, "", null, 500L, 900L, true, false, false, null, null, null, false, "",
         )
     }
 

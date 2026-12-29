@@ -55,20 +55,22 @@ module AppStoreConnect
 
     # The request path is always under /v1; `query` is a Hash of already-named
     # parameters (filter[...], limit, include, fields[...]).
-    def request(method, path, query: nil, body: nil)
+    # A GET that answers 404 reads as nil (no such thing) unless strict: a strict read raises on every failure, the 404
+    # included, so a failed lookup is never read as an empty one.
+    def request(method, path, query: nil, body: nil, strict: false)
       uri = URI("#{HOST}#{path}")
       uri.query = URI.encode_www_form(query) if query && !query.empty?
       @requests << { method: method, path: path, query: query, body: body }
       code, text = @transport.call(method, uri, @token_source.call, body)
-      return nil if code == 404 && method == :get
+      return nil if code == 404 && method == :get && !strict
       raise Error, "App Store Connect answered HTTP #{code} for #{method.to_s.upcase} #{path}" unless (200..299).cover?(code)
 
       text.to_s.empty? ? nil : JSON.parse(text)
     end
 
     # The app's id from its bundle identifier.
-    def app_id(bundle_id)
-      data = request(:get, "/v1/apps", query: { "filter[bundleId]" => bundle_id })
+    def app_id(bundle_id, strict: false)
+      data = request(:get, "/v1/apps", query: { "filter[bundleId]" => bundle_id }, strict: strict)
       first_id(data)
     end
 
@@ -103,12 +105,32 @@ module AppStoreConnect
     # The build id for a build number of a version, or nil. TestFlight processing
     # finishes before it is listed, so nil can also mean "not yet processed".
     def build_id(app_id, version_string, build_number)
-      data = request(:get, "/v1/builds",
-                     query: { "filter[app]" => app_id, "filter[version]" => build_number.to_s,
-                              "filter[preReleaseVersion.version]" => version_string,
-                              "filter[preReleaseVersion.platform]" => "IOS", "limit" => 5 })
+      data = request(:get, "/v1/builds", query: build_query(app_id, version_string, build_number))
       first_id(data)
     end
+
+    # Every build the version's build number matches, in any processing state, read strictly: [] only for a successful
+    # answer whose data list is empty. A 404, any other failure, or an answer with no data list raises, so a failed
+    # lookup is never read as "no build". The list is limited to 5, which is enough to know whether there is any match.
+    def build_ids(app_id, version_string, build_number)
+      data = request(:get, "/v1/builds", query: build_query(app_id, version_string, build_number), strict: true)
+      rows = data.is_a?(Hash) ? data["data"] : nil
+      raise Error, "App Store Connect's build list for #{build_number} has no data list" unless rows.is_a?(Array)
+
+      rows.map do |row|
+        id = row.is_a?(Hash) ? row["id"] : nil
+        raise Error, "App Store Connect's build list for #{build_number} has a row without an id" unless id.is_a?(String)
+
+        id
+      end
+    end
+
+    def build_query(app_id, version_string, build_number)
+      { "filter[app]" => app_id, "filter[version]" => build_number.to_s,
+        "filter[preReleaseVersion.version]" => version_string,
+        "filter[preReleaseVersion.platform]" => "IOS", "limit" => 5 }
+    end
+    private :build_query
 
     # Beta App Review's state for a build: WAITING_FOR_REVIEW, IN_REVIEW, APPROVED,
     # REJECTED, or nil when no review was ever submitted for it.

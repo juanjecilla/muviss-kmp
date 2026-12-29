@@ -9,7 +9,9 @@ import app.cash.sqldelight.coroutines.mapToOne
 import com.codingpit.muviss.core.common.AppClock
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.localEpochDayOf
+import com.codingpit.muviss.core.common.widget.OpenTransaction
 import com.codingpit.muviss.core.common.widget.WidgetRefresher
+import com.codingpit.muviss.core.common.widget.refreshingAfter
 import com.codingpit.muviss.core.database.EpisodePlayQueries
 import com.codingpit.muviss.core.database.EpisodeProgressQueries
 import com.codingpit.muviss.feature.progress.api.EpisodePlay
@@ -18,12 +20,9 @@ import com.codingpit.muviss.feature.progress.domain.ProgressRepository
 import com.codingpit.muviss.feature.progress.domain.snapshotCount
 import com.codingpit.muviss.models.EpisodeId
 import com.codingpit.muviss.models.MediaId
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
 import com.codingpit.muviss.core.database.EpisodeProgress as EpisodeProgressRow
 
 /**
@@ -110,7 +109,8 @@ class SqlDelightProgressRepository(
     override suspend fun recordPlay(episodeId: EpisodeId, aired: Set<EpisodeId>?) = mutate {
         val now = clock.nowEpochMs()
         queries.transaction {
-            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now)
+            // With no viewing yet this is a first watch, and another device's tick of it may still be the same one (#1680).
+            insertPlay(episodeId, watchedAtEpochMs = now, updatedAtEpochMs = now, rewatch = playCountOf(episodeId) > 0L)
             upsertSeen(episodeId, seen = true, now = now)
             raiseSnapshots(listOf(episodeId), aired)
         }
@@ -197,20 +197,11 @@ class SqlDelightProgressRepository(
      * than inside it, so a platform refresher is free to touch the main
      * thread — Glance's `updateAll` and `WidgetCenter` both do.
      */
-    private suspend fun <T> mutate(block: suspend () -> T): T {
-        val result = withContext(dispatchers.io) { block() }
-        // Inside [inTransaction] nothing has committed yet, and a platform refresher may switch threads.
-        if (currentCoroutineContext()[OuterTransaction] == null) widgetRefresher.refresh()
-        return result
-    }
+    private suspend fun <T> mutate(block: suspend () -> T): T = widgetRefresher.refreshingAfter(dispatchers.io, block)
 
+    /** The write is one transaction; the refresh is made by [mutate] after it commits, not by the writes inside it (#1375). */
     override suspend fun <T> inTransaction(block: suspend () -> T): T = mutate {
-        queries.transactionWithResult { withContext(OuterTransaction()) { block() } }
-    }
-
-    /** Marks the coroutine as running inside [inTransaction]. */
-    private class OuterTransaction : AbstractCoroutineContextElement(Key) {
-        companion object Key : CoroutineContext.Key<OuterTransaction>
+        queries.transactionWithResult { withContext(OpenTransaction()) { block() } }
     }
 
     /**
@@ -244,20 +235,29 @@ class SqlDelightProgressRepository(
     private suspend fun dropLatestPlay(episodeId: EpisodeId, now: Long) {
         if (playCountOf(episodeId) == 0L) return
         playQueries.deleteLatestForEpisode(updatedAtEpochMs = now, episodeId = episodeId.toString())
+        // This viewing alone (#1709 r5): what the merge folded into it is inferred removed at the next merge, everywhere.
         upsertSeen(episodeId, seen = playCountOf(episodeId) > 0L, now = now)
     }
 
     private suspend fun playCountOf(episodeId: EpisodeId): Long = playQueries.countForEpisode(episodeId.toString()).awaitAsOne()
 
-    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long) {
+    /**
+     * The `rewatch` mark is only ever set (#1680): a viewing recreated on the id of a removed, marked one keeps the mark,
+     * because the server and every other device keep it too, and a device that disagreed would merge differently.
+     */
+    private suspend fun insertPlay(episodeId: EpisodeId, watchedAtEpochMs: Long, updatedAtEpochMs: Long, rewatch: Boolean = false) {
+        val id = EpisodePlay.idOf(episodeId, watchedAtEpochMs)
+        val marked = rewatch || playQueries.selectById(id).awaitAsOneOrNull()?.rewatch == true
         playQueries.upsert(
-            id = EpisodePlay.idOf(episodeId, watchedAtEpochMs),
+            id = id,
             episodeId = episodeId.toString(),
             mediaId = episodeId.show.toString(),
             watchedAtEpochMs = watchedAtEpochMs,
             updatedAtEpochMs = updatedAtEpochMs,
             isDirty = true,
             deleted = false,
+            rewatch = marked,
+            merged = false,
         )
     }
 

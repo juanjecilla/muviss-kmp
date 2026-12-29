@@ -95,3 +95,49 @@ enum class SyncFailureReason {
  * means "malformed request".
  */
 class SyncSessionExpiredException(cause: Throwable? = null) : RuntimeException("Sync session expired; sign in again${cause?.message?.let { " ($it)" }.orEmpty()}", cause)
+
+/**
+ * The server's access policy refused a write — on Supabase, a row-level
+ * security refusal (HTTP 403, SQLSTATE `42501`). Part of the [SyncBackend]
+ * contract: `push` fails with this, carrying the backend's own exception as
+ * its [cause], so the engine can tell it apart from every other failure.
+ *
+ * It does not by itself mean "not paid". Since ADR 0019 the server refuses an
+ * account whose credentials carry no live grant, and that is the paywall
+ * ([SyncOutcome.NotEntitled]); but the same refusal answers a write the policy
+ * forbids for any other reason, which stays a failure. [SyncEngine] decides
+ * between the two by asking [SyncBackend.syncGrantedUntil] after the fact, and
+ * [SyncFailureReason.classify] still reads the cause for the second case.
+ */
+class SyncWriteRefusedException(cause: Throwable) : RuntimeException("The sync server's access policy refused the write", cause)
+
+/**
+ * The server has no [table] yet: the project's migrations stop before it. Only a table added after sync
+ * shipped (the Muted Genres pair, #814) is pushed this way. The change-log reads it as "these rows wait":
+ * they stay dirty, and the rest of the cycle (the other tables, the Display Preferences push, the pull) runs.
+ */
+internal class SyncTableMissingException(val table: SyncTable, cause: Throwable) : RuntimeException("The sync server has no table for ${table.name} yet", cause)
+
+/**
+ * A request bound to one account ([SyncBackend.pushAs], [SyncBackend.pullAs]) found the session held by
+ * another, or by none: a sign-in completed while the cycle ran. Nothing was sent with the other account's
+ * credentials. The engine answers it as [SyncOutcome.AccountChanged], never as a failure.
+ */
+class SyncAccountMovedException(val expectedAccountId: String, val currentAccountId: String?) : IllegalStateException("The sync session changed account while a cycle was running")
+
+/**
+ * Whether this failure, or one of its causes, is a [SyncWriteRefusedException]. The engine and the
+ * co-watch syncer both read the paywall from it, so the cause walk lives here once.
+ */
+fun Throwable.isSyncWriteRefusal(): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < REFUSAL_CAUSE_DEPTH) {
+        if (current is SyncWriteRefusedException) return true
+        current = current.cause
+        depth++
+    }
+    return false
+}
+
+private const val REFUSAL_CAUSE_DEPTH = 8

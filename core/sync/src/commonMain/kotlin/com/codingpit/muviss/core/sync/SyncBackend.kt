@@ -95,6 +95,109 @@ interface SyncBackend {
      * short page then means "capped", not "finished".
      */
     suspend fun pull(after: Map<SyncTable, SyncCursor>, onPage: suspend (SyncPage) -> Unit): Result<Unit>
+
+    /**
+     * [pull] restricted to [tables], for the one place the engine reads a table before pushing it: a
+     * Display Preferences group that is dirty on this device (ADR 0036, #643). A backend that can page
+     * one table alone overrides this; the default reads everything and drops the other tables' pages,
+     * which is correct and only slower.
+     */
+    suspend fun pull(
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after) { page -> if (page.table in tables) onPage(page) }
+
+    /**
+     * [push] made only with [accountId]'s credentials. The session can change while a cycle runs (a
+     * sign-in completing, or a renewal that returns whatever session is stored by then), and a push
+     * carrying another account's token would write this device's rows into that account. A backend that
+     * reads its token per request checks the account before each request and after any renewal, and
+     * fails with [SyncAccountMovedException] instead of sending. The default trusts [push]; it is for
+     * backends with no per-request credentials of their own.
+     *
+     * The engine sends and reads only through [pushAs], [pullAs] and [pushDisplayPreferencesAs]. A wrapper
+     * that delegates with `by` and overrides [push] or [pull] must override these too, or the delegate's
+     * defaults skip its override.
+     */
+    suspend fun pushAs(accountId: String, changes: SyncChangeSet): Result<Unit> = push(changes)
+
+    /** [pull] of [tables], bound to [accountId] as [pushAs] is: never read with another account's credentials. */
+    suspend fun pullAs(
+        accountId: String,
+        after: Map<SyncTable, SyncCursor>,
+        tables: Set<SyncTable>,
+        onPage: suspend (SyncPage) -> Unit,
+    ): Result<Unit> = pull(after, tables, onPage)
+
+    /**
+     * Writes the Display Preferences group [group] as [accountId], only if the account's copy is still the
+     * one it was merged with (ADR 0036, #801). [expected] is the cursor of the pre-read page that held that
+     * copy, or null when the account had none. The result is false, with nothing written, when another
+     * device's write reached the account in between: the merge was made against a copy that no longer
+     * exists, and sending it would overwrite that device's saved choice with a value read before it. The
+     * group then stays dirty, and the next cycle reads the account again.
+     *
+     * The default sends the group as an ordinary [pushAs] and reports true: it is for backends with no
+     * conditional write, which keep the group-level last-write-wins alone.
+     */
+    suspend fun pushDisplayPreferencesAs(accountId: String, group: DisplayPreferencesChange, expected: SyncCursor?): Result<Boolean> = pushAs(accountId, SyncChangeSet(displayPreferences = listOf(group))).map { true }
+
+    /**
+     * Until when the grant carried by the current session's credentials runs,
+     * **as the server will judge it**, in epoch milliseconds — or null when they
+     * grant nothing, or there is no session. It is the grant's deadline, not the
+     * credentials' own: those expire sooner and are renewed, and a renewal
+     * carries whatever grant the server holds then. Credentials past their own expiry grant
+     * nothing whatever they claim: the server refuses them, and
+     * their renewal may carry no grant. Reads only what the device holds; never
+     * touches the network.
+     *
+     * Since ADR 0019 the server enforces the paid entitlement itself, through a
+     * claim stamped into the token, and refuses a push from credentials without
+     * one (and answers a pull with nothing at all, indistinguishable from
+     * "nothing new"). [SyncEngine] asks this before a cycle so neither of those
+     * ever reads as a successful sync. A backend with no server-side gate
+     * returns [Long.MAX_VALUE] for any session.
+     */
+    suspend fun syncGrantedUntil(): Long?
+
+    /**
+     * Replaces the session's credentials with fresh ones, so that they carry
+     * whatever the server says *now*. Credentials are minted with the grant
+     * they had at the time: after a purchase, nothing but new ones lets the
+     * account sync (ADR 0019). Fails with [SyncSessionExpiredException] when
+     * the session cannot be renewed, which also signs it out.
+     */
+    suspend fun refreshSession(): Result<SyncSession>
+
+    /**
+     * The server's own record of this account's sync entitlement, or null when
+     * it has none (the account never paid). This is the mirror the store's
+     * webhook writes, readable by its owner only — so a device that never sells
+     * (desktop) can still learn that its user paid on a phone.
+     */
+    suspend fun fetchEntitlement(): Result<ServerEntitlement?>
+
+    /**
+     * Deletes the signed-in **account** and everything the server holds for it,
+     * then signs this device out if that account is still the one signed in.
+     * Irreversible. The device's own library is not touched here; what happens
+     * to it is [SyncEngine.deleteAccount]'s call.
+     *
+     * [accountId] is the account the person asked to delete. If another one is
+     * signed in by the time a request would go out, nothing is sent and this fails.
+     */
+    suspend fun deleteAccount(accountId: String): Result<Unit>
+}
+
+/**
+ * A server's record of an account's sync entitlement (ADR 0019): [active] is
+ * whether it is granted at all, and [expiresAtEpochMs] when it ends, null for a
+ * grant with no end date.
+ */
+data class ServerEntitlement(val active: Boolean, val expiresAtEpochMs: Long?) {
+    fun isActiveAt(nowEpochMs: Long): Boolean = active && (expiresAtEpochMs == null || expiresAtEpochMs > nowEpochMs)
 }
 
 /**
@@ -116,6 +219,15 @@ enum class SyncTable(val cursorKey: String) {
     TRIAGE_SNOOZE("triageSnooze"),
     EPISODE_PLAY("episodePlay"),
     TASTE_PROFILE("tasteProfile"),
+
+    /** The Display Preferences group: one row per account (ADR 0036, #643). Read before its first push whenever it is dirty. */
+    DISPLAY_PREFERENCES("displayPreferences"),
+
+    /** The Muted Genres choice marker: one row per account, read before its first push whenever it is dirty (ADR 0036, #644). */
+    MUTED_GENRE_CHOICE("mutedGenreChoice"),
+
+    /** The Muted Genres decisions: one row per genre, live or a tombstone (ADR 0036, #644). Parent first, so after the marker. */
+    MUTED_GENRE("mutedGenre"),
 }
 
 /**

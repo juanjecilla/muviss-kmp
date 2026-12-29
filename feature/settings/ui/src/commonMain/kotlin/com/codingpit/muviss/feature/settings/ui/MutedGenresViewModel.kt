@@ -57,6 +57,13 @@ class MutedGenresViewModel(
      */
     private val catalogNames = mutableMapOf<GenreKey, String>()
 
+    /**
+     * The latest catalogue load. Declared above init on purpose: init calls [browse], which stores its job here,
+     * and a property initializer declared after init would run afterwards and reset it to null, leaving the
+     * first browse uncancellable (#1319, the same bug as #1296 in DetailViewModel).
+     */
+    private var browseJob: Job? = null
+
     init {
         observeSettings()
             .onEach { settings ->
@@ -68,8 +75,6 @@ class MutedGenresViewModel(
             .launchInReporting(viewModelScope)
         browse(MediaType.TV)
     }
-
-    private var browseJob: Job? = null
 
     fun browse(type: MediaType) {
         _state.update { it.copy(browsing = type, loadingAvailable = true, availableFailed = false, available = emptyList()) }

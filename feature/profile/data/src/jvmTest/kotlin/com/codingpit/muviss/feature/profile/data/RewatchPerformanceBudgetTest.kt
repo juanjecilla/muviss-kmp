@@ -81,6 +81,8 @@ class RewatchPerformanceBudgetTest {
                         updatedAtEpochMs = watchedAt,
                         isDirty = false,
                         deleted = false,
+                        rewatch = false,
+                        merged = false,
                     )
                 }
             }

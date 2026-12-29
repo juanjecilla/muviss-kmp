@@ -46,8 +46,8 @@ struct WatchNextView: View {
         } else if entry.rows.allSatisfy({ $0.episodeId == nil && !$0.catalogLoaded }) && entry.justTicked == nil {
             // The upgrade case ADR 0015 accepts: titles are in progress but
             // their catalogs have not arrived, so no episode can be named.
-            // A loaded catalog with only specials left never reaches here: the
-            // shared use case drops that title.
+            // A loaded catalog with only specials left never reaches here: that
+            // row has catalogLoaded set, so it is not "not arrived" (#842).
             EmptyStateView(
                 title: "Open Muviss once",
                 message: "Episode details are downloaded the first time you open the app."
@@ -100,6 +100,7 @@ private struct EmptyStateView: View {
 private struct WatchNextRowView: View {
     let row: IosWidgetRow
     let justTicked: String?
+    @Environment(\.widgetFamily) private var family
 
     /// Matched on the show rather than the episode: by the time the widget
     /// redraws, the ticked episode is no longer this row's next one.
@@ -108,24 +109,38 @@ private struct WatchNextRowView: View {
         return justTicked.hasPrefix(row.mediaId + "/")
     }
 
+    /// Opens the title. Small shows one row, so one `widgetURL` on it is the whole tap target there. Medium and
+    /// large show several rows, and WidgetKit leaves multiple `widgetURL`s in one widget undefined, so each row's
+    /// title area is a `Link` instead; the tick and Undo buttons stay outside it.
+    private var titleURL: URL? { URL(string: "muviss://title/\(row.mediaId)") }
+
+    private var info: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(row.title)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .foregroundStyle(MuvissWidgetColors.onSurface)
+            Text(subtitle)
+                .font(.caption)
+                .lineLimit(1)
+                .foregroundStyle(MuvissWidgetColors.onSurfaceVariant)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.title)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .foregroundStyle(MuvissWidgetColors.onSurface)
-                Text(subtitle)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .foregroundStyle(MuvissWidgetColors.onSurfaceVariant)
+            if let url = titleURL, family != .systemSmall {
+                Link(destination: url) { info }
+            } else {
+                info
             }
-            Spacer(minLength: 4)
             action
         }
         .padding(10)
         .background(MuvissWidgetColors.surface, in: RoundedRectangle(cornerRadius: 12))
-        .widgetURL(URL(string: "muviss://title/\(row.mediaId)"))
+        .widgetURL(family == .systemSmall ? titleURL : nil)
     }
 
     private var subtitle: String {
@@ -136,6 +151,7 @@ private struct WatchNextRowView: View {
             }
             return String(localized: "Marked seen")
         }
+        if row.specialsLeft { return String(localized: "Specials left to watch") }
         guard let label = row.episodeLabel else { return String(localized: "Open to load episodes") }
         guard let name = row.episodeName else { return label }
         return "\(label) · \(name)"

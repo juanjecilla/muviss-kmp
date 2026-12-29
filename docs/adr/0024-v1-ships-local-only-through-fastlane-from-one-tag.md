@@ -6,6 +6,8 @@ Sync is built (ADR 0009, 0020, 0021) and a paywall seam exists (ADR 0018), so a 
 
 **v1.0 is local-only on every platform.** Release builds keep ADR 0018's build gate shut: `SYNC_ENABLED` and the Supabase keys stay absent from `release.yml`, `NoOpSyncBackend` is bound, and no sync row renders. Paid sync (EPIC 32, #75) arrives later as an ordinary update with its own privacy and Data Safety revision.
 
+*Amended 2026-11-29 (#1158):* release builds now carry `SYNC_ENABLED` and the Supabase keys, and a remote switch keeps sync off until it is served on. See the amendments to ADR 0018 and ADR 0019.
+
 **Store publishing goes through fastlane**: `supply` for Google Play, `gym`/`pilot`/`deliver` for the App Store. Listing copy and screenshots live in `fastlane/metadata/` and are the source of truth; `docs/store/LISTING.md` explains them rather than duplicating them.
 
 **One `vX.Y.Z` tag releases everything.** `release.yml` uploads the AAB to Play's *internal* track, uploads a TestFlight build, and creates the GitHub Release with the desktop installers. The platform jobs are independent: a broken iOS leg does not stop the Play upload. Nothing reaches the public automatically — Play production is a separate `workflow_dispatch` (staged rollout), and App Store review and TestFlight external groups stay manual.

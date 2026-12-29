@@ -1,20 +1,32 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
+import com.codingpit.muviss.core.common.widget.NoOpWidgetRefresher
+import com.codingpit.muviss.core.common.widget.WidgetRefresher
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import com.codingpit.muviss.feature.settings.domain.ImportFileError
 import com.codingpit.muviss.feature.settings.domain.ImportFileException
+import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
+import com.codingpit.muviss.models.GenreKey
+import com.codingpit.muviss.models.MediaType
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** EPIC 29 (#72): a backup you can restore. */
@@ -33,9 +45,26 @@ class BackupRestoreTest {
         dispatchers,
         FakeClock(9_000L),
         AppVersion("1.2.3", 42L),
+        database,
     )
 
-    private fun restorer(database: MuvissDatabase) = SqlDelightBackupRestorer(database, dispatchers)
+    private fun restorer(database: MuvissDatabase, widgets: WidgetRefresher = NoOpWidgetRefresher) = SqlDelightBackupRestorer(database, dispatchers, widgets)
+
+    /** A restore can add or remove a Watch next title, so it wakes the widgets once it has committed (#1375). */
+    @Test
+    fun `a restore that writes a title refreshes the widgets after it commits`() = runTest {
+        val widgets = object : WidgetRefresher {
+            var refreshes = 0
+            override suspend fun refresh() {
+                refreshes++
+            }
+        }
+        val backup = exportOf { seedEntry(it, updatedAt = 1_000L, note = "from the backup") }
+
+        restorer(newDatabase(), widgets).restore(backup)
+
+        assertEquals(1, widgets.refreshes)
+    }
 
     @Test
     fun `export, wipe, restore, export again gives the same backup`() = runTest {
@@ -92,7 +121,7 @@ class BackupRestoreTest {
         updateMutedGenresInSearch(true)
         // The person changed the group, so it carries a stamp (ADR 0036). Device-bound and one-time flags
         // below are not part of a backup.
-        markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+        markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         // Device-bound and one-time flags are not part of a backup.
         updateNotificationsEnabled(true)
         updateSyncAutomatically(true)
@@ -119,7 +148,8 @@ class BackupRestoreTest {
         assertEquals("TWO_WAY", row.triageControlScheme)
         assertEquals("ONE_MONTH", row.triageSnoozePeriod)
         assertEquals("FIRST", row.triageSnoozePlacement)
-        assertEquals("movie:27:Horror", row.mutedGenres)
+        // The list is decisions now (ADR 0036): the effective set is what a restore must bring back.
+        assertEquals(listOf(HORROR), MutedGenresStore(fresh).effective())
         assertEquals(true, row.mutedGenresInSearch)
     }
 
@@ -173,7 +203,7 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateTickAnimations(true)
-            markDisplayPreferencesChanged(nowEpochMs = 1_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 1_000L).await()
         }
 
         restorer(local).restore(backup)
@@ -186,7 +216,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `a losing group stamp still restores the legacy muted list over its default`() = runTest {
+    fun `a losing group stamp still restores the muted genres, which sit outside the group`() = runTest {
         val source = newDatabase()
         changePreferences(source) // group stamped 9_000, legacy list "movie:27:Horror"
         val backup = exporter(source).exportData()
@@ -196,12 +226,12 @@ class BackupRestoreTest {
         newerLocal.appSettingsQueries.run {
             ensureRow()
             updateTheme("LIGHT")
-            markDisplayPreferencesChanged(nowEpochMs = 20_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 20_000L).await()
         }
         restorer(newerLocal).restore(backup)
         val kept = newerLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", kept.theme, "the newer local group is kept")
-        assertEquals("movie:27:Horror", kept.mutedGenres, "the list sits outside the group, so the losing stamp does not skip it")
+        assertEquals(listOf(HORROR), MutedGenresStore(newerLocal).effective(), "the list sits outside the group, so the losing stamp does not skip it")
 
         // A tied stamp: the group still keeps local, and a list the person already changed is kept as well.
         val tiedLocal = newDatabase()
@@ -209,12 +239,14 @@ class BackupRestoreTest {
             ensureRow()
             updateTheme("LIGHT")
             updateMutedGenres("tv:99:Custom")
-            markDisplayPreferencesChanged(nowEpochMs = 9_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 9_000L).await()
         }
         restorer(tiedLocal).restore(backup)
         val tied = tiedLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", tied.theme, "a tie keeps local")
-        assertEquals("tv:99:Custom", tied.mutedGenres, "a list chosen here is never replaced")
+        // The device's own list is kept, and the backup's decision for Horror merges in per row (ADR 0036).
+        val custom = MutedGenreEntry(GenreKey(MediaType.TV, "99"), "Custom")
+        assertEquals(setOf(custom, HORROR), MutedGenresStore(tiedLocal).effective().toSet(), "a list chosen here is never replaced, only added to")
     }
 
     @Test
@@ -228,7 +260,7 @@ class BackupRestoreTest {
             local.appSettingsQueries.run {
                 ensureRow()
                 updateTheme("LIGHT")
-                markDisplayPreferencesChanged(nowEpochMs = localStamp)
+                markDisplayPreferencesChanged(nowEpochMs = localStamp).await()
             }
 
             restorer(local).restore(backup)
@@ -240,7 +272,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `a legacy file that changes a default stamps the group 0 and marks it dirty`() = runTest {
+    fun `a legacy file that changes a default stamps the group 1 and marks it dirty`() = runTest {
         val source = newDatabase()
         changePreferences(source)
         val backup = legacy(exporter(source).exportData())
@@ -250,7 +282,46 @@ class BackupRestoreTest {
 
         val row = fresh.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("DARK", row.theme)
-        assertEquals(0L, row.displayPreferencesUpdatedAtEpochMs, "older than any real change, so it never beats one on the account")
+        assertEquals(
+            DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP,
+            row.displayPreferencesUpdatedAtEpochMs,
+            "older than any real change, so it never beats one on the account; never 0, which is the backfill's",
+        )
+        assertEquals(true, row.displayPreferencesDirty)
+    }
+
+    @Test
+    fun `a legacy fill onto a backfilled group stamped 0 raises it to 1, so sync cannot take it for the backfill`() = runTest {
+        val source = newDatabase()
+        changePreferences(source)
+        val backup = legacy(exporter(source).exportData())
+
+        val local = newDatabase()
+        local.appSettingsQueries.run {
+            ensureRow()
+            updateRegion("FR")
+            // What 26.sqm's backfill leaves on an upgraded install that had changed a preference.
+            restoreDisplayPreferences(
+                theme = "SYSTEM",
+                language = "",
+                region = "FR",
+                animationsEnabled = true,
+                triageDeckAnimations = true,
+                tickAnimations = true,
+                triageControlScheme = "FOUR_WAY",
+                triageSnoozePeriod = "ONE_WEEK",
+                triageSnoozePlacement = "MIXED_IN",
+                mutedGenresInSearch = false,
+                stampEpochMs = 0L,
+                isDirty = true,
+            ).await()
+        }
+
+        restorer(local).restore(backup)
+
+        val row = local.appSettingsQueries.selectSettings().awaitAsOne()
+        assertEquals("DARK", row.theme)
+        assertEquals(DisplayPreferencesRestorer.LEGACY_RESTORE_STAMP, row.displayPreferencesUpdatedAtEpochMs)
         assertEquals(true, row.displayPreferencesDirty)
     }
 
@@ -264,7 +335,7 @@ class BackupRestoreTest {
         local.appSettingsQueries.run {
             ensureRow()
             updateRegion("FR")
-            markDisplayPreferencesChanged(nowEpochMs = 4_000L)
+            markDisplayPreferencesChanged(nowEpochMs = 4_000L).await()
         }
 
         restorer(local).restore(backup)
@@ -388,6 +459,31 @@ class BackupRestoreTest {
     }
 
     @Test
+    fun `genre ids travel in the backup and a restore on a clean device brings them back`() = runTest {
+        val backup = exportOf { seedEntry(it, updatedAt = 1_000L, genreIds = "878,28") }
+        val fresh = newDatabase()
+
+        restorer(fresh).restore(backup)
+
+        assertEquals("878,28", fresh.collectionEntryQueries.selectById(MATRIX).awaitAsOne().genreIds)
+    }
+
+    @Test
+    fun `a backup from before genre ids restores, and keeps the ids this device already holds for the row`() = runTest {
+        // A v2 file written before #565: the collection rows carry no `genreIds` key at all.
+        val backup = withoutGenreIds(exportOf { seedEntry(it, updatedAt = 2_000L) })
+        val local = newDatabase()
+        seedEntry(local, updatedAt = 1_000L, genreIds = "878,28")
+
+        val result = restorer(local).restore(backup)
+
+        val row = local.collectionEntryQueries.selectById(MATRIX).awaitAsOne()
+        assertEquals("878,28", row.genreIds, "an empty id must not erase the ids this device holds")
+        assertEquals(2_000L, row.updatedAtEpochMs, "the backup row still wins on its stamp, so the restore did take it")
+        assertEquals(1, result.restored)
+    }
+
+    @Test
     fun `a newer backup row replaces an older local one, and is left to sync`() = runTest {
         val database = newDatabase()
         val backup = exportOf { seedEntry(it, updatedAt = 5_000L, note = "from the backup") }
@@ -411,6 +507,155 @@ class BackupRestoreTest {
         val second = restorer(database).restore(backup)
 
         assertEquals(0, second.restored)
+    }
+
+    @Test
+    fun `an older backup without the rewatch mark does not clear it`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 2_000L, false, false, false, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false)
+
+        restorer(database).restore(backup)
+
+        val restored = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertEquals(2_000L, restored.updatedAtEpochMs)
+        assertTrue(restored.rewatch)
+    }
+
+    @Test
+    fun `a backup's rewatch mark lands even when the local viewing wins`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, false, false, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.rewatch)
+        assertEquals(3_000L, local.updatedAtEpochMs, "the rest of the newer local row stays")
+        assertTrue(local.isDirty, "the server may not have the mark yet")
+    }
+
+    @Test
+    fun `a newer merge tombstone in a backup does not hide a marked viewing`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertFalse(local.deleted)
+        assertTrue(local.rewatch)
+        assertTrue(local.isDirty)
+        assertTrue(local.merged, "a merge's revival, so the server refuses it over a removal by the person")
+    }
+
+    @Test
+    fun `a marked backup row that loses to a local merge tombstone brings the viewing back`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, true, false) }
+        val database = newDatabase()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertFalse(local.deleted)
+        assertTrue(local.rewatch)
+        assertTrue(local.merged)
+    }
+
+    /** Seen, with a later viewing that keeps it seen whatever happens to the one at 1100 (#1709). */
+    private suspend fun seenWithARewatch(): MuvissDatabase = newDatabase().also { database ->
+        seedTick(database, "$SHOW/1/1", 1)
+        database.episodePlayQueries.upsert("$SHOW/1/1@9000", "$SHOW/1/1", SHOW, 9_000L, 9_000L, false, false, true, false)
+    }
+
+    @Test
+    fun `a newer merge revival in a backup does not replace a removal by the person`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, false, false, true) }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 2_000L, false, true, false, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertFalse(local.merged)
+        assertEquals(2_000L, local.updatedAtEpochMs)
+    }
+
+    @Test
+    fun `an older marked removal by the person in a backup beats a local merge tombstone`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_500L, false, true, true, false) }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted, "the marked merge tombstone is not revived: the person removed it")
+        assertFalse(local.merged)
+        assertTrue(local.rewatch)
+        assertTrue(local.isDirty)
+        assertEquals(3_000L, local.updatedAtEpochMs)
+        assertEquals(1_500L, local.removedAtEpochMs, "when the person removed it, which the merge compares later viewings with")
+        assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
+    }
+
+    /** #1709 r5 (5068009384): the file's inferred removal outranks the device's unmarked merge revival, as on the server. */
+    @Test
+    fun `an older inferred removal in a backup beats a newer unmarked merge revival`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf {
+            it.episodePlayQueries.upsertFromElsewhere(play, "$SHOW/1/1", SHOW, 1_100L, 4_000L, false, true, false, true, 3_000L)
+        }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 5_000L, false, false, false, true)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertTrue(local.merged, "still inferred: a marked copy may bring it back")
+        assertEquals(3_000L, local.removedAtEpochMs)
+        assertEquals(5_000L, local.updatedAtEpochMs)
+        assertEquals(0, restorer(database).restore(backup).restored, "a second restore of the same file is a no-op")
+    }
+
+    @Test
+    fun `an inferred removal in a backup does not beat a marked revival`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf {
+            it.episodePlayQueries.upsertFromElsewhere(play, "$SHOW/1/1", SHOW, 1_100L, 4_000L, false, true, false, true, 3_000L)
+        }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 5_000L, false, false, true, true)
+
+        restorer(database).restore(backup)
+
+        assertFalse(database.episodePlayQueries.selectById(play).awaitAsOne().deleted)
+    }
+
+    @Test
+    fun `a newer merge tombstone in a backup does not replace a marked removal by the person`() = runTest {
+        val play = "$SHOW/1/1@1100"
+        val backup = exportOf { it.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 3_000L, false, true, false, true) }
+        val database = seenWithARewatch()
+        database.episodePlayQueries.upsert(play, "$SHOW/1/1", SHOW, 1_100L, 1_500L, false, true, true, false)
+
+        restorer(database).restore(backup)
+
+        val local = database.episodePlayQueries.selectById(play).awaitAsOne()
+        assertTrue(local.deleted)
+        assertFalse(local.merged)
+        assertEquals(1_500L, local.updatedAtEpochMs)
     }
 
     @Test
@@ -462,6 +707,13 @@ class BackupRestoreTest {
         assertEquals("Chosen here", renamed.profileQueries.selectProfile().awaitAsOne().displayName)
     }
 
+    /** The same backup with the `genreIds` key dropped from every collection row, as a file from before #565 has it. */
+    private fun withoutGenreIds(backup: String): String {
+        val root = Json.parseToJsonElement(backup).jsonObject
+        val rows = root.getValue("collection").jsonArray.map { JsonObject(it.jsonObject - "genreIds") }
+        return JsonObject(root + ("collection" to JsonArray(rows))).toString()
+    }
+
     private suspend fun exportOf(seed: suspend (MuvissDatabase) -> Unit): String {
         val database = newDatabase()
         seed(database)
@@ -473,8 +725,8 @@ class BackupRestoreTest {
         seedEntry(database, mediaId = SHOW, mediaType = "TV", updatedAt = 1_000L, aired = 2L)
         seedTick(database, "$SHOW/1/1", 1)
         seedTick(database, "$SHOW/1/2", 2)
-        database.episodePlayQueries.upsert("$SHOW/1/1@1100", "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false)
-        database.episodePlayQueries.upsert("$SHOW/1/2@1200", "$SHOW/1/2", SHOW, 1_200L, 1_200L, false, false)
+        database.episodePlayQueries.upsert("$SHOW/1/1@1100", "$SHOW/1/1", SHOW, 1_100L, 1_100L, false, false, false, false)
+        database.episodePlayQueries.upsert("$SHOW/1/2@1200", "$SHOW/1/2", SHOW, 1_200L, 1_200L, false, false, true, false)
         database.mediaListQueries.upsertList("list-1", "Rainy day", 1_000L, 1_000L, false, false)
         database.mediaListQueries.upsertEntry("list-1", MATRIX, 1_500L, 1_500L, false, false)
         // Undo metadata that is not the default on any field: a stamp, and two viewing ids (#902, #790). The round trip
@@ -497,6 +749,7 @@ class BackupRestoreTest {
         note: String? = null,
         rating: Long? = null,
         aired: Long = 1L,
+        genreIds: String = "",
     ) {
         database.collectionEntryQueries.upsert(
             mediaId = mediaId,
@@ -519,6 +772,7 @@ class BackupRestoreTest {
             note = note,
             revisitWillingness = null,
             coWatchPinned = false,
+            genreIds = genreIds,
         )
     }
 
@@ -531,3 +785,5 @@ class BackupRestoreTest {
         const val SHOW = "tmdb:tv:1399"
     }
 }
+
+private val HORROR = MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")

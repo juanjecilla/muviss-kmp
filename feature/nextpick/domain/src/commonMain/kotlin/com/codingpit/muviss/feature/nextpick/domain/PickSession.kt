@@ -104,7 +104,9 @@ class PickSession private constructor(
          * The catalogue order with [PickQuestion.ERA_AND_SERVICES] moved ahead of [PickQuestion.MOOD], used when the
          * person's services are known. A Standard session has four slots: an anchored one spent them on ANCHOR, SOURCE,
          * FORMAT and MOOD, so the services question was never reached (#815). At Standard length mood is the question
-         * that gives way, because the Completion already says what the person liked.
+         * that gives way, because the Completion already says what the person liked. This is the owner's decision
+         * (#928, 2026-12-04): Standard stays four questions, the services question is not dropped, and the
+         * anchored session's mood question is what falls out. Pinned by `anchored_standard_with_services_known_drops_mood...`.
          */
         private val servicesBeforeMood: List<PickQuestion> = PickQuestion.entries.flatMap { question ->
             when (question) {

@@ -11,13 +11,14 @@ require "date"
 WORKFLOW = File.expand_path("../../../.github/workflows/pr-guards.yml", __dir__)
 
 # Jobs that run on every PR base. Each one is a repo-wide policy or tooling check.
-REPO_WIDE_JOBS = %w[workflow-lint release-tooling].freeze
+REPO_WIDE_JOBS = %w[workflow-lint release-tooling sqm-collision].freeze
 
 # Jobs that guard one base. The base is named in `if:`, so they skip elsewhere.
 BASE_SCOPED_JOBS = {
   "main-source-guard" => "main",
   "release-notes-guard" => "main",
-  "landing-guard" => "develop"
+  "landing-guard" => "develop",
+  "migration-order" => "main"
 }.freeze
 
 # Check names the rulesets require (scripts/release/owner-setup.sh). Renaming a
@@ -71,6 +72,19 @@ class PrGuardsTest < Minitest::Test
   def test_required_check_names_are_unchanged
     REQUIRED_NAMES.each do |job, name|
       assert_equal name, jobs.fetch(job).fetch("name"), "the #{job} check name is required by a ruleset"
+    end
+  end
+
+  # #1912: a PR opened and labelled in one call starts two runs on one head
+  # commit. A group keyed by ref with cancel-in-progress cancels the first, and
+  # its CANCELLED jobs stay on the rollup beside the passing twins. The group
+  # must tell the events apart, and nothing may cancel a run in flight.
+  def test_events_on_one_head_commit_never_cancel_each_other
+    concurrency = workflow.fetch("concurrency")
+    group = concurrency.fetch("group")
+    assert_equal false, concurrency.fetch("cancel-in-progress"), "a cancelled run leaves a CANCELLED twin on the rollup"
+    %w[github.event.pull_request.number github.event.pull_request.head.sha github.event.action github.event.label.name github.run_id].each do |part|
+      assert_includes group, part, "the group must include #{part} so two events do not share it"
     end
   end
 end

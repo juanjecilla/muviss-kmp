@@ -75,6 +75,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Serves the last data export, and nothing else, to the app the person shares it with (#1547). Not
+             exported: a receiver reads it only through the grant on the share intent. The authority is
+             repeated in feature/settings/ui's DataExporter.android.kt. -->
+        <provider
+            android:authorities="${applicationId}.exports"
+            android:exported="false"
+            android:grantUriPermissions="true"
+            android:name=".export.ExportFileProvider">
+            <!-- Read when a share builds its URI, before the provider itself is asked for anything. -->
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/export_paths" />
+        </provider>
+
         <!-- "Watch next" home-screen widget (EPIC 22). Runs in this process,
              so it resolves ProgressApi from the Koin graph MuvissApplication
              started — the same route NewEpisodesWorker takes. -->

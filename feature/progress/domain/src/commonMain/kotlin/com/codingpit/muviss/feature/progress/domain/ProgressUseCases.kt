@@ -193,21 +193,29 @@ class ObserveRewatchTimestampsUseCase(private val repository: ProgressRepository
 }
 
 /**
- * Marks every episode at or before [target] (inclusive, across all of
+ * Marks every *aired* episode at or before [target] (inclusive, across all of
  * [seasons]) as seen — the "I'm caught up through here" catch-up action — and
  * returns exactly the ids it ticked. Like [MarkSeasonAiredSeenUseCase], it
  * writes one first viewing per episode that has none, so an undo can drop
  * precisely those viewings.
+ *
+ * [EpisodeOrdering.upToInclusive] walks a contiguous prefix, so it would also
+ * reach an undated or unaired episode positioned before the target. Ticking one
+ * pushes seen past aired and `WatchProgress` throws (ADR 0005), so the prefix is
+ * filtered by the same air-date rule [MarkAllAiredSeenUseCase] uses (#1215).
+ * Callers need no guard of their own.
  */
 class MarkPreviousSeenUseCase(
     private val repository: ProgressRepository,
     private val clock: AppClock,
     private val coverage: AiredCoverage = AiredCoverage.None,
 ) {
-    suspend operator fun invoke(seasons: List<Season>, target: EpisodeId): List<EpisodeId> = repository.recordPlaysForUnseen(
-        EpisodeOrdering.upToInclusive(seasons, target),
-        coverage.ofSeasons(seasons, clock.todayEpochDay()),
-    )
+    suspend operator fun invoke(seasons: List<Season>, target: EpisodeId): List<EpisodeId> {
+        val today = clock.todayEpochDay()
+        val aired = EpisodeOrdering.airedBy(seasons, today).toSet()
+        val catchUp = EpisodeOrdering.upToInclusive(seasons, target).filter { it in aired }
+        return repository.recordPlaysForUnseen(catchUp, coverage.ofSeasons(seasons, today))
+    }
 }
 
 /**

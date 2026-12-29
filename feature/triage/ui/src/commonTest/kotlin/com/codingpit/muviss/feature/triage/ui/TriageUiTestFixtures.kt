@@ -141,6 +141,10 @@ internal class FakeFeatureFlags(
     override suspend fun setCompletionPromptEnabled(enabled: Boolean) = Unit
     override val countSpecialsTowardProgress: Flow<Boolean> = MutableStateFlow(false)
     override suspend fun setCountSpecialsTowardProgress(enabled: Boolean) = Unit
+    override val showSpecialsLeft: Flow<Boolean> = MutableStateFlow(true)
+    override val specialsLeftInAssistant: Flow<Boolean> = MutableStateFlow(false)
+    override suspend fun setShowSpecialsLeft(enabled: Boolean) = Unit
+    override suspend fun setSpecialsLeftInAssistant(enabled: Boolean) = Unit
 
     override suspend fun setSyncAutomatically(enabled: Boolean) {
         autoSync.value = enabled
@@ -269,6 +273,14 @@ internal class FakeCollectionApi : CollectionApi {
     override suspend fun remove(mediaId: MediaId) {
         removed += mediaId
         summaries.value = summaries.value.filterNot { it.mediaId == mediaId }
+    }
+
+    /** Mirrors the real conditional delete (#1213): removes the live entry only while its added-at stamp still matches. */
+    override suspend fun removeIfAddedAt(mediaId: MediaId, addedAtEpochMs: Long): Boolean {
+        val current = summaries.value.firstOrNull { it.mediaId == mediaId } ?: return false
+        if (current.addedAtEpochMs != addedAtEpochMs) return false
+        remove(mediaId)
+        return true
     }
 
     override suspend fun setFavorite(mediaId: MediaId, favorite: Boolean) = Unit

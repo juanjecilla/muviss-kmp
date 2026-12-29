@@ -211,6 +211,23 @@ class OnboardingViewModel(
         }
     }
 
+    /**
+     * The replay bar's Close: the same wait as [finish], but the introduction stays as it was. Leaving a replay
+     * pops this page, so a Taste or genre write still in flight has to land first (#1230 review). The page is
+     * reopened after leaving: the pop removes whatever is on top, which may be another screen (Import), and this
+     * page would otherwise stay on screen refusing every tap.
+     */
+    fun close(onLeave: () -> Unit) {
+        if (finishing) return
+        finishing = true
+        val accepted = pendingWrites.toList()
+        viewModelScope.launchReporting {
+            accepted.joinAll()
+            onLeave()
+            finishing = false
+        }
+    }
+
     fun onNotificationsToggled(enabled: Boolean) {
         if (finishing) return
         write {

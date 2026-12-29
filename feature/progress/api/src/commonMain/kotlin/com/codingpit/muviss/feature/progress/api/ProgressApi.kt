@@ -56,7 +56,7 @@ data class EpisodePlay(
  * [nextEpisode] is null both for a title fully caught up and for one whose
  * catalog is not available yet — a distinction no caller has needed, and one
  * a widget deliberately blurs into "open the app". A title whose only unseen
- * aired episodes are specials is not returned at all (see [hasOnlySpecialsLeft]).
+ * aired episodes are specials keeps its row with [nextEpisode] null and [hasOnlySpecialsLeft] set (#842).
  */
 data class WatchNextItem(
     val mediaId: MediaId,
@@ -77,11 +77,18 @@ data class WatchNextItem(
 
     /**
      * True when the catalog has loaded and the only aired episodes left unseen are season 0 specials (ADR 0037).
-     * [nextEpisode] is then null, so there is nothing to name, and Watch Next and the Progress tab leave the title
-     * out rather than prompt for a special. An unloaded catalog is never "only specials".
+     * [nextEpisode] is then null, so there is nothing to name or tick: the surfaces show a "specials left" row state
+     * that opens Detail, where the special is ticked (#842). An unloaded catalog is never "only specials".
      */
     val hasOnlySpecialsLeft: Boolean get() = catalogLoaded && nextEpisode == null && airedCount > seenCount
 }
+
+/**
+ * [this] with the titles whose only unseen aired episodes are specials dropped, unless [showSpecialsLeft] (#842). Every
+ * surface that renders Watch Next applies it here rather than in [ProgressApi.observeWatchNext], so the assistant can
+ * ask for the same rows independently (#1459) and no surface depends on another's switch.
+ */
+fun List<WatchNextItem>.withSpecialsLeft(showSpecialsLeft: Boolean): List<WatchNextItem> = if (showSpecialsLeft) this else filterNot { it.hasOnlySpecialsLeft }
 
 /**
  * A title's "next" answer for one screen (Detail's primary button, ADR 0037): [aired] is the next aired episode
@@ -123,7 +130,7 @@ interface ProgressApi {
      * TMDB, which can be fresher than the stored catalog), against its [seen] set. Pure: no read, no write.
      *
      * It is the same ordering [observeWatchNext] uses ([EpisodeOrdering]), so Detail's button and the Progress
-     * tab cannot disagree about which episode is next. Specials are never returned.
+     * tab cannot disagree about which episode is next. Specials are never returned as the next episode.
      */
     fun nextEpisodes(seasons: List<Season>, seen: Set<EpisodeId>, todayEpochDay: Long): NextEpisodes = NextEpisodes.of(seasons, seen, todayEpochDay)
 
@@ -265,9 +272,10 @@ interface ProgressApi {
     suspend fun undoBulkMark(episodeIds: List<EpisodeId>)
 
     /**
-     * Marks every episode at or before [target] across [seasons] as seen — the "catch me up" action — and returns
-     * exactly the ids it ticked, so its undo can take back those and nothing else. Already-seen episodes keep the
-     * history they have and are not in the result, so a catch-up that ticks nothing returns an empty list.
+     * Marks every episode at or before [target] across [seasons] that has aired as seen — the "catch me up" action —
+     * and returns exactly the ids it ticked, so its undo can take back those and nothing else. Unaired and undated
+     * episodes are never ticked (ADR 0005, #1215). Already-seen episodes keep the history they have and are not in the
+     * result, so a catch-up that ticks nothing returns an empty list.
      */
     suspend fun markPreviousSeen(seasons: List<Season>, target: EpisodeId): List<EpisodeId>
 
@@ -315,10 +323,11 @@ interface ProgressApi {
     /**
      * Applies [tick] to [mediaId], bringing the title into the library first when it is absent (from [details]) or back
      * when it was removed (its row is restored), in one transaction: a failure leaves neither (ADR 0037). [details] may
-     * be null only for a title that is saved or removed. Single and movie ticks report a Completion as [tickEpisode]
-     * and [tickMovie] do. Fakes that never tick an unsaved title need not implement it.
+     * be null only for a title that is saved or removed. Returns null, and writes nothing, when the title is absent and
+     * [details] is null: there is nothing to add it from (#1183). Single and movie ticks report a Completion as
+     * [tickEpisode] and [tickMovie] do. Fakes that never tick an unsaved title need not implement it.
      */
-    suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult = throw UnsupportedOperationException("tickAddingToLibrary")
+    suspend fun tickAddingToLibrary(mediaId: MediaId, details: MediaDetails?, tick: LibraryTick): LibraryTickResult? = throw UnsupportedOperationException("tickAddingToLibrary")
 
     /**
      * Runs [block] as one database transaction that the progress writes inside it join (ADR 0010, #1076). The triage
