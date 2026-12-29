@@ -60,12 +60,19 @@ class MutedGenresStoreTest {
 
     @Test
     fun `the snapshot reads the marker and its decisions as one state, and the effective set follows it`() = runTest {
-        val database = database()
+        val driver = inMemoryDriver { TransactionReadCheckingDriver(it) }
+        val database = MuvissDatabase(driver).also { it.appSettingsQueries.ensureRow() }
         val store = MutedGenresStore(database)
         store.choose(talk.key, talk.name, muted = true, nowEpochMs = 5L)
 
+        driver.watching = true
         val snapshot = store.snapshot()
+        driver.watching = false
 
+        // Both SELECTs must run inside the snapshot's transaction; a read outside it can pair a marker with rows
+        // from another write (#814). Checked on the driver, because the values alone are the same either way.
+        assertEquals(setOf(TransactionReadCheckingDriver.MARKER, TransactionReadCheckingDriver.DECISIONS), driver.readsSeen, "the snapshot reads the marker and the decisions")
+        assertEquals(emptyList(), driver.readsOutsideTransaction, "no read of the snapshot runs outside its transaction")
         assertTrue(snapshot.choice != null, "the first choice writes the marker in the same read")
         assertEquals(listOf(talk.key), snapshot.rows.map { GenreKey(MediaType.entries.first { t -> t.wireName == it.mediaType }, it.genreId.toString()) })
         assertEquals(store.effective(), snapshot.effective, "the snapshot and a separate read derive the same set")
@@ -157,6 +164,41 @@ class MutedGenresStoreTest {
         assertTrue(driver.fired, "the discard ran in the gap")
         assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull(), "nothing was converted after the discard")
         assertTrue(database.mutedGenreQueries.selectAll().executeAsList().isEmpty())
+    }
+
+    /**
+     * Records each read of the Muted Genres tables while [watching] is set, and whether it ran inside a transaction.
+     * A snapshot that drops its transaction still returns the same values, so only this can fail it.
+     */
+    private class TransactionReadCheckingDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+        var watching = false
+        val readsSeen = mutableSetOf<String>()
+        val readsOutsideTransaction = mutableListOf<String>()
+
+        override fun <R> executeQuery(
+            identifier: Int?,
+            sql: String,
+            mapper: (SqlCursor) -> QueryResult<R>,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<R> {
+            val table = when {
+                sql.contains("FROM mutedGenreChoice") -> MARKER
+                FROM_DECISIONS.containsMatchIn(sql) -> DECISIONS
+                else -> null
+            }
+            if (watching && table != null) {
+                readsSeen += table
+                if (delegate.currentTransaction() == null) readsOutsideTransaction += table
+            }
+            return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+        }
+
+        companion object {
+            const val MARKER = "mutedGenreChoice"
+            const val DECISIONS = "mutedGenre"
+            private val FROM_DECISIONS = Regex("FROM mutedGenre\\s")
+        }
     }
 
     /** Resets the legacy string, as an account discard does, right after the first settings read outside a transaction. */
