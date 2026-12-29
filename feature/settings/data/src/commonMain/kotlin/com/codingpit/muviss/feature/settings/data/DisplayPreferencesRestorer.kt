@@ -1,6 +1,5 @@
 package com.codingpit.muviss.feature.settings.data
 
-import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
@@ -43,7 +42,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
         queries.ensureRow()
         // This device's own legacy list is converted before the backup's choices land, or the backup's marker would
         // take the place of a list the person made here (ADR 0036). Idempotent, so an already-converted device is a no-op.
-        MutedGenresStore(database).convertLegacy(queries.selectSettings().awaitAsOne().mutedGenres)
+        MutedGenresStore(database).convertLegacy()
         val local = queries.selectSettings().awaitAsOneOrNull() ?: return
         val localGroup = Group(
             theme = local.theme,
@@ -89,19 +88,36 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
      * same conversion a device runs on its own string, and only onto a device that has never chosen (ADR 0036).
      */
     suspend fun restoreLegacyMutedGenres(legacy: String) {
-        val device = database.appSettingsQueries.selectSettings().awaitAsOneOrNull()?.mutedGenres ?: return
-        MutedGenresStore(database).restoreLegacy(MutedGenresCodec.decode(legacy), device)
+        database.appSettingsQueries.selectSettings().awaitAsOneOrNull() ?: return
+        MutedGenresStore(database).restoreLegacy(MutedGenresCodec.decode(legacy))
     }
 
     /**
      * The Muted Genres choice marker (ADR 0036). Takes the backup's marker when the device has none, and
      * otherwise keeps whichever stamp is newer. Written dirty with the backup's stamp, never the clock.
+     *
+     * A local marker stamped `0` is a converted legacy list: the genres it kept from the defaults have no decision
+     * row, only the snapshot mutes them. Before the backup's snapshot replaces it, those genres are written as live
+     * decisions at stamp `0`, so the list the person made here survives (#814); any decision the backup carries for
+     * the same genre is newer and still wins. Restore only: a sync pull replaces the marker whole (ADR 0036, #813).
      */
     suspend fun restoreChoice(row: MutedGenreChoiceExport) {
         val queries = database.mutedGenreChoiceQueries
         val local = queries.select().awaitAsOneOrNull()
         if (!wins(row.updatedAtEpochMs, local?.updatedAtEpochMs)) return
+        if (local?.updatedAtEpochMs == 0L) pinConvertedDefaults(local.defaultsAtChoice)
         queries.upsert(defaultsAtChoice = row.defaultsAtChoice, updatedAtEpochMs = row.updatedAtEpochMs, isDirty = true)
+    }
+
+    /** Writes each genre of a converted marker's snapshot that has no decision as a live one, dirty, at stamp `0`. */
+    private suspend fun pinConvertedDefaults(defaultsAtChoice: String) {
+        val decisions = database.mutedGenreQueries
+        MutedGenresCodec.decode(defaultsAtChoice).forEach { entry ->
+            val genreId = entry.key.id.toLongOrNull() ?: return@forEach
+            val mediaType = entry.key.type.wireName
+            if (decisions.selectOne(mediaType = mediaType, genreId = genreId).awaitAsOneOrNull() != null) return@forEach
+            decisions.upsert(mediaType = mediaType, genreId = genreId, name = entry.name, deleted = false, isDirty = true, updatedAtEpochMs = 0L)
+        }
     }
 
     /**

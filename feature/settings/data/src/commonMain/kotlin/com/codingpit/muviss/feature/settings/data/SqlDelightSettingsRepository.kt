@@ -205,7 +205,8 @@ class SqlDelightSettingsRepository(
     override suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {
         mutedGenresLock.withLock {
             ensureRow()
-            mutedGenres.convertLegacy(settingsQueries.selectSettings().awaitAsOne().mutedGenres)
+            // The store reads the legacy string itself, inside the transaction that converts it (#814).
+            mutedGenres.convertLegacy()
         }
     }
 

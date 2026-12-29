@@ -216,7 +216,7 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `a losing group stamp still restores the legacy muted list over its default`() = runTest {
+    fun `a losing group stamp still restores the muted genres, which sit outside the group`() = runTest {
         val source = newDatabase()
         changePreferences(source) // group stamped 9_000, legacy list "movie:27:Horror"
         val backup = exporter(source).exportData()

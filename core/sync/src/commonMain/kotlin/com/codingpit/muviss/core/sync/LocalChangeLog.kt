@@ -41,10 +41,14 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
      * [pushDisplayPreferences], as the version the engine read and merged with the account's copy before
      * this push (ADR 0036). A group that became dirty after that read waits for the next cycle, so no
      * group reaches the account without having been reconciled with it first.
+     *
+     * The Muted Genres marker is sent only as the version the engine read before the push, stamped
+     * [mutedGenreChoiceStamp] (null: none was dirty then). A marker written after that read has not been
+     * through it, so it stays dirty for the next cycle (#644).
      */
-    suspend fun pushDirty(push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, push) }
+    suspend fun pushDirty(mutedGenreChoiceStamp: Long?, push: suspend (SyncChangeSet) -> Result<Unit>): Int = SyncTable.entries.sumOf { table -> pushTable(table, mutedGenreChoiceStamp, push) }
 
-    private suspend fun pushTable(table: SyncTable, push: suspend (SyncChangeSet) -> Result<Unit>): Int = when (table) {
+    private suspend fun pushTable(table: SyncTable, mutedGenreChoiceStamp: Long?, push: suspend (SyncChangeSet) -> Result<Unit>): Int = when (table) {
         SyncTable.COLLECTION_ENTRY -> send(
             rows = database.collectionEntryQueries.selectDirty().awaitAsList().map { it.toChange() },
             wrap = { SyncChangeSet(collectionEntries = it) },
@@ -98,9 +102,13 @@ internal class LocalChangeLog(private val database: MuvissDatabase) {
         // Sent apart, conditionally: see pushDisplayPreferences.
         SyncTable.DISPLAY_PREFERENCES -> 0
 
-        // The marker goes before its decisions, as the table order says (parent first).
+        // The marker goes before its decisions, as the table order says, and only as the version the pre-push read
+        // saw (see pushDirty). A deferred marker's decisions still go now: each is its own row, the server has no
+        // key between the two tables, and a decision means the same under any marker.
         SyncTable.MUTED_GENRE_CHOICE -> send(
-            rows = database.mutedGenreChoiceQueries.selectDirty().awaitAsList().map { it.toChange() },
+            rows = database.mutedGenreChoiceQueries.selectDirty().awaitAsList()
+                .filter { mutedGenreChoiceStamp != null && it.updatedAtEpochMs == mutedGenreChoiceStamp }
+                .map { it.toChange() },
             wrap = { SyncChangeSet(mutedGenreChoices = it) },
             push = push,
         ) { chunk -> chunk.forEach { database.mutedGenreChoiceQueries.clearDirty(it.updatedAtEpochMs) } }

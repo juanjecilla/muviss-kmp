@@ -383,8 +383,9 @@ class SyncEngine(
         // cannot push its defaults over the account's values.
         val displayPreferences = planDisplayPreferencesPush(userId)
         // The Muted Genres marker is read first too, but it is an ordinary last-write-wins row: its copy is
-        // applied as any pull applies it, and the marker then goes out with the ordinary push (#644).
-        pullDirtyMutedGenreChoice(userId)
+        // applied as any pull applies it, and the marker then goes out with the ordinary push (#644), but only
+        // the version read here: one written after this read waits for the next cycle.
+        val mutedGenreChoiceStamp = pullDirtyMutedGenreChoice(userId)
         // Asked again after those reads, which wait on the network: nothing is pushed once the switch is
         // off (#1158) or another account has signed in meanwhile (#801).
         if (!syncSwitch.isOn()) return SyncOutcome.Disabled
@@ -392,7 +393,7 @@ class SyncEngine(
 
         // Every request from here on is bound to this cycle's account: a sign-in landing mid-push fails the
         // request rather than sending this device's rows with the other account's credentials (#801).
-        val pushedLibrary = changeLog.pushDirty { backend.pushAs(userId, it) }
+        val pushedLibrary = changeLog.pushDirty(mutedGenreChoiceStamp) { backend.pushAs(userId, it) }
         // Last, and only over the account copy it was merged with: a miss sends nothing and waits (#801).
         val groupLanded = displayPreferences.push?.let { sent ->
             changeLog.pushDisplayPreferences(sent) { backend.pushDisplayPreferencesAs(userId, it.payload, it.expected) }
@@ -507,17 +508,22 @@ class SyncEngine(
      * Reads the account's Muted Genres marker before the push when this device's marker is dirty (ADR 0036,
      * #644), so a device that has never seen the account cannot push the defaults it chose under over the
      * account's. The marker is last-write-wins like any row: the page is applied by [RemoteApplier], and the
-     * main push then sends the marker only if it is still dirty.
+     * main push then sends the marker only if it is still dirty and still the version read here.
+     *
+     * Returns the stamp of the dirty marker it read, or null when there was none: the only marker version the
+     * push may send. A marker written after this read has not been reconciled with the account's, so it stays
+     * dirty for the next cycle.
      *
      * The page's cursor is not saved: the main pull reads the same copy again and moves the cursor once the
      * cycle has drained, as every table does. A marker with a stamp of its own resumes from its cursor; one
      * stamped `0` (a converted legacy list, or a legacy restore) reads the table from the beginning.
      */
-    private suspend fun pullDirtyMutedGenreChoice(userId: String) {
-        val stamp = changeLog.dirtyMutedGenreChoiceStamp() ?: return
+    private suspend fun pullDirtyMutedGenreChoice(userId: String): Long? {
+        val stamp = changeLog.dirtyMutedGenreChoiceStamp() ?: return null
         val cursors = changeLog.loadCursors()
         val after = if (stamp > 0L) cursors else cursors - SyncTable.MUTED_GENRE_CHOICE
         backend.pullAs(userId, after, setOf(SyncTable.MUTED_GENRE_CHOICE)) { page -> applier.applyPage(page) }.getOrThrow()
+        return stamp
     }
 
     private fun Throwable.accountMove(): SyncAccountMovedException? = generateSequence(this) { it.cause }.filterIsInstance<SyncAccountMovedException>().firstOrNull()

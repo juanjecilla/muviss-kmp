@@ -941,8 +941,8 @@ class FakeSupabaseServer(
                     UPDATED_AT to integer,
                 ),
             ),
-            // The decisions, keyed by media type and TMDB genre id. `deleted` is always sent, so it has no default:
-            // a push that omitted it would be refused, as the column is NOT NULL on the server.
+            // The decisions, keyed by media type and TMDB genre id. `deleted` defaults to false, as the migration's
+            // `deleted boolean not null default false` does: a row that omits it is a live decision.
             TableSchema(
                 "muted_genre",
                 listOf("media_type", "genre_id"),
@@ -950,7 +950,7 @@ class FakeSupabaseServer(
                     "media_type" to text,
                     "genre_id" to integer,
                     "name" to text,
-                    "deleted" to Column(Type.BOOLEAN),
+                    "deleted" to booleanDefault(false),
                     UPDATED_AT to integer,
                 ),
             ),

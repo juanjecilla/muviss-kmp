@@ -502,12 +502,15 @@ Preferences compare-and-set. A dirty marker is read from the account before the
 push (from its cursor, or from the beginning when it is stamped `0`, a converted
 legacy list) and that page is applied like any pulled row: the account's marker
 wins when it is newer, and the push then sends the local one only if it is still
-dirty. Decisions are not read first: each one is its own row. Before any of
+dirty and still the version that read saw: a marker written after the read
+waits, dirty, for the next cycle (#814). Decisions are not read first: each one is its own row. Before any of
 that, at the start of every cycle, the device converts its own legacy
 `appSettings.mutedGenres` string if it has not yet (`PendingLocalConversion`,
 bound by `:app:shared` to the settings feature): a marker pulled from the account
 would otherwise make the conversion believe the person had already chosen, and a
-custom list made before sync existed would be lost.
+custom list made before sync existed would be lost. A pulled marker replaces the
+local one whole, snapshot included (#813); only a backup restore pins a converted
+list's kept defaults as decisions first (#814, ADR 0036 "Conversion").
 
 - The account has no group: the local group is sent as it is.
 - The account's group is newer than the local unsent edits, or the local group

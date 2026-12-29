@@ -4,6 +4,7 @@ import com.codingpit.muviss.core.testing.FakeSupabaseServer
 import com.codingpit.muviss.core.testing.inMemoryDatabase
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -168,6 +169,61 @@ class MutedGenresSyncTest {
 
         assertEquals(DEFAULTS, accountMarker()?.text("defaults_at_choice"))
         assertFalse(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+    }
+
+    @Test
+    fun `a_marker_written_after_the_pre_push_read_waits_for_the_next_cycle`() = runTest {
+        // The account has A's marker. B has not chosen when its cycle starts, so the pre-push read finds nothing
+        // to read for; B's first choice lands while an earlier table's push is on the wire (#814).
+        val a = device()
+        a.choose(mediaType = "tv", genreId = TALK, name = "Talk", muted = false, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        b.saveEntry("tmdb:movie:1", updatedAt = 1_500L, favorite = false)
+        var chose = false
+        server.onRequest = { request ->
+            if (request.isUpsert && request.table == "collection_entry" && !chose) {
+                chose = true
+                b.choose(mediaType = "movie", genreId = HORROR, name = "Horror", muted = true, at = 2_000L)
+            }
+        }
+        server.clearRecordedRequests()
+        b.sync()
+        server.onRequest = null
+
+        assertTrue(chose, "the choice landed mid-push")
+        assertTrue(server.requestsTo("muted_genre_choice").none { it.isUpsert }, "a marker the pre-push read never saw is not sent")
+        assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertTrue(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty, "it stays dirty for the next cycle")
+
+        // The next cycle reads the account's marker first, then sends B's, last-write-wins as any row.
+        b.sync()
+
+        assertEquals(2_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
+        assertFalse(b.database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
+    }
+
+    @Test
+    fun `a_seeded_decision_without_deleted_is_a_live_decision_as_the_migration_defaults_it`() = runTest {
+        // `deleted boolean not null default false` in the migration: the fake must accept what the database accepts.
+        server.seed(
+            "muted_genre",
+            ACCOUNT,
+            JsonObject(
+                mapOf(
+                    "media_type" to JsonPrimitive("movie"),
+                    "genre_id" to JsonPrimitive(HORROR),
+                    "name" to JsonPrimitive("Horror"),
+                    "updated_at_epoch_ms" to JsonPrimitive(1_000L),
+                ),
+            ),
+        )
+        val b = device()
+
+        b.sync()
+
+        assertEquals(false, b.database.mutedGenreQueries.selectOne("movie", HORROR).executeAsOneOrNull()?.deleted)
     }
 
     @Test

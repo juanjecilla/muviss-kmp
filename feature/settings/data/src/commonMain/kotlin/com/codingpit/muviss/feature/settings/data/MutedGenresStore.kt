@@ -55,15 +55,18 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
      * not the default. A string equal to the default gets no marker, so the device keeps following the code's
      * defaults (ADR 0036).
      */
-    suspend fun convertLegacy(legacy: String) {
-        val entries = usable(MutedGenresCodec.decode(legacy))
-        if (sameKeys(entries, MutedGenresCodec.DEFAULTS)) return
+    suspend fun convertLegacy() {
+        // A cheap read first, so a device at the default (every cycle sync runs this) opens no transaction.
+        if (legacyEntries()?.let { sameKeys(it, MutedGenresCodec.DEFAULTS) } != false) return
         // The string is dead from here. Pinned to its default in the same transaction as the marker, so a process
         // that stopped between the two could not leave the string live for a later "Replace with <account>'s
-        // library" to convert a second time. The marker is checked inside it too: a sync applying the account's
-        // marker in between must not be overwritten by a converted one stamped `0` (#644).
+        // library" to convert a second time. The marker and the string are read inside it too: a sync applying the
+        // account's marker in between must not be overwritten by a converted one stamped `0`, and an account
+        // discard that reset the string in between must not have the previous account's list converted back (#644).
         database.transaction {
             if (hasChosen()) return@transaction
+            val entries = legacyEntries() ?: return@transaction
+            if (sameKeys(entries, MutedGenresCodec.DEFAULTS)) return@transaction
             writeConverted(entries)
             database.appSettingsQueries.updateMutedGenres(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS))
         }
@@ -73,12 +76,15 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
      * A legacy backup's list, restored onto a device that has never chosen. The device's own string is converted
      * first, so its own list is never overwritten; a backup list equal to the defaults converts to nothing.
      */
-    suspend fun restoreLegacy(backupList: List<MutedGenreEntry>, deviceLegacy: String) {
-        convertLegacy(deviceLegacy)
+    suspend fun restoreLegacy(backupList: List<MutedGenreEntry>) {
+        convertLegacy()
         val entries = usable(backupList)
         if (hasChosen() || sameKeys(entries, MutedGenresCodec.DEFAULTS)) return
         writeConverted(entries)
     }
+
+    /** The device's legacy string, parsed and filtered to what can be stored; null when there is no settings row. */
+    private suspend fun legacyEntries(): List<MutedGenreEntry>? = database.appSettingsQueries.selectSettings().awaitAsOneOrNull()?.let { usable(MutedGenresCodec.decode(it.mutedGenres)) }
 
     /** An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036). */
     private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries.filter { it.key.id.toLongOrNull() != null }

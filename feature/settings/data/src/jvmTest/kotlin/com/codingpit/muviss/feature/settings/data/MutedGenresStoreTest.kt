@@ -1,11 +1,16 @@
 package com.codingpit.muviss.feature.settings.data
 
 import app.cash.sqldelight.async.coroutines.awaitAsOne
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import com.codingpit.muviss.core.common.AppDispatchers
 import com.codingpit.muviss.core.common.AppVersion
 import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.testing.FakeClock
 import com.codingpit.muviss.core.testing.inMemoryDatabase
+import com.codingpit.muviss.core.testing.inMemoryDriver
 import com.codingpit.muviss.feature.settings.domain.MutedGenreEntry
 import com.codingpit.muviss.feature.settings.domain.MutedGenresCodec
 import com.codingpit.muviss.models.GenreKey
@@ -57,7 +62,8 @@ class MutedGenresStoreTest {
     fun `a device that never chose keeps the code defaults and gets no marker`() = runTest {
         val database = database()
 
-        MutedGenresStore(database).convertLegacy(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS))
+        database.setLegacy(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS))
+        MutedGenresStore(database).convertLegacy()
 
         assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull())
         assertTrue(database.mutedGenreQueries.selectAll().executeAsList().isEmpty())
@@ -69,7 +75,7 @@ class MutedGenresStoreTest {
         val database = database()
         database.setLegacy("")
 
-        MutedGenresStore(database).convertLegacy("")
+        MutedGenresStore(database).convertLegacy()
 
         assertTrue(database.mutedGenreChoiceQueries.select().executeAsOne().isDirty)
         assertEquals(listOf("10763", "10764", "10767"), database.mutedGenreQueries.selectAll().executeAsList().map { it.genreId.toString() }.sorted())
@@ -80,9 +86,9 @@ class MutedGenresStoreTest {
     @Test
     fun `a custom list converts to live rows for the non-defaults and tombstones for the defaults it leaves out`() = runTest {
         val database = database()
-        val custom = "movie:27:Horror;tv:10767:Talk"
+        database.setLegacy("movie:27:Horror;tv:10767:Talk")
 
-        MutedGenresStore(database).convertLegacy(custom)
+        MutedGenresStore(database).convertLegacy()
 
         assertEquals(listOf(talk, horror), MutedGenresStore(database).effective())
         val rows = database.mutedGenreQueries.selectAll().executeAsList().associateBy { it.genreId }
@@ -95,9 +101,9 @@ class MutedGenresStoreTest {
     @Test
     fun `a string equal to the defaults gets no marker, so the device keeps following future defaults`() = runTest {
         val database = database()
-        val reordered = "tv:10764:Reality;tv:10767:Talk;tv:10763:News"
+        database.setLegacy("tv:10764:Reality;tv:10767:Talk;tv:10763:News")
 
-        MutedGenresStore(database).convertLegacy(reordered)
+        MutedGenresStore(database).convertLegacy()
 
         assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull())
     }
@@ -107,7 +113,7 @@ class MutedGenresStoreTest {
         val database = database()
         val store = MutedGenresStore(database)
         database.setLegacy("movie:27:Horror")
-        store.convertLegacy("movie:27:Horror")
+        store.convertLegacy()
 
         // The pin, not the column default, is what must have reset the string.
         assertEquals(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS), database.appSettingsQueries.selectSettings().executeAsOne().mutedGenres)
@@ -115,17 +121,61 @@ class MutedGenresStoreTest {
         // A later "Replace with <account>'s library" clears the marker. The string must not bring the old list back.
         database.mutedGenreChoiceQueries.deleteAll()
         database.mutedGenreQueries.deleteAll()
-        store.convertLegacy(database.appSettingsQueries.selectSettings().executeAsOne().mutedGenres)
+        store.convertLegacy()
 
         assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull())
         assertEquals(MutedGenresCodec.DEFAULTS, store.effective())
     }
 
     @Test
+    fun `an account discard between the first read and the conversion leaves the previous list unconverted`() = runTest {
+        // The cheap read outside the transaction sees the custom list; an account discard then deletes the marker
+        // and resets the string before the conversion's transaction opens (#814). The conversion must read the
+        // string again inside it, or it would convert the previous account's list after the discard.
+        val defaults = MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS)
+        val driver = inMemoryDriver { DiscardAfterFirstSettingsRead(it, defaults) }
+        val database = MuvissDatabase(driver).also { it.appSettingsQueries.ensureRow() }
+        database.setLegacy("movie:27:Horror")
+        driver.armed = true
+
+        MutedGenresStore(database).convertLegacy()
+
+        assertTrue(driver.fired, "the discard ran in the gap")
+        assertNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull(), "nothing was converted after the discard")
+        assertTrue(database.mutedGenreQueries.selectAll().executeAsList().isEmpty())
+    }
+
+    /** Resets the legacy string, as an account discard does, right after the first settings read outside a transaction. */
+    private class DiscardAfterFirstSettingsRead(private val delegate: SqlDriver, private val defaults: String) : SqlDriver by delegate {
+        var armed = false
+        var fired = false
+            private set
+
+        override fun <R> executeQuery(
+            identifier: Int?,
+            sql: String,
+            mapper: (SqlCursor) -> QueryResult<R>,
+            parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?,
+        ): QueryResult<R> {
+            val result = delegate.executeQuery(identifier, sql, mapper, parameters, binders)
+            val pending = armed && !fired
+            if (pending && delegate.currentTransaction() == null && sql.contains("FROM appSettings")) discard()
+            return result
+        }
+
+        private fun discard() {
+            fired = true
+            delegate.execute(null, "UPDATE appSettings SET mutedGenres = '$defaults' WHERE id = 0", 0)
+        }
+    }
+
+    @Test
     fun `a genre id that is not a number is skipped by the conversion instead of throwing`() = runTest {
         val database = database()
 
-        MutedGenresStore(database).convertLegacy("tv:abc:Broken;movie:27:Horror")
+        database.setLegacy("tv:abc:Broken;movie:27:Horror")
+        MutedGenresStore(database).convertLegacy()
 
         // The broken entry writes nothing; Horror is live, and the three defaults it leaves out are tombstoned.
         assertEquals(4, database.mutedGenreQueries.selectAll().executeAsList().size)
@@ -187,6 +237,20 @@ class MutedGenresStoreTest {
 
         val settings = Json.parseToJsonElement(export).jsonObject.getValue("settings").jsonObject
         assertEquals(MutedGenresCodec.encode(listOf(news, reality)), settings.getValue("mutedGenres").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `the first export of an unconverted custom list exports that list, not the defaults`() = runTest {
+        // No observe, no choose: nothing has converted the string yet, so only the export's own conversion does.
+        val database = database()
+        database.setLegacy("movie:27:Horror")
+
+        val export = repository(database).exportData()
+
+        val parsed = Json.parseToJsonElement(export).jsonObject
+        assertEquals(MutedGenresCodec.encode(listOf(horror)), parsed.getValue("settings").jsonObject.getValue("mutedGenres").jsonPrimitive.content)
+        assertEquals(0L, parsed.getValue("mutedGenreChoice").jsonObject.getValue("updatedAtEpochMs").jsonPrimitive.content.toLong(), "the converted marker")
+        assertEquals(false, database.mutedGenreQueries.selectOne("movie", 27L).executeAsOne().deleted, "Horror converted to a live decision")
     }
 
     @Test
