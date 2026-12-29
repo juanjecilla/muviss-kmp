@@ -414,6 +414,11 @@ class SyncEngine(
             touched += applier.applyPage(page)
             advanced[page.table] = page.cursor
         }.getOrThrow()
+        // A sign-in that landed during the pull, its last empty page included, is checked only here: the backend
+        // binds each request to the account and checks it before and after a 401, not after a success. The pages
+        // read above were this account's, but no cursor moves and no success is reported, so the next run for this
+        // account reads them again (#801).
+        sessionMovedFrom(userId)?.let { return it }
         // Cursors move only now — after every table drained and reconciled, in
         // that last transaction. A pull that fails anywhere leaves all six where
         // they were, and the retry re-applies the same rows to the same result.

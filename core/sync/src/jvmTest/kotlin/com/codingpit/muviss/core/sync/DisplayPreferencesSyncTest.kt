@@ -553,6 +553,34 @@ class DisplayPreferencesSyncTest {
     }
 
     @Test
+    fun `an account that signs in during the final pull page is reported as a change, and no cursor of the previous one's moves`() = runTest {
+        val a = device()
+        a.saveEntry("tmdb:movie:603")
+        a.sync()
+        val cursorsBefore = LocalChangeLog(a.database).loadCursors()
+        // Another device adds a row the next pull of this account would read and move its cursor past.
+        device().also { it.saveEntry("tmdb:movie:604") }.sync()
+        server.signUp(OTHER)
+        var signedIn = false
+        // The first display_preferences read of the main pull, the table drained last: the sign-in lands while
+        // that request is in flight, so the request itself was bound to the previous account and succeeds.
+        server.onRequest = { request ->
+            if (request.isSelect && request.table == "display_preferences" && !signedIn) {
+                signedIn = true
+                a.backend.beginOAuth(OAuthProvider.GITHUB, "muviss://auth-callback")
+                a.backend.completeOAuth(server.issueOAuthCode(OTHER)).getOrThrow()
+            }
+        }
+
+        val outcome = a.sync()
+
+        assertIs<SyncOutcome.AccountChanged>(outcome, "a success would report the previous account's pull as this one's")
+        assertEquals(OTHER, outcome.currentAccountId)
+        assertEquals(cursorsBefore, LocalChangeLog(a.database).loadCursors(), "the cursors of the pull that completed under the other session are not committed")
+        assertTrue(server.rows("display_preferences", OTHER).isEmpty(), "the other account was sent nothing")
+    }
+
+    @Test
     fun `an edit to the theme does not send back a language the account changed since this device pulled it`() = runTest {
         val a = device()
         a.setLanguage("fr", at = 1_000)
