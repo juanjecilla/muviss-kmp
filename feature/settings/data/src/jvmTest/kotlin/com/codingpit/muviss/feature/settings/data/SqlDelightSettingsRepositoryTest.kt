@@ -156,6 +156,7 @@ class SqlDelightSettingsRepositoryTest {
             ImmediateDispatchers(StandardTestDispatcher(testScheduler)),
             FakeClock(1_000L),
             AppVersion("1.2.3", 42L),
+            database,
             writes,
         )
         queued.setDeviceBackupEnabled(true)

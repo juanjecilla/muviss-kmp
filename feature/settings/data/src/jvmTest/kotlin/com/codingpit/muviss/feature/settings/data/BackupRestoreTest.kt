@@ -149,7 +149,7 @@ class BackupRestoreTest {
         assertEquals("ONE_MONTH", row.triageSnoozePeriod)
         assertEquals("FIRST", row.triageSnoozePlacement)
         // The list is decisions now (ADR 0036): the effective set is what a restore must bring back.
-        assertEquals(listOf(MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")), MutedGenresStore(fresh).effective())
+        assertEquals(listOf(HORROR), MutedGenresStore(fresh).effective())
         assertEquals(true, row.mutedGenresInSearch)
     }
 
@@ -231,11 +231,7 @@ class BackupRestoreTest {
         restorer(newerLocal).restore(backup)
         val kept = newerLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", kept.theme, "the newer local group is kept")
-        assertEquals(
-            listOf(MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")),
-            MutedGenresStore(newerLocal).effective(),
-            "the list sits outside the group, so the losing stamp does not skip it",
-        )
+        assertEquals(listOf(HORROR), MutedGenresStore(newerLocal).effective(), "the list sits outside the group, so the losing stamp does not skip it")
 
         // A tied stamp: the group still keeps local, and a list the person already changed is kept as well.
         val tiedLocal = newDatabase()
@@ -249,11 +245,8 @@ class BackupRestoreTest {
         val tied = tiedLocal.appSettingsQueries.selectSettings().awaitAsOne()
         assertEquals("LIGHT", tied.theme, "a tie keeps local")
         // The device's own list is kept, and the backup's decision for Horror merges in per row (ADR 0036).
-        assertEquals(
-            setOf(MutedGenreEntry(GenreKey(MediaType.TV, "99"), "Custom"), MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")),
-            MutedGenresStore(tiedLocal).effective().toSet(),
-            "a list chosen here is never replaced, only added to by the backup's decisions",
-        )
+        val custom = MutedGenreEntry(GenreKey(MediaType.TV, "99"), "Custom")
+        assertEquals(setOf(custom, HORROR), MutedGenresStore(tiedLocal).effective().toSet(), "a list chosen here is never replaced, only added to")
     }
 
     @Test
@@ -792,3 +785,5 @@ class BackupRestoreTest {
         const val SHOW = "tmdb:tv:1399"
     }
 }
+
+private val HORROR = MutedGenreEntry(GenreKey(MediaType.MOVIE, "27"), "Horror")

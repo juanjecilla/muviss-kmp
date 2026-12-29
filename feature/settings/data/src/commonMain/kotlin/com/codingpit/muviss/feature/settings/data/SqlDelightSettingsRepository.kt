@@ -202,7 +202,7 @@ class SqlDelightSettingsRepository(
     private suspend fun ensureRow() = withContext(dispatchers.io) { settingsQueries.ensureRow() }
 
     /** Converts this device's legacy Muted Genres string once (ADR 0036). Idempotent, so every entry point may call it. */
-    private suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {
+    override suspend fun convertLegacyMutedGenres() = withContext(dispatchers.io) {
         mutedGenresLock.withLock {
             ensureRow()
             mutedGenres.convertLegacy(settingsQueries.selectSettings().awaitAsOne().mutedGenres)

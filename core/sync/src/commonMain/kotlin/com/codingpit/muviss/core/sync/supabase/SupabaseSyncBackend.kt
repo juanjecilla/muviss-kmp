@@ -343,6 +343,18 @@ internal class SupabaseSyncBackend(
     )
 
     /**
+     * [drain] for a table a project may not have yet (its migration not applied): that reads as an empty table,
+     * as the Display Preferences pull does, so the library's pull still completes and the cursor stays put.
+     */
+    private suspend fun <T> drainUnlessMissing(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
+        try {
+            drain(remote, start, account, onPage)
+        } catch (missing: SupabaseHttpException) {
+            if (!missing.isMissingTable) throw missing
+        }
+    }
+
+    /**
      * Pages through one table by `server_seq` until a page comes back **empty**.
      *
      * Not until one comes back short: Supabase's `max_rows` cuts a response
@@ -355,18 +367,6 @@ internal class SupabaseSyncBackend(
      * would hand back an arbitrary subset, and taking its highest `server_seq`
      * as the cursor would skip the rest for good.
      */
-    /**
-     * [drain] for a table a project may not have yet (its migration not applied): that reads as an empty table,
-     * as the Display Preferences pull does, so the library's pull still completes and the cursor stays put.
-     */
-    private suspend fun <T> drainUnlessMissing(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
-        try {
-            drain(remote, start, account, onPage)
-        } catch (missing: SupabaseHttpException) {
-            if (!missing.isMissingTable) throw missing
-        }
-    }
-
     private suspend fun <T> drain(remote: RemoteTable<T>, start: Long, account: String?, onPage: suspend (SyncPage) -> Unit) {
         var position = start
         while (true) {

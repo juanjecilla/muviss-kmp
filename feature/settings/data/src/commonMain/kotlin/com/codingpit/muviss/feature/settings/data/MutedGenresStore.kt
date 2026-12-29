@@ -56,13 +56,14 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
      * defaults (ADR 0036).
      */
     suspend fun convertLegacy(legacy: String) {
-        if (hasChosen()) return
         val entries = usable(MutedGenresCodec.decode(legacy))
         if (sameKeys(entries, MutedGenresCodec.DEFAULTS)) return
         // The string is dead from here. Pinned to its default in the same transaction as the marker, so a process
         // that stopped between the two could not leave the string live for a later "Replace with <account>'s
-        // library" to convert a second time.
+        // library" to convert a second time. The marker is checked inside it too: a sync applying the account's
+        // marker in between must not be overwritten by a converted one stamped `0` (#644).
         database.transaction {
+            if (hasChosen()) return@transaction
             writeConverted(entries)
             database.appSettingsQueries.updateMutedGenres(MutedGenresCodec.encode(MutedGenresCodec.DEFAULTS))
         }

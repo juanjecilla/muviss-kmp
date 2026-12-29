@@ -9,11 +9,13 @@ import com.codingpit.muviss.core.common.review.ReviewPrompter
 import com.codingpit.muviss.core.common.secrets.InMemorySecretStore
 import com.codingpit.muviss.core.common.secrets.SecretStore
 import com.codingpit.muviss.core.database.DatabaseDriverFactory
+import com.codingpit.muviss.core.database.MuvissDatabase
 import com.codingpit.muviss.core.database.PersistenceStatus
 import com.codingpit.muviss.core.network.MetadataProvider
 import com.codingpit.muviss.core.sync.AccountLocalDataEraser
 import com.codingpit.muviss.core.sync.AutomaticSyncSettings
 import com.codingpit.muviss.core.sync.NoOpAccountLocalDataEraser
+import com.codingpit.muviss.core.sync.PendingLocalConversion
 import com.codingpit.muviss.core.sync.SyncCoordinator
 import com.codingpit.muviss.core.sync.SyncEngine
 import com.codingpit.muviss.feature.collection.api.CollectionApi
@@ -40,6 +42,7 @@ import com.codingpit.muviss.review.ReviewPromptOnCompletion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.koin.core.Koin
 import org.koin.core.context.startKoin
@@ -48,6 +51,7 @@ import org.koin.dsl.module
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 
@@ -155,6 +159,24 @@ class AppGraphTest {
         assertNotNull(koin.get<CompletionPromptStore>())
         // EPIC 51 (#403): the Next Pick preferences are bound by settings:data and read by the Pick Session (#400).
         assertNotNull(koin.get<NextPickPreferences>())
+    }
+
+    /**
+     * Sync converts a legacy Muted Genres list before it reads the account (#814): only the assembled graph shows
+     * that the seam reaches the settings repository rather than `:core:sync`'s no-op, which a module reorder
+     * would bring back with every other test green.
+     */
+    @Test
+    fun `the sync pending local conversion converts a legacy muted genres list`() = runTest {
+        val koin = startGraph()
+        val database = koin.get<MuvissDatabase>()
+        database.appSettingsQueries.ensureRow()
+        database.appSettingsQueries.updateMutedGenres("movie:27:Horror")
+
+        koin.get<PendingLocalConversion>().convert()
+
+        assertNotNull(database.mutedGenreChoiceQueries.select().executeAsOneOrNull(), "the marker")
+        assertEquals(false, database.mutedGenreQueries.selectOne("movie", 27L).executeAsOneOrNull()?.deleted, "the listed genre is a live decision")
     }
 
     /** The Next Pick section of Settings (#403): its view model takes two contracts, so it resolves from the real graph. */

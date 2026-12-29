@@ -124,6 +124,7 @@ class SyncEngine(
     private val titleRefresher: TitleRefresher = NoOpTitleRefresher,
     private val localDataEraser: AccountLocalDataEraser = NoOpAccountLocalDataEraser,
     private val syncSwitch: SyncSwitch = SyncSwitch.AlwaysOn,
+    private val localConversion: PendingLocalConversion = NoOpPendingLocalConversion,
 ) : SyncRunner,
     SyncIdleLock {
     private val availability get() = automatic.availability
@@ -371,6 +372,9 @@ class SyncEngine(
             owner == null -> adoptAccount(userId)
             owner != userId -> return SyncOutcome.AccountChanged(previousAccountId = owner, currentAccountId = userId)
         }
+        // Before any read of the account: a legacy Muted Genres list converts only while the device has no
+        // marker, and the account's marker, once pulled, would make it look already chosen (#644).
+        localConversion.convert()
         beforePush()
         database.appSettingsQueries.ensureRow()
 
@@ -378,13 +382,13 @@ class SyncEngine(
         // merged with the account's copy before it is sent, so a device that has never seen the account
         // cannot push its defaults over the account's values.
         val displayPreferences = planDisplayPreferencesPush(userId)
-        // Asked again after that read, which waits on the network: nothing is pushed once the switch is
+        // The Muted Genres marker is read first too, but it is an ordinary last-write-wins row: its copy is
+        // applied as any pull applies it, and the marker then goes out with the ordinary push (#644).
+        pullDirtyMutedGenreChoice(userId)
+        // Asked again after those reads, which wait on the network: nothing is pushed once the switch is
         // off (#1158) or another account has signed in meanwhile (#801).
         if (!syncSwitch.isOn()) return SyncOutcome.Disabled
         sessionMovedFrom(userId)?.let { return it }
-        // The Muted Genres marker is read the same way, but it is an ordinary last-write-wins row: its copy is
-        // applied as any pull applies it, and the marker then goes out with the ordinary push (#644).
-        pullDirtyMutedGenreChoice(userId)
 
         // Every request from here on is bound to this cycle's account: a sign-in landing mid-push fails the
         // request rather than sending this device's rows with the other account's credentials (#801).

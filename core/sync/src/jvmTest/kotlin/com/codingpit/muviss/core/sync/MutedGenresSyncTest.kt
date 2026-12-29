@@ -120,6 +120,45 @@ class MutedGenresSyncTest {
         assertEquals(1_000L, accountMarker()?.getValue("updated_at_epoch_ms")?.jsonPrimitive?.content?.toLong())
     }
 
+    /**
+     * The settings store's legacy conversion, as `:app:shared` binds it (#644): only while there is no marker, the
+     * marker and the listed genre at stamp `0`, the defaults it dropped as tombstones. Records how many requests
+     * had reached the marker table when it ran.
+     */
+    private fun TestDevice.legacyListWithHorror(seenMarkerRequests: MutableList<Int>) {
+        localConversion = PendingLocalConversion {
+            seenMarkerRequests += server.requestsTo("muted_genre_choice").size
+            if (database.mutedGenreChoiceQueries.select().executeAsOneOrNull() != null) return@PendingLocalConversion
+            database.transaction {
+                database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = DEFAULTS, updatedAtEpochMs = 0L, isDirty = true)
+                database.mutedGenreQueries.upsert(mediaType = "movie", genreId = HORROR, name = "Horror", deleted = false, isDirty = true, updatedAtEpochMs = 0L)
+                listOf(TALK to "Talk", NEWS to "News", REALITY to "Reality").forEach { (id, name) ->
+                    database.mutedGenreQueries.upsert(mediaType = "tv", genreId = id, name = name, deleted = true, isDirty = true, updatedAtEpochMs = 0L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a_legacy_list_is_converted_before_the_account_marker_is_pulled`() = runTest {
+        // The account already has a marker from another device. B still holds a custom legacy list (Horror only).
+        // Were the account's marker applied first, the conversion would find a marker and keep nothing (#644).
+        val a = device()
+        a.choose(mediaType = "tv", genreId = NEWS, name = "News", muted = true, at = 1_000L)
+        a.sync()
+
+        val b = device()
+        val seenMarkerRequests = mutableListOf<Int>()
+        b.legacyListWithHorror(seenMarkerRequests)
+        server.clearRecordedRequests()
+        b.sync()
+
+        assertEquals(listOf(0), seenMarkerRequests, "the conversion runs once, before any request to the marker table")
+        assertEquals(1_000L, b.database.mutedGenreChoiceQueries.select().executeAsOne().updatedAtEpochMs, "the account's marker wins")
+        assertEquals(false, b.database.mutedGenreQueries.selectOne("movie", HORROR).executeAsOneOrNull()?.deleted, "B's legacy Horror mute survives")
+        assertEquals("false", accountDecision("movie", HORROR)?.text("deleted"), "and reaches the account")
+    }
+
     @Test
     fun `a_converted_marker_is_pushed_when_the_account_has_none`() = runTest {
         val b = device()
