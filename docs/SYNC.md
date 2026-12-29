@@ -532,7 +532,9 @@ library.
 **The group never holds up the library (#801).** If the read fails (a failure
 of that one table), the group is skipped for the cycle, stays dirty, and the
 library is pushed as usual; the outcome is `Success(displayPreferencesDeferred =
-true)`. The skip itself clears nothing, but the main pull that follows applies
+true)` when the rest of the cycle, the library push and the main pull,
+completes. If the same table error recurs on the main pull, the cycle ends in a
+failure instead, and the coordinator retries it as it retries any failure. The skip itself clears nothing, but the main pull that follows applies
 the normal stamp rules: a newer account group replaces the local one whole and
 clean, so the cycle can end deferred with a clean group and no pending merge.
 Cancellation and an account switch still end the cycle. A project without the
@@ -551,7 +553,10 @@ change-triggered cycle after the rate limit; it is one cycle, not a loop. That i
 every cycle defers, and a retry would loop every 15 minutes for nothing.
 
 **Which members changed (#801).** Each stamped setter marks its member in a
-bitmask; a dirty restore marks the members it changes. A pull that writes the
+bitmask; a legacy (unstamped) restore marks the members it changes, and a
+stamped restore that wins marks every member, because it replaces the group as
+a unit: a restored value equal to the local one must still win over an older
+account group. A pull that writes the
 group clean clears the mask. A push that lands marks the group clean and leaves
 the stored mask row as it was: a clean group ignores that row, so a nonzero
 stored value after a landed push is not a failed push. The row is rewritten

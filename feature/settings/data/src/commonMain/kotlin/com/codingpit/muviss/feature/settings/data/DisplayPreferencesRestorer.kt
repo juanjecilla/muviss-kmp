@@ -8,9 +8,11 @@ import com.codingpit.muviss.core.database.MuvissDatabase
  * [SqlDelightBackupRestorer], which is already the size its row-by-row merge needs.
  *
  * The group is one unit with one stamp. A file that carries the stamp takes the backup's group when that
- * stamp is newer than the local one (a null local stamp loses to any backup stamp; a tie keeps local). A
- * legacy file has no stamp, so the group fills field by field over first-run defaults, the way it always
- * did. When that fill changes something, the group becomes dirty with the stamp it has, or
+ * stamp is newer than the local one (a null local stamp loses to any backup stamp; a tie keeps local), and
+ * marks every member changed, not only those whose value moved: the restored group is newer than the local one
+ * as a unit, so an older account group must not win back a member the restore left at the local value (#801).
+ * A legacy file has no stamp, so the group fills field by field over first-run defaults, the way it always
+ * did, and marks only the members the fill changed. When that fill changes something, the group becomes dirty with the stamp it has, or
  * [LEGACY_RESTORE_STAMP] when that is none or `0`: older than any edit a person makes, so the account's
  * group still wins, but never `0`, which is `26.sqm`'s backfill alone. Sync replaces a dirty group stamped
  * `0` whole, so a restore left at `0` would be lost to the account's copy of the same age, including the
@@ -56,6 +58,7 @@ internal class DisplayPreferencesRestorer(private val database: MuvissDatabase) 
             // list sits outside the group and has its own rule.
             if (wins(backupStamp, local.displayPreferencesUpdatedAtEpochMs)) {
                 writeGroup(backup.toGroup(), stamp = backupStamp)
+                queries.markEveryDisplayPreferencesMember().await()
             }
         } else {
             val merged = Group(

@@ -642,7 +642,10 @@ UPDATE appSettings SET mutedGenresInSearch = :mutedGenresInSearch, displayPrefer
 -- dirty flag is written explicitly: a restored group is a change the account has not seen, and it must
 -- still lose to anything newer there. Device switches are never in this statement.
 -- A dirty write marks the members whose value it changes (compared with the values before it, so the mark is
--- written first); a clean one is the account's copy, which has no changed member.
+-- written first); a clean one is the account's copy, which has no changed member. That is the legacy restore's
+-- rule, a fill member by member. A stamped restore replaces the group as a unit and follows this with
+-- `markEveryDisplayPreferencesMember`, so a restored value equal to the local one still wins over an older
+-- account group (#801).
 restoreDisplayPreferences {
 INSERT OR REPLACE INTO syncCursor(tableName, seq)
 SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0)
@@ -697,6 +700,21 @@ SET theme = :theme,
     displayPreferencesUpdatedAtEpochMs = :stampEpochMs,
     displayPreferencesDirty = :isDirty
 WHERE id = 0;
+}
+
+-- After a stamped restore wrote the group dirty (`restoreDisplayPreferences`, same transaction): the backup's group
+-- is newer than the local one and replaces it as a unit, so every member is marked changed (all ten bits, 1023),
+-- not only those whose value moved. Otherwise the push's merge would hand an unmarked member to an older account
+-- group: clean local DARK@100, account SYSTEM@200, backup DARK@300 would send SYSTEM at 300 (#801, ADR 0036).
+-- The bits also go into `_displayPreferencesMarkedSinceRead`, so a restore landing while a push is in flight keeps
+-- them through `retireAcknowledgedDisplayPreferencesMembers`. A newer account group still replaces it whole.
+markEveryDisplayPreferencesMember {
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesMarkedSinceRead', coalesce((SELECT seq FROM syncCursor WHERE tableName = '_displayPreferencesMarkedSinceRead'), 0) | 1023
+FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 1;
+INSERT OR REPLACE INTO syncCursor(tableName, seq)
+SELECT '_displayPreferencesDirtyMembers', 1023
+FROM appSettings WHERE id = 0 AND displayPreferencesDirty = 1;
 }
 
 -- Display Preferences sync (ADR 0036, #643). The group is one row per account, so the sync reads it
