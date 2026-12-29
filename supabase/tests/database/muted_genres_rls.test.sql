@@ -2,7 +2,7 @@
 -- supabase/ change against the migrations from empty. One transaction, rolled back, as sync_rls.test.sql does.
 begin;
 
-select plan(20);
+select plan(22);
 
 select has_trigger('public', 'muted_genre', 'muted_genre_lww', 'muted_genre has the LWW / server_seq trigger');
 select has_trigger('public', 'muted_genre_choice', 'muted_genre_choice_lww', 'muted_genre_choice has it too');
@@ -102,6 +102,22 @@ select is(
   2,
   'the lapsed account''s decisions are kept'
 );
+
+-- No delete grant (as display_preferences): a hard delete skips the LWW trigger and leaves no tombstone, so an
+-- entitled owner cannot remove a decision or the marker, even with its own rows in reach.
+select pg_temp.act_as('00000000-0000-0000-0000-0000000000a3');
+set local role authenticated;
+select throws_ok(
+  $$delete from public.muted_genre$$,
+  '42501', null,
+  'an entitled owner cannot hard-delete a decision: no delete grant, so no silent unmute'
+);
+select throws_ok(
+  $$delete from public.muted_genre_choice$$,
+  '42501', null,
+  'an entitled owner cannot remove its marker'
+);
+reset role;
 
 -- Anonymous: no read and no write.
 select set_config('request.jwt.claim.sub', '', true);

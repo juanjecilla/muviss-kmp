@@ -240,6 +240,21 @@ class MutedGenresStoreTest {
     }
 
     @Test
+    fun `a restored marker with a zero-padded or signed genre id is unmuted by the canonical decision`() = runTest {
+        val database = database()
+        database.mutedGenreChoiceQueries.upsert(defaultsAtChoice = "tv:010767:Talk;movie:+27:Horror", updatedAtEpochMs = 1_000L, isDirty = false)
+        val store = MutedGenresStore(database)
+        assertEquals(setOf(GenreKey(MediaType.TV, "10767"), GenreKey(MediaType.MOVIE, "27")), store.effective().map { it.key }.toSet())
+
+        // Unmute writes the canonical keys; the marker's spellings must match them, or the genres stay muted.
+        store.choose(GenreKey(MediaType.TV, "10767"), "Talk", muted = false, nowEpochMs = 5_000L)
+        store.choose(GenreKey(MediaType.MOVIE, "27"), "Horror", muted = false, nowEpochMs = 5_000L)
+
+        assertEquals(emptyList(), store.effective())
+        assertEquals("tv:010767:Talk;movie:+27:Horror", database.mutedGenreChoiceQueries.select().executeAsOne().defaultsAtChoice, "the stored marker is left as it was restored")
+    }
+
+    @Test
     fun `two writes to the same genre in one millisecond get distinct stamps, the later one higher`() = runTest {
         val database = database()
         val store = MutedGenresStore(database)

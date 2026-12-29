@@ -153,8 +153,14 @@ internal class MutedGenresStore(private val database: MuvissDatabase) {
             decisions = decisions,
         )
 
-        /** An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036). */
-        private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries.filter { it.key.id.toLongOrNull() != null }
+        /**
+         * An entry whose genre id is not a number cannot be stored as a decision: it is skipped, not thrown on (ADR 0036).
+         * A numeric id is taken in the form a decision is written in (`toLong().toString()`), so `010767` and `+10767`
+         * name the genre a decision for `10767` unmutes, and the effective set compares equal to it (#814).
+         */
+        private fun usable(entries: List<MutedGenreEntry>): List<MutedGenreEntry> = entries
+            .mapNotNull { entry -> entry.key.id.toLongOrNull()?.let { entry.copy(key = GenreKey(entry.key.type, it.toString())) } }
+            .distinctBy { it.key }
 
         /** A row whose media type this build does not know is skipped rather than failing the list, as an unparsable entry is. */
         fun List<MutedGenre>.toDecisions(): List<MutedGenreDecision> = mapNotNull { row -> decisionOf(row.mediaType, row.genreId, row.name, row.deleted) }

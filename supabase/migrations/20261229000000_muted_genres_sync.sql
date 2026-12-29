@@ -7,7 +7,8 @@
 -- `muted_genre` is one row per genre the person has decided about, keyed by media type and TMDB genre id. A live
 -- row mutes the genre whatever its default; a tombstone (`deleted`) unmutes it. Soft deletes are the same as
 -- `triage_snooze`'s: a hard delete leaves no timestamp for last-write-wins to compare, so a device holding an older
--- live row would push it back and re-mute a genre another device unmuted.
+-- live row would push it back and re-mute a genre another device unmuted. So, as `display_preferences` (#1495), the
+-- authenticated role gets no `delete` grant: a direct API delete would skip the LWW trigger and leave no tombstone.
 --
 -- Both are single-owner tables with the LWW trigger that stamps and clamps (ADR 0020), a `(user_id, server_seq)`
 -- paging index and the paid-entitlement gate every synced table has (#799, ADR 0019,
@@ -39,7 +40,7 @@ create policy "own rows while entitled" on public.muted_genre_choice
   using (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now())
   with check (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now());
 revoke all on table public.muted_genre_choice from anon, authenticated, public;
-grant select, insert, update, delete on table public.muted_genre_choice to authenticated;
+grant select, insert, update on table public.muted_genre_choice to authenticated;
 grant all on table public.muted_genre_choice to service_role;
 
 create policy "own rows while entitled" on public.muted_genre
@@ -47,7 +48,7 @@ create policy "own rows while entitled" on public.muted_genre
   using (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now())
   with check (auth.uid() = user_id and (auth.jwt()->>'sync_until')::timestamptz > now());
 revoke all on table public.muted_genre from anon, authenticated, public;
-grant select, insert, update, delete on table public.muted_genre to authenticated;
+grant select, insert, update on table public.muted_genre to authenticated;
 grant all on table public.muted_genre to service_role;
 
 drop trigger if exists muted_genre_choice_lww on public.muted_genre_choice;
