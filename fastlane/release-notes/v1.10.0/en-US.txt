@@ -1,0 +1,11 @@
+What's new in Muviss 1.10.0:
+- Taste Profile services come from TMDB per region
+- Two switches for specials-left Watch Next titles (#842,)
+- A specials-only title keeps its Watch Next row
+- Desktop shows a new-version notice from the GitHub Releases API
+- Load specials and count them by choice
+- Link a title or person out to IMDb, Wikipedia and TMDB
+- A Person screen with their filmography
+- Show a title's cast and key crew on Detail
+- Discover has a Refresh action
+- Bug fixes and improvements.
